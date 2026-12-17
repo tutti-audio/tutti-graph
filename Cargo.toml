@@ -42,7 +42,7 @@ tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev =
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
 tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
 # `Ump`, the payload of a node's events (`Timed<Ump>`).
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "222b0d495edbf96d679c797d221ade16cd0f2dab", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "e8f3624fb552ac14834547098d64303abecea570", version = "0.1.0", default-features = false }
 tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
 tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
 tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
