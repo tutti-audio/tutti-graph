@@ -396,6 +396,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-graph-spec"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tutti-buffers",
+ "tutti-graph-node",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=e8f3624fb552ac14834547098d64303abecea570#e8f3624fb552ac14834547098d64303abecea570"

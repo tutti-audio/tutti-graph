@@ -1,0 +1,386 @@
+//! The edits of a `Spec` and their errors: a refused edit leaves the `Spec` equal.
+
+use crate::fixture::{config, pass};
+use tutti_buffers::{ChannelCount, ChannelMap};
+use tutti_graph_node::{AudioInput, AudioOutput, Declaration, EventCapacity, PortKind};
+use tutti_graph_spec::{
+    AnyWire, AudioWire, CheckError, EventWire, MapMismatch, NodeKey, Port, PortRef, Spec,
+};
+use tutti_units::Latency;
+
+fn key(n: u64) -> NodeKey {
+    NodeKey::new(n)
+}
+
+/// A spec of `count` pass-through stereo nodes keyed `0..count`, unwired.
+fn nodes(count: u64) -> (Spec, AudioInput, AudioOutput) {
+    let mut spec = Spec::new(config());
+    let (_, input, output) = pass(ChannelMap::STEREO);
+    for n in 0..count {
+        spec.add(key(n), pass(ChannelMap::STEREO).0).unwrap();
+    }
+    (spec, input, output)
+}
+
+fn wire(from: u64, out: AudioOutput, to: u64, input: AudioInput) -> AudioWire {
+    AudioWire::new(Port::new(key(from), out), Port::new(key(to), input))
+}
+
+/// Applies `edit`, asserts the error and that the spec is equal afterwards.
+fn refused<T: std::fmt::Debug>(
+    spec: &mut Spec,
+    edit: impl FnOnce(&mut Spec) -> Result<T, CheckError>,
+) -> CheckError {
+    let before = spec.clone();
+    let error = edit(spec).unwrap_err();
+    assert_eq!(*spec, before, "a refused edit changed the spec");
+    error
+}
+
+#[test]
+fn a_duplicate_key_is_refused_across_nodes_and_outputs() {
+    let (mut spec, ..) = nodes(1);
+    spec.add_output(key(10), ChannelMap::MONO).unwrap();
+    let node = pass(ChannelMap::STEREO).0;
+    assert_eq!(
+        refused(&mut spec, |s| s.add(key(0), node.clone())),
+        CheckError::DuplicateKey(key(0))
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.add(key(10), node.clone())),
+        CheckError::DuplicateKey(key(10))
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.add_output(key(0), ChannelMap::MONO)),
+        CheckError::DuplicateKey(key(0))
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.add_output(key(10), ChannelMap::MONO)),
+        CheckError::DuplicateKey(key(10))
+    );
+}
+
+#[test]
+fn an_output_takes_wires_like_a_node_and_there_may_be_several() {
+    let (mut spec, input, output) = nodes(1);
+    let mono = spec.add_output(key(10), ChannelMap::STEREO).unwrap();
+    let other = spec.add_output(key(11), ChannelMap::STEREO).unwrap();
+    let discrete = spec
+        .add_output(key(12), ChannelMap::Discrete(ChannelCount::from(3)))
+        .unwrap();
+    assert_eq!(mono.key, key(10));
+    spec.connect(AudioWire::new(Port::new(key(0), output), mono))
+        .unwrap();
+    spec.connect(AudioWire::new(Port::new(key(0), output), other))
+        .unwrap();
+    assert_eq!(spec.audio_wires().count(), 2);
+    assert_eq!(
+        spec.outputs().map(|(k, _)| k).collect::<Vec<_>>(),
+        [key(10), key(11), key(12)]
+    );
+    assert!(spec.is_output(key(12)));
+    assert!(!spec.is_output(key(0)));
+    // The output's one port has the map it was added with.
+    assert_eq!(
+        spec.declaration(key(12))
+            .unwrap()
+            .audio_inputs()
+            .get(discrete.index),
+        Some(&ChannelMap::Discrete(ChannelCount::from(3)))
+    );
+    let _ = input;
+}
+
+#[test]
+fn connect_refuses_a_missing_node_then_a_missing_port() {
+    let (mut spec, input, output) = nodes(2);
+    let out = spec.add_output(key(10), ChannelMap::STEREO).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(wire(7, output, 0, input))),
+        CheckError::NoSuchNode(key(7))
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(wire(0, output, 7, input))),
+        CheckError::NoSuchNode(key(7))
+    );
+    // A wide node whose second port indices are out of range for a pass-through node.
+    let wide = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .event_output(EventCapacity::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [_, second_out] = wide.audio_outputs().indices().unwrap();
+    let [_, second_in] = wide.audio_inputs().indices().unwrap();
+    let [event_out] = wide.event_outputs().indices().unwrap();
+    spec.add(key(3), wide).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(wire(0, second_out, 1, input))),
+        CheckError::NoSuchPort {
+            port: PortRef {
+                key: key(0),
+                kind: PortKind::AudioOutput,
+                position: 1
+            },
+            count: 1
+        }
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(wire(0, output, 1, second_in))),
+        CheckError::NoSuchPort {
+            port: PortRef {
+                key: key(1),
+                kind: PortKind::AudioInput,
+                position: 1
+            },
+            count: 1
+        }
+    );
+    // An output has no output port: a wire from it names a port past zero.
+    assert_eq!(
+        refused(&mut spec, |s| s
+            .connect(AudioWire::new(Port::new(out.key, output), out))),
+        CheckError::NoSuchPort {
+            port: PortRef {
+                key: key(10),
+                kind: PortKind::AudioOutput,
+                position: 0
+            },
+            count: 0
+        }
+    );
+    // An event wire onto a node with no event input.
+    let event_wire = EventWire::new(
+        Port::new(key(3), event_out),
+        Port::new(
+            key(0),
+            tutti_graph_node::Declaration::new(Latency::ZERO)
+                .event_input()
+                .build()
+                .unwrap()
+                .event_inputs()
+                .indices::<1>()
+                .unwrap()[0],
+        ),
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(event_wire)),
+        CheckError::NoSuchPort {
+            port: PortRef {
+                key: key(0),
+                kind: PortKind::EventInput,
+                position: 0
+            },
+            count: 0
+        }
+    );
+    let _ = second_out;
+}
+
+#[test]
+fn only_equal_channel_maps_join() {
+    let maps = [
+        ChannelMap::MONO,
+        ChannelMap::STEREO,
+        ChannelMap::Discrete(ChannelCount::STEREO),
+        ChannelMap::Discrete(ChannelCount::from(3)),
+    ];
+    for (i, from) in maps.iter().enumerate() {
+        for (j, to) in maps.iter().enumerate() {
+            let mut spec = Spec::new(config());
+            let (a, _, a_out) = pass(*from);
+            let (b, b_in, _) = pass(*to);
+            spec.add(key(1), a).unwrap();
+            spec.add(key(2), b).unwrap();
+            let w = wire(1, a_out, 2, b_in);
+            if i == j {
+                spec.connect(w).unwrap();
+                assert_eq!(spec.audio_wires().count(), 1);
+            } else {
+                assert_eq!(
+                    refused(&mut spec, |s| s.connect(w)),
+                    CheckError::ChannelMismatch(Box::new(MapMismatch {
+                        from: *from,
+                        to: *to
+                    })),
+                    "{from:?} into {to:?}"
+                );
+            }
+        }
+    }
+    // Stereo speakers into a discrete pair: equal widths, different maps.
+    assert_ne!(maps[1], maps[2]);
+    assert_eq!(maps[1].channels(), maps[2].channels());
+}
+
+#[test]
+fn connect_adds_no_node() {
+    let (mut spec, input, output) = nodes(2);
+    spec.connect(wire(0, output, 1, input)).unwrap();
+    assert_eq!(spec.nodes().count(), 2);
+    assert_eq!(spec.outputs().count(), 0);
+}
+
+#[test]
+fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
+    let two = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .build()
+        .unwrap();
+    let [o0, o1] = two.audio_outputs().indices().unwrap();
+    let [i0, i1] = two.audio_inputs().indices().unwrap();
+    let mut spec = Spec::new(config());
+    spec.add(key(1), two.clone()).unwrap();
+    spec.add(key(2), two).unwrap();
+    let first = wire(1, o0, 2, i0);
+    spec.connect(first).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(first)),
+        CheckError::DuplicateWire(AnyWire::Audio(first))
+    );
+    spec.connect(wire(1, o1, 2, i1)).unwrap();
+    spec.connect(wire(1, o0, 2, i1)).unwrap();
+    assert_eq!(spec.audio_wires().count(), 3);
+}
+
+#[test]
+fn a_cycle_is_refused_and_the_spec_is_unchanged() {
+    for length in [1_u64, 2, 3, 50] {
+        let (mut spec, input, output) = nodes(length);
+        for n in 0..length - 1 {
+            spec.connect(wire(n, output, n + 1, input)).unwrap();
+        }
+        let closing = wire(length - 1, output, 0, input);
+        assert_eq!(
+            refused(&mut spec, |s| s.connect(closing)),
+            CheckError::Cycle(AnyWire::Audio(closing)),
+            "a cycle through {length} nodes"
+        );
+    }
+}
+
+#[test]
+fn a_wire_from_a_node_to_itself_is_a_cycle() {
+    let (mut spec, input, output) = nodes(1);
+    let own = wire(0, output, 0, input);
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(own)),
+        CheckError::Cycle(AnyWire::Audio(own))
+    );
+}
+
+#[test]
+fn an_event_wire_closes_a_cycle_with_audio_wires() {
+    let both = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .event_input()
+        .event_output(EventCapacity::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [input] = both.audio_inputs().indices().unwrap();
+    let [output] = both.audio_outputs().indices().unwrap();
+    let [e_in] = both.event_inputs().indices().unwrap();
+    let [e_out] = both.event_outputs().indices().unwrap();
+    let mut spec = Spec::new(config());
+    spec.add(key(1), both.clone()).unwrap();
+    spec.add(key(2), both).unwrap();
+    spec.connect(wire(1, output, 2, input)).unwrap();
+    let back = EventWire::new(Port::new(key(2), e_out), Port::new(key(1), e_in));
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(back)),
+        CheckError::Cycle(AnyWire::Event(back))
+    );
+}
+
+#[test]
+fn disconnect_reports_and_reopens_the_reverse_wire() {
+    let (mut spec, input, output) = nodes(2);
+    let forward = wire(0, output, 1, input);
+    let backward = wire(1, output, 0, input);
+    spec.connect(forward).unwrap();
+    assert!(matches!(spec.connect(backward), Err(CheckError::Cycle(_))));
+    assert!(spec.disconnect(forward));
+    assert!(!spec.disconnect(forward));
+    spec.connect(backward).unwrap();
+}
+
+#[test]
+fn remove_drops_the_node_and_its_wires_and_reopens_what_they_blocked() {
+    let (mut spec, input, output) = nodes(3);
+    spec.connect(wire(0, output, 1, input)).unwrap();
+    spec.connect(wire(1, output, 2, input)).unwrap();
+    assert!(matches!(
+        spec.connect(wire(2, output, 0, input)),
+        Err(CheckError::Cycle(_))
+    ));
+    spec.remove(key(1)).unwrap();
+    assert_eq!(spec.audio_wires().count(), 0);
+    assert!(spec.declaration(key(1)).is_none());
+    // With the middle node gone nothing links 0 to 2, so the wire the cycle blocked is fine.
+    spec.connect(wire(2, output, 0, input)).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.remove(key(1))),
+        CheckError::NoSuchNode(key(1))
+    );
+}
+
+#[test]
+fn removing_an_output_removes_its_wires() {
+    let (mut spec, _, output) = nodes(1);
+    let out = spec.add_output(key(10), ChannelMap::STEREO).unwrap();
+    spec.connect(AudioWire::new(Port::new(key(0), output), out))
+        .unwrap();
+    spec.remove(key(10)).unwrap();
+    assert_eq!(spec.audio_wires().count(), 0);
+    assert_eq!(spec.outputs().count(), 0);
+    assert_eq!(spec.nodes().count(), 1);
+}
+
+#[test]
+fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
+    for order in [[10, 9, 100], [100, 10, 9], [9, 100, 10]] {
+        let mut spec = Spec::new(config());
+        for n in order {
+            spec.add(key(n), pass(ChannelMap::MONO).0).unwrap();
+        }
+        assert_eq!(
+            spec.nodes().map(|(k, _)| k.get()).collect::<Vec<_>>(),
+            [9, 10, 100]
+        );
+    }
+}
+
+#[test]
+fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
+    let (_, input, output) = nodes(0);
+    let build = |order: &[usize]| {
+        let mut spec = Spec::new(config());
+        for n in 0..3 {
+            spec.add(key(n), pass(ChannelMap::STEREO).0).unwrap();
+        }
+        let wires = [
+            wire(0, output, 1, input),
+            wire(1, output, 2, input),
+            wire(0, output, 2, input),
+        ];
+        for &i in order {
+            spec.connect(wires[i]).unwrap();
+        }
+        spec
+    };
+    let reference = build(&[0, 1, 2]);
+    assert_eq!(build(&[2, 1, 0]), reference);
+    assert_eq!(build(&[1, 0, 2]), reference);
+    // Connect-then-disconnect leaves no trace.
+    let mut spec = build(&[0, 1, 2]);
+    assert!(spec.disconnect(wire(0, output, 2, input)));
+    assert_ne!(spec, reference);
+    spec.connect(wire(0, output, 2, input)).unwrap();
+    assert_eq!(spec, reference);
+}

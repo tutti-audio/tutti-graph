@@ -1,0 +1,422 @@
+//! The `Spec`: the structure of a graph, valid by construction.
+
+use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port};
+use std::collections::{BTreeMap, BTreeSet};
+use tutti_buffers::ChannelMap;
+use tutti_graph_node::{AudioInput, Declaration, PortIndex, PortKind, RenderConfig};
+use tutti_units::{Latency, Samples};
+
+/// The largest latency a node may declare: 10 s at 192 kHz, the highest rate the units name
+/// ([`SampleRate::HZ_192000`](tutti_units::SampleRate::HZ_192000)), which is 1 920 000 frames.
+///
+/// A latency sizes every alignment delay on the paths through its node, so [`Spec::add`] refuses a
+/// declaration past it with [`CheckError::Latency`] and never clamps it.
+///
+/// ```
+/// use tutti_graph_spec::MAX_NODE_LATENCY;
+///
+/// assert_eq!(MAX_NODE_LATENCY.samples().get(), 10 * 192_000);
+/// ```
+pub const MAX_NODE_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
+
+/// A port named by a call: the node, the kind of port and its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortRef {
+    /// The node the port belongs to.
+    pub key: NodeKey,
+    /// The kind of the port.
+    pub kind: PortKind,
+    /// The position the call named.
+    pub position: usize,
+}
+
+/// The two channel maps of a wire that cannot join. A channel map is large, so
+/// [`CheckError::ChannelMismatch`] boxes this.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
+pub struct MapMismatch {
+    /// The map of the output port.
+    pub from: ChannelMap,
+    /// The map of the input port.
+    pub to: ChannelMap,
+}
+
+/// Why an edit of a [`Spec`] was refused. A refused edit leaves the `Spec` unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CheckError {
+    /// The key is already a node or an output of the `Spec`.
+    #[error("the key {0} is already in the graph")]
+    DuplicateKey(NodeKey),
+    /// The call names a node or output that is not in the `Spec`.
+    #[error("no node or output has the key {0}")]
+    NoSuchNode(NodeKey),
+    /// The call names a port past the node's ports of that kind.
+    #[error(
+        "the node {} has no {} port at position {}: it has {count}",
+        .port.key, .port.kind, .port.position
+    )]
+    NoSuchPort {
+        /// The port the call named.
+        port: PortRef,
+        /// How many ports of that kind the node has.
+        count: usize,
+    },
+    /// The two ports of a wire have different channel maps.
+    #[error(transparent)]
+    ChannelMismatch(Box<MapMismatch>),
+    /// The wire is already in the `Spec`.
+    #[error("the wire {0:?} is already in the graph")]
+    DuplicateWire(AnyWire),
+    /// The wire would close a cycle.
+    #[error("the wire {0:?} would close a cycle")]
+    Cycle(AnyWire),
+    /// The latency a node states is past [`MAX_NODE_LATENCY`].
+    #[error(
+        "the node {node} states a latency of {} frames, past the bound of {} frames",
+        .latency.samples().get(), MAX_NODE_LATENCY.samples().get()
+    )]
+    Latency {
+        /// The node whose declaration was refused.
+        node: NodeKey,
+        /// The latency it states.
+        latency: Latency,
+    },
+}
+
+/// The structure of a graph: the render configuration, the nodes with their declarations, the
+/// outputs with their channel maps and the audio and event wires.
+///
+/// Its fields are private and only its edits change it, so every `Spec` is valid: every wire joins
+/// two existing ports of equal channel maps, every key is unique and the wires form no cycle. An
+/// edit that fails changes nothing. A `Spec` holds structure only: no gain, range, fade, mode, mix,
+/// smoothing or delay.
+///
+/// An *output* is the boundary of the graph: a key with one audio input port of a channel map, no
+/// output port and no latency. It is reached by ordinary audio wires and its value is read after a
+/// render. Nodes and outputs share one key space.
+///
+/// ```
+/// use tutti_buffers::{ChannelMap, MaxBlock};
+/// use tutti_graph_node::{Declaration, RenderConfig, RenderMode};
+/// use tutti_graph_spec::{AudioWire, NodeKey, Port, Spec};
+/// use tutti_units::{Latency, SampleRate, Samples};
+///
+/// let config = RenderConfig {
+///     rate: SampleRate::HZ_48000,
+///     max_block: MaxBlock::of(Samples::new(64)),
+///     mode: RenderMode::Offline,
+/// };
+/// let mut spec = Spec::new(config);
+/// let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
+/// let [from] = source.audio_outputs().indices()?;
+/// spec.add(NodeKey::new(1), source)?;
+/// let to = spec.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+/// spec.connect(AudioWire::new(Port::new(NodeKey::new(1), from), to))?;
+/// assert_eq!(spec.audio_wires().count(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    config: RenderConfig,
+    nodes: BTreeMap<NodeKey, Declaration>,
+    /// The declaration of an output: one audio input of its map.
+    outputs: BTreeMap<NodeKey, Declaration>,
+    audio_wires: BTreeSet<AudioWire>,
+    event_wires: BTreeSet<EventWire>,
+    /// For each node, the nodes its wires lead to, with the number of wires to each: the graph
+    /// the cycle search walks. It is a function of the two wire sets.
+    successors: BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>,
+}
+
+impl Spec {
+    /// An empty `Spec` for `config`.
+    #[must_use]
+    pub fn new(config: RenderConfig) -> Self {
+        Self {
+            config,
+            nodes: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            audio_wires: BTreeSet::new(),
+            event_wires: BTreeSet::new(),
+            successors: BTreeMap::new(),
+        }
+    }
+
+    /// The configuration every node is prepared for.
+    #[must_use]
+    pub const fn config(&self) -> &RenderConfig {
+        &self.config
+    }
+
+    /// The nodes with their declarations, in key order. Outputs are not among them.
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = (NodeKey, &Declaration)> {
+        self.nodes
+            .iter()
+            .map(|(&key, declaration)| (key, declaration))
+    }
+
+    /// The outputs with their declarations, in key order. An output's declaration has one audio
+    /// input of its channel map and nothing else.
+    pub fn outputs(&self) -> impl ExactSizeIterator<Item = (NodeKey, &Declaration)> {
+        self.outputs
+            .iter()
+            .map(|(&key, declaration)| (key, declaration))
+    }
+
+    /// The declaration of the node or output `key`.
+    #[must_use]
+    pub fn declaration(&self, key: NodeKey) -> Option<&Declaration> {
+        self.nodes.get(&key).or_else(|| self.outputs.get(&key))
+    }
+
+    /// Whether `key` is an output.
+    #[must_use]
+    pub fn is_output(&self, key: NodeKey) -> bool {
+        self.outputs.contains_key(&key)
+    }
+
+    /// The audio wires, ordered by `(from, to)`.
+    pub fn audio_wires(&self) -> impl ExactSizeIterator<Item = AudioWire> {
+        self.audio_wires.iter().copied()
+    }
+
+    /// The event wires, ordered by `(from, to)`.
+    pub fn event_wires(&self) -> impl ExactSizeIterator<Item = EventWire> {
+        self.event_wires.iter().copied()
+    }
+
+    /// Whether the `Spec` holds `wire`.
+    #[must_use]
+    pub fn contains_wire(&self, wire: impl Into<AnyWire>) -> bool {
+        match wire.into() {
+            AnyWire::Audio(wire) => self.audio_wires.contains(&wire),
+            AnyWire::Event(wire) => self.event_wires.contains(&wire),
+        }
+    }
+
+    /// Adds the node `key` with the declaration its `prepare` returned.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckError::DuplicateKey`] when `key` is a node or an output, and
+    /// [`CheckError::Latency`] when the stated latency is past [`MAX_NODE_LATENCY`]. The key is
+    /// checked first. The `Spec` is unchanged on an error.
+    pub fn add(&mut self, key: NodeKey, declaration: Declaration) -> Result<(), CheckError> {
+        if self.declaration(key).is_some() {
+            return Err(CheckError::DuplicateKey(key));
+        }
+        let latency = declaration.latency();
+        if latency > MAX_NODE_LATENCY {
+            return Err(CheckError::Latency { node: key, latency });
+        }
+        self.nodes.insert(key, declaration);
+        Ok(())
+    }
+
+    /// Adds the output `key` of channel map `map` and returns its input port.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckError::DuplicateKey`] when `key` is a node or an output. The `Spec` is unchanged on an
+    /// error.
+    pub fn add_output(
+        &mut self,
+        key: NodeKey,
+        map: ChannelMap,
+    ) -> Result<Port<AudioInput>, CheckError> {
+        if self.declaration(key).is_some() {
+            return Err(CheckError::DuplicateKey(key));
+        }
+        let (declaration, input) = output_declaration(map);
+        self.outputs.insert(key, declaration);
+        Ok(Port::new(key, input))
+    }
+
+    /// Removes the node or output `key` and every wire that touches it.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckError::NoSuchNode`] when `key` is neither.
+    pub fn remove(&mut self, key: NodeKey) -> Result<(), CheckError> {
+        if self.nodes.remove(&key).is_none() && self.outputs.remove(&key).is_none() {
+            return Err(CheckError::NoSuchNode(key));
+        }
+        let touches = |from: NodeKey, to: NodeKey| from == key || to == key;
+        let audio: Vec<AudioWire> = self
+            .audio_wires
+            .iter()
+            .copied()
+            .filter(|w| touches(w.from.key, w.to.key))
+            .collect();
+        let event: Vec<EventWire> = self
+            .event_wires
+            .iter()
+            .copied()
+            .filter(|w| touches(w.from.key, w.to.key))
+            .collect();
+        for wire in audio {
+            self.audio_wires.remove(&wire);
+            self.unlink(wire.from.key, wire.to.key);
+        }
+        for wire in event {
+            self.event_wires.remove(&wire);
+            self.unlink(wire.from.key, wire.to.key);
+        }
+        Ok(())
+    }
+
+    /// Adds `wire`.
+    ///
+    /// The checks run in this order, and the first that fails is the error: both nodes exist, both
+    /// ports exist (the output port first), an audio wire joins equal channel maps, the wire is new,
+    /// and it closes no cycle. The cycle test is a search from the wire's target node for its source
+    /// node over the wires, in time linear in the nodes and wires. An event wire closes a cycle
+    /// with audio wires too.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckError::NoSuchNode`], [`CheckError::NoSuchPort`], [`CheckError::ChannelMismatch`],
+    /// [`CheckError::DuplicateWire`] or [`CheckError::Cycle`]. The `Spec` is unchanged on an error.
+    pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), CheckError> {
+        let wire = wire.into();
+        let (from, to) = match wire {
+            AnyWire::Audio(w) => (w.from.key, w.to.key),
+            AnyWire::Event(w) => (w.from.key, w.to.key),
+        };
+        let from_declaration = self.declaration(from).ok_or(CheckError::NoSuchNode(from))?;
+        let to_declaration = self.declaration(to).ok_or(CheckError::NoSuchNode(to))?;
+        match wire {
+            AnyWire::Audio(w) => {
+                let out = from_declaration.audio_outputs();
+                let input = to_declaration.audio_inputs();
+                let from_map = out.get(w.from.index).ok_or_else(|| {
+                    no_port(w.from.key, PortKind::AudioOutput, w.from.index, out.len())
+                })?;
+                let to_map = input.get(w.to.index).ok_or_else(|| {
+                    no_port(w.to.key, PortKind::AudioInput, w.to.index, input.len())
+                })?;
+                if from_map != to_map {
+                    return Err(CheckError::ChannelMismatch(Box::new(MapMismatch {
+                        from: *from_map,
+                        to: *to_map,
+                    })));
+                }
+            }
+            AnyWire::Event(w) => {
+                let out = from_declaration.event_outputs();
+                let input = to_declaration.event_inputs();
+                if out.get(w.from.index).is_none() {
+                    return Err(no_port(
+                        w.from.key,
+                        PortKind::EventOutput,
+                        w.from.index,
+                        out.len(),
+                    ));
+                }
+                if input.get(w.to.index).is_none() {
+                    return Err(no_port(
+                        w.to.key,
+                        PortKind::EventInput,
+                        w.to.index,
+                        input.len(),
+                    ));
+                }
+            }
+        }
+        if self.contains_wire(wire) {
+            return Err(CheckError::DuplicateWire(wire));
+        }
+        if self.reaches(to, from) {
+            return Err(CheckError::Cycle(wire));
+        }
+        match wire {
+            AnyWire::Audio(w) => self.audio_wires.insert(w),
+            AnyWire::Event(w) => self.event_wires.insert(w),
+        };
+        *self
+            .successors
+            .entry(from)
+            .or_default()
+            .entry(to)
+            .or_default() += 1;
+        Ok(())
+    }
+
+    /// Removes `wire` and reports whether it was there.
+    pub fn disconnect(&mut self, wire: impl Into<AnyWire>) -> bool {
+        let wire = wire.into();
+        let (removed, from, to) = match wire {
+            AnyWire::Audio(w) => (self.audio_wires.remove(&w), w.from.key, w.to.key),
+            AnyWire::Event(w) => (self.event_wires.remove(&w), w.from.key, w.to.key),
+        };
+        if removed {
+            self.unlink(from, to);
+        }
+        removed
+    }
+
+    /// Whether `target` is `start` or can be reached from it along wires: a depth-first search,
+    /// each node visited once.
+    fn reaches(&self, start: NodeKey, target: NodeKey) -> bool {
+        let mut seen = BTreeSet::from([start]);
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            if node == target {
+                return true;
+            }
+            for &next in self
+                .successors
+                .get(&node)
+                .into_iter()
+                .flat_map(BTreeMap::keys)
+            {
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// Drops one wire from `from` to `to` from the successor counts.
+    fn unlink(&mut self, from: NodeKey, to: NodeKey) {
+        let Some(targets) = self.successors.get_mut(&from) else {
+            return;
+        };
+        if let Some(count) = targets.get_mut(&to) {
+            *count -= 1;
+            if *count == 0 {
+                targets.remove(&to);
+            }
+        }
+        if targets.is_empty() {
+            self.successors.remove(&from);
+        }
+    }
+}
+
+/// The error for a port index past the node's ports of `kind`.
+fn no_port<P: PortIndex>(key: NodeKey, kind: PortKind, index: P, count: usize) -> CheckError {
+    CheckError::NoSuchPort {
+        port: PortRef {
+            key,
+            kind,
+            position: index.position(),
+        },
+        count,
+    }
+}
+
+/// The declaration of an output of `map` and the index of its one input port.
+fn output_declaration(map: ChannelMap) -> (Declaration, AudioInput) {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(map)
+        .build()
+        .expect("one port is within MAX_PORTS");
+    let [input] = declaration
+        .audio_inputs()
+        .indices()
+        .expect("the declaration has one audio input");
+    (declaration, input)
+}

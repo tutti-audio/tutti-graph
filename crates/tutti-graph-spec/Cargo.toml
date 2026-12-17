@@ -1,0 +1,37 @@
+[package]
+name = "tutti-graph-spec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The description of a tutti audio graph and its compiled plan: the Spec and its checked edits, the Plan (program, slots, schedule) and the verifier that alone makes a VerifiedPlan"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "graph", "dag", "verifier", "realtime"]
+categories = ["multimedia::audio"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# The graph's node crate uses std, and so does this one.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Declaration`, `RenderConfig`, the port indices and `PortKind`: what a node states and a wire names.
+tutti-graph-node.workspace = true
+# `Samples` and `Latency`: the lengths of delays, the arrival of a node and `MAX_NODE_LATENCY`.
+tutti-units.workspace = true
+# `ChannelMap` and `ChannelCount`: the widths of ports, values and runs.
+tutti-buffers.workspace = true
+# The `Error` derive of the crate's errors.
+thiserror.workspace = true
+
+[[test]]
+name = "contract"
+path = "tests/contract/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
