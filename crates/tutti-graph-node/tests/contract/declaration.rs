@@ -1,0 +1,214 @@
+//! D3, R7, R8, D49: the declaration chain, `TooManyPorts` and the port indices.
+
+use tutti_buffers::ChannelMap;
+use tutti_graph_node::{
+    AudioInput, Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS, PortCountError,
+    PortIndex, PortKind, PrepareError, TooManyPorts,
+};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+use tutti_units::{Latency, Samples};
+
+fn capacity() -> EventCapacity {
+    EventCapacity::new(16).unwrap()
+}
+
+/// A builder with `count` ports of `kind`.
+fn with_ports(kind: PortKind, count: usize) -> DeclarationBuilder {
+    (0..count).fold(Declaration::new(Latency::ZERO), |chain, _| match kind {
+        PortKind::AudioInput => chain.audio_input(ChannelMap::MONO),
+        PortKind::AudioOutput => chain.audio_output(ChannelMap::MONO),
+        PortKind::EventInput => chain.event_input(),
+        PortKind::EventOutput => chain.event_output(capacity()),
+    })
+}
+
+const KINDS: [PortKind; 4] = [
+    PortKind::AudioInput,
+    PortKind::AudioOutput,
+    PortKind::EventInput,
+    PortKind::EventOutput,
+];
+
+#[test]
+fn max_ports_of_a_kind_build_and_one_more_is_refused() {
+    for kind in KINDS {
+        let full = with_ports(kind, MAX_PORTS).build().unwrap();
+        let len = match kind {
+            PortKind::AudioInput => full.audio_inputs().len(),
+            PortKind::AudioOutput => full.audio_outputs().len(),
+            PortKind::EventInput => full.event_inputs().len(),
+            PortKind::EventOutput => full.event_outputs().len(),
+        };
+        assert_eq!(len, MAX_PORTS, "{kind}");
+        assert_eq!(
+            with_ports(kind, MAX_PORTS + 1).build(),
+            Err(TooManyPorts {
+                kind,
+                count: MAX_PORTS + 1
+            }),
+            "{kind}"
+        );
+        assert_eq!(
+            with_ports(kind, 3 * MAX_PORTS).build(),
+            Err(TooManyPorts {
+                kind,
+                count: 3 * MAX_PORTS
+            }),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn the_chain_never_refuses_before_build() {
+    // Every call of the chain returns the builder: the refusal is `build`'s alone.
+    let chain: DeclarationBuilder = with_ports(PortKind::AudioInput, MAX_PORTS + 10);
+    assert!(chain.build().is_err());
+}
+
+#[test]
+fn when_several_kinds_are_over_the_first_in_kind_order_is_named() {
+    let chain = with_ports(PortKind::EventOutput, MAX_PORTS + 1);
+    let chain = (0..=MAX_PORTS).fold(chain, |chain, _| chain.audio_output(ChannelMap::MONO));
+    assert_eq!(chain.build().unwrap_err().kind, PortKind::AudioOutput);
+}
+
+#[test]
+fn too_many_ports_reaches_prepare_error_through_the_question_mark() {
+    fn prepare() -> Result<Declaration, PrepareError> {
+        Ok(with_ports(PortKind::EventInput, MAX_PORTS + 1).build()?)
+    }
+    assert!(matches!(
+        prepare(),
+        Err(PrepareError::TooManyPorts(TooManyPorts {
+            kind: PortKind::EventInput,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn indices_are_refused_unless_the_count_is_n() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_input(ChannelMap::STEREO)
+        .build()
+        .unwrap();
+    let inputs = declaration.audio_inputs();
+    assert_eq!(
+        inputs.indices::<1>(),
+        Err(PortCountError {
+            expected: 1,
+            found: 2
+        })
+    );
+    assert_eq!(
+        inputs.indices::<3>(),
+        Err(PortCountError {
+            expected: 3,
+            found: 2
+        })
+    );
+    assert_eq!(
+        inputs.indices::<0>(),
+        Err(PortCountError {
+            expected: 0,
+            found: 2
+        })
+    );
+    assert!(inputs.indices::<2>().is_ok());
+    // A kind the node does not have: zero indices are the empty array.
+    assert_eq!(declaration.audio_outputs().indices::<0>(), Ok([]));
+    assert_eq!(
+        declaration.audio_outputs().indices::<1>(),
+        Err(PortCountError {
+            expected: 1,
+            found: 0
+        })
+    );
+}
+
+#[test]
+fn a_port_count_error_reaches_prepare_error_through_the_question_mark() {
+    fn prepare() -> Result<[AudioInput; 2], PrepareError> {
+        let declaration = Declaration::new(Latency::ZERO)
+            .audio_input(ChannelMap::MONO)
+            .build()?;
+        Ok(declaration.audio_inputs().indices()?)
+    }
+    assert!(matches!(prepare(), Err(PrepareError::PortCount(_))));
+}
+
+#[test]
+fn indices_and_iter_give_the_positions_in_order_with_their_maps() {
+    let maps = [ChannelMap::MONO, ChannelMap::STEREO, ChannelMap::EMPTY];
+    let declaration = maps
+        .iter()
+        .fold(Declaration::new(Latency::ZERO), |chain, map| {
+            chain.audio_output(*map)
+        })
+        .build()
+        .unwrap();
+    let outputs = declaration.audio_outputs();
+    let indices = outputs.indices::<3>().unwrap();
+    for (position, index) in indices.into_iter().enumerate() {
+        assert_eq!(index.position(), position);
+        assert_eq!(outputs.get(index), Some(&maps[position]));
+    }
+    let iterated: Vec<_> = outputs.iter().map(|(i, m)| (i, *m)).collect();
+    let expected: Vec<_> = indices.into_iter().zip(maps).collect();
+    assert_eq!(iterated, expected);
+}
+
+#[test]
+fn an_index_of_another_declaration_names_the_position_in_this_one() {
+    let wide = with_ports(PortKind::AudioInput, 3).build().unwrap();
+    let narrow = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::STEREO)
+        .build()
+        .unwrap();
+    let [_, second, third] = wide.audio_inputs().indices().unwrap();
+    assert_eq!(narrow.audio_inputs().get(second), None);
+    assert_eq!(narrow.audio_inputs().get(third), None);
+    let [first] = narrow.audio_inputs().indices().unwrap();
+    assert_eq!(wide.audio_inputs().get(first), Some(&ChannelMap::MONO));
+}
+
+#[test]
+fn the_declaration_states_what_the_chain_gave() {
+    let declaration = Declaration::new(Latency::new(Samples::new(128)))
+        .audio_input(ChannelMap::STEREO)
+        .event_input()
+        .event_input()
+        .event_output(capacity())
+        .build()
+        .unwrap();
+    assert_eq!(declaration.latency(), Latency::new(Samples::new(128)));
+    assert_eq!(declaration.audio_inputs().len(), 1);
+    assert!(declaration.audio_outputs().is_empty());
+    assert_eq!(declaration.event_inputs().len(), 2);
+    let [out] = declaration.event_outputs().indices().unwrap();
+    assert_eq!(declaration.event_outputs().get(out), Some(&capacity()));
+}
+
+#[test]
+fn two_declarations_are_equal_when_every_fact_is() {
+    let build = |latency: u64| {
+        Declaration::new(Latency::new(Samples::new(latency as usize)))
+            .audio_input(ChannelMap::STEREO)
+            .build()
+            .unwrap()
+    };
+    assert_eq!(build(0), build(0));
+    assert_ne!(build(0), build(1));
+}
+
+#[test]
+fn event_capacity_keeps_the_range_contract() {
+    check_range_contract(&RangeContract {
+        new: EventCapacity::new,
+        get: EventCapacity::get,
+        valid: &[1, 256, 1_048_576],
+        invalid: &[0, 1_048_577, usize::MAX],
+    });
+}

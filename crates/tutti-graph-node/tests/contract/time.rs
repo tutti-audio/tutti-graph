@@ -1,0 +1,190 @@
+//! R46, D48, R99, T6 (iii): the heard frame.
+
+use crate::config;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tutti_buffers::{ChannelMap, Float};
+use tutti_graph_node::testing::Rig;
+use tutti_graph_node::{Declaration, Heard, Io, Processor, RenderMode};
+use tutti_units::{Frame, Latency, Samples};
+
+/// Records the heard frame of every call.
+struct Recorder(Arc<AtomicU64>);
+
+impl<F: Float> Processor<F> for Recorder {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        self.0.store(io.frame().get(), Ordering::Relaxed);
+    }
+}
+
+/// A rig whose node records `io.frame()` into the returned cell. `with_output` gives the node an
+/// audio output; a tap has none.
+fn recorder(with_output: bool, latency: usize) -> (Rig<f32>, Arc<AtomicU64>) {
+    let cell = Arc::new(AtomicU64::new(u64::MAX));
+    let mut chain =
+        Declaration::new(Latency::new(Samples::new(latency))).audio_input(ChannelMap::MONO);
+    if with_output {
+        chain = chain.audio_output(ChannelMap::MONO);
+    }
+    let rig = Rig::new(
+        chain.build().unwrap(),
+        Box::new(Recorder(cell.clone())),
+        config(RenderMode::Realtime),
+    );
+    (rig, cell)
+}
+
+/// The frame a node of arrival `arrival` records for block start `f` and alignment `alignment`.
+fn recorded(rig: &mut Rig<f32>, cell: &AtomicU64, f: u64, alignment: usize, arrival: usize) -> u64 {
+    let heard = Heard::new(
+        Frame::new(f),
+        Samples::new(alignment),
+        Samples::new(arrival),
+    );
+    rig.run(Samples::new(8), heard).unwrap();
+    cell.load(Ordering::Relaxed)
+}
+
+/// A diamond: a source, a fast and a slow branch, a join and an output. Its arrivals are the largest
+/// accumulated latency over the direct input paths: with the node latencies source 0, fast 10, slow
+/// 100, join 20, the join arrives at 100 and the output at 120, which is `A`.
+const ALIGNMENT: usize = 120;
+const ARRIVALS: [(&str, usize); 5] = [
+    ("source", 0),
+    ("fast", 0),
+    ("slow", 0),
+    ("join", 100),
+    ("output", 120),
+];
+
+#[test]
+fn every_node_of_a_diamond_records_f_plus_a_less_its_arrival() {
+    for (name, arrival) in ARRIVALS {
+        let (mut rig, cell) = recorder(true, 7);
+        for f in [0, 8, 512, 1_000_000] {
+            assert_eq!(
+                recorded(&mut rig, &cell, f, ALIGNMENT, arrival),
+                f + ALIGNMENT as u64 - arrival as u64,
+                "{name} at {f}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_node_with_no_in_wire_records_f_plus_a_and_an_output_records_f() {
+    let (mut rig, cell) = recorder(true, 0);
+    assert_eq!(
+        recorded(&mut rig, &cell, 300, ALIGNMENT, 0),
+        300 + ALIGNMENT as u64
+    );
+    assert_eq!(recorded(&mut rig, &cell, 300, ALIGNMENT, ALIGNMENT), 300);
+}
+
+#[test]
+fn equal_arrivals_record_equal_frames_and_others_differ_by_the_difference() {
+    let frames: Vec<u64> = ARRIVALS
+        .iter()
+        .map(|&(_, arrival)| {
+            let (mut rig, cell) = recorder(true, 0);
+            recorded(&mut rig, &cell, 4_096, ALIGNMENT, arrival)
+        })
+        .collect();
+    // source, fast and slow arrive together.
+    assert_eq!(frames[0], frames[1]);
+    assert_eq!(frames[1], frames[2]);
+    // The join arrives 100 after them, so it is heard 100 earlier; the output 20 earlier still.
+    assert_eq!(frames[0] - frames[3], 100);
+    assert_eq!(frames[3] - frames[4], 20);
+}
+
+#[test]
+fn the_frame_is_never_below_f_for_a_node_that_arrives_no_later_than_a() {
+    let (mut rig, cell) = recorder(true, 0);
+    for arrival in 0..=ALIGNMENT {
+        for f in [0, 1, 77] {
+            assert!(recorded(&mut rig, &cell, f, ALIGNMENT, arrival) >= f);
+        }
+    }
+}
+
+#[test]
+fn a_leaf_that_arrives_after_a_records_zero_in_the_first_blocks_and_f_less_the_excess_after() {
+    // Arrival 200 against A = 120: the excess is 80.
+    let (mut rig, cell) = recorder(true, 0);
+    for f in [0, 40, 80] {
+        assert_eq!(recorded(&mut rig, &cell, f, ALIGNMENT, 200), 0, "{f}");
+    }
+    for f in [81, 120, 1_000] {
+        assert_eq!(recorded(&mut rig, &cell, f, ALIGNMENT, 200), f - 80, "{f}");
+    }
+}
+
+#[test]
+fn a_node_with_no_outputs_records_the_frame_of_its_input_whatever_its_latency() {
+    // R99: the tap's own latency is not in the figure; its arrival is.
+    for latency in [0, 5, 4_000] {
+        let (mut tap, cell) = recorder(false, latency);
+        assert_eq!(recorded(&mut tap, &cell, 2_000, ALIGNMENT, 100), 2_000 + 20);
+    }
+    // Two taps of equal arrival record equal frames.
+    let (mut one, a) = recorder(false, 1);
+    let (mut two, b) = recorder(false, 900);
+    assert_eq!(
+        recorded(&mut one, &a, 640, ALIGNMENT, 100),
+        recorded(&mut two, &b, 640, ALIGNMENT, 100)
+    );
+}
+
+#[test]
+fn heard_frame_is_the_saturating_value_of_f_plus_a_less_arrival() {
+    let frame = |f: u64, a: usize, n: usize| {
+        Heard::new(Frame::new(f), Samples::new(a), Samples::new(n))
+            .frame()
+            .get()
+    };
+    assert_eq!(frame(0, 0, 0), 0);
+    assert_eq!(frame(10, 20, 5), 25);
+    assert_eq!(frame(10, 20, 30), 0);
+    assert_eq!(frame(10, 20, 31), 0);
+    assert_eq!(frame(11, 20, 31), 0);
+    assert_eq!(frame(12, 20, 31), 1);
+    assert_eq!(frame(u64::MAX, 20, 0), u64::MAX);
+}
+
+#[test]
+fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_is_heard_at() {
+    // The session's transport, as a pure function of the frame.
+    fn transport(frame: Frame) -> u64 {
+        frame.get() * 3 + 1
+    }
+    struct Reader(Arc<AtomicU64>);
+    impl<F: Float> Processor<F> for Reader {
+        fn process(&mut self, io: &mut Io<'_, '_, F>) {
+            self.0.store(transport(io.frame()), Ordering::Relaxed);
+        }
+    }
+    let read = |arrival: usize| {
+        let cell = Arc::new(AtomicU64::new(0));
+        let declaration = Declaration::new(Latency::ZERO)
+            .audio_input(ChannelMap::MONO)
+            .build()
+            .unwrap();
+        let mut rig = Rig::<f32>::new(
+            declaration,
+            Box::new(Reader(cell.clone())),
+            config(RenderMode::Offline),
+        );
+        let heard = Heard::new(
+            Frame::new(512),
+            Samples::new(ALIGNMENT),
+            Samples::new(arrival),
+        );
+        rig.run(Samples::new(8), heard).unwrap();
+        cell.load(Ordering::Relaxed)
+    };
+    // Two nodes of equal arrival read the same position; a later arrival reads an earlier one.
+    assert_eq!(read(0), read(0));
+    assert_eq!(read(0), transport(Frame::new(512 + ALIGNMENT as u64)));
+    assert_eq!(read(100), transport(Frame::new(512 + 20)));
+}

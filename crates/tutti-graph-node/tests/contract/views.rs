@@ -1,0 +1,274 @@
+//! R78, R79, R52 (the node's side), R40, R83: what a processor is given and what the rig checks.
+
+use crate::config;
+use std::sync::{Arc, Mutex};
+use tutti_buffers::{ChannelCount, ChannelMap, Float};
+use tutti_graph_node::testing::Rig;
+use tutti_graph_node::{
+    Declaration, Heard, Io, Node, PrepareError, Processor, RenderConfig, RenderMode,
+};
+use tutti_units::{Frame, Latency, Samples};
+
+fn at_zero() -> Heard {
+    Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO)
+}
+
+fn six() -> ChannelMap {
+    ChannelMap::Discrete(ChannelCount::from(6))
+}
+
+/// The shapes a call showed: per input then per output, `(channels, frames)`.
+type Seen = Arc<Mutex<Vec<(usize, usize)>>>;
+
+/// Records the shape of every view, and fills each output with its port's number.
+struct Shapes(Seen);
+
+impl<F: Float> Processor<F> for Shapes {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        let (inputs, mut outputs) = io.audio();
+        let mut seen = self.0.lock().unwrap();
+        seen.clear();
+        for (_, input) in inputs.iter() {
+            seen.push((input.channels().count(), input.frames().get()));
+        }
+        for (port, mut output) in outputs.iter_mut() {
+            seen.push((output.channels().count(), output.frames().get()));
+            let marker = F::from_design(port_number(port));
+            output.iter_mut().for_each(|plane| plane.fill(marker));
+        }
+    }
+}
+
+fn port_number(port: tutti_graph_node::AudioOutput) -> f64 {
+    use tutti_graph_node::PortIndex;
+    port.position() as f64 + 1.0
+}
+
+#[test]
+fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_input(six())
+        .audio_output(ChannelMap::STEREO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let seen = Seen::default();
+    let mut rig = Rig::<f32>::new(
+        declaration,
+        Box::new(Shapes(seen.clone())),
+        config(RenderMode::Realtime),
+    );
+    for frames in [64, 17, 1] {
+        rig.run(Samples::new(frames), at_zero()).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(1, frames), (6, frames), (2, frames), (1, frames)],
+            "{frames} frames"
+        );
+    }
+}
+
+#[test]
+fn a_port_with_no_channels_is_an_empty_view() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::EMPTY)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let seen = Seen::default();
+    let mut rig = Rig::<f64>::new(
+        declaration,
+        Box::new(Shapes(seen.clone())),
+        config(RenderMode::Realtime),
+    );
+    rig.run(Samples::new(9), at_zero()).unwrap();
+    assert_eq!(seen.lock().unwrap()[1], (1, 9));
+    assert_eq!(seen.lock().unwrap()[0].0, 0);
+}
+
+#[test]
+fn each_output_is_as_long_as_the_block_and_carries_its_ports_number() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [first, second] = declaration.audio_outputs().indices().unwrap();
+    let mut rig = Rig::<f32>::new(
+        declaration,
+        Box::new(Shapes(Seen::default())),
+        config(RenderMode::Realtime),
+    );
+    rig.run(Samples::new(5), at_zero()).unwrap();
+    // Each output is the block's five frames long and carries its port's number.
+    assert_eq!(rig.output(first).plane(0), &[1.0; 5]);
+    assert_eq!(rig.output(second).plane(0), &[2.0; 5]);
+}
+
+/// A node that writes every output sample, with a mutation: it skips one sample or reads before it
+/// writes.
+#[derive(Clone, Copy)]
+enum Mode {
+    Writes,
+    SkipsLast,
+    ReadsFirst,
+}
+
+struct Fill(Mode);
+
+impl<F: Float> Processor<F> for Fill {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        let (_, mut outputs) = io.audio();
+        for (_, mut output) in outputs.iter_mut() {
+            for plane in output.iter_mut() {
+                let end = match self.0 {
+                    Mode::SkipsLast => plane.len() - 1,
+                    _ => plane.len(),
+                };
+                for x in &mut plane[..end] {
+                    *x = match self.0 {
+                        Mode::ReadsFirst => *x * F::from_design(0.5),
+                        _ => F::from_design(0.25),
+                    };
+                }
+            }
+        }
+    }
+}
+
+fn fill_rig(mode: Mode) -> Rig<f32> {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::STEREO)
+        .build()
+        .unwrap();
+    Rig::new(
+        declaration,
+        Box::new(Fill(mode)),
+        config(RenderMode::Realtime),
+    )
+}
+
+#[test]
+fn the_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first_is_caught() {
+    // Every output is finite after a node that writes every sample, on a full block and on one frame.
+    for frames in [64, 1] {
+        let mut rig = fill_rig(Mode::Writes);
+        rig.run(Samples::new(frames), at_zero()).unwrap();
+        // The run is as long as the block only up to `frames`: scan the block's frames.
+        let [out] = rig.declaration().audio_outputs().indices().unwrap();
+        let block = rig.output(out).slice(..frames);
+        assert!(
+            block.iter().all(|p| p.iter().all(|x| x.is_finite())),
+            "{frames}"
+        );
+    }
+    // A full block that skips its last sample leaves the poison behind.
+    let mut rig = fill_rig(Mode::SkipsLast);
+    rig.run(Samples::new(64), at_zero()).unwrap();
+    assert!(!rig.outputs_finite());
+    // A node that reads an output before it writes it propagates the poison.
+    let mut rig = fill_rig(Mode::ReadsFirst);
+    rig.run(Samples::new(64), at_zero()).unwrap();
+    assert!(!rig.outputs_finite());
+    // A node that writes every sample of a full block leaves nothing behind.
+    let mut rig = fill_rig(Mode::Writes);
+    rig.run(Samples::new(64), at_zero()).unwrap();
+    assert!(rig.outputs_finite());
+}
+
+#[test]
+fn a_zero_frame_block_is_refused() {
+    let mut rig = fill_rig(Mode::Writes);
+    assert!(rig.run(Samples::ZERO, at_zero()).is_err());
+}
+
+/// Panics on its `n`th call.
+struct PanicsOn {
+    n: u32,
+    calls: u32,
+}
+
+impl<F: Float> Processor<F> for PanicsOn {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        self.calls += 1;
+        let (_, mut outputs) = io.audio();
+        for (_, mut output) in outputs.iter_mut() {
+            output.iter_mut().for_each(|p| p.fill(F::from_design(0.75)));
+        }
+        if self.calls == self.n {
+            panic!("blown on call {}", self.n);
+        }
+    }
+}
+
+#[test]
+fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut rig = Rig::<f32>::new(
+        declaration,
+        Box::new(PanicsOn { n: 3, calls: 0 }),
+        config(RenderMode::Realtime),
+    );
+    for call in 1..=6 {
+        rig.run(Samples::new(8), at_zero()).unwrap();
+        let block = rig.output(out);
+        let expected = if call < 3 { 0.75 } else { 0.0 };
+        assert_eq!(block.plane(0), &[expected; 8], "call {call}");
+        assert_eq!(rig.faults(), u64::from(call >= 3), "call {call}");
+    }
+    assert_eq!(rig.panic_message(), Some("blown on call 3"));
+}
+
+/// A node whose `prepare` counts its calls and the configs it saw.
+struct Counting {
+    prepared: Vec<RenderConfig>,
+}
+
+impl<F: Float> Node<F> for Counting {
+    fn prepare(
+        &mut self,
+        config: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
+        self.prepared.push(*config);
+        let declaration = Declaration::new(Latency::ZERO)
+            .audio_output(ChannelMap::MONO)
+            .build()?;
+        Ok((declaration, Box::new(Fill(Mode::Writes))))
+    }
+}
+
+#[test]
+fn prepare_is_called_once_per_processor_with_the_config_the_rig_holds() {
+    for mode in [RenderMode::Realtime, RenderMode::Offline] {
+        let mut node = Counting {
+            prepared: Vec::new(),
+        };
+        let rig = Rig::<f32>::prepare(&mut node, config(mode)).unwrap();
+        assert_eq!(node.prepared, [config(mode)]);
+        assert_eq!(*rig.config(), config(mode));
+        assert_eq!(rig.declaration().audio_outputs().len(), 1);
+    }
+}
+
+#[test]
+fn a_nodes_own_reason_is_kept_as_the_cause() {
+    use std::error::Error;
+    let error = PrepareError::failed("no such preset");
+    assert_eq!(
+        error.to_string(),
+        "the node could not be prepared: no such preset"
+    );
+    assert_eq!(
+        error.source().map(ToString::to_string).as_deref(),
+        Some("no such preset")
+    );
+    assert_eq!(
+        PrepareError::Panicked.to_string(),
+        "the node panicked while it was prepared"
+    );
+}

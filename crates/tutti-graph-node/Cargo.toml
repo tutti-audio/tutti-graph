@@ -1,0 +1,57 @@
+[package]
+name = "tutti-graph-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The node contract of the tutti audio graph: the Node and Processor traits, a node's Declaration of ports and latency, the port indices, and the Io a block is rendered through"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "graph", "node", "dsp", "realtime"]
+categories = ["multimedia::audio"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `testing`: a rig that runs a node the way the renderer does, for the tests of the crates above
+# and of the nodes. Not for a shipped build.
+testing = ["dep:tutti-rt-panic"]
+
+[dependencies]
+# `Samples`, `Frame`, `Latency` and `SampleRate`, and `#[derive(Unit)]` of `EventCapacity`.
+tutti-units.workspace = true
+# `ChannelMap`, `MaxBlock`, `Planes`, `PlanesMut`, `Block` and `Float`: the widths of the ports and the views of one call.
+tutti-buffers.workspace = true
+# `Timed`, `Events`, `EventsMut` and `EventBuf`: the events of one call.
+tutti-events.workspace = true
+# `Ump`, the payload of every event of a node.
+tutti-ump.workspace = true
+# A kept set of ports: an `ArrayVec` of at most `MAX_PORTS`.
+arrayvec.workspace = true
+# The `Error` derive of the crate's errors.
+thiserror.workspace = true
+# `Fuse`, the guard the rig of the `testing` module runs a node under, as the renderer does.
+tutti-rt-panic = { workspace = true, optional = true }
+
+[dev-dependencies]
+# `check_range_contract`, the check of `EventCapacity`.
+tutti-test-support.workspace = true
+# The allocation gate of the audio half: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The rig of the `testing` module, for the crate's own tests.
+tutti-graph-node = { path = ".", features = ["testing"] }
+tutti-rt-panic.workspace = true
+
+[[test]]
+name = "realtime"
+path = "tests/realtime/main.rs"
+
+[[test]]
+name = "contract"
+path = "tests/contract/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

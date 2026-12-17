@@ -1,0 +1,29 @@
+# tutti-graph-node
+
+The node contract of the tutti audio graph: what a node implements, what it states and what it is given to render one block.
+
+A node is a `Node<F>` on the control side. Its `prepare` builds the node's DSP for a `RenderConfig` (sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the capacity of each event output and the processing latency. It is built by a chain, and the port indices (`AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`) come only from the finished declaration. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the heard frame.
+
+```rust
+use tutti_buffers::ChannelMap;
+use tutti_graph_node::{Declaration, EventCapacity};
+use tutti_units::Latency;
+
+let declaration = Declaration::new(Latency::ZERO)
+    .audio_input(ChannelMap::STEREO)
+    .audio_output(ChannelMap::STEREO)
+    .event_input()
+    .event_output(EventCapacity::new(256).unwrap())
+    .build()?;
+let [input] = declaration.audio_inputs().indices()?;
+let [output] = declaration.audio_outputs().indices()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.
+
+The `testing` feature adds `testing::Rig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check the contract.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT) at your option.

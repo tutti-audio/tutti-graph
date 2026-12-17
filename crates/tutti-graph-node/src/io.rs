@@ -1,0 +1,422 @@
+//! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
+
+use crate::declaration::{MAX_PORTS, PortKind, TooManyPorts};
+use crate::port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, index};
+use arrayvec::ArrayVec;
+use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
+use tutti_events::{EventBuf, Events, EventsMut};
+use tutti_ump::Ump;
+use tutti_units::{Frame, Samples};
+
+/// A block of no frames was given to [`Io::new`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a block holds at least one frame")]
+pub struct EmptyBlock;
+
+/// The three facts the renderer holds about a node's time, and the heard frame they give.
+///
+/// - `rendered` is the frames the renderer has rendered before this block (`f`);
+/// - `alignment` is the output alignment, the arrival every output is delayed to (`A`);
+/// - `arrival` is the arrival of the node, the largest accumulated latency over its direct input
+///   paths (`a(n)`).
+///
+/// ```
+/// use tutti_graph_node::Heard;
+/// use tutti_units::{Frame, Samples};
+///
+/// // A node that arrives 64 frames before the outputs are aligned is heard 64 frames later.
+/// let heard = Heard::new(Frame::new(1_000), Samples::new(256), Samples::new(192));
+/// assert_eq!(heard.frame(), Frame::new(1_064));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heard {
+    rendered: Frame,
+    alignment: Samples,
+    arrival: Samples,
+}
+
+impl Heard {
+    /// The facts `rendered` (`f`), `alignment` (`A`) and `arrival` (`a(n)`).
+    #[must_use]
+    pub const fn new(rendered: Frame, alignment: Samples, arrival: Samples) -> Self {
+        Self {
+            rendered,
+            alignment,
+            arrival,
+        }
+    }
+
+    /// The heard frame: `(f + A)` less `a(n)`, saturating at frame 0.
+    ///
+    /// It is `f + (A - a(n))` while `a(n)` is no more than `f + A`. An output has `a(n) = A`, so its
+    /// frame is `f`; a node with no input wire has `a(n) = 0`, so its frame is `f + A`. A node that
+    /// arrives after the alignment is heard at `f - (a(n) - A)`, and at frame 0 until the render is
+    /// that far in.
+    #[must_use]
+    pub const fn frame(self) -> Frame {
+        let ahead = self
+            .rendered
+            .get()
+            .saturating_add(self.alignment.get() as u64);
+        Frame::new(ahead.saturating_sub(self.arrival.get() as u64))
+    }
+}
+
+/// The ports of one call: the table every port index of the node is resolved through.
+///
+/// The renderer builds one per call from the runs of the node's `Process` op, an input and an output
+/// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
+/// A position in a list is a port index. The views are the whole runs; [`Io`] narrows each to the
+/// block's frames when a node asks for it.
+#[derive(Debug)]
+pub struct Views<'b, F: Float> {
+    audio_in: ArrayVec<Planes<'b, F>, MAX_PORTS>,
+    audio_out: ArrayVec<PlanesMut<'b, F>, MAX_PORTS>,
+    events_in: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS>,
+    events_out: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS>,
+}
+
+impl<'b, F: Float> Views<'b, F> {
+    /// A table with no port.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            audio_in: ArrayVec::new(),
+            audio_out: ArrayVec::new(),
+            events_in: ArrayVec::new(),
+            events_out: ArrayVec::new(),
+        }
+    }
+
+    /// Appends the next audio input port, whose run is `run`.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio inputs.
+    pub fn push_audio_in(&mut self, run: Planes<'b, F>) -> Result<(), TooManyPorts> {
+        self.audio_in
+            .try_push(run)
+            .map_err(|_| too_many(PortKind::AudioInput))
+    }
+
+    /// Appends the next audio output port, whose run is `run`.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio outputs.
+    pub fn push_audio_out(&mut self, run: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
+        self.audio_out
+            .try_push(run)
+            .map_err(|_| too_many(PortKind::AudioOutput))
+    }
+
+    /// Appends the next event input port, whose run is `run`.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event inputs.
+    pub fn push_events_in(&mut self, run: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
+        self.events_in
+            .try_push(run)
+            .map_err(|_| too_many(PortKind::EventInput))
+    }
+
+    /// Appends the next event output port, whose run is `run`.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event outputs.
+    pub fn push_events_out(&mut self, run: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+        self.events_out
+            .try_push(run)
+            .map_err(|_| too_many(PortKind::EventOutput))
+    }
+}
+
+impl<F: Float> Default for Views<'_, F> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn too_many(kind: PortKind) -> TooManyPorts {
+    TooManyPorts {
+        kind,
+        count: MAX_PORTS + 1,
+    }
+}
+
+/// The entry of `table` at `port`, or a panic that names the port.
+///
+/// The one check of a port index, a bounds compare against the node's own table, is the same in
+/// every build. A node's fuse turns the panic into silence.
+#[track_caller]
+fn entry<T>(table: &[T], port: usize, kind: PortKind) -> &T {
+    match table.get(port) {
+        Some(entry) => entry,
+        None => out_of_range(port, table.len(), kind),
+    }
+}
+
+/// [`entry`], writable.
+#[track_caller]
+fn entry_mut<T>(table: &mut [T], port: usize, kind: PortKind) -> &mut T {
+    let len = table.len();
+    match table.get_mut(port) {
+        Some(entry) => entry,
+        None => out_of_range(port, len, kind),
+    }
+}
+
+#[cold]
+#[track_caller]
+fn out_of_range(port: usize, len: usize, kind: PortKind) -> ! {
+    panic!("{kind} port {port} is out of range: the node has {len}")
+}
+
+/// `planes` narrowed to the first `frames` frames.
+fn read<'b, F: Float>(planes: &Planes<'b, F>, frames: Samples) -> Planes<'b, F> {
+    if planes.channels() == ChannelCount::EMPTY {
+        return Planes::default();
+    }
+    planes.slice(..frames.get())
+}
+
+/// `planes` narrowed to the first `frames` frames.
+fn write<'p, F: Float>(planes: &'p mut PlanesMut<'_, F>, frames: Samples) -> PlanesMut<'p, F> {
+    if planes.channels() == ChannelCount::EMPTY {
+        return PlanesMut::default();
+    }
+    planes.slice_mut(..frames.get())
+}
+
+/// One call's views of the block: the node's ports and its time.
+///
+/// A processor gets one in [`process`](crate::Processor::process) and keeps nothing from it past the
+/// call. The renderer builds it with [`Io::new`]; a node author never does.
+///
+/// Every view has exactly the width of its port's channel map and [`frames`](Self::frames) frames. A
+/// port index is looked up in the node's own [`Views`] and in nothing else, with one bounds compare
+/// that is the same in every build: an index that is out of range panics, and the node's fuse turns
+/// the panic into silence. An index that is in range names this node's own port at that position.
+#[derive(Debug)]
+pub struct Io<'a, 'b, F: Float> {
+    views: &'a mut Views<'b, F>,
+    frames: Samples,
+    frame: Frame,
+}
+
+impl<'a, 'b, F: Float> Io<'a, 'b, F> {
+    /// The `Io` of a call over `views`, for a block of `frames` frames heard as `heard` says.
+    ///
+    /// The renderer's constructor. `frames` is at most the length of every run in `views`.
+    ///
+    /// # Errors
+    ///
+    /// [`EmptyBlock`] when `frames` is zero: a processor is never called with no frames.
+    pub fn new(
+        views: &'a mut Views<'b, F>,
+        frames: Samples,
+        heard: Heard,
+    ) -> Result<Self, EmptyBlock> {
+        if frames.is_zero() {
+            return Err(EmptyBlock);
+        }
+        Ok(Self {
+            views,
+            frames,
+            frame: heard.frame(),
+        })
+    }
+
+    /// The block's length in frames, from one to the render's largest block.
+    #[must_use]
+    pub const fn frames(&self) -> Samples {
+        self.frames
+    }
+
+    /// The heard frame: the frame of the graph's outputs at which this block's first input frame is
+    /// heard. It is the one fact of time `Io` gives.
+    ///
+    /// A node reads the session's published transport at this frame, stamps a meter or recorder
+    /// reading with it, and places a scheduled event by it. It is the same for every node whose audio
+    /// is heard together. For a node with no outputs of its own it is the frame at which its input
+    /// is heard, whatever the node's own latency. The rate and render mode are in
+    /// [`RenderConfig`](crate::RenderConfig); the block is never split for transport, loop or tempo.
+    #[must_use]
+    pub const fn frame(&self) -> Frame {
+        self.frame
+    }
+
+    /// Every audio input and every audio output, for a node that visits several ports.
+    pub fn audio(&mut self) -> (Inputs<'_, 'b, F>, Outputs<'_, 'b, F>) {
+        let frames = self.frames;
+        let Views {
+            audio_in,
+            audio_out,
+            ..
+        } = &mut *self.views;
+        (
+            Inputs {
+                runs: audio_in,
+                frames,
+            },
+            Outputs {
+                runs: audio_out,
+                frames,
+            },
+        )
+    }
+
+    /// One input and one output as a [`Block`], for a node with one of each.
+    ///
+    /// # Panics
+    ///
+    /// If `input` or `output` is out of range for this node.
+    #[track_caller]
+    pub fn block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
+        let frames = self.frames;
+        let input = read(
+            entry(&self.views.audio_in, input.position(), PortKind::AudioInput),
+            frames,
+        );
+        let output = write(
+            entry_mut(
+                &mut self.views.audio_out,
+                output.position(),
+                PortKind::AudioOutput,
+            ),
+            frames,
+        );
+        Block::new(input, output).expect("the views of one call have the call's frame count")
+    }
+
+    /// The events at an event input port, sorted by offset, every offset before [`frames`](Self::frames).
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn events_in(&self, port: EventInput) -> Events<'_, Ump> {
+        entry(&self.views.events_in, port.position(), PortKind::EventInput).events(self.frames)
+    }
+
+    /// The write view of an event output port.
+    ///
+    /// A push is refused, and returned in the error, past the block, out of order or past the port's
+    /// capacity. The port is empty on entry.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[track_caller]
+    pub fn events_out(&mut self, port: EventOutput) -> EventsMut<'_, Ump> {
+        let frames = self.frames;
+        entry_mut(
+            &mut self.views.events_out,
+            port.position(),
+            PortKind::EventOutput,
+        )
+        .events_mut(frames)
+    }
+}
+
+/// The audio inputs of one call, as [`Io::audio`] gives them.
+#[derive(Debug)]
+pub struct Inputs<'a, 'b, F: Float> {
+    runs: &'a [Planes<'b, F>],
+    frames: Samples,
+}
+
+impl<'b, F: Float> Inputs<'_, 'b, F> {
+    /// The number of audio input ports.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// Whether the node has no audio input port.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// The input at `port`, as many channels as its map and as many frames as the block.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn get(&self, port: AudioInput) -> Planes<'b, F> {
+        read(
+            entry(self.runs, port.position(), PortKind::AudioInput),
+            self.frames,
+        )
+    }
+
+    /// Every input in port order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)> {
+        let frames = self.frames;
+        self.runs
+            .iter()
+            .enumerate()
+            .map(move |(i, run)| (index(i), read(run, frames)))
+    }
+}
+
+/// The audio outputs of one call, as [`Io::audio`] gives them.
+#[derive(Debug)]
+pub struct Outputs<'a, 'b, F: Float> {
+    runs: &'a mut [PlanesMut<'b, F>],
+    frames: Samples,
+}
+
+impl<F: Float> Outputs<'_, '_, F> {
+    /// The number of audio output ports.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// Whether the node has no audio output port.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// The output at `port`, as many channels as its map and as many frames as the block. Its
+    /// contents on entry are unspecified.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[track_caller]
+    pub fn get_mut(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
+        write(
+            entry_mut(self.runs, port.position(), PortKind::AudioOutput),
+            self.frames,
+        )
+    }
+
+    /// Every output in port order.
+    pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (AudioOutput, PlanesMut<'_, F>)> {
+        let frames = self.frames;
+        self.runs
+            .iter_mut()
+            .enumerate()
+            .map(move |(i, run)| (index(i), write(run, frames)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_of_four_runs_is_not_larger_than_the_stack_budget() {
+        let size = core::mem::size_of::<Views<'static, f64>>();
+        assert!(size <= 8 * 1024, "{size}");
+    }
+}
