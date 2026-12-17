@@ -40,10 +40,10 @@ tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cf
 tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a" }
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
 tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
-tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
-tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
-tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
-tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
+tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
+tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
+tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "4079d9f48b48cb993ae242cce4c9f31206f17c09", version = "0.1.0" }
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
 # A kept set of ports (`ArrayVec<_, MAX_PORTS>`) and the stack tables of a render.
