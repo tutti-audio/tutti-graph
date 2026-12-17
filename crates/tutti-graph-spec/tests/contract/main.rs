@@ -4,4 +4,5 @@
 mod edits;
 mod fixture;
 mod latency;
+mod property;
 mod verify;
