@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+# The minimum the `msrv` job of CI checks (`cargo check` at exactly this version); today it equals the
+# development toolchain pinned in `rust-toolchain.toml`.
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tutti-audio/tutti-graph"
+# Tests, benches and their helpers stay out of a published package.
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[workspace.lints.rust]
+# `cfg(loom)` (the loom models) and `cfg(docsrs)` (docs.rs) are set from outside the build.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(docsrs)'] }
+missing_docs = "warn"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+debug_assert_with_mut_call = "warn"
+
+[workspace.dependencies]
+# The crates of this repository, by the level they sit at (see the README). A crate is added here
+# with the crate itself.
+#
+# Pinned by full revision of their repositories until they are on crates.io. Every repository of
+# the build takes the same revision of each upstream, or its types do not unify.
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
+tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
+tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
+tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
+tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "f7d34367f38acaa7d7b1547b2338142c4a202c92", version = "0.1.0" }
+# The borrow of a node's state and a port's buffer, checked at run time.
+atomic_refcell = "0.1.13"
+# A kept set of ports (`ArrayVec<_, MAX_PORTS>`) and the stack tables of a render.
+arrayvec = { version = "0.7.6", default-features = false }
+# The `Error` derive of the crates' error types, with core's `Error`.
+thiserror = { version = "2", default-features = false }
+# The loom models of the pool; a dev-dependency under `cfg(loom)`.
+loom = "0.7.3"
+# Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
+libm = "0.2.16"
+# The allocation gate of the per-block paths: a test binary installs `AllocDisabler`.
+assert_no_alloc = { version = "1.1.2", default-features = false }
