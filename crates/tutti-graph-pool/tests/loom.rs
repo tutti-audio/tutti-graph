@@ -1,0 +1,265 @@
+//! The loom models of the pool (SPEC 8.3). Each runs the shipped code: the crate's own atomics,
+//! mutex and threads are loom's under `--cfg loom`, and the workers are started through the
+//! builder's spawn handler as an executor would start them.
+//!
+//! Run with `cargo --config 'build.rustflags=["--cfg=loom"]' nextest run -p tutti-graph-pool
+//! --release`. The models cover: one caller with two workers; a worker that arrives in
+//! `Finishing` or `Idle` (loom runs the worker thread at every point of the caller's call and
+//! after it); a panic on the caller and on a worker; the dispatcher with two stages of two tasks;
+//! a worker that leaves at a stage boundary (the count budgets: a caller yields every second
+//! empty wait, a worker leaves on its third); and shutdown.
+#![cfg(loom)]
+
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
+
+use loom::sync::Arc;
+use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use loom::thread::{JoinHandle, ThreadId};
+use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
+
+/// The budget of SPEC 8.3 (c): the caller yields every second empty wait, a worker leaves on its
+/// third.
+const COUNTS: SpinBudget = SpinBudget::counted(2, 3);
+
+type Workers = Rc<RefCell<Vec<JoinHandle<()>>>>;
+
+fn pool(workers: usize) -> (ThreadPool, Workers) {
+    let handles: Workers = Rc::default();
+    let kept = Rc::clone(&handles);
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .spin(COUNTS)
+        .spawn_handler(move |worker| {
+            kept.borrow_mut()
+                .push(loom::thread::spawn(move || worker.run()));
+            Ok(())
+        })
+        .build()
+        .unwrap();
+    (pool, handles)
+}
+
+/// Drops the pool, then joins every worker: loom reports a deadlock if a `run` does not return.
+fn shut_down(pool: ThreadPool, handles: &Workers) {
+    drop(pool);
+    for handle in handles.borrow_mut().drain(..) {
+        handle.join().unwrap();
+    }
+}
+
+fn schedule(widths: &[u32]) -> Schedule {
+    let mut next = 0;
+    Schedule::new(widths.iter().map(|&width| {
+        let stage: Vec<TaskId> = (next..next + width).map(TaskId::new).collect();
+        next += width;
+        stage
+    }))
+    .unwrap()
+}
+
+fn counters(len: usize) -> Arc<Vec<AtomicU32>> {
+    Arc::new((0..len).map(|_| AtomicU32::new(0)).collect())
+}
+
+fn silence_panics() {
+    std::panic::set_hook(Box::new(|_| {}));
+}
+
+/// Each task of the schedule ran once.
+fn assert_each_ran_once(runs: &[AtomicU32], calls: u32) {
+    for (task, count) in runs.iter().enumerate() {
+        assert_eq!(count.load(Ordering::Relaxed), calls, "task {task}");
+    }
+}
+
+#[test]
+fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
+    static RAN_ON_WORKER: StdBool = StdBool::new(false);
+    static RAN_ON_CALLER_ONLY: StdBool = StdBool::new(false);
+    loom::model(|| {
+        let (mut pool, handles) = pool(2);
+        let schedule = schedule(&[2]);
+        let runs = counters(2);
+        let returned = Arc::new(AtomicBool::new(false));
+        let caller = loom::thread::current().id();
+        let workers_ran = Arc::new(AtomicU32::new(0));
+        pool.for_each(&schedule, |task| {
+            assert!(
+                !returned.load(Ordering::Acquire),
+                "a worker is inside the op after for_each returned"
+            );
+            if loom::thread::current().id() != caller {
+                workers_ran.fetch_add(1, Ordering::Relaxed);
+            }
+            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        });
+        returned.store(true, Ordering::Release);
+        assert_each_ran_once(&runs, 1);
+        if workers_ran.load(Ordering::Relaxed) > 0 {
+            RAN_ON_WORKER.store(true, StdOrdering::Relaxed);
+        } else {
+            RAN_ON_CALLER_ONLY.store(true, StdOrdering::Relaxed);
+        }
+        shut_down(pool, &handles);
+    });
+    // The model reached both a worker that joined and one that did not (it never waits for one).
+    assert!(RAN_ON_WORKER.load(StdOrdering::Relaxed));
+    assert!(RAN_ON_CALLER_ONLY.load(StdOrdering::Relaxed));
+}
+
+#[test]
+fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let schedule = schedule(&[2, 1]);
+        let runs = counters(3);
+        let returned = Arc::new(AtomicBool::new(false));
+        for call in 1..=2 {
+            pool.for_each(&schedule, |task| {
+                assert!(!returned.load(Ordering::Acquire));
+                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            });
+            assert_each_ran_once(&runs, call);
+        }
+        returned.store(true, Ordering::Release);
+        shut_down(pool, &handles);
+    });
+}
+
+#[test]
+fn with_no_worker_the_caller_runs_the_tasks_in_schedule_order() {
+    loom::model(|| {
+        let (mut pool, handles) = pool(0);
+        let order = Arc::new(loom::sync::Mutex::new(Vec::new()));
+        pool.for_each(&schedule(&[2, 2, 1]), |task| {
+            order.lock().unwrap().push(task.get());
+        });
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
+        shut_down(pool, &handles);
+    });
+}
+
+#[test]
+fn two_stages_of_two_tasks_run_once_and_a_task_sees_every_write_of_the_earlier_stage() {
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let schedule = schedule(&[2, 2]);
+        let runs = counters(4);
+        let written = counters(2);
+        let started = counters(4);
+        pool.for_each(&schedule, |task| {
+            started[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            if task.get() < 2 {
+                written[task.get() as usize].store(1, Ordering::Relaxed);
+            } else {
+                // Relaxed loads see the stage-0 writes only through the pool's ordering.
+                for cell in written.iter() {
+                    assert_eq!(
+                        cell.load(Ordering::Relaxed),
+                        1,
+                        "a stage-0 write is missing"
+                    );
+                }
+            }
+            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        });
+        assert_each_ran_once(&runs, 1);
+        assert_each_ran_once(&started, 1);
+        shut_down(pool, &handles);
+    });
+}
+
+#[test]
+fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
+    silence_panics();
+    static ON_CALLER: StdBool = StdBool::new(false);
+    static ON_WORKER: StdBool = StdBool::new(false);
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let schedule = schedule(&[2, 2]);
+        let runs = counters(4);
+        let caller: ThreadId = loom::thread::current().id();
+        let panicked_on_caller = Arc::new(AtomicBool::new(false));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            pool.for_each(&schedule, |task| {
+                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                if task.get() == 0 {
+                    panicked_on_caller
+                        .store(loom::thread::current().id() == caller, Ordering::Relaxed);
+                    panic!("task zero");
+                }
+            });
+        }));
+        let payload = result.expect_err("the panic resumes on the caller");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"task zero"));
+        // Stage 1 never opens: task 0 never finished.
+        assert_eq!(runs[2].load(Ordering::Relaxed), 0);
+        assert_eq!(runs[3].load(Ordering::Relaxed), 0);
+        if panicked_on_caller.load(Ordering::Relaxed) {
+            ON_CALLER.store(true, StdOrdering::Relaxed);
+        } else {
+            ON_WORKER.store(true, StdOrdering::Relaxed);
+        }
+
+        // The pool runs the next block clean.
+        let clean = counters(4);
+        pool.for_each(&schedule, |task| {
+            clean[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        });
+        assert_each_ran_once(&clean, 1);
+        shut_down(pool, &handles);
+    });
+    assert!(
+        ON_CALLER.load(StdOrdering::Relaxed),
+        "the panic was never on the caller"
+    );
+    assert!(
+        ON_WORKER.load(StdOrdering::Relaxed),
+        "the panic was never on a worker"
+    );
+}
+
+#[test]
+fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
+    silence_panics();
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let schedule = schedule(&[1, 2]);
+        let runs = counters(3);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            pool.for_each(&schedule, |task| {
+                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                assert!(task.get() != 1, "task one");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(runs[0].load(Ordering::Relaxed), 1);
+        assert_eq!(runs[1].load(Ordering::Relaxed), 1);
+        assert!(runs[2].load(Ordering::Relaxed) <= 1);
+        shut_down(pool, &handles);
+    });
+}
+
+#[test]
+fn dropping_the_pool_returns_every_workers_run_whether_or_not_it_started() {
+    loom::model(|| {
+        let (pool, handles) = pool(2);
+        shut_down(pool, &handles);
+    });
+}
+
+#[test]
+fn dropping_the_pool_after_a_block_returns_every_workers_run() {
+    loom::model(|| {
+        let (mut pool, handles) = pool(2);
+        let runs = counters(2);
+        pool.for_each(&schedule(&[2]), |task| {
+            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        });
+        assert_each_ran_once(&runs, 1);
+        shut_down(pool, &handles);
+    });
+}

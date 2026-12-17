@@ -1,0 +1,28 @@
+[package]
+name = "tutti-graph-pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The worker pool of the tutti graph: runs a schedule's tasks stage by stage on the calling thread and on every worker that joins, never waiting for a worker that has not entered"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "real-time", "thread-pool", "scheduler", "loom"]
+categories = ["multimedia::audio", "concurrency"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# Threads, park and unpark: the crate needs std.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+
+[target.'cfg(loom)'.dependencies]
+# The loom models run the shipped code: under `--cfg loom` its atomics, mutex and threads are loom's.
+loom.workspace = true
+

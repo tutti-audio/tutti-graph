@@ -1,0 +1,409 @@
+//! The pool: the broadcast of one block to the caller and the workers that join.
+
+use std::any::Any;
+use std::io;
+use std::panic::resume_unwind;
+
+use crate::dispatch::{Dispatch, PanicSlot};
+use crate::idle::{Idle, Role, SpinBudget, Wait};
+use crate::schedule::{Schedule, TaskId};
+use crate::state::{BroadcastState, INSIDE_ONE, Phase};
+use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot, fence, park_worker};
+
+/// A pool that cannot be built.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BuildError {
+    /// More workers were asked for than the pool counts.
+    #[error("{requested} workers requested, at most {max} are supported")]
+    TooManyThreads {
+        /// The number asked for.
+        requested: usize,
+        /// The most the pool supports.
+        max: usize,
+    },
+    /// Workers were asked for and no spawn handler was set: the pool starts no thread itself.
+    #[error("{workers} workers requested and no spawn handler to start them")]
+    NoSpawnHandler {
+        /// The number of workers asked for.
+        workers: usize,
+    },
+    /// The spawn handler refused to start a worker.
+    #[error("worker {index} was not started")]
+    Spawn {
+        /// The index of the worker.
+        index: usize,
+        /// What the handler returned.
+        #[source]
+        source: io::Error,
+    },
+}
+
+type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()>>;
+
+/// Builds a [`ThreadPool`].
+///
+/// The pool starts no thread: each worker is handed to the spawn handler as a [`ThreadBuilder`],
+/// and the executor that owns the threads calls [`ThreadBuilder::run`] on one.
+#[must_use]
+pub struct ThreadPoolBuilder {
+    workers: usize,
+    spin: SpinBudget,
+    spawn: Option<SpawnHandler>,
+}
+
+impl std::fmt::Debug for ThreadPoolBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadPoolBuilder")
+            .field("workers", &self.workers)
+            .field("spin", &self.spin)
+            .field("spawn", &self.spawn.as_ref().map(|_| ".."))
+            .finish()
+    }
+}
+
+impl Default for ThreadPoolBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ThreadPoolBuilder {
+    /// The most workers a pool supports.
+    pub const MAX_THREADS: usize = u16::MAX as usize;
+
+    /// A builder for a pool with no worker and the default [`SpinBudget`].
+    pub fn new() -> Self {
+        Self {
+            workers: 0,
+            spin: SpinBudget::default(),
+            spawn: None,
+        }
+    }
+
+    /// The number of workers, 0 or more. The calling thread of `for_each` works in addition.
+    pub fn num_threads(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
+
+    /// The idle budget of the caller and of the workers.
+    pub fn spin(mut self, budget: SpinBudget) -> Self {
+        self.spin = budget;
+        self
+    }
+
+    /// The function that starts a worker: it receives the worker's [`ThreadBuilder`] and arranges
+    /// for [`ThreadBuilder::run`] to run on a thread of its own, which returns when the pool is
+    /// dropped. Called once per worker, in [`build`](Self::build).
+    pub fn spawn_handler<H>(mut self, spawn: H) -> Self
+    where
+        H: FnMut(ThreadBuilder) -> io::Result<()> + 'static,
+    {
+        self.spawn = Some(Box::new(spawn));
+        self
+    }
+
+    /// Builds the pool and hands each worker to the spawn handler. If the handler refuses one,
+    /// the pool is dropped, which stops the workers already handed out.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::TooManyThreads`] for more than [`MAX_THREADS`](Self::MAX_THREADS) workers,
+    /// [`BuildError::NoSpawnHandler`] for workers with no handler, and [`BuildError::Spawn`] when
+    /// the handler fails.
+    pub fn build(self) -> Result<ThreadPool, BuildError> {
+        if self.workers > Self::MAX_THREADS {
+            return Err(BuildError::TooManyThreads {
+                requested: self.workers,
+                max: Self::MAX_THREADS,
+            });
+        }
+        let mut spawn = match self.spawn {
+            Some(spawn) => Some(spawn),
+            None if self.workers == 0 => None,
+            None => {
+                return Err(BuildError::NoSpawnHandler {
+                    workers: self.workers,
+                });
+            }
+        };
+        let registry = Arc::new(Registry {
+            state: Padded(AtomicU64::new(
+                BroadcastState::new(Phase::Idle, 0, 0).pack(),
+            )),
+            job: AtomicPtr::new(std::ptr::null_mut()),
+            dispatch: Dispatch::default(),
+            threads: (0..self.workers).map(|_| ThreadSlot::default()).collect(),
+            spin: self.spin,
+            panics: PanicSlot::default(),
+        });
+        // Dropped on an error below: it stops the workers handed out so far.
+        let pool = ThreadPool { registry };
+        if let Some(spawn) = spawn.as_mut() {
+            for index in 0..self.workers {
+                let worker = ThreadBuilder {
+                    registry: Arc::clone(&pool.registry),
+                    index,
+                };
+                spawn(worker).map_err(|source| BuildError::Spawn { index, source })?;
+            }
+        }
+        Ok(pool)
+    }
+}
+
+/// One worker, not yet running. The spawn handler moves it to a thread and calls
+/// [`run`](Self::run) there.
+#[must_use = "a worker that is never run does nothing"]
+pub struct ThreadBuilder {
+    registry: Arc<Registry>,
+    index: usize,
+}
+
+impl std::fmt::Debug for ThreadBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadBuilder")
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ThreadBuilder {
+    /// The worker's number, from 0 to the pool's worker count.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// A name for the worker's thread.
+    #[must_use]
+    pub fn name(&self) -> String {
+        format!("tutti-graph-worker-{}", self.index)
+    }
+
+    /// Runs the worker on the current thread: it joins each block the pool broadcasts and parks
+    /// between blocks. Returns when the [`ThreadPool`] is dropped, or at once if it already is.
+    ///
+    /// Joining a block takes no lock and allocates nothing. The worker waits only on its own
+    /// thread's park, and only while it is outside a block.
+    pub fn run(self) {
+        let registry = &*self.registry;
+        registry.threads[self.index].publish();
+        // The caller stores its state and then reads the slot; this thread stores the slot and
+        // then reads the state. With a fence between each pair one of them sees the other, so a
+        // wake-up sent before this thread was known is never missed.
+        fence(Ordering::SeqCst);
+        let mut seen = None;
+        loop {
+            let word = registry.state.0.load(Ordering::Acquire);
+            let state = BroadcastState::unpack(word);
+            match state.phase {
+                Phase::Stopped => return,
+                Phase::Running if seen != Some(state.epoch) => {
+                    let inside = BroadcastState::new(Phase::Running, state.epoch, state.inside + 1);
+                    if registry
+                        .state
+                        .0
+                        .compare_exchange_weak(
+                            word,
+                            inside.pack(),
+                            Ordering::Acquire,
+                            Ordering::Relaxed,
+                        )
+                        .is_ok()
+                    {
+                        seen = Some(state.epoch);
+                        registry.join();
+                    }
+                }
+                Phase::Idle | Phase::Running | Phase::Finishing => park_worker(),
+            }
+        }
+    }
+}
+
+/// What is shared between the pool, its caller and its workers.
+#[derive(Debug)]
+struct Registry {
+    state: Padded<AtomicU64>,
+    /// The caller's job, on its stack, while a block runs; null otherwise.
+    job: AtomicPtr<Job<'static>>,
+    dispatch: Dispatch,
+    threads: Box<[ThreadSlot]>,
+    spin: SpinBudget,
+    panics: PanicSlot,
+}
+
+/// The work of one block as a thread runs it, on the caller's stack.
+struct Job<'a> {
+    work: &'a (dyn Fn(Role) + Sync),
+}
+
+impl std::fmt::Debug for Job<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Job").finish_non_exhaustive()
+    }
+}
+
+impl Registry {
+    /// Runs the current block's job on a worker that is counted inside it, and leaves.
+    fn join(&self) {
+        /// Leaves the block, also if the job unwinds.
+        struct Leave<'a>(&'a Registry);
+        impl Drop for Leave<'_> {
+            fn drop(&mut self) {
+                self.0.state.0.fetch_sub(INSIDE_ONE, Ordering::Release);
+            }
+        }
+        let _leave = Leave(self);
+        // The compare-exchange that counted this worker `Acquire`d the caller's `Release` of the
+        // state, which follows the store of `job`.
+        let job = self.job.load(Ordering::Relaxed);
+        // SAFETY: this worker is counted in `inside` of a `Running` state of the epoch it joined,
+        // so the caller has stored `job` for that block and points it at a `Job` on its stack. The
+        // caller neither clears `job` nor returns from `for_each`, which ends the `Job`'s
+        // lifetime, until `inside` is 0 (`Latch::drop`), and this worker leaves the count only
+        // after the last use of the reference, in `Leave::drop`.
+        let job = unsafe { &*job };
+        (job.work)(Role::Worker);
+    }
+
+    fn wake_all(&self) {
+        for thread in &*self.threads {
+            thread.unpark();
+        }
+    }
+}
+
+/// Ends a block, also on unwind: moves to `Finishing`, waits for the workers still inside, clears
+/// the job and moves to `Idle`.
+struct Latch<'a> {
+    registry: &'a Registry,
+    epoch: u32,
+}
+
+impl Drop for Latch<'_> {
+    fn drop(&mut self) {
+        let registry = self.registry;
+        // No worker joins from `Finishing`. `AcqRel`: acquires the joins so far, releases the
+        // caller's own writes.
+        let mut word = registry.state.0.load(Ordering::Relaxed);
+        loop {
+            let finishing = BroadcastState::unpack(word).with_phase(Phase::Finishing);
+            match registry.state.0.compare_exchange_weak(
+                word,
+                finishing.pack(),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => word = current,
+            }
+        }
+        // The wait is for workers already inside, each of which leaves once it finishes the task
+        // it holds: it is bounded by the longest task, never by a worker that has not entered.
+        let mut idle = Idle::new(Role::Caller, &registry.spin, 0);
+        loop {
+            let state = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
+            if state.inside == 0 {
+                break;
+            }
+            let _: Wait = idle.wait(u32::from(state.inside));
+        }
+        registry.job.store(std::ptr::null_mut(), Ordering::Relaxed);
+        let idle_state = BroadcastState::new(Phase::Idle, self.epoch, 0);
+        registry.state.0.store(idle_state.pack(), Ordering::Release);
+    }
+}
+
+/// Runs a schedule's tasks on the calling thread and on the workers that join.
+///
+/// The pool starts no thread; its workers are started by the executor that owns the threads (see
+/// [`ThreadPoolBuilder::spawn_handler`]). Dropping the pool stops it: every worker is woken and
+/// its [`ThreadBuilder::run`] returns. The pool joins no thread.
+#[derive(Debug)]
+pub struct ThreadPool {
+    registry: Arc<Registry>,
+}
+
+impl ThreadPool {
+    /// The number of workers the pool was built for. Which of them are running is not known: a
+    /// worker the executor has not started, or one that has left a block, takes no part.
+    #[must_use]
+    pub fn num_threads(&self) -> usize {
+        self.registry.threads.len()
+    }
+
+    /// Runs `op` once for every task of `schedule`, on the calling thread and on every worker
+    /// that joins before the block finishes, and returns once every task has finished and no
+    /// worker is inside `op`. A task starts only after every task of an earlier stage has
+    /// finished, and its tasks' writes are visible to it.
+    ///
+    /// With no worker, or none that joins, the calling thread runs the tasks in schedule order.
+    /// The call allocates, frees and locks nothing and never waits for a worker that has not
+    /// entered. It waits only for a task already running on another thread, in two places: the
+    /// caller spins (and yields, see [`SpinBudget`]) at a stage boundary until the tasks of the
+    /// stage before it have finished, and after its own share it spins until the workers inside
+    /// have left. Each wait ends when the slowest task in flight on those threads ends.
+    ///
+    /// # Panics
+    ///
+    /// If `op` panics on any thread, the other threads leave the block, the call waits for the
+    /// workers inside, and the panic of the first task to fail resumes on the calling thread. The
+    /// payload is kept in an allocation made while panicking. The pool is usable afterwards.
+    pub fn for_each(&mut self, schedule: &Schedule, op: impl Fn(TaskId) + Sync) {
+        if schedule.is_empty() {
+            return;
+        }
+        let registry = &*self.registry;
+        let work = |role: Role| {
+            registry
+                .dispatch
+                .work(role, schedule, &registry.spin, &registry.panics, &op);
+        };
+        let job = Job { work: &work };
+        let idle = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
+        debug_assert_eq!(
+            (idle.phase, idle.inside),
+            (Phase::Idle, 0),
+            "for_each runs on an idle pool"
+        );
+        let epoch = idle.epoch.wrapping_add(1);
+        registry.dispatch.begin();
+        // The lifetime of the job is erased to put it in the atomic; the latch below keeps the
+        // pointer from outliving it.
+        registry.job.store(
+            std::ptr::from_ref(&job).cast_mut().cast(),
+            Ordering::Relaxed,
+        );
+        let running = BroadcastState::new(Phase::Running, epoch, 0);
+        registry.state.0.store(running.pack(), Ordering::Release);
+        // The workers store their slot and then read the state; this stores the state and then
+        // reads the slots (see `ThreadBuilder::run`).
+        fence(Ordering::SeqCst);
+        registry.wake_all();
+        let latch = Latch { registry, epoch };
+        work(Role::Caller);
+        drop(latch);
+        if let Some(payload) = registry.panics.take() {
+            resume(payload);
+        }
+    }
+}
+
+fn resume(payload: Box<dyn Any + Send>) -> ! {
+    resume_unwind(payload)
+}
+
+impl Drop for ThreadPool {
+    /// Stops the pool: every worker is woken and its `run` returns. Joins nothing.
+    fn drop(&mut self) {
+        let registry = &*self.registry;
+        let epoch = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire)).epoch;
+        let stopped = BroadcastState::new(Phase::Stopped, epoch, 0);
+        registry.state.0.store(stopped.pack(), Ordering::Release);
+        fence(Ordering::SeqCst);
+        registry.wake_all();
+    }
+}

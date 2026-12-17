@@ -20,7 +20,7 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 
 | Level | Crate | What it is | Status |
 |---|---|---|---|
-| 0 | `tutti-graph-pool` | The worker pool: runs a schedule's tasks on the calling thread and on every worker that joins. The only crate with `unsafe`; it carries the loom models. | |
+| 0 | `tutti-graph-pool` | The worker pool: runs a schedule's tasks on the calling thread and on every worker that joins. The only crate with `unsafe`; it carries the loom models. | built |
 | 0 | `tutti-graph-node` | The node contract: `Node`, `Declaration`, ports, `RenderConfig` and the processor an audio thread runs. | |
 | 1 | `tutti-graph-spec` | The IR (`Spec` and its edits), the `Plan` and the verifier. | |
 | 2 | `tutti-graph-plan` | The compiler from a `Spec` to a verified plan: pure functions, no I/O, no thread, no `unsafe`. | not yet built |
