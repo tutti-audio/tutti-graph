@@ -89,16 +89,6 @@ pub enum VerifyError {
         /// The second op.
         second: OpId,
     },
-    /// A delay is longer than [`MAX_LATENCY`](crate::MAX_LATENCY): a backstop, since no edit of a `Graph` can lead to one.
-    #[error("{at}: a delay of {found} frames is past the bound of {expected} frames")]
-    DelayLength {
-        /// The op.
-        at: OpId,
-        /// The longest length allowed, [`MAX_LATENCY`](crate::MAX_LATENCY) in frames.
-        expected: usize,
-        /// The delay's length in frames.
-        found: usize,
-    },
     /// A `Process` names a key that is not a node of the `Graph`: an output, or no key at all.
     #[error("{at} processes {node}, which is not a node of the Graph")]
     UnknownNode {
@@ -248,5 +238,37 @@ pub enum VerifyError {
         first: u32,
         /// The value whose interval overlaps it.
         second: u32,
+    },
+    /// A `Process` has an arrival other than its node's in the `Graph`.
+    #[error("{at}: node {node} arrives after {found} frames and the Graph gives {expected}")]
+    ProcessArrival {
+        /// The op.
+        at: OpId,
+        /// The node.
+        node: NodeKey,
+        /// The arrival in frames the `Graph`'s declarations and wires give.
+        expected: usize,
+        /// The arrival in frames the op holds.
+        found: usize,
+    },
+    /// A delay op has a length other than the one its site needs.
+    #[error("{at}: a delay of {found} frames where its site needs {expected}")]
+    DelayLength {
+        /// The op.
+        at: OpId,
+        /// The length in frames the site needs: for a wire, the gap between the sink's arrival and
+        /// the source's arrival plus its latency; for an output, the alignment less the output's
+        /// arrival.
+        expected: usize,
+        /// The length in frames the op holds.
+        found: usize,
+    },
+    /// The draft's alignment is not the largest arrival over the `Graph`'s outputs.
+    #[error("the draft aligns the outputs to {found} frames and the Graph gives {expected}")]
+    OutputAlignment {
+        /// The alignment in frames the `Graph` gives.
+        expected: usize,
+        /// The alignment in frames the draft holds.
+        found: usize,
     },
 }

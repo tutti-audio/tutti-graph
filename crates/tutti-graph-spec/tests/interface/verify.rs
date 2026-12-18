@@ -1,13 +1,14 @@
 //! The verifier over plans built by hand: one accepted draft and one seeded break for each check.
 
-use crate::fixture::{MIX, OUT, audio_value, diamond};
+use crate::fixture::{B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
-use tutti_graph_node::{Alignment, Arrival, EventCapacity};
+use tutti_graph_node::{Alignment, Arrival, AudioInput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Audio, BufferId, Delay, DelaySite, Draft, Event, MAX_LATENCY, NodeKey, Op, OpId, Plan,
-    Schedule, Sum, TaskId, ValueKind, VerifyError, Wire,
+    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, MAX_LATENCY,
+    NodeKey, Op, OpId, Plan, Port, Process, Program, Schedule, Sum, Task, TaskId, ValueKind,
+    VerifyError, Wire,
 };
-use tutti_units::Samples;
+use tutti_units::{Latency, Samples};
 
 fn at(task: u32, index: usize) -> OpId {
     OpId {
@@ -223,9 +224,6 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
 /// A node with one input and no output runs, and runs once: a draft with two ops for it is refused.
 #[test]
 fn a_node_with_no_outputs_has_exactly_one_process() {
-    use tutti_graph_node::Declaration;
-    use tutti_graph_spec::{Bindings, Buffers, Graph, Process, Program};
-    use tutti_units::Latency;
     let sink = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
         .build()
@@ -242,7 +240,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     };
     let draft = |ops: Vec<Op>| {
         Draft::new(
-            Program::new([tutti_graph_spec::Task::new(ops)], [], [], []),
+            Program::new([Task::new(ops)], [], [], []),
             Schedule::new([1]).unwrap(),
             Buffers::new([], []),
             Buffers::new([], []),
@@ -504,7 +502,7 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 }
 
 /// The diamond with an event sum of `e0` twice, writing a value of capacity `out`.
-fn with_event_sum(out: usize) -> (tutti_graph_spec::Graph, Draft) {
+fn with_event_sum(out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
@@ -574,6 +572,13 @@ fn the_first_failing_check_is_the_error() {
         draft.audio.of_value[4] = BufferId::new(0);
     });
     assert!(matches!(error, VerifyError::ReadOrder { .. }), "{error}");
+    // Timing is checked last: a draft with a wrong alignment and a shared buffer is refused for the
+    // buffer.
+    let error = refuse(|draft| {
+        draft.alignment = Alignment::ZERO;
+        draft.audio.of_value[4] = BufferId::new(0);
+    });
+    assert!(matches!(error, VerifyError::Overlap { .. }), "{error}");
 }
 
 // Delays: one op for each site, at a site of the graph, of one size and a bounded length.
@@ -587,7 +592,7 @@ fn mix_delay(draft: &mut Draft) -> &mut Delay<Audio> {
 }
 
 /// The diamond with a seventh audio value, `v6`, of the width `size` in a buffer of its own.
-fn with_extra_value(size: ChannelCount) -> (tutti_graph_spec::Graph, Draft) {
+fn with_extra_value(size: ChannelCount) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     draft.program.audio = [draft.program.audio.to_vec(), vec![size]].concat().into();
     draft.audio.sizes = [draft.audio.sizes.to_vec(), vec![size]].concat().into();
@@ -680,8 +685,8 @@ fn an_audio_delay_at_an_input_port_that_is_not_an_outputs_is_refused() {
     );
 }
 
-/// The diamond with a delay of `e0` into a second event value, at `site`.
-fn with_event_delay(site: DelaySite) -> (tutti_graph_spec::Graph, Draft) {
+/// The diamond with a delay of `e0` into a second event value, at `site`, of `length` frames.
+fn with_event_delay(site: DelaySite, length: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     let capacity = EventCapacity::new(8).unwrap();
@@ -695,7 +700,7 @@ fn with_event_delay(site: DelaySite) -> (tutti_graph_spec::Graph, Draft) {
             input: e(0),
             output: e(1),
             site,
-            length: Samples::new(1),
+            length: Samples::new(length),
         }),
     );
     draft.program.tasks[3].ops = ops.into();
@@ -709,7 +714,7 @@ fn an_event_delay_at_an_audio_wire_is_refused() {
         .wires()
         .find(|w| matches!(w, Wire::Audio { .. }))
         .unwrap();
-    let (graph, draft) = with_event_delay(DelaySite::Wire(wire));
+    let (graph, draft) = with_event_delay(DelaySite::Wire(wire), 0);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::UnknownDelaySite { at: at(3, 0) }
@@ -717,56 +722,297 @@ fn an_event_delay_at_an_audio_wire_is_refused() {
 }
 
 #[test]
-fn an_event_delay_at_an_event_wire_is_accepted_and_at_an_output_port_is_refused() {
+fn an_event_delay_is_checked_at_an_event_wire_and_refused_at_an_output_port() {
     let (graph, _) = diamond();
     let event = graph
         .wires()
         .find(|w| matches!(w, Wire::Event { .. }))
         .unwrap();
-    let (graph, draft) = with_event_delay(DelaySite::Wire(event));
+    // The wire joins two nodes that arrive together, so its delay is no frames.
+    let (graph, draft) = with_event_delay(DelaySite::Wire(event), 0);
     Plan::verify(&graph, draft).unwrap();
+    let (graph, draft) = with_event_delay(DelaySite::Wire(event), 1);
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::DelayLength {
+            at: at(3, 0),
+            expected: 0,
+            found: 1
+        }
+    );
     // An output has no event port: its audio port is no site of an event delay.
     let port = graph.outputs().next().map(|(key, declaration)| {
         let [index] = declaration.audio_inputs().indices().unwrap();
-        tutti_graph_spec::Port::new(key, index)
+        Port::new(key, index)
     });
-    let (graph, draft) = with_event_delay(DelaySite::Output(port.unwrap()));
+    let (graph, draft) = with_event_delay(DelaySite::Output(port.unwrap()), 0);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::UnknownDelaySite { at: at(3, 0) }
     );
 }
 
+// Timing: arrivals, delay lengths and the alignment equal what the graph gives.
+
 #[test]
-fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
+fn a_process_with_the_wrong_arrival_is_refused() {
+    // The mix arrives at 64, after the delayed wire from `a`; `src` arrives at 0.
+    for (task, node, wrong) in [(3, MIX, 63), (3, MIX, 65), (3, MIX, 0), (0, SRC, 1)] {
+        let error = refuse(|draft| {
+            let index = draft.program.tasks[task].ops.len() - 1;
+            let mut ops = ops_of(draft, task);
+            let Op::Process(process) = &mut ops[index] else {
+                unreachable!()
+            };
+            process.arrival = Arrival::new(Samples::new(wrong));
+            draft.program.tasks[task].ops = ops.into();
+        });
+        assert_eq!(
+            error,
+            VerifyError::ProcessArrival {
+                at: at(u32::try_from(task).unwrap(), if task == 3 { 2 } else { 0 }),
+                node,
+                expected: if task == 3 { 64 } else { 0 },
+                found: wrong,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_delay_of_the_wrong_length_is_refused() {
+    // The wire from `a` to the mix needs 64 frames.
+    for wrong in [0, 63, 65, usize::MAX] {
+        let error = refuse(|draft| mix_delay(draft).length = Samples::new(wrong));
+        assert_eq!(
+            error,
+            VerifyError::DelayLength {
+                at: at(3, 0),
+                expected: 64,
+                found: wrong
+            }
+        );
+    }
+}
+
+#[test]
+fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
+    // `b` has latency 64 and the mix arrives at 64, so the wire from `b` needs no delay at all.
     let (graph, mut draft) = diamond();
-    mix_delay(&mut draft).length = MAX_LATENCY.samples();
-    Plan::verify(&graph, draft).unwrap();
-    let error = refuse(|draft| {
-        mix_delay(draft).length = Samples::new(MAX_LATENCY.samples().get() + 1);
-    });
+    let wire = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Audio { from, to } if from.key == B && to.key == MIX))
+        .unwrap();
+    let delay = mix_delay(&mut draft);
+    delay.site = DelaySite::Wire(wire);
+    delay.length = Samples::ZERO;
+    Plan::verify(&graph, draft.clone()).unwrap();
+    mix_delay(&mut draft).length = Samples::new(64);
     assert_eq!(
-        error,
+        Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::DelayLength {
             at: at(3, 0),
-            expected: MAX_LATENCY.samples().get(),
-            found: MAX_LATENCY.samples().get() + 1,
+            expected: 0,
+            found: 64
         }
     );
-    let error = refuse(|draft| mix_delay(draft).length = Samples::new(usize::MAX));
-    assert!(matches!(
-        error,
-        VerifyError::DelayLength {
-            found: usize::MAX,
-            ..
+}
+
+#[test]
+fn a_wrong_alignment_is_refused() {
+    // The mix arrives at 64 and has latency 0, so the output arrives at 64.
+    for wrong in [0, 63, 65] {
+        let error = refuse(|draft| draft.alignment = Alignment::new(Samples::new(wrong)));
+        assert_eq!(
+            error,
+            VerifyError::OutputAlignment {
+                expected: 64,
+                found: wrong
+            }
+        );
+    }
+}
+
+#[test]
+fn a_delay_at_an_output_is_the_alignment_less_the_arrival_of_the_output() {
+    // `slow` (latency 100) feeds one output and `fast` (latency 0) the other: the outputs align to
+    // 100, so the one `fast` feeds is delayed by 100.
+    for found in [99, 100, 101] {
+        let (graph, draft) = two_outputs(found);
+        let verdict = Plan::verify(&graph, draft);
+        if found == 100 {
+            verdict.unwrap();
+        } else {
+            assert_eq!(
+                verdict.unwrap_err(),
+                VerifyError::DelayLength {
+                    at: at(2, 0),
+                    expected: 100,
+                    found
+                }
+            );
         }
-    ));
+    }
+}
+
+#[test]
+fn a_delay_as_long_as_the_budget_is_accepted_and_one_frame_more_is_refused() {
+    // A node of the longest latency and one of none feed one output: the wire from the second is
+    // delayed by exactly the budget.
+    let longest = MAX_LATENCY.samples().get();
+    let (graph, draft) = budget_wide(longest);
+    Plan::verify(&graph, draft).unwrap();
+    for found in [longest + 1, usize::MAX] {
+        let (graph, draft) = budget_wide(found);
+        assert_eq!(
+            Plan::verify(&graph, draft).unwrap_err(),
+            VerifyError::DelayLength {
+                at: at(2, 0),
+                expected: longest,
+                found
+            }
+        );
+    }
+}
+
+/// A node with one mono output and the latency `frames`.
+fn source(frames: usize) -> Declaration {
+    Declaration::new(Latency::new(Samples::new(frames)))
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap()
+}
+
+/// The process of the source `node`, which writes `value`.
+fn source_process(node: NodeKey, arrival: usize, value: u32) -> Op {
+    Op::Process(Process::new(
+        node,
+        Arrival::new(Samples::new(arrival)),
+        Bindings::new([], [audio_value(value)]),
+        Bindings::new([], []),
+    ))
+}
+
+/// The wire from the one output port of the source `from` to the input port `to`.
+fn wire_from(graph: &Graph, from: NodeKey, to: Port<AudioInput>) -> Wire {
+    let [out] = graph
+        .declaration(from)
+        .unwrap()
+        .audio_outputs()
+        .indices()
+        .unwrap();
+    Wire::Audio {
+        from: Port::new(from, out),
+        to,
+    }
+}
+
+/// A draft of `values` mono values, each in a buffer of its own, of the tasks `tasks`, cut into the
+/// stages `lens`, with the alignment `alignment`.
+fn mono_draft(
+    values: usize,
+    tasks: Vec<Task>,
+    lens: &[usize],
+    outputs: Vec<(NodeKey, Option<tutti_graph_spec::ValueId<Audio>>)>,
+    alignment: usize,
+) -> Draft {
+    Draft::new(
+        Program::new(tasks, vec![ChannelCount::MONO; values], [], outputs),
+        Schedule::new(lens.iter().copied()).unwrap(),
+        Buffers::new(
+            (0..values).map(|v| BufferId::new(u32::try_from(v).unwrap())),
+            vec![ChannelCount::MONO; values],
+        ),
+        Buffers::new([], []),
+        ChannelCount::MONO,
+        Alignment::new(Samples::new(alignment)),
+    )
+}
+
+/// `slow` (key 1, latency 100) feeds the output 10 and `fast` (key 2, latency 0) the output 11.
+/// The delay of the output 11 has `length` frames.
+fn two_outputs(length: usize) -> (Graph, Draft) {
+    let mut graph = Graph::new();
+    let (slow, fast) = (NodeKey::new(1), NodeKey::new(2));
+    graph.add(slow, source(100)).unwrap();
+    graph.add(fast, source(0)).unwrap();
+    let first = graph
+        .add_output(NodeKey::new(10), ChannelMap::MONO)
+        .unwrap();
+    let second = graph
+        .add_output(NodeKey::new(11), ChannelMap::MONO)
+        .unwrap();
+    graph.connect(wire_from(&graph, slow, first)).unwrap();
+    graph.connect(wire_from(&graph, fast, second)).unwrap();
+    let delay = Op::DelayAudio(Delay {
+        input: audio_value(1),
+        output: audio_value(2),
+        site: DelaySite::Output(second),
+        length: Samples::new(length),
+    });
+    // The wire from `slow` arrives at 100 and the wire from `fast` at 0, and neither wire needs a
+    // delay of its own: the outputs' arrivals are 100 and 0.
+    let draft = mono_draft(
+        3,
+        vec![
+            Task::new([source_process(slow, 0, 0)]),
+            Task::new([source_process(fast, 0, 1)]),
+            Task::new([delay]),
+        ],
+        &[2, 1],
+        vec![
+            (NodeKey::new(10), Some(audio_value(0))),
+            (NodeKey::new(11), Some(audio_value(2))),
+        ],
+        100,
+    );
+    (graph, draft)
+}
+
+/// `long` (latency: the budget) and `short` (latency 0) feed the output 10; the wire from `short`
+/// is delayed by `length` frames.
+fn budget_wide(length: usize) -> (Graph, Draft) {
+    let mut graph = Graph::new();
+    let (long, short) = (NodeKey::new(1), NodeKey::new(2));
+    graph
+        .add(long, source(MAX_LATENCY.samples().get()))
+        .unwrap();
+    graph.add(short, source(0)).unwrap();
+    let out = graph
+        .add_output(NodeKey::new(10), ChannelMap::MONO)
+        .unwrap();
+    graph.connect(wire_from(&graph, long, out)).unwrap();
+    let short_wire = wire_from(&graph, short, out);
+    graph.connect(short_wire).unwrap();
+    let draft = mono_draft(
+        4,
+        vec![
+            Task::new([source_process(long, 0, 0)]),
+            Task::new([source_process(short, 0, 1)]),
+            Task::new([
+                Op::DelayAudio(Delay {
+                    input: audio_value(1),
+                    output: audio_value(2),
+                    site: DelaySite::Wire(short_wire),
+                    length: Samples::new(length),
+                }),
+                Op::SumAudio(Sum {
+                    inputs: [audio_value(0), audio_value(2)].into(),
+                    output: audio_value(3),
+                }),
+            ]),
+        ],
+        &[2, 1],
+        vec![(NodeKey::new(10), Some(audio_value(3)))],
+        MAX_LATENCY.samples().get(),
+    );
+    (graph, draft)
 }
 
 // EventCapacity: a sum is a capacity.
 
 /// The diamond with an event sum of `sources` copies of `e0` that writes a value of capacity `out`.
-fn with_wide_event_sum(sources: usize, out: usize) -> (tutti_graph_spec::Graph, Draft) {
+fn with_wide_event_sum(sources: usize, out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();

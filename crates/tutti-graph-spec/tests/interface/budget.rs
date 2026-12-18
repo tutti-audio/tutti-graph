@@ -3,7 +3,9 @@
 //!
 //! The test holds a small reference compiler for graphs of mono nodes: it computes the arrivals
 //! and delays of 7.2 by repeated relaxation, which shares nothing with the `Graph`'s search, builds
-//! one task per node and stages them by depth. A seeded generator makes the edits.
+//! one task per node and stages them by depth. A seeded generator makes the edits. The reference's
+//! arrivals, delay lengths and alignment are the ones the verifier's own longest path finds, or
+//! `verify` refuses the draft.
 
 use crate::latency::{MAX, key, pass, wire};
 use crate::property::Rng;
@@ -12,7 +14,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, Event, Graph, NodeKey,
-    Op, Plan, Port, Process, Program, Schedule, Sum, Task, ValueId, Wire,
+    Op, Plan, Port, Process, Program, Schedule, Sum, Task, ValueId, VerifyError, Wire,
 };
 use tutti_units::Samples;
 
@@ -357,5 +359,8 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
         })
         .unwrap();
     delay.length = Samples::new(MAX + 1);
-    assert!(Plan::verify(&graph, draft).is_err());
+    assert!(matches!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::DelayLength { .. }
+    ));
 }

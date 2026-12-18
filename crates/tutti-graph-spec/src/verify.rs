@@ -2,12 +2,13 @@
 //!
 //! It derives every access from the program and the stages inside the draft and reads the `Graph`
 //! only for the declarations, the keys and the wires. It shares no code with the compiler that
-//! builds plans.
+//! builds plans, and its timing check computes its own arrivals.
 
 mod error;
 mod form;
 mod order;
 mod storage;
+mod timing;
 
 use crate::graph::Graph;
 use crate::kind::ValueKind;
@@ -16,11 +17,12 @@ use crate::program::OpId;
 
 pub use error::VerifyError;
 
-/// Checks `draft` against `graph`: well-formedness, then order, then storage.
+/// Checks `draft` against `graph`: well-formedness, then order, then storage, then timing.
 pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
     let facts = form::well_formed(graph, draft)?;
     order::ordered(&facts)?;
-    storage::stored(draft, &facts)
+    storage::stored(draft, &facts)?;
+    timing::check_timing(graph, draft)
 }
 
 /// What the first check learns and the other two use.

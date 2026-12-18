@@ -1,7 +1,7 @@
-//! Check 1: ids, writers, the processes, the output list, sizes, the delay sites and the schedule's task count.
+//! Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count.
 
 use super::{Facts, VerifyError};
-use crate::graph::{Graph, MAX_LATENCY};
+use crate::graph::Graph;
 use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::{Buffers, Draft};
 use crate::program::{Delay, DelaySite, Op, OpId, Sum, ValueId};
@@ -445,8 +445,8 @@ fn check_sum_events(
     }
 }
 
-/// Checks that a delay op is at a site of the `Graph` that no other delay op names, is no longer
-/// than the bound, and moves a value into one of its own size. `known` says whether the site is a
+/// Checks that a delay op is at a site of the `Graph` that no other delay op names, and moves a
+/// value into one of its own size. `known` says whether the site is a
 /// site of the op's kind in the `Graph`.
 fn check_delay<K: Kind>(
     sizes: &[K::Size],
@@ -463,13 +463,6 @@ fn check_delay<K: Kind>(
             site: delay.site,
             first,
             second: at,
-        });
-    }
-    if delay.length > MAX_LATENCY.samples() {
-        return Err(VerifyError::DelayLength {
-            at,
-            expected: MAX_LATENCY.samples().get(),
-            found: delay.length.get(),
         });
     }
     let expected = count_of(sizes, delay.input);
