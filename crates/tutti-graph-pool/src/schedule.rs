@@ -23,18 +23,6 @@ impl TaskId {
     }
 }
 
-impl From<TaskId> for u32 {
-    fn from(task: TaskId) -> Self {
-        task.0
-    }
-}
-
-impl From<u32> for TaskId {
-    fn from(id: u32) -> Self {
-        Self(id)
-    }
-}
-
 impl fmt::Display for TaskId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
