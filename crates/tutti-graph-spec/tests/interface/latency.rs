@@ -3,7 +3,7 @@
 use crate::fixture::pass;
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::Declaration;
-use tutti_graph_spec::{CheckError, MAX_NODE_LATENCY, NodeKey, Spec};
+use tutti_graph_spec::{EditError, MAX_NODE_LATENCY, NodeKey, Spec};
 use tutti_units::{Latency, Samples};
 
 fn declaring(latency: Latency) -> Declaration {
@@ -36,7 +36,7 @@ fn one_frame_past_the_bound_is_refused_naming_the_node_and_changes_nothing() {
     let error = spec.add(key, declaring(over)).unwrap_err();
     assert_eq!(
         error,
-        CheckError::Latency {
+        EditError::Latency {
             node: key,
             latency: over
         }
@@ -54,6 +54,6 @@ fn a_duplicate_key_is_reported_before_the_latency() {
     let over = Latency::new(Samples::new(MAX_NODE_LATENCY.samples().get() + 1));
     assert_eq!(
         spec.add(key, declaring(over)),
-        Err(CheckError::DuplicateKey(key))
+        Err(EditError::DuplicateKey(key))
     );
 }

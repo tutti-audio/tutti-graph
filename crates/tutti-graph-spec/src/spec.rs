@@ -10,7 +10,7 @@ use tutti_units::{Latency, Samples};
 /// ([`SampleRate::HZ_192000`](tutti_units::SampleRate::HZ_192000)), which is 1 920 000 frames.
 ///
 /// A latency sizes every alignment delay on the paths through its node, so [`Spec::add`] refuses a
-/// declaration past it with [`CheckError::Latency`] and never clamps it.
+/// declaration past it with [`EditError::Latency`] and never clamps it.
 ///
 /// ```
 /// use tutti_graph_spec::MAX_NODE_LATENCY;
@@ -31,7 +31,7 @@ pub struct PortRef {
 }
 
 /// The two channel maps of a wire that cannot join. A channel map is large, so
-/// [`CheckError::ChannelMismatch`] boxes this.
+/// [`EditError::ChannelMismatch`] boxes this.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
 pub struct MapMismatch {
@@ -44,7 +44,7 @@ pub struct MapMismatch {
 /// Why an edit of a [`Spec`] was refused. A refused edit leaves the `Spec` unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum CheckError {
+pub enum EditError {
     /// The key is already a node or an output of the `Spec`.
     #[error("the key {0} is already in the graph")]
     DuplicateKey(NodeKey),
@@ -199,16 +199,16 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// [`CheckError::DuplicateKey`] when `key` is a node or an output, and
-    /// [`CheckError::Latency`] when the stated latency is past [`MAX_NODE_LATENCY`]. The key is
+    /// [`EditError::DuplicateKey`] when `key` is a node or an output, and
+    /// [`EditError::Latency`] when the stated latency is past [`MAX_NODE_LATENCY`]. The key is
     /// checked first. The `Spec` is unchanged on an error.
-    pub fn add(&mut self, key: NodeKey, declaration: Declaration) -> Result<(), CheckError> {
+    pub fn add(&mut self, key: NodeKey, declaration: Declaration) -> Result<(), EditError> {
         if self.declaration(key).is_some() {
-            return Err(CheckError::DuplicateKey(key));
+            return Err(EditError::DuplicateKey(key));
         }
         let latency = declaration.latency();
         if latency > MAX_NODE_LATENCY {
-            return Err(CheckError::Latency { node: key, latency });
+            return Err(EditError::Latency { node: key, latency });
         }
         self.nodes.insert(key, declaration);
         Ok(())
@@ -218,15 +218,15 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// [`CheckError::DuplicateKey`] when `key` is a node or an output. The `Spec` is unchanged on an
+    /// [`EditError::DuplicateKey`] when `key` is a node or an output. The `Spec` is unchanged on an
     /// error.
     pub fn add_output(
         &mut self,
         key: NodeKey,
         map: ChannelMap,
-    ) -> Result<Port<AudioInput>, CheckError> {
+    ) -> Result<Port<AudioInput>, EditError> {
         if self.declaration(key).is_some() {
-            return Err(CheckError::DuplicateKey(key));
+            return Err(EditError::DuplicateKey(key));
         }
         let (declaration, input) = output_declaration(map);
         self.outputs.insert(key, declaration);
@@ -237,10 +237,10 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// [`CheckError::NoSuchNode`] when `key` is neither.
-    pub fn remove(&mut self, key: NodeKey) -> Result<(), CheckError> {
+    /// [`EditError::NoSuchNode`] when `key` is neither.
+    pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         if self.nodes.remove(&key).is_none() && self.outputs.remove(&key).is_none() {
-            return Err(CheckError::NoSuchNode(key));
+            return Err(EditError::NoSuchNode(key));
         }
         let touches = |from: NodeKey, to: NodeKey| from == key || to == key;
         let audio: Vec<AudioWire> = self
@@ -276,16 +276,16 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// [`CheckError::NoSuchNode`], [`CheckError::NoSuchPort`], [`CheckError::ChannelMismatch`],
-    /// [`CheckError::DuplicateWire`] or [`CheckError::Cycle`]. The `Spec` is unchanged on an error.
-    pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), CheckError> {
+    /// [`EditError::NoSuchNode`], [`EditError::NoSuchPort`], [`EditError::ChannelMismatch`],
+    /// [`EditError::DuplicateWire`] or [`EditError::Cycle`]. The `Spec` is unchanged on an error.
+    pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), EditError> {
         let wire = wire.into();
         let (from, to) = match wire {
             AnyWire::Audio(w) => (w.from.key, w.to.key),
             AnyWire::Event(w) => (w.from.key, w.to.key),
         };
-        let from_declaration = self.declaration(from).ok_or(CheckError::NoSuchNode(from))?;
-        let to_declaration = self.declaration(to).ok_or(CheckError::NoSuchNode(to))?;
+        let from_declaration = self.declaration(from).ok_or(EditError::NoSuchNode(from))?;
+        let to_declaration = self.declaration(to).ok_or(EditError::NoSuchNode(to))?;
         match wire {
             AnyWire::Audio(w) => {
                 let out = from_declaration.audio_outputs();
@@ -297,7 +297,7 @@ impl Spec {
                     no_port(w.to.key, PortKind::AudioInput, w.to.index, input.len())
                 })?;
                 if from_map != to_map {
-                    return Err(CheckError::ChannelMismatch(Box::new(MapMismatch {
+                    return Err(EditError::ChannelMismatch(Box::new(MapMismatch {
                         from: *from_map,
                         to: *to_map,
                     })));
@@ -325,10 +325,10 @@ impl Spec {
             }
         }
         if self.contains_wire(wire) {
-            return Err(CheckError::DuplicateWire(wire));
+            return Err(EditError::DuplicateWire(wire));
         }
         if self.reaches(to, from) {
-            return Err(CheckError::Cycle(wire));
+            return Err(EditError::Cycle(wire));
         }
         match wire {
             AnyWire::Audio(w) => self.audio_wires.insert(w),
@@ -397,8 +397,8 @@ impl Spec {
 }
 
 /// The error for a port index past the node's ports of `kind`.
-fn no_port<P: PortIndex>(key: NodeKey, kind: PortKind, index: P, count: usize) -> CheckError {
-    CheckError::NoSuchPort {
+fn no_port<P: PortIndex>(key: NodeKey, kind: PortKind, index: P, count: usize) -> EditError {
+    EditError::NoSuchPort {
         port: PortRef {
             key,
             kind,

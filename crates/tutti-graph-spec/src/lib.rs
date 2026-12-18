@@ -16,6 +16,6 @@ pub use program::{
     Process, Program, RunId, Task, ValueId, Values,
 };
 pub use slots::{Arena, Slots};
-pub use spec::{CheckError, MAX_NODE_LATENCY, MapMismatch, PortRef, Spec};
+pub use spec::{EditError, MAX_NODE_LATENCY, MapMismatch, PortRef, Spec};
 pub use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
 pub use verify::{Check, OpAt, Stream, ValueRef, VerifiedPlan, VerifyError};

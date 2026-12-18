@@ -4,7 +4,7 @@ use crate::fixture::{config, pass};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{AudioInput, AudioOutput, Declaration, EventCapacity, PortKind};
 use tutti_graph_spec::{
-    AnyWire, AudioWire, CheckError, EventWire, MapMismatch, NodeKey, Port, PortRef, Spec,
+    AnyWire, AudioWire, EditError, EventWire, MapMismatch, NodeKey, Port, PortRef, Spec,
 };
 use tutti_units::Latency;
 
@@ -29,8 +29,8 @@ fn wire(from: u64, out: AudioOutput, to: u64, input: AudioInput) -> AudioWire {
 /// Applies `edit`, asserts the error and that the spec is equal afterwards.
 fn refused<T: std::fmt::Debug>(
     spec: &mut Spec,
-    edit: impl FnOnce(&mut Spec) -> Result<T, CheckError>,
-) -> CheckError {
+    edit: impl FnOnce(&mut Spec) -> Result<T, EditError>,
+) -> EditError {
     let before = spec.clone();
     let error = edit(spec).unwrap_err();
     assert_eq!(*spec, before, "a refused edit changed the spec");
@@ -44,19 +44,19 @@ fn a_duplicate_key_is_refused_across_nodes_and_outputs() {
     let node = pass(ChannelMap::STEREO).0;
     assert_eq!(
         refused(&mut spec, |s| s.add(key(0), node.clone())),
-        CheckError::DuplicateKey(key(0))
+        EditError::DuplicateKey(key(0))
     );
     assert_eq!(
         refused(&mut spec, |s| s.add(key(10), node.clone())),
-        CheckError::DuplicateKey(key(10))
+        EditError::DuplicateKey(key(10))
     );
     assert_eq!(
         refused(&mut spec, |s| s.add_output(key(0), ChannelMap::MONO)),
-        CheckError::DuplicateKey(key(0))
+        EditError::DuplicateKey(key(0))
     );
     assert_eq!(
         refused(&mut spec, |s| s.add_output(key(10), ChannelMap::MONO)),
-        CheckError::DuplicateKey(key(10))
+        EditError::DuplicateKey(key(10))
     );
 }
 
@@ -97,11 +97,11 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     let out = spec.add_output(key(10), ChannelMap::STEREO).unwrap();
     assert_eq!(
         refused(&mut spec, |s| s.connect(wire(7, output, 0, input))),
-        CheckError::NoSuchNode(key(7))
+        EditError::NoSuchNode(key(7))
     );
     assert_eq!(
         refused(&mut spec, |s| s.connect(wire(0, output, 7, input))),
-        CheckError::NoSuchNode(key(7))
+        EditError::NoSuchNode(key(7))
     );
     // A wide node whose second port indices are out of range for a pass-through node.
     let wide = Declaration::new(Latency::ZERO)
@@ -118,7 +118,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     spec.add(key(3), wide).unwrap();
     assert_eq!(
         refused(&mut spec, |s| s.connect(wire(0, second_out, 1, input))),
-        CheckError::NoSuchPort {
+        EditError::NoSuchPort {
             port: PortRef {
                 key: key(0),
                 kind: PortKind::AudioOutput,
@@ -129,7 +129,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     );
     assert_eq!(
         refused(&mut spec, |s| s.connect(wire(0, output, 1, second_in))),
-        CheckError::NoSuchPort {
+        EditError::NoSuchPort {
             port: PortRef {
                 key: key(1),
                 kind: PortKind::AudioInput,
@@ -142,7 +142,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     assert_eq!(
         refused(&mut spec, |s| s
             .connect(AudioWire::new(Port::new(out.key, output), out))),
-        CheckError::NoSuchPort {
+        EditError::NoSuchPort {
             port: PortRef {
                 key: key(10),
                 kind: PortKind::AudioOutput,
@@ -167,7 +167,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     );
     assert_eq!(
         refused(&mut spec, |s| s.connect(event_wire)),
-        CheckError::NoSuchPort {
+        EditError::NoSuchPort {
             port: PortRef {
                 key: key(0),
                 kind: PortKind::EventInput,
@@ -201,7 +201,7 @@ fn only_equal_channel_maps_join() {
             } else {
                 assert_eq!(
                     refused(&mut spec, |s| s.connect(w)),
-                    CheckError::ChannelMismatch(Box::new(MapMismatch {
+                    EditError::ChannelMismatch(Box::new(MapMismatch {
                         from: *from,
                         to: *to
                     })),
@@ -241,7 +241,7 @@ fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
     spec.connect(first).unwrap();
     assert_eq!(
         refused(&mut spec, |s| s.connect(first)),
-        CheckError::DuplicateWire(AnyWire::Audio(first))
+        EditError::DuplicateWire(AnyWire::Audio(first))
     );
     spec.connect(wire(1, o1, 2, i1)).unwrap();
     spec.connect(wire(1, o0, 2, i1)).unwrap();
@@ -258,7 +258,7 @@ fn a_cycle_is_refused_and_the_spec_is_unchanged() {
         let closing = wire(length - 1, output, 0, input);
         assert_eq!(
             refused(&mut spec, |s| s.connect(closing)),
-            CheckError::Cycle(AnyWire::Audio(closing)),
+            EditError::Cycle(AnyWire::Audio(closing)),
             "a cycle through {length} nodes"
         );
     }
@@ -270,7 +270,7 @@ fn a_wire_from_a_node_to_itself_is_a_cycle() {
     let own = wire(0, output, 0, input);
     assert_eq!(
         refused(&mut spec, |s| s.connect(own)),
-        CheckError::Cycle(AnyWire::Audio(own))
+        EditError::Cycle(AnyWire::Audio(own))
     );
 }
 
@@ -294,7 +294,7 @@ fn an_event_wire_closes_a_cycle_with_audio_wires() {
     let back = EventWire::new(Port::new(key(2), e_out), Port::new(key(1), e_in));
     assert_eq!(
         refused(&mut spec, |s| s.connect(back)),
-        CheckError::Cycle(AnyWire::Event(back))
+        EditError::Cycle(AnyWire::Event(back))
     );
 }
 
@@ -304,7 +304,7 @@ fn disconnect_reports_and_reopens_the_reverse_wire() {
     let forward = wire(0, output, 1, input);
     let backward = wire(1, output, 0, input);
     spec.connect(forward).unwrap();
-    assert!(matches!(spec.connect(backward), Err(CheckError::Cycle(_))));
+    assert!(matches!(spec.connect(backward), Err(EditError::Cycle(_))));
     assert!(spec.disconnect(forward));
     assert!(!spec.disconnect(forward));
     spec.connect(backward).unwrap();
@@ -317,7 +317,7 @@ fn remove_drops_the_node_and_its_wires_and_reopens_what_they_blocked() {
     spec.connect(wire(1, output, 2, input)).unwrap();
     assert!(matches!(
         spec.connect(wire(2, output, 0, input)),
-        Err(CheckError::Cycle(_))
+        Err(EditError::Cycle(_))
     ));
     spec.remove(key(1)).unwrap();
     assert_eq!(spec.audio_wires().count(), 0);
@@ -326,7 +326,7 @@ fn remove_drops_the_node_and_its_wires_and_reopens_what_they_blocked() {
     spec.connect(wire(2, output, 0, input)).unwrap();
     assert_eq!(
         refused(&mut spec, |s| s.remove(key(1))),
-        CheckError::NoSuchNode(key(1))
+        EditError::NoSuchNode(key(1))
     );
 }
 
