@@ -10,15 +10,11 @@ fn micros(n: u64) -> Duration {
 
 #[test]
 fn a_node_that_was_never_measured_weighs_more_than_every_measured_time() {
-    let weights = Weights::new();
-    assert!(weights.is_empty());
+    let weights = Weights::default();
     assert_eq!(weights.get(NodeKey::new(1)), Weights::UNMEASURED);
-    let mut weights = weights;
-    assert_eq!(weights.set(NodeKey::new(1), micros(30)), None);
-    assert_eq!(weights.set(NodeKey::new(1), micros(35)), Some(micros(30)));
+    let weights = Weights::from_iter([(NodeKey::new(1), micros(35))]);
     assert_eq!(weights.get(NodeKey::new(1)), micros(35));
     assert_eq!(weights.get(NodeKey::new(2)), Weights::UNMEASURED);
-    assert_eq!(weights.len(), 1);
     // Longest first, an unmeasured node comes before a measured one, however long.
     let measured = Duration::from_secs(u64::MAX / 2);
     assert!(Weights::UNMEASURED > measured);
@@ -33,17 +29,31 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
     let task = program.task(TaskId::new(3)).unwrap();
     assert!(matches!(task.ops[0], Op::AlignAudio(_)));
     assert!(matches!(task.ops[1], Op::JoinAudio(_)));
-    assert_eq!(weights.of_op(program, &task.ops[0]), Duration::ZERO);
-    assert_eq!(weights.of_op(program, &task.ops[1]), Duration::ZERO);
-    assert_eq!(weights.of_op(program, &task.ops[2]), micros(40));
+    assert!(matches!(task.ops[2], Op::Process(_)));
+    // The align and the join add nothing to the Process op's weight.
+    assert_eq!(
+        weights.of_task(
+            program,
+            &Task::new([task.ops[0].clone(), task.ops[1].clone()])
+        ),
+        Duration::ZERO
+    );
+    assert_eq!(
+        weights.of_task(program, &Task::new([task.ops[2].clone()])),
+        micros(40)
+    );
     assert_eq!(weights.of_task(program, task), micros(40));
     // `b` was never measured, so its task is unmeasured.
     let b = program.task(TaskId::new(2)).unwrap();
     assert_eq!(weights.get(B), Weights::UNMEASURED);
     assert_eq!(weights.of_task(program, b), Weights::UNMEASURED);
     // Measured, it weighs its time.
-    let mut weights = weights;
-    weights.extend([(B, micros(7))]);
+    let weights = Weights::from_iter([
+        (SRC, micros(10)),
+        (A, micros(20)),
+        (MIX, micros(40)),
+        (B, micros(7)),
+    ]);
     assert_eq!(weights.of_task(program, b), micros(7));
 }
 
@@ -67,7 +77,10 @@ fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
     assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
     let weights = Weights::from_iter([(SRC, micros(10))]);
     assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
-    assert_eq!(Weights::new().of_task(program, task), Weights::UNMEASURED);
+    assert_eq!(
+        Weights::default().of_task(program, task),
+        Weights::UNMEASURED
+    );
 }
 
 #[test]
@@ -80,7 +93,7 @@ fn a_process_of_a_node_outside_the_program_is_unmeasured() {
     process.node = NodeIndex::new(99);
     let weights = Weights::from_iter([(SRC, micros(10))]);
     assert_eq!(
-        weights.of_op(&plan.program, &Op::Process(process)),
+        weights.of_task(&plan.program, &Task::new([Op::Process(process)])),
         Weights::UNMEASURED
     );
 }
