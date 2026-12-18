@@ -3,7 +3,7 @@ name = "tutti-graph-node"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The node contract of the tutti audio graph: the Node and Processor traits, a node's Declaration of ports and latency, the port indices, and the Io a block is rendered through"
+description = "The node interface of the tutti audio graph: the Node and Processor traits, a node's Declaration of ports and latency, the port indices, and the Io a block is rendered through"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -53,8 +53,8 @@ name = "realtime"
 path = "tests/realtime/main.rs"
 
 [[test]]
-name = "contract"
-path = "tests/contract/main.rs"
+name = "interface"
+path = "tests/interface/main.rs"
 
 [package.metadata.docs.rs]
 all-features = true

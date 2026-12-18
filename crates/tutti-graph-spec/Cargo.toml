@@ -31,8 +31,8 @@ tutti-buffers.workspace = true
 thiserror.workspace = true
 
 [[test]]
-name = "contract"
-path = "tests/contract/main.rs"
+name = "interface"
+path = "tests/interface/main.rs"
 
 [package.metadata.docs.rs]
 all-features = true

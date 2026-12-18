@@ -1,4 +1,4 @@
-//! The contract of the spec crate through its public API: the edits of a `Spec` and their errors,
+//! The interface of the spec crate: the edits of a `Spec` and their errors,
 //! and the verifier over plans built by hand.
 
 mod edits;

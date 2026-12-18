@@ -1,6 +1,6 @@
 # tutti-graph
 
-The audio graph of tutti, in small crates: the contract a node implements, the description of a graph and the plan compiled from it, the renderer that runs the plan on the audio thread, the worker pool that runs its tasks in parallel, and the editor an application changes the graph through.
+The audio graph of tutti, in small crates: the traits a node implements, the description of a graph and the plan compiled from it, the renderer that runs the plan on the audio thread, the worker pool that runs its tasks in parallel, and the editor an application changes the graph through.
 
 A render is bit-identical at any number of participating threads: the plan is verified to be independent of the schedule before it runs, and one test compares one thread against many.
 
@@ -21,7 +21,7 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 | Level | Crate | What it is | Status |
 |---|---|---|---|
 | 0 | `tutti-graph-pool` | The worker pool: runs a schedule's tasks on the calling thread and on every worker that joins. The only crate with `unsafe`; it carries the loom models. | built |
-| 0 | `tutti-graph-node` | The node contract: `Node`, `Declaration`, ports, `RenderConfig` and the processor an audio thread runs. | |
+| 0 | `tutti-graph-node` | The node interface: `Node`, `Declaration`, ports, `RenderConfig` and the processor an audio thread runs. | |
 | 1 | `tutti-graph-spec` | The IR (`Spec` and its edits), the `Plan` and the verifier. | built |
 | 2 | `tutti-graph-plan` | The compiler from a `Spec` to a verified plan: pure functions, no I/O, no thread, no `unsafe`. | not yet built |
 | 2 | `tutti-graph-render` | The renderer: runs a verified plan on the audio thread. | not yet built |

@@ -204,7 +204,7 @@ fn two_declarations_are_equal_when_every_fact_is() {
 }
 
 #[test]
-fn event_capacity_keeps_the_range_contract() {
+fn event_capacity_keeps_its_range() {
     check_range_contract(&RangeContract {
         new: EventCapacity::new,
         get: EventCapacity::get,

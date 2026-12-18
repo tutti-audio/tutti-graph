@@ -5,7 +5,7 @@
 //! a [`Fuse`]; a panic silences the outputs and counts one fault, and the node
 //! is skipped from then on. It is built on the public API of this crate only.
 //!
-//! The NaN fill is the oracle of the contract that a node writes every sample of every audio output:
+//! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
 //! with finite inputs, [`outputs_finite`](Rig::outputs_finite) is false after a call that skipped one.
 //!
 //! ```
