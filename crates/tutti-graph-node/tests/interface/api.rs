@@ -1,6 +1,8 @@
-//! R42, R45, R46, R84, R85: the API surface, read from the source of the crate.
+//! R42, R45, R46, R84, R85: the API surface, read from the source of the crate. What a type does not
+//! offer cannot be observed by running code, so the absence of a function is the one thing these
+//! tests read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const IO: &str = include_str!("../../src/io.rs");
 const NODE: &str = include_str!("../../src/node.rs");
@@ -12,37 +14,82 @@ const SOURCES: [&str; 5] = [
     include_str!("../../src/lib.rs"),
 ];
 
-/// The public function names in the body of the first `impl` whose header contains `header`.
-fn public_fns<'s>(source: &'s str, header: &str) -> BTreeSet<&'s str> {
-    let start = source.find(header).unwrap_or_else(|| panic!("no {header}"));
-    let body = &source[start..];
-    let end = body.find("\n}\n").unwrap();
-    body[..end]
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
+/// The public function names of each `impl` block of `source` that starts in column 0, by its
+/// header line. An absent function cannot be observed by running code, so the surface is read.
+fn public_fns(source: &str) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut impls: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut current: Option<&str> = None;
+    for line in source.lines() {
+        if line.starts_with("impl") && line.ends_with('{') {
+            current = Some(line);
+            impls.entry(line).or_default();
+        } else if line == "}" {
+            current = None;
+        } else if let Some(header) = current {
             let rest = line
+                .trim_start()
                 .strip_prefix("pub const fn ")
-                .or_else(|| line.strip_prefix("pub fn "))?;
-            Some(&rest[..rest.find(['(', '<']).unwrap()])
-        })
-        .collect()
+                .or_else(|| line.trim_start().strip_prefix("pub fn "));
+            if let Some(rest) = rest {
+                let name = &rest[..rest.find(['(', '<']).unwrap()];
+                impls.get_mut(header).unwrap().insert(name);
+            }
+        }
+    }
+    impls
+}
+
+/// The public functions of the one `impl` block of `source` whose header is `header`.
+fn fns_of<'s>(source: &'s str, header: &str) -> BTreeSet<&'s str> {
+    public_fns(source)
+        .into_iter()
+        .find(|(h, _)| *h == header)
+        .unwrap_or_else(|| panic!("no {header}"))
+        .1
+}
+
+fn set<const N: usize>(names: [&'static str; N]) -> BTreeSet<&'static str> {
+    names.into()
 }
 
 #[test]
 fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
-    let io = public_fns(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
-    let expected: BTreeSet<&str> = [
-        "new",
-        "frames",
-        "frame",
-        "audio",
-        "block",
-        "event_input",
-        "event_output",
-    ]
-    .into();
-    assert_eq!(io, expected);
+    let io = fns_of(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
+    assert_eq!(
+        io,
+        set([
+            "new",
+            "frames",
+            "frame",
+            "audio",
+            "block",
+            "event_input",
+            "event_output"
+        ])
+    );
+}
+
+#[test]
+fn the_audio_views_the_table_and_the_time_offer_what_a_processor_and_the_renderer_need() {
+    assert_eq!(
+        fns_of(IO, "impl<'b, F: Float> Inputs<'_, 'b, F> {"),
+        set(["len", "is_empty", "get", "iter"])
+    );
+    assert_eq!(
+        fns_of(IO, "impl<'b, F: Float> Outputs<'_, 'b, F> {"),
+        set(["len", "is_empty", "get_mut", "iter_mut"])
+    );
+    assert_eq!(
+        fns_of(IO, "impl<'b, F: Float> Views<'b, F> {"),
+        set([
+            "new",
+            "push_audio_input",
+            "push_audio_output",
+            "push_event_input",
+            "push_event_output"
+        ])
+    );
+    assert_eq!(fns_of(IO, "impl OutputFrame {"), set(["new", "frame"]));
 }
 
 #[test]

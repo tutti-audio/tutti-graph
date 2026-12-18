@@ -1,4 +1,7 @@
 //! R82, D49: a port index means a position in its own node's table, checked the same in every build.
+//!
+//! "The same in every build" is run, not read: the panic of an out-of-range index is asserted here, and
+//! `cargo nextest run --release` runs these tests in the profile where a `debug_assert` would be gone.
 
 use crate::config;
 use tutti_buffers::{ChannelMap, Float};
@@ -183,15 +186,4 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
     let [b0, b1] = b.declaration().audio_outputs().indices().unwrap();
     assert_eq!(b.audio_output(b0).plane(0), &[7.0; 8]);
     assert_eq!(b.audio_output(b1).plane(0), &[7.0; 8]);
-}
-
-#[test]
-fn the_check_is_one_comparison_with_no_build_dependent_branch() {
-    let source = include_str!("../../src/io.rs");
-    for needle in ["debug_assert", "debug_assertions", "cfg!(", "cfg(debug"] {
-        assert!(!source.contains(needle), "io.rs contains {needle}");
-    }
-    // Every lookup goes through the one checked entry, a `get` against the table's own length.
-    assert!(source.contains("match table.get(port)"));
-    assert!(source.contains("match table.get_mut(port)"));
 }
