@@ -1,6 +1,6 @@
 //! The weights that order the tasks of a stage.
 
-use crate::program::{Op, Program, Task};
+use crate::program::{Op, Task};
 use crate::wire::NodeKey;
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -37,18 +37,15 @@ impl Weights {
         self.measured.get(&key).copied().unwrap_or(Self::UNMEASURED)
     }
 
-    /// The weight of `task` in `program`: the saturating sum of the weights of its ops. A
-    /// `Process` op weighs its node, which is [`UNMEASURED`](Self::UNMEASURED) if the node is not
-    /// in the program's table; every other op weighs zero.
+    /// The weight of `task`: the saturating sum of the weights of its ops. A `Process` op weighs
+    /// its node, which is [`UNMEASURED`](Self::UNMEASURED) if the node has no entry; every other
+    /// op weighs zero.
     #[must_use]
-    pub fn of_task(&self, program: &Program, task: &Task) -> Duration {
+    pub fn of_task(&self, task: &Task) -> Duration {
         task.ops
             .iter()
             .map(|op| match op {
-                Op::Process(process) => program
-                    .nodes
-                    .get(process.node.get() as usize)
-                    .map_or(Self::UNMEASURED, |&key| self.get(key)),
+                Op::Process(process) => self.get(process.node),
                 _ => Duration::ZERO,
             })
             .fold(Duration::ZERO, Duration::saturating_add)

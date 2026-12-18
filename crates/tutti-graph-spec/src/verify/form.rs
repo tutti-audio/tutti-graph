@@ -6,7 +6,8 @@ use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::{Buffers, Draft};
 use crate::program::{Align, Delay, Input, Join, Op, OpId, ValueId, Values};
 use crate::wire::{NodeKey, Wire};
-use tutti_graph_node::{EventCapacity, PortKind};
+use std::collections::BTreeMap;
+use tutti_graph_node::{Declaration, EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
 /// The kind and the id of a value, as the lists of accesses hold them.
@@ -54,19 +55,11 @@ fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
     }
 }
 
-/// Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
+/// Check 1: ids, writers, the processes, the output list, sizes and the task count of the stages.
 pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyError> {
     let program = &draft.program;
     let stage_of = stage_of_tasks(draft)?;
 
-    if !program
-        .nodes
-        .iter()
-        .copied()
-        .eq(graph.nodes().map(|(key, _)| key))
-    {
-        return Err(VerifyError::NodeTable);
-    }
     if !program
         .outputs
         .iter()
@@ -103,7 +96,11 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         output_values: Vec::new(),
     };
     let mut writer: Vec<Option<OpId>> = vec![None; total];
-    let mut processed: Vec<Option<OpId>> = vec![None; program.nodes.len()];
+    // Each node of the graph, with its declaration and the op that processes it so far.
+    let mut processed: BTreeMap<NodeKey, (&Declaration, Option<OpId>)> = graph
+        .nodes()
+        .map(|(key, declaration)| (key, (declaration, None)))
+        .collect();
     let mut audio_users: Vec<Option<OpId>> = vec![None; program.audio.delays.len()];
     let mut event_users: Vec<Option<OpId>> = vec![None; program.events.delays.len()];
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
@@ -143,20 +140,19 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
             }
             match op {
                 Op::Process(p) => {
-                    let node = *program
-                        .nodes
-                        .get(p.node.get() as usize)
-                        .ok_or(VerifyError::UnknownNode { at, node: p.node })?;
-                    if let Some(first) = processed[p.node.get() as usize].replace(at) {
+                    let node = p.node;
+                    let Some((declaration, seen)) = processed.get_mut(&node) else {
+                        return Err(VerifyError::UnknownNode { at, node });
+                    };
+                    let declaration = *declaration;
+                    if let Some(first) = seen.replace(at) {
                         return Err(VerifyError::DuplicateProcess {
                             node,
                             first,
                             second: at,
                         });
                     }
-                    if let Some(declaration) = graph.declaration(node) {
-                        check_process(program, declaration, p, node, at, idle_audio)?;
-                    }
+                    check_process(program, declaration, p, node, at, idle_audio)?;
                 }
                 Op::JoinAudio(j) => check_join(&program.audio.values, j, at)?,
                 Op::JoinEvents(j) => check_join_events(&program.events.values, j, at)?,
@@ -182,10 +178,8 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         }
     }
 
-    for (index, node) in program.nodes.iter().enumerate() {
-        if processed[index].is_none() {
-            return Err(VerifyError::MissingProcess { node: *node });
-        }
+    if let Some((&node, _)) = processed.iter().find(|(_, (_, op))| op.is_none()) {
+        return Err(VerifyError::MissingProcess { node });
     }
 
     for ((key, input), (_, declaration)) in program.outputs.iter().zip(graph.outputs()) {
@@ -316,7 +310,7 @@ fn check_delays<K: Kind>(
 /// Checks a `Process` against its node's declaration.
 fn check_process(
     program: &crate::program::Program,
-    declaration: &tutti_graph_node::Declaration,
+    declaration: &Declaration,
     p: &crate::program::Process,
     node: NodeKey,
     at: OpId,

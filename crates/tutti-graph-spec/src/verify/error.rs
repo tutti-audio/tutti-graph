@@ -2,7 +2,7 @@
 
 use crate::graph::MAX_LATENCY;
 use crate::kind::ValueKind;
-use crate::program::{NodeIndex, OpId};
+use crate::program::OpId;
 use crate::wire::NodeKey;
 use tutti_graph_node::{EventCapacity, PortKind};
 
@@ -18,9 +18,6 @@ pub enum VerifyError {
         /// The tasks the stages count.
         stages: usize,
     },
-    /// The program's node table is not the keys of the `Graph`'s nodes in order.
-    #[error("the program's node table is not the Graph's nodes in key order")]
-    NodeTable,
     /// The program's outputs are not the `Graph`'s outputs in key order.
     #[error("the program's outputs are not the Graph's outputs in key order")]
     OutputKeys,
@@ -122,13 +119,13 @@ pub enum VerifyError {
         /// The second align.
         second: OpId,
     },
-    /// A `Process` names a node the program's table does not have.
-    #[error("{at} processes {node:?}, which is not in the node table")]
+    /// A `Process` names a key that is not a node of the `Graph`: an output, or no key at all.
+    #[error("{at} processes {node}, which is not a node of the Graph")]
     UnknownNode {
         /// The op.
         at: OpId,
-        /// The node index.
-        node: NodeIndex,
+        /// The key the op names.
+        node: NodeKey,
     },
     /// A node has two `Process` ops.
     #[error("the node {node} is processed by {first} and by {second}")]

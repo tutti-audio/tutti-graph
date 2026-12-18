@@ -2,7 +2,7 @@
 
 use crate::fixture::{A, B, MIX, SRC, diamond};
 use core::time::Duration;
-use tutti_graph_spec::{NodeIndex, NodeKey, Op, Task, TaskId, Weights};
+use tutti_graph_spec::{NodeKey, Op, Task, TaskId, Weights};
 
 fn micros(n: u64) -> Duration {
     Duration::from_micros(n)
@@ -32,21 +32,18 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
     assert!(matches!(task.ops[2], Op::Process(_)));
     // The align and the join add nothing to the Process op's weight.
     assert_eq!(
-        weights.of_task(
-            program,
-            &Task::new([task.ops[0].clone(), task.ops[1].clone()])
-        ),
+        weights.of_task(&Task::new([task.ops[0].clone(), task.ops[1].clone()])),
         Duration::ZERO
     );
     assert_eq!(
-        weights.of_task(program, &Task::new([task.ops[2].clone()])),
+        weights.of_task(&Task::new([task.ops[2].clone()])),
         micros(40)
     );
-    assert_eq!(weights.of_task(program, task), micros(40));
+    assert_eq!(weights.of_task(task), micros(40));
     // `b` was never measured, so its task is unmeasured.
     let b = program.task(TaskId::new(2)).unwrap();
     assert_eq!(weights.get(B), Weights::UNMEASURED);
-    assert_eq!(weights.of_task(program, b), Weights::UNMEASURED);
+    assert_eq!(weights.of_task(b), Weights::UNMEASURED);
     // Measured, it weighs its time.
     let weights = Weights::from_iter([
         (SRC, micros(10)),
@@ -54,7 +51,7 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
         (MIX, micros(40)),
         (B, micros(7)),
     ]);
-    assert_eq!(weights.of_task(program, b), micros(7));
+    assert_eq!(weights.of_task(b), micros(7));
 }
 
 #[test]
@@ -64,7 +61,7 @@ fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
     // Task 3 holds an align, a join and the Process of `mix`.
     let task = program.task(TaskId::new(3)).unwrap();
     let weights = Weights::from_iter([(MIX, micros(40))]);
-    assert_eq!(weights.of_task(program, task), micros(40));
+    assert_eq!(weights.of_task(task), micros(40));
     // A task of two nodes weighs their sum; a sum past `Duration::MAX` saturates to the
     // unmeasured weight and never wraps or panics.
     let chain = Task::new([
@@ -72,28 +69,10 @@ fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
         program.tasks[1].ops[0].clone(),
     ]);
     let weights = Weights::from_iter([(SRC, micros(10)), (A, micros(20))]);
-    assert_eq!(weights.of_task(program, &chain), micros(30));
+    assert_eq!(weights.of_task(&chain), micros(30));
     let weights = Weights::from_iter([(SRC, Duration::MAX), (A, micros(1))]);
-    assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
+    assert_eq!(weights.of_task(&chain), Weights::UNMEASURED);
     let weights = Weights::from_iter([(SRC, micros(10))]);
-    assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
-    assert_eq!(
-        Weights::default().of_task(program, task),
-        Weights::UNMEASURED
-    );
-}
-
-#[test]
-fn a_process_of_a_node_outside_the_program_is_unmeasured() {
-    let (_, plan) = diamond();
-    let Op::Process(process) = &plan.program.tasks[0].ops[0] else {
-        unreachable!()
-    };
-    let mut process = process.clone();
-    process.node = NodeIndex::new(99);
-    let weights = Weights::from_iter([(SRC, micros(10))]);
-    assert_eq!(
-        weights.of_task(&plan.program, &Task::new([Op::Process(process)])),
-        Weights::UNMEASURED
-    );
+    assert_eq!(weights.of_task(&chain), Weights::UNMEASURED);
+    assert_eq!(Weights::default().of_task(task), Weights::UNMEASURED);
 }

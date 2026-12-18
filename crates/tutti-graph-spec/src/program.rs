@@ -31,25 +31,6 @@ impl fmt::Display for OpId {
     }
 }
 
-/// The index of a node among the `Graph`'s nodes in key order: the rank of its key. Outputs have no
-/// index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeIndex(u32);
-
-impl NodeIndex {
-    /// The index `index`.
-    #[must_use]
-    pub const fn new(index: u32) -> Self {
-        Self(index)
-    }
-
-    /// The number.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
 /// The sizes of the values of one kind, indexed by [`ValueId`].
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
@@ -159,8 +140,8 @@ impl<K: Kind> Tables<K> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Process {
-    /// The node, by its index in the program's node table.
-    pub node: NodeIndex,
+    /// The node, by its key.
+    pub node: NodeKey,
     /// The node's arrival `a(n)`: the largest accumulated latency over its direct input paths. The
     /// node's output frame is derived from it and the plan's alignment.
     pub arrival: Arrival,
@@ -175,7 +156,7 @@ impl Process {
     /// bindings of its ports.
     #[must_use]
     pub const fn new(
-        node: NodeIndex,
+        node: NodeKey,
         arrival: Arrival,
         audio: Bindings<Audio>,
         events: Bindings<Event>,
@@ -284,8 +265,6 @@ impl Task {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Program {
-    /// The keys of the nodes in order: the index of a node is its position here.
-    pub nodes: Box<[NodeKey]>,
     /// The tasks in the order they run: the position of a task is its [`TaskId`].
     pub tasks: Box<[Task]>,
     /// The audio values and delays.
@@ -297,30 +276,20 @@ pub struct Program {
 }
 
 impl Program {
-    /// A program of the node table `nodes`, the `tasks`, the `audio` and `events` tables, and what
-    /// each output reads.
+    /// A program of the `tasks`, the `audio` and `events` tables, and what each output reads.
     #[must_use]
     pub fn new(
-        nodes: impl IntoIterator<Item = NodeKey>,
         tasks: impl IntoIterator<Item = Task>,
         audio: Tables<Audio>,
         events: Tables<Event>,
         outputs: impl IntoIterator<Item = (NodeKey, Input<Audio>)>,
     ) -> Self {
         Self {
-            nodes: nodes.into_iter().collect(),
             tasks: tasks.into_iter().collect(),
             audio,
             events,
             outputs: outputs.into_iter().collect(),
         }
-    }
-
-    /// The index of the node `key`.
-    #[must_use]
-    pub fn node_of(&self, key: NodeKey) -> Option<NodeIndex> {
-        let at = self.nodes.binary_search(&key).ok()?;
-        Some(NodeIndex(u32::try_from(at).ok()?))
     }
 
     /// The task `task`.

@@ -87,9 +87,7 @@ fn run_task(
                     .iter()
                     .map(|&input| memory.input(input))
                     .collect();
-                let seed = inputs
-                    .iter()
-                    .fold(u64::from(p.node.get()), |acc, &x| mix(acc, x));
+                let seed = inputs.iter().fold(p.node.get(), |acc, &x| mix(acc, x));
                 for (k, out) in p.audio.outputs.iter().enumerate() {
                     memory.set(out.get(), mix(seed, k as u64 + 1));
                 }

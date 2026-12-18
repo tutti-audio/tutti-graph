@@ -1,11 +1,11 @@
 //! The verifier over plans built by hand: one accepted draft and one seeded break for each check.
 
-use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
+use crate::fixture::{MIX, OUT, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, EventCapacity};
 use tutti_graph_spec::{
-    Audio, AudioDelayKey, BufferId, Delay, Draft, Event, Input, Join, MAX_LATENCY, NodeIndex,
-    NodeKey, Op, OpId, Plan, Schedule, TaskId, ValueKind, VerifyError, Wire,
+    Audio, AudioDelayKey, BufferId, Delay, Draft, Event, Input, Join, MAX_LATENCY, NodeKey, Op,
+    OpId, Plan, Schedule, TaskId, ValueKind, VerifyError, Wire,
 };
 use tutti_units::Samples;
 
@@ -235,7 +235,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     graph.add(NodeKey::new(1), sink).unwrap();
     let process = || {
         Op::Process(Process::new(
-            NodeIndex::new(0),
+            NodeKey::new(1),
             Arrival::ZERO,
             Bindings::new([Input::Idle], []),
             Bindings::new([], []),
@@ -244,7 +244,6 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     let draft = |ops: Vec<Op>| {
         Draft::new(
             Program::new(
-                [NodeKey::new(1)],
                 [tutti_graph_spec::Task::new(ops)],
                 Tables::new(Values::new([]), []),
                 Tables::new(Values::new([]), []),
@@ -462,24 +461,25 @@ fn a_process_with_the_wrong_number_of_ports_is_refused() {
 }
 
 #[test]
-fn a_process_for_a_node_past_the_table_is_refused() {
-    let error = refuse(|draft| {
-        let mut ops = ops_of(draft, 1);
-        let Op::Process(process) = &mut ops[0] else {
-            unreachable!()
-        };
-        process.node = NodeIndex::new(9);
-        draft.program.tasks[1].ops = ops.into();
-    });
-    assert!(matches!(error, VerifyError::UnknownNode { .. }));
-}
-
-#[test]
-fn the_node_table_must_be_the_specs_nodes() {
-    let error = refuse(|draft| draft.program.nodes = [SRC, A, B].into());
-    assert_eq!(error, VerifyError::NodeTable);
-    let error = refuse(|draft| draft.program.nodes = [SRC, B, A, MIX].into());
-    assert_eq!(error, VerifyError::NodeTable);
+fn a_process_for_an_output_or_an_absent_key_is_refused() {
+    // OUT is an output of the graph and 9 is no key: neither is a node, so neither can be processed.
+    for key in [OUT, NodeKey::new(9)] {
+        let error = refuse(|draft| {
+            let mut ops = ops_of(draft, 1);
+            let Op::Process(process) = &mut ops[0] else {
+                unreachable!()
+            };
+            process.node = key;
+            draft.program.tasks[1].ops = ops.into();
+        });
+        assert_eq!(
+            error,
+            VerifyError::UnknownNode {
+                at: at(1, 0),
+                node: key
+            }
+        );
+    }
 }
 
 #[test]
@@ -668,9 +668,9 @@ fn the_first_failing_check_is_the_error() {
     let error = refuse(|draft| {
         arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]);
         draft.audio.of_value[4] = BufferId::new(0);
-        draft.program.nodes = [SRC, A, B].into();
+        draft.program.outputs = [].into();
     });
-    assert_eq!(error, VerifyError::NodeTable);
+    assert_eq!(error, VerifyError::OutputKeys);
     let error = refuse(|draft| {
         arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]);
         draft.audio.of_value[4] = BufferId::new(0);

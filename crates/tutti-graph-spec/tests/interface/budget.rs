@@ -12,8 +12,8 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, EditError,
-    Event, Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule,
-    Tables, Task, ValueId, Values, Wire,
+    Event, Graph, Input, Join, NodeKey, Op, Plan, Port, Process, Program, Schedule, Tables, Task,
+    ValueId, Values, Wire,
 };
 use tutti_units::Samples;
 
@@ -166,9 +166,8 @@ fn compile(graph: &Graph) -> Draft {
             }
             output_input.insert(k, input);
         } else {
-            let index = nodes.iter().position(|&n| n == k).unwrap() as u32;
             ops.push(Op::Process(Process::new(
-                NodeIndex::new(index),
+                k,
                 Arrival::new(Samples::new(a[&k])),
                 Bindings::new([input], [value_of(k)]),
                 Bindings::new([], []),
@@ -190,7 +189,6 @@ fn compile(graph: &Graph) -> Draft {
     let tasks: Vec<Task> = by_depth.into_iter().map(|t| tasks[t].clone()).collect();
 
     let program = Program::new(
-        nodes.iter().copied(),
         tasks,
         Tables::new(
             Values::<Audio>::new(vec![ChannelCount::MONO; values]),

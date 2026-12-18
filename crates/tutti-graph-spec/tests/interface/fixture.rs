@@ -14,8 +14,8 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
     Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, Event, Graph,
-    Input, Join, NodeIndex, NodeKey, Op, Port, Process, Program, Schedule, Tables, Task, ValueId,
-    Values, Wire,
+    Input, Join, NodeKey, Op, Port, Process, Program, Schedule, Tables, Task, ValueId, Values,
+    Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -131,16 +131,16 @@ pub(crate) fn diamond() -> (Graph, Draft) {
                    event_inputs: Vec<Input<Event>>,
                    event_outputs: Vec<u32>| {
         Op::Process(Process::new(
-            NodeIndex::new(node),
+            node,
             Arrival::new(Samples::new(arrival)),
             Bindings::new(audio_inputs, audio_outputs.into_iter().map(v)),
             Bindings::new(event_inputs, event_outputs.into_iter().map(ValueId::new)),
         ))
     };
     let tasks: Vec<Task> = vec![
-        Task::new([process(0, 0, vec![Input::Idle], vec![0], vec![], vec![0])]),
+        Task::new([process(SRC, 0, vec![Input::Idle], vec![0], vec![], vec![0])]),
         Task::new([process(
-            1,
+            A,
             0,
             vec![Input::Value(v(0))],
             vec![1],
@@ -148,7 +148,7 @@ pub(crate) fn diamond() -> (Graph, Draft) {
             vec![],
         )]),
         Task::new([process(
-            2,
+            B,
             0,
             vec![Input::Value(v(0))],
             vec![2],
@@ -166,7 +166,7 @@ pub(crate) fn diamond() -> (Graph, Draft) {
                 out: v(4),
             }),
             process(
-                3,
+                MIX,
                 64,
                 vec![Input::Value(v(4))],
                 vec![5],
@@ -176,7 +176,6 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         ]),
     ];
     let program = Program::new(
-        [SRC, A, B, MIX],
         tasks,
         Tables::new(
             Values::<Audio>::new([ChannelCount::STEREO; 6]),
