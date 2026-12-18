@@ -655,3 +655,102 @@ fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
         "the wire audio output 0 of node 1 -> audio input 0 of node 0 would close a cycle"
     );
 }
+
+// R12: the wires into one port come in the order a join sums them.
+
+#[test]
+fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_order_of_connects() {
+    let (declaration, input, [first, second], _, _) = parallel();
+    let mut spec = Spec::new(config());
+    for n in [5, 1, 9, 3] {
+        spec.add(key(n), declaration.clone()).unwrap();
+    }
+    spec.add(key(0), declaration).unwrap();
+    let from = |n: u64, out: AudioOutput| Port::new(key(n), out);
+    let sources = [
+        from(9, first),
+        from(3, second),
+        from(1, first),
+        from(3, first),
+        from(5, second),
+    ];
+    for source in sources {
+        spec.connect(AudioWire::new(source, Port::new(key(0), input)))
+            .unwrap();
+    }
+    let port = Port::new(key(0), input);
+    let mut expected = sources.to_vec();
+    expected.sort();
+    assert_eq!(
+        spec.audio_wires_into(port)
+            .map(|w| w.from)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(spec.audio_wires_into(port).all(|w| w.to == port));
+    // Removing a wire and removing a node take their wires out of the index.
+    spec.disconnect(AudioWire::new(from(3, first), port))
+        .unwrap();
+    spec.remove(key(9)).unwrap();
+    assert_eq!(
+        spec.audio_wires_into(port)
+            .map(|w| w.from)
+            .collect::<Vec<_>>(),
+        [from(1, first), from(3, second), from(5, second)]
+    );
+    // A port with no wire, and a port of a node that is not there, have none.
+    assert_eq!(spec.audio_wires_into(Port::new(key(1), input)).count(), 0);
+    assert_eq!(spec.audio_wires_into(Port::new(key(77), input)).count(), 0);
+}
+
+#[test]
+fn the_event_wires_into_a_port_come_in_the_order_of_their_source_ports() {
+    let (declaration, _, _, event_input, event_output) = parallel();
+    let mut spec = Spec::new(config());
+    for n in 0..4 {
+        spec.add(key(n), declaration.clone()).unwrap();
+    }
+    for n in [2, 1, 3] {
+        spec.connect(EventWire::new(
+            Port::new(key(n), event_output),
+            Port::new(key(0), event_input),
+        ))
+        .unwrap();
+    }
+    let port = Port::new(key(0), event_input);
+    assert_eq!(
+        spec.event_wires_into(port)
+            .map(|w| w.from.key.get())
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    spec.remove(key(2)).unwrap();
+    assert_eq!(
+        spec.event_wires_into(port)
+            .map(|w| w.from.key.get())
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+}
+
+#[test]
+fn keys_merge_the_nodes_and_the_outputs_in_key_order() {
+    let (mut spec, _, _) = nodes(0);
+    for (n, is_output) in [(30, false), (10, true), (20, false), (5, true), (40, true)] {
+        if is_output {
+            spec.add_output(key(n), ChannelMap::MONO).unwrap();
+        } else {
+            spec.add(key(n), pass(ChannelMap::MONO).0).unwrap();
+        }
+    }
+    assert_eq!(
+        spec.keys().map(NodeKey::get).collect::<Vec<_>>(),
+        [5, 10, 20, 30, 40]
+    );
+    spec.remove(key(20)).unwrap();
+    assert_eq!(
+        spec.keys().map(NodeKey::get).collect::<Vec<_>>(),
+        [5, 10, 30, 40]
+    );
+    assert_eq!(Spec::new(config()).keys().count(), 0);
+}
