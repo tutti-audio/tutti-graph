@@ -8,7 +8,8 @@ use tutti_graph_pool::{BuildError, ThreadPoolBuilder};
 
 #[test]
 fn more_workers_than_the_pool_counts_are_refused() {
-    let error = ThreadPoolBuilder::new(step_budget())
+    let error = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(ThreadPoolBuilder::MAX_THREADS + 1)
         .spawn_handler(|_| Ok(()))
         .build()
@@ -22,7 +23,8 @@ fn more_workers_than_the_pool_counts_are_refused() {
 
 #[test]
 fn workers_with_no_spawn_handler_are_refused() {
-    let error = ThreadPoolBuilder::new(step_budget())
+    let error = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(2)
         .build()
         .unwrap_err();
@@ -33,7 +35,8 @@ fn workers_with_no_spawn_handler_are_refused() {
 fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
     let handed = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&handed);
-    let error = ThreadPoolBuilder::new(step_budget())
+    let error = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(3)
         .spawn_handler(move |worker| {
             if worker.index() == 1 {
@@ -58,7 +61,8 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
 #[test]
 fn no_worker_needs_no_handler() {
     assert_eq!(
-        ThreadPoolBuilder::new(step_budget())
+        ThreadPoolBuilder::new()
+            .spin(step_budget())
             .build()
             .unwrap()
             .num_threads(),
@@ -71,7 +75,8 @@ fn the_participants_are_the_workers_and_the_caller() {
     for workers in [0, 1, 3, 9] {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&handed);
-        let pool = ThreadPoolBuilder::new(step_budget())
+        let pool = ThreadPoolBuilder::new()
+            .spin(step_budget())
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 sink.lock().unwrap().push(worker);
@@ -86,7 +91,8 @@ fn the_participants_are_the_workers_and_the_caller() {
 
 #[test]
 fn a_builder_with_its_handler_moves_to_another_thread() {
-    let builder = ThreadPoolBuilder::new(step_budget())
+    let builder = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(2)
         .spawn_handler(|_| Ok(()));
     let pool = std::thread::spawn(move || builder.build())
@@ -94,4 +100,15 @@ fn a_builder_with_its_handler_moves_to_another_thread() {
         .unwrap()
         .unwrap();
     assert_eq!(pool.num_threads(), 2);
+}
+
+#[test]
+fn a_pool_built_with_no_setting_runs_a_schedule() {
+    let schedule = crate::rig::schedule_of(&[1, 1, 1]);
+    let mut pool = ThreadPoolBuilder::new().build().unwrap();
+    let ran = std::sync::atomic::AtomicU32::new(0);
+    pool.for_each(&schedule, |_task| {
+        ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert_eq!(ran.into_inner(), 3);
 }

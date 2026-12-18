@@ -70,7 +70,8 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
     // The handler takes the workers and never runs them: the absent-worker case of the model.
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&kept);
-    let mut pool = tutti_graph_pool::ThreadPoolBuilder::new(step_budget())
+    let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(4)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);
@@ -91,7 +92,8 @@ fn workers_started_between_calls_join_later_calls() {
     let schedule = schedule_of(&[6, 6, 6]);
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&kept);
-    let mut pool = tutti_graph_pool::ThreadPoolBuilder::new(step_budget())
+    let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);

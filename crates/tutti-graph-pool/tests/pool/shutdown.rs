@@ -31,7 +31,8 @@ fn workers_that_never_ran_a_block_return_at_once_when_the_pool_is_dropped() {
 fn a_worker_run_after_the_pool_was_dropped_returns_at_once() {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
-    let pool = ThreadPoolBuilder::new(step_budget())
+    let pool = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);

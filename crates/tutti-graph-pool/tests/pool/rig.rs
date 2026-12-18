@@ -24,7 +24,8 @@ impl Rig {
     pub(crate) fn with_spin(workers: usize, spin: SpinBudget) -> Self {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
-        let pool = ThreadPoolBuilder::new(spin)
+        let pool = ThreadPoolBuilder::new()
+            .spin(spin)
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()

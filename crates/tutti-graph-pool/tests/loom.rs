@@ -40,7 +40,8 @@ type Workers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 fn pool(workers: usize) -> (ThreadPool, Workers) {
     let handles: Workers = Arc::default();
     let kept = Arc::clone(&handles);
-    let pool = ThreadPoolBuilder::new(budget())
+    let pool = ThreadPoolBuilder::new()
+        .spin(budget())
         .num_threads(workers)
         .spawn_handler(move |worker| {
             kept.lock()

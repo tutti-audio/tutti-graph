@@ -55,6 +55,8 @@ atomic_refcell = "0.1.13"
 arrayvec = { version = "0.7.6", default-features = false }
 # The `Error` derive of the crates' error types, with core's `Error`.
 thiserror = { version = "2", default-features = false }
+# The pool's default clock: std's `Instant` on native targets, `performance.now()` on the web.
+web-time = "1.1.0"
 # The loom models of the pool; a dev-dependency under `cfg(loom)`.
 loom = "0.7.3"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

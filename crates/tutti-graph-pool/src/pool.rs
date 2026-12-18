@@ -52,6 +52,12 @@ pub struct ThreadPoolBuilder {
     spawn: Option<SpawnHandler>,
 }
 
+impl Default for ThreadPoolBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl std::fmt::Debug for ThreadPoolBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThreadPoolBuilder")
@@ -66,14 +72,20 @@ impl ThreadPoolBuilder {
     /// The most workers a pool supports.
     pub const MAX_THREADS: usize = u16::MAX as usize;
 
-    /// A builder for a pool with no worker, whose caller and workers idle by `spin`. The budget is
-    /// an argument, so a pool cannot be built without a [`Clock`](crate::Clock).
-    pub fn new(spin: SpinBudget) -> Self {
+    /// A builder for a pool with no worker, whose caller and workers idle by the default
+    /// [`SpinBudget`].
+    pub fn new() -> Self {
         Self {
             workers: 0,
-            spin,
+            spin: SpinBudget::default(),
             spawn: None,
         }
+    }
+
+    /// The budget by which the caller and the workers idle at a stage boundary.
+    pub fn spin(mut self, budget: SpinBudget) -> Self {
+        self.spin = budget;
+        self
     }
 
     /// The number of workers, 0 or more. The calling thread of `for_each` works in addition.

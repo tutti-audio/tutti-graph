@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
+use web_time::Instant;
+
 use crate::sync::spin_loop;
 
 #[cfg_attr(
@@ -44,6 +46,39 @@ where
     }
 }
 
+/// The default [`Clock`]: the time since the clock was made, on a monotonic source that never goes
+/// back. The source is `web_time::Instant`: std's `Instant` on native targets and
+/// `performance.now()` on the web. It is named for the guarantee it gives, which is the one the
+/// pool relies on.
+///
+/// `now` reads the source and allocates, locks and blocks on nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct MonotonicClock {
+    origin: Instant,
+}
+
+impl MonotonicClock {
+    /// A clock whose origin is now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+        }
+    }
+}
+
+impl Default for MonotonicClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for MonotonicClock {
+    fn now(&self) -> Duration {
+        Instant::now().saturating_duration_since(self.origin)
+    }
+}
+
 /// How long a thread that waits at a stage boundary spins before it gives way, in time on a
 /// [`Clock`].
 ///
@@ -54,8 +89,9 @@ where
 /// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at
 /// most that many spins.
 ///
-/// The clock is required: a pool is built with a budget, so no pool runs on a count that differs
-/// from these times. The budget is built on the control side; reading the clock allocates nothing.
+/// [`SpinBudget::default`] reads a [`MonotonicClock`]; [`SpinBudget::new`] takes the session's own
+/// clock, or a test's. The budget is built on the control side; reading the clock allocates
+/// nothing.
 ///
 /// A pool keeps its budget for its life. The caller's yield is a share of the block period, so
 /// the owner builds the budget from the driver's buffer period and builds a new pool when the
@@ -96,6 +132,13 @@ impl SpinBudget {
     pub fn worker_leave_after(mut self, after: Duration) -> Self {
         self.worker_leave_after = after;
         self
+    }
+}
+
+impl Default for SpinBudget {
+    /// The default times on a [`MonotonicClock`] whose origin is now.
+    fn default() -> Self {
+        Self::new(MonotonicClock::new())
     }
 }
 
@@ -203,6 +246,28 @@ mod tests {
         SpinBudget::new(clock.clone())
             .caller_yield_after(STEP * caller_steps)
             .worker_leave_after(STEP * worker_steps)
+    }
+
+    #[test]
+    fn the_default_budget_clock_moves_forward() {
+        let clock = MonotonicClock::new();
+        let first = clock.now();
+        std::thread::sleep(Duration::from_millis(2));
+        let second = clock.now();
+        assert!(second >= first, "{second:?} is before {first:?}");
+        assert!(
+            second > Duration::ZERO,
+            "the clock stayed at its origin across a wait"
+        );
+    }
+
+    #[test]
+    fn the_default_budget_reads_the_monotonic_clock() {
+        let budget = SpinBudget::default();
+        let idle = Idle::new(Role::Worker, &budget, 0);
+        let first = idle.clock.now();
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(idle.clock.now() > first);
     }
 
     #[test]

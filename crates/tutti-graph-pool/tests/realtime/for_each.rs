@@ -22,7 +22,8 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
     for workers in [0usize, 1, 3] {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
-        let mut pool = ThreadPoolBuilder::new(step_budget())
+        let mut pool = ThreadPoolBuilder::new()
+            .spin(step_budget())
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()

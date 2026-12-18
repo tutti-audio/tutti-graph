@@ -21,7 +21,8 @@ fn the_pool_starts_no_thread_of_its_own() {
     let builder_thread = std::thread::current().id();
     let handed = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&handed);
-    let mut pool = ThreadPoolBuilder::new(step_budget())
+    let mut pool = ThreadPoolBuilder::new()
+        .spin(step_budget())
         .num_threads(3)
         .spawn_handler(move |worker| {
             assert_eq!(std::thread::current().id(), builder_thread);

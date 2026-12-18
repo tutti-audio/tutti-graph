@@ -21,6 +21,8 @@ workspace = true
 [dependencies]
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# The default clock of `SpinBudget`.
+web-time.workspace = true
 
 [target.'cfg(loom)'.dependencies]
 # The loom models run the shipped code: under `--cfg loom` its atomics, mutex and threads are loom's.
