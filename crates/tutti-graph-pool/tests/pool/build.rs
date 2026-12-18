@@ -3,11 +3,12 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use tutti_graph_pool::testing::step_budget;
 use tutti_graph_pool::{BuildError, ThreadPoolBuilder};
 
 #[test]
 fn more_workers_than_the_pool_counts_are_refused() {
-    let error = ThreadPoolBuilder::new()
+    let error = ThreadPoolBuilder::new(step_budget())
         .num_threads(ThreadPoolBuilder::MAX_THREADS + 1)
         .spawn_handler(|_| Ok(()))
         .build()
@@ -21,7 +22,10 @@ fn more_workers_than_the_pool_counts_are_refused() {
 
 #[test]
 fn workers_with_no_spawn_handler_are_refused() {
-    let error = ThreadPoolBuilder::new().num_threads(2).build().unwrap_err();
+    let error = ThreadPoolBuilder::new(step_budget())
+        .num_threads(2)
+        .build()
+        .unwrap_err();
     assert!(matches!(error, BuildError::NoSpawnHandler { workers: 2 }));
 }
 
@@ -29,7 +33,7 @@ fn workers_with_no_spawn_handler_are_refused() {
 fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
     let handed = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&handed);
-    let error = ThreadPoolBuilder::new()
+    let error = ThreadPoolBuilder::new(step_budget())
         .num_threads(3)
         .spawn_handler(move |worker| {
             if worker.index() == 1 {
@@ -53,7 +57,13 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
 
 #[test]
 fn no_worker_needs_no_handler() {
-    assert_eq!(ThreadPoolBuilder::new().build().unwrap().num_threads(), 0);
+    assert_eq!(
+        ThreadPoolBuilder::new(step_budget())
+            .build()
+            .unwrap()
+            .num_threads(),
+        0
+    );
 }
 
 #[test]
@@ -61,7 +71,7 @@ fn the_participants_are_the_workers_and_the_caller() {
     for workers in [0, 1, 3, 9] {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&handed);
-        let pool = ThreadPoolBuilder::new()
+        let pool = ThreadPoolBuilder::new(step_budget())
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 sink.lock().unwrap().push(worker);
@@ -76,7 +86,7 @@ fn the_participants_are_the_workers_and_the_caller() {
 
 #[test]
 fn a_builder_with_its_handler_moves_to_another_thread() {
-    let builder = ThreadPoolBuilder::new()
+    let builder = ThreadPoolBuilder::new(step_budget())
         .num_threads(2)
         .spawn_handler(|_| Ok(()));
     let pool = std::thread::spawn(move || builder.build())

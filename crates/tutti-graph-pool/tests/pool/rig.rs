@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use tutti_graph_pool::testing::step_budget;
 use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
 
 /// The worker counts every property runs at: none, one, an odd few, and more than the schedules
@@ -17,15 +18,14 @@ pub(crate) struct Rig {
 
 impl Rig {
     pub(crate) fn new(workers: usize) -> Self {
-        Self::with_spin(workers, SpinBudget::default())
+        Self::with_spin(workers, step_budget())
     }
 
     pub(crate) fn with_spin(workers: usize, spin: SpinBudget) -> Self {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
-        let pool = ThreadPoolBuilder::new()
+        let pool = ThreadPoolBuilder::new(spin)
             .num_threads(workers)
-            .spin(spin)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()
                     .name(worker.name())

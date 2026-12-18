@@ -132,16 +132,19 @@ impl Dispatch {
 mod loom_tests {
     use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
 
+    use std::time::Duration;
+
     use loom::sync::Arc;
 
     use super::*;
-    use crate::idle::CountedBudget;
+    use crate::testing::StepClock;
 
     /// A worker whose budget is spent at a stage boundary returns from `work` while tasks remain
     /// untaken, and the caller then runs the rest: each task runs once. The model reaches the
-    /// leave, which the final assertion needs. A worker leaves on its first empty wait here: loom
-    /// switches threads at every spin, so with a budget of three the caller finishes its task
-    /// between the waits and the leave is out of reach at three preemptions.
+    /// leave, which the final assertion needs. The budget is zero steps, so a worker leaves on
+    /// its first empty wait: loom switches threads at every spin, so with a budget of a step or
+    /// more the caller finishes its task between the waits and the leave is out of reach at three
+    /// preemptions. The clock reads at every wait under loom, and is fresh in each execution.
     #[test]
     fn a_worker_whose_budget_is_spent_at_a_stage_boundary_leaves_and_the_caller_finishes_the_block()
     {
@@ -152,7 +155,10 @@ mod loom_tests {
                 Schedule::new([vec![TaskId::new(0), TaskId::new(1)], vec![TaskId::new(2)]])
                     .unwrap(),
             );
-            let budget = Arc::new(SpinBudget::from(CountedBudget::new(2, 1)));
+            let budget = Arc::new(
+                SpinBudget::new(StepClock::new(Duration::from_micros(1)))
+                    .worker_leave_after(Duration::ZERO),
+            );
             let panics = Arc::new(PanicSlot::default());
             let runs: Arc<Vec<AtomicU32>> = Arc::new((0..3).map(|_| AtomicU32::new(0)).collect());
             dispatch.begin();

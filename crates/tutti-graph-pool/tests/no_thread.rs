@@ -7,6 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use tutti_graph_pool::testing::step_budget;
 use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
 
 /// The number of threads in this process, read from the kernel.
@@ -20,7 +21,7 @@ fn the_pool_starts_no_thread_of_its_own() {
     let builder_thread = std::thread::current().id();
     let handed = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&handed);
-    let mut pool = ThreadPoolBuilder::new()
+    let mut pool = ThreadPoolBuilder::new(step_budget())
         .num_threads(3)
         .spawn_handler(move |worker| {
             assert_eq!(std::thread::current().id(), builder_thread);

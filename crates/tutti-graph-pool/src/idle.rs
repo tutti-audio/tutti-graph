@@ -16,14 +16,19 @@ use crate::sync::spin_loop;
 )]
 mod yielding;
 
-/// How many empty waits pass between two reads of the clock.
+/// How many empty waits pass between two reads of the clock. A loom model switches threads at
+/// every spin, so a worker that must reach its leave inside the model's preemption bound reads the
+/// clock at every wait there.
+#[cfg(not(loom))]
 const CLOCK_EVERY: u32 = 64;
+#[cfg(loom)]
+const CLOCK_EVERY: u32 = 1;
 
 /// A clock the pool reads while a thread spins: the time since a fixed origin, which never goes
-/// back. The session supplies it (a [`TimedBudget`] owns one), so the pool reads the session's
+/// back. The session supplies it (a [`SpinBudget`] owns one), so the pool reads the session's
 /// time and not a clock of its own.
 ///
-/// `now` is called on the audio thread and on workers, every 64 empty waits: it allocates, locks
+/// `now` is called on the audio thread and on workers, at the first empty wait and every 64 after: it allocates, locks
 /// and blocks on nothing. Any `Fn() -> Duration` that is `Send + Sync` is a `Clock`.
 pub trait Clock: Send + Sync {
     /// The time since the clock's origin.
@@ -39,27 +44,31 @@ where
     }
 }
 
-/// A [`SpinBudget`] in time, read from a [`Clock`].
+/// How long a thread that waits at a stage boundary spins before it gives way, in time on a
+/// [`Clock`].
 ///
-/// The caller yields once after [`CALLER_YIELD_AFTER`](Self::CALLER_YIELD_AFTER) of waiting at a
-/// stage boundary and a worker leaves the block after
-/// [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER), unless set otherwise. The clock is read every
-/// 64 empty waits, so a wait overshoots by at most that many spins.
+/// The caller yields once after [`CALLER_YIELD_AFTER`](Self::CALLER_YIELD_AFTER) of waiting, on
+/// Linux and Android, and spins on elsewhere; it never leaves while tasks remain. A worker leaves
+/// the block after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER): it takes no task then,
+/// because it takes one only when its stage is open. The clock is read at the first empty wait and
+/// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at most that many spins.
+///
+/// The clock is required: a pool is built with a budget, so no pool runs on a count that differs
+/// from these times. The budget is built on the control side; reading the clock allocates nothing.
 #[derive(Clone)]
-pub struct TimedBudget {
+pub struct SpinBudget {
     clock: Arc<dyn Clock>,
     caller_yield_after: Duration,
     worker_leave_after: Duration,
 }
 
-impl TimedBudget {
+impl SpinBudget {
     /// The time the caller spins before one yield, by default.
     pub const CALLER_YIELD_AFTER: Duration = Duration::from_micros(250);
     /// The time a worker spins at a stage boundary before it leaves the block, by default.
     pub const WORKER_LEAVE_AFTER: Duration = Duration::from_micros(15);
 
-    /// A budget with the default times, read from `clock`. The clock is stored here, on the
-    /// control side: reading it allocates nothing.
+    /// A budget with the default times, read from `clock`.
     #[must_use]
     pub fn new(clock: impl Clock + 'static) -> Self {
         Self {
@@ -84,108 +93,12 @@ impl TimedBudget {
     }
 }
 
-impl std::fmt::Debug for TimedBudget {
+impl std::fmt::Debug for SpinBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TimedBudget")
+        f.debug_struct("SpinBudget")
             .field("caller_yield_after", &self.caller_yield_after)
             .field("worker_leave_after", &self.worker_leave_after)
             .finish_non_exhaustive()
-    }
-}
-
-/// A [`SpinBudget`] in empty waits, with no clock.
-///
-/// The caller yields at every `caller_yield_every`th empty wait and a worker leaves at its
-/// `worker_leave_after`th. A count of zero is one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CountedBudget {
-    caller_yield_every: u32,
-    worker_leave_after: u32,
-}
-
-impl CountedBudget {
-    /// A budget of `caller_yield_every` empty waits for the caller and `worker_leave_after` for a
-    /// worker.
-    #[must_use]
-    pub const fn new(caller_yield_every: u32, worker_leave_after: u32) -> Self {
-        Self {
-            caller_yield_every,
-            worker_leave_after,
-        }
-    }
-}
-
-impl Default for CountedBudget {
-    /// The caller yields every 16384 empty waits and a worker leaves on its 1024th.
-    fn default() -> Self {
-        Self::new(1 << 14, 1 << 10)
-    }
-}
-
-/// How long a thread that waits at a stage boundary spins before it gives way.
-///
-/// The caller yields once when its budget is spent, on Linux and Android, and spins on elsewhere;
-/// it never leaves while tasks remain. A worker leaves the block when its budget is spent: it
-/// takes no task then, because it takes one only when its stage is open.
-///
-/// A budget is a [`TimedBudget`], which reads the session's [`Clock`], or a [`CountedBudget`], a
-/// count of empty waits that needs none. Each has its own settings, so no setting of one kind
-/// can be given to the other. The default is the default [`CountedBudget`].
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum SpinBudget {
-    /// A span of time on a clock.
-    Timed(TimedBudget),
-    /// A count of empty waits.
-    Counted(CountedBudget),
-}
-
-impl Default for SpinBudget {
-    fn default() -> Self {
-        Self::Counted(CountedBudget::default())
-    }
-}
-
-impl From<TimedBudget> for SpinBudget {
-    fn from(budget: TimedBudget) -> Self {
-        Self::Timed(budget)
-    }
-}
-
-impl From<CountedBudget> for SpinBudget {
-    fn from(budget: CountedBudget) -> Self {
-        Self::Counted(budget)
-    }
-}
-
-/// One side's limit, borrowed from the pool's budget.
-#[derive(Clone, Copy)]
-enum Limit<'a> {
-    Time {
-        clock: &'a dyn Clock,
-        after: Duration,
-    },
-    Spins(u32),
-}
-
-impl Limit<'_> {
-    fn of(budget: &SpinBudget, role: Role) -> Limit<'_> {
-        match (budget, role) {
-            (SpinBudget::Timed(timed), Role::Caller) => Limit::Time {
-                clock: &*timed.clock,
-                after: timed.caller_yield_after,
-            },
-            (SpinBudget::Timed(timed), Role::Worker) => Limit::Time {
-                clock: &*timed.clock,
-                after: timed.worker_leave_after,
-            },
-            (SpinBudget::Counted(counted), Role::Caller) => {
-                Limit::Spins(counted.caller_yield_every)
-            }
-            (SpinBudget::Counted(counted), Role::Worker) => {
-                Limit::Spins(counted.worker_leave_after)
-            }
-        }
     }
 }
 
@@ -210,7 +123,8 @@ pub(crate) enum Wait {
 /// One thread's wait for progress. It restarts whenever the progress count it is shown moves.
 pub(crate) struct Idle<'a> {
     role: Role,
-    limit: Limit<'a>,
+    clock: &'a dyn Clock,
+    after: Duration,
     spins: u32,
     started: Option<Duration>,
     progress: u32,
@@ -220,7 +134,11 @@ impl<'a> Idle<'a> {
     pub(crate) fn new(role: Role, budget: &'a SpinBudget, progress: u32) -> Self {
         Self {
             role,
-            limit: Limit::of(budget, role),
+            clock: &*budget.clock,
+            after: match role {
+                Role::Caller => budget.caller_yield_after,
+                Role::Worker => budget.worker_leave_after,
+            },
             spins: 0,
             started: None,
             progress,
@@ -256,110 +174,107 @@ impl<'a> Idle<'a> {
     }
 
     fn spent(&mut self) -> bool {
-        match self.limit {
-            Limit::Spins(count) => self.spins >= count.max(1),
-            Limit::Time { clock, after } => {
-                let first = self.started.is_none();
-                if !first && !self.spins.is_multiple_of(CLOCK_EVERY) {
-                    return false;
-                }
-                let now = clock.now();
-                match self.started {
-                    None => {
-                        self.started = Some(now);
-                        false
-                    }
-                    Some(start) => now.saturating_sub(start) >= after,
-                }
-            }
+        let first = self.started.is_none();
+        if !first && !self.spins.is_multiple_of(CLOCK_EVERY) {
+            return false;
         }
+        let now = self.clock.now();
+        let start = *self.started.get_or_insert(now);
+        now.saturating_sub(start) >= self.after
     }
 }
 
 #[cfg(all(test, not(loom)))]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
+    use crate::testing::StepClock;
 
-    thread_local! {
-        static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-        static READS: Cell<u32> = const { Cell::new(0) };
-    }
+    const STEP: Duration = Duration::from_micros(1);
 
-    fn clock() -> Duration {
-        READS.with(|reads| reads.set(reads.get() + 1));
-        NOW.with(Cell::get)
-    }
-
-    fn set_now(micros: u64) {
-        NOW.with(|now| now.set(Duration::from_micros(micros)));
-        READS.with(|reads| reads.set(0));
+    /// A budget on a clock that steps 1 us per read, so a duration of `n` us is `n` reads after the
+    /// first one.
+    fn budget(clock: &StepClock, caller_steps: u32, worker_steps: u32) -> SpinBudget {
+        SpinBudget::new(clock.clone())
+            .caller_yield_after(STEP * caller_steps)
+            .worker_leave_after(STEP * worker_steps)
     }
 
     #[test]
-    fn a_counted_worker_leaves_on_its_third_empty_wait() {
-        let budget = SpinBudget::from(CountedBudget::new(2, 3));
+    fn a_worker_leaves_on_its_third_clock_read() {
+        let clock = StepClock::new(STEP);
+        let budget = budget(&clock, 1, 2);
         let mut idle = Idle::new(Role::Worker, &budget, 0);
-        assert_eq!(idle.wait(0), Wait::Stay);
-        assert_eq!(idle.wait(0), Wait::Stay);
-        assert_eq!(idle.wait(0), Wait::Leave);
-    }
-
-    #[test]
-    fn a_counted_caller_stays_and_starts_over_at_every_second_wait() {
-        let budget = SpinBudget::from(CountedBudget::new(2, 3));
-        let mut idle = Idle::new(Role::Caller, &budget, 0);
-        for _ in 0..10 {
+        // Reads fall on waits 1, 64, 128: the first starts the timer, the third is 2 steps on.
+        for _ in 0..(2 * CLOCK_EVERY - 1) {
             assert_eq!(idle.wait(0), Wait::Stay);
         }
-        assert_eq!(idle.spins, 0, "the tenth wait is the fifth yield");
+        assert_eq!(idle.wait(0), Wait::Leave);
+        assert_eq!(clock.reads(), 3);
+    }
+
+    #[test]
+    fn a_worker_with_a_budget_of_zero_leaves_on_its_first_wait() {
+        let clock = StepClock::new(STEP);
+        let budget = SpinBudget::new(clock.clone()).worker_leave_after(Duration::ZERO);
+        let mut idle = Idle::new(Role::Worker, &budget, 0);
+        assert_eq!(idle.wait(0), Wait::Leave);
+        assert_eq!(clock.reads(), 1);
+    }
+
+    #[test]
+    fn a_caller_stays_and_starts_over_at_its_second_clock_read() {
+        let clock = StepClock::new(STEP);
+        let budget = budget(&clock, 1, 2);
+        let mut idle = Idle::new(Role::Caller, &budget, 0);
+        for _ in 0..(CLOCK_EVERY - 1) {
+            assert_eq!(idle.wait(0), Wait::Stay);
+        }
+        assert_eq!(idle.spins, CLOCK_EVERY - 1);
+        assert_eq!(idle.wait(0), Wait::Stay);
+        assert_eq!(idle.spins, 0, "the second read is one step on: a yield");
+        for _ in 0..(3 * CLOCK_EVERY) {
+            assert_eq!(idle.wait(0), Wait::Stay, "a caller never leaves");
+        }
+        assert_eq!(idle.spins, 0, "every second read is a yield");
     }
 
     #[test]
     fn progress_restarts_the_wait() {
-        let budget = SpinBudget::from(CountedBudget::new(2, 3));
+        let clock = StepClock::new(STEP);
+        let budget = budget(&clock, 1, 2);
         let mut idle = Idle::new(Role::Worker, &budget, 0);
-        assert_eq!(idle.wait(0), Wait::Stay);
-        assert_eq!(idle.wait(0), Wait::Stay);
+        for _ in 0..(2 * CLOCK_EVERY - 1) {
+            assert_eq!(idle.wait(0), Wait::Stay);
+        }
         assert_eq!(idle.wait(1), Wait::Stay, "finished moved");
-        assert_eq!(idle.wait(1), Wait::Stay);
+        for _ in 0..(2 * CLOCK_EVERY - 2) {
+            assert_eq!(idle.wait(1), Wait::Stay);
+        }
         assert_eq!(idle.wait(1), Wait::Leave);
     }
 
     #[test]
-    fn a_timed_worker_leaves_when_its_budget_has_passed_on_a_clock_read() {
-        set_now(1_000);
-        let budget = SpinBudget::from(TimedBudget::new(clock));
+    fn a_worker_stays_while_the_clock_reads_inside_its_budget() {
+        let clock = StepClock::new(STEP);
+        let budget = budget(&clock, 1, 1_000);
         let mut idle = Idle::new(Role::Worker, &budget, 0);
-        // The first wait reads the clock and starts the timer.
-        assert_eq!(idle.wait(0), Wait::Stay);
-        // 14 us pass: inside the 15 us budget, however many waits read the clock.
-        set_now(1_014);
-        for _ in 0..(CLOCK_EVERY * 2) {
+        for _ in 0..(CLOCK_EVERY * 100) {
             assert_eq!(idle.wait(0), Wait::Stay);
-        }
-        set_now(1_015);
-        let mut waits = 0;
-        while idle.wait(0) == Wait::Stay {
-            waits += 1;
-            assert!(
-                waits <= CLOCK_EVERY,
-                "the clock is read at least every 64 waits"
-            );
         }
     }
 
     #[test]
-    fn a_timed_wait_reads_the_clock_once_per_64_waits() {
-        set_now(0);
-        let budget =
-            SpinBudget::from(TimedBudget::new(clock).worker_leave_after(Duration::from_secs(1)));
+    fn a_wait_reads_the_clock_once_per_64_waits() {
+        let clock = StepClock::new(STEP);
+        let budget = budget(&clock, 1, 1_000);
         let mut idle = Idle::new(Role::Worker, &budget, 0);
         for _ in 0..(CLOCK_EVERY * 3) {
             assert_eq!(idle.wait(0), Wait::Stay);
         }
-        let reads = READS.with(Cell::get);
-        assert_eq!(reads, 1 + 3, "the start, then one read per 64 waits");
+        assert_eq!(
+            clock.reads(),
+            1 + 3,
+            "the start, then one read per 64 waits"
+        );
     }
 }

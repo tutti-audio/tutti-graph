@@ -14,24 +14,34 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
+use std::time::Duration;
 
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use loom::sync::{Arc, Mutex};
 use loom::thread::{JoinHandle, ThreadId};
-use tutti_graph_pool::{CountedBudget, Schedule, TaskId, ThreadPool, ThreadPoolBuilder};
+use tutti_graph_pool::testing::StepClock;
+use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
 
-/// The budget of SPEC 8.3 (c): the caller yields every second empty wait, a worker leaves on its
-/// third.
-const COUNTS: CountedBudget = CountedBudget::new(2, 3);
+const STEP: Duration = Duration::from_micros(1);
+
+/// The budget of SPEC 8.3 (c) in clock steps: the caller yields at its second empty wait (one step
+/// after the wait that starts its timer) and a worker leaves on its third (two steps). The clock
+/// is made here, inside the model's closure, so its count is fresh in every execution; it is a std
+/// atomic, so reading it is no scheduling point and adds no schedule to explore. A loom build reads
+/// the clock at every empty wait.
+fn budget() -> SpinBudget {
+    SpinBudget::new(StepClock::new(STEP))
+        .caller_yield_after(STEP)
+        .worker_leave_after(STEP * 2)
+}
 
 type Workers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 fn pool(workers: usize) -> (ThreadPool, Workers) {
     let handles: Workers = Arc::default();
     let kept = Arc::clone(&handles);
-    let pool = ThreadPoolBuilder::new()
+    let pool = ThreadPoolBuilder::new(budget())
         .num_threads(workers)
-        .spin(COUNTS)
         .spawn_handler(move |worker| {
             kept.lock()
                 .unwrap()

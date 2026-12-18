@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPoolBuilder};
+use tutti_graph_pool::testing::step_budget;
+use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
 
 use crate::{COUNTED, WINDOW, opt_in};
 
@@ -21,9 +22,8 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
     for workers in [0usize, 1, 3] {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
-        let mut pool = ThreadPoolBuilder::new()
+        let mut pool = ThreadPoolBuilder::new(step_budget())
             .num_threads(workers)
-            .spin(SpinBudget::default())
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()
                     .name(worker.name())
