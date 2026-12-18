@@ -14,7 +14,7 @@
 //! // Two stages: tasks 0 and 1 are independent, task 2 runs after both.
 //! let schedule = Schedule::new([2, 1]).unwrap();
 //!
-//! // No workers: the calling thread runs the tasks in schedule order. `.spin(budget)` sets the
+//! // No workers: the calling thread runs the tasks in schedule order. `.spin_budget(budget)` sets the
 //! // idle budget; the default is `SpinBudget::default()`.
 //! let mut pool = ThreadPoolBuilder::new().build().unwrap();
 //! let ran = AtomicU32::new(0);
@@ -41,7 +41,7 @@
 //! A thread that waits at a stage boundary spins, and the [`SpinBudget`] says for how long, in
 //! time on a [`Clock`]: the caller yields after 250 us and a worker leaves the block after 15 us,
 //! unless set otherwise. The default budget reads a [`MonotonicClock`] (`web_time::Instant`, so it
-//! also runs on the web); [`ThreadPoolBuilder::spin`] sets another, built from the driver's buffer
+//! also runs on the web); [`ThreadPoolBuilder::spin_budget`] sets another, built from the driver's buffer
 //! period or on a clock of the session's own. The [`testing`] module holds a clock that steps a
 //! fixed time at each read, which the loom models and the tests use.
 //!
@@ -64,5 +64,5 @@ mod sync;
 pub mod testing;
 
 pub use idle::{Clock, MonotonicClock, SpinBudget};
-pub use pool::{BuildError, ThreadBuilder, ThreadPool, ThreadPoolBuilder};
+pub use pool::{ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 pub use schedule::{Schedule, ScheduleError, TaskId};

@@ -25,7 +25,7 @@ impl Rig {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
         let pool = ThreadPoolBuilder::new()
-            .spin(spin)
+            .spin_budget(spin)
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()

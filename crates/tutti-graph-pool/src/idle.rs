@@ -162,7 +162,7 @@ pub(crate) enum Role {
 
 /// What an empty wait asks of the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Wait {
+pub(crate) enum SpinStep {
     /// Keep waiting.
     Stay,
     /// Leave the block: the thread holds no task.
@@ -170,7 +170,7 @@ pub(crate) enum Wait {
 }
 
 /// One thread's wait for progress. It restarts whenever the progress count it is shown moves.
-pub(crate) struct Idle<'a> {
+pub(crate) struct SpinWait<'a> {
     role: Role,
     clock: &'a dyn Clock,
     after: Duration,
@@ -179,7 +179,7 @@ pub(crate) struct Idle<'a> {
     progress: u32,
 }
 
-impl<'a> Idle<'a> {
+impl<'a> SpinWait<'a> {
     pub(crate) fn new(role: Role, budget: &'a SpinBudget, progress: u32) -> Self {
         Self {
             role,
@@ -203,21 +203,21 @@ impl<'a> Idle<'a> {
 
     /// One empty wait while the progress count reads `progress`. A caller whose budget is spent
     /// yields once and starts over; a worker whose budget is spent leaves.
-    pub(crate) fn wait(&mut self, progress: u32) -> Wait {
+    pub(crate) fn spin(&mut self, progress: u32) -> SpinStep {
         if progress != self.progress {
             self.reset(progress);
         }
         spin_loop();
         self.spins = self.spins.saturating_add(1);
         if !self.spent() {
-            return Wait::Stay;
+            return SpinStep::Stay;
         }
         match self.role {
-            Role::Worker => Wait::Leave,
+            Role::Worker => SpinStep::Leave,
             Role::Caller => {
                 yielding::yield_once();
                 self.reset(progress);
-                Wait::Stay
+                SpinStep::Stay
             }
         }
     }
@@ -264,22 +264,22 @@ mod tests {
     #[test]
     fn the_default_budget_reads_the_monotonic_clock() {
         let budget = SpinBudget::default();
-        let idle = Idle::new(Role::Worker, &budget, 0);
-        let first = idle.clock.now();
+        let spin_wait = SpinWait::new(Role::Worker, &budget, 0);
+        let first = spin_wait.clock.now();
         std::thread::sleep(Duration::from_millis(2));
-        assert!(idle.clock.now() > first);
+        assert!(spin_wait.clock.now() > first);
     }
 
     #[test]
     fn a_worker_leaves_on_its_third_clock_read() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 2);
-        let mut idle = Idle::new(Role::Worker, &budget, 0);
+        let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
         // Reads fall on waits 1, 64, 128: the first starts the timer, the third is 2 steps on.
         for _ in 0..(2 * CLOCK_EVERY - 1) {
-            assert_eq!(idle.wait(0), Wait::Stay);
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
-        assert_eq!(idle.wait(0), Wait::Leave);
+        assert_eq!(spin_wait.spin(0), SpinStep::Leave);
         assert_eq!(clock.reads(), 3);
     }
 
@@ -287,8 +287,8 @@ mod tests {
     fn a_worker_with_a_budget_of_zero_leaves_on_its_first_wait() {
         let clock = StepClock::new(STEP);
         let budget = SpinBudget::new(clock.clone()).worker_leave_after(Duration::ZERO);
-        let mut idle = Idle::new(Role::Worker, &budget, 0);
-        assert_eq!(idle.wait(0), Wait::Leave);
+        let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
+        assert_eq!(spin_wait.spin(0), SpinStep::Leave);
         assert_eq!(clock.reads(), 1);
     }
 
@@ -296,41 +296,44 @@ mod tests {
     fn a_caller_stays_and_starts_over_at_its_second_clock_read() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 2);
-        let mut idle = Idle::new(Role::Caller, &budget, 0);
+        let mut spin_wait = SpinWait::new(Role::Caller, &budget, 0);
         for _ in 0..(CLOCK_EVERY - 1) {
-            assert_eq!(idle.wait(0), Wait::Stay);
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
-        assert_eq!(idle.spins, CLOCK_EVERY - 1);
-        assert_eq!(idle.wait(0), Wait::Stay);
-        assert_eq!(idle.spins, 0, "the second read is one step on: a yield");
+        assert_eq!(spin_wait.spins, CLOCK_EVERY - 1);
+        assert_eq!(spin_wait.spin(0), SpinStep::Stay);
+        assert_eq!(
+            spin_wait.spins, 0,
+            "the second read is one step on: a yield"
+        );
         for _ in 0..(3 * CLOCK_EVERY) {
-            assert_eq!(idle.wait(0), Wait::Stay, "a caller never leaves");
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay, "a caller never leaves");
         }
-        assert_eq!(idle.spins, 0, "every second read is a yield");
+        assert_eq!(spin_wait.spins, 0, "every second read is a yield");
     }
 
     #[test]
     fn progress_restarts_the_wait() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 2);
-        let mut idle = Idle::new(Role::Worker, &budget, 0);
+        let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
         for _ in 0..(2 * CLOCK_EVERY - 1) {
-            assert_eq!(idle.wait(0), Wait::Stay);
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
-        assert_eq!(idle.wait(1), Wait::Stay, "finished moved");
+        assert_eq!(spin_wait.spin(1), SpinStep::Stay, "finished moved");
         for _ in 0..(2 * CLOCK_EVERY - 2) {
-            assert_eq!(idle.wait(1), Wait::Stay);
+            assert_eq!(spin_wait.spin(1), SpinStep::Stay);
         }
-        assert_eq!(idle.wait(1), Wait::Leave);
+        assert_eq!(spin_wait.spin(1), SpinStep::Leave);
     }
 
     #[test]
     fn a_worker_stays_while_the_clock_reads_inside_its_budget() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 1_000);
-        let mut idle = Idle::new(Role::Worker, &budget, 0);
+        let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
         for _ in 0..(CLOCK_EVERY * 100) {
-            assert_eq!(idle.wait(0), Wait::Stay);
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
     }
 
@@ -338,9 +341,9 @@ mod tests {
     fn a_wait_reads_the_clock_once_per_64_waits() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 1_000);
-        let mut idle = Idle::new(Role::Worker, &budget, 0);
+        let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
         for _ in 0..(CLOCK_EVERY * 3) {
-            assert_eq!(idle.wait(0), Wait::Stay);
+            assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
         assert_eq!(
             clock.reads(),

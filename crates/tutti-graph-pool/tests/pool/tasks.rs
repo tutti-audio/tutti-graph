@@ -13,7 +13,9 @@ fn every_task_runs_exactly_once_per_call() {
     let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
-        let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
+        let runs: Vec<AtomicU32> = (0..schedule.num_tasks())
+            .map(|_| AtomicU32::new(0))
+            .collect();
         for call in 0..300 {
             rig.pool().for_each(&schedule, |task| {
                 busy(task.get() ^ call);
@@ -56,7 +58,7 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&kept);
     let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(4)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);
@@ -78,7 +80,7 @@ fn workers_started_between_calls_join_later_calls() {
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&kept);
     let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);

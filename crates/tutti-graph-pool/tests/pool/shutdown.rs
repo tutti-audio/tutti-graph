@@ -32,7 +32,7 @@ fn a_worker_run_after_the_pool_was_dropped_returns_at_once() {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
     let pool = ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);

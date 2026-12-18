@@ -4,7 +4,7 @@ use std::io;
 use std::panic::resume_unwind;
 
 use crate::dispatch::{Dispatch, PanicSlot};
-use crate::idle::{Idle, Role, SpinBudget, Wait};
+use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
 use crate::schedule::{Schedule, TaskId};
 use crate::state::{BroadcastState, INSIDE_ONE, Phase};
 use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot, fence, park_worker};
@@ -12,7 +12,7 @@ use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot, fence
 /// A pool that cannot be built.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum BuildError {
+pub enum ThreadPoolBuildError {
     /// More workers were asked for than the pool counts.
     #[error("{requested} workers requested, at most {max} are supported")]
     TooManyThreads {
@@ -28,10 +28,10 @@ pub enum BuildError {
         workers: usize,
     },
     /// The spawn handler refused to start a worker.
-    #[error("worker {index} was not started")]
-    Spawn {
+    #[error("worker {worker_index} was not started")]
+    SpawnFailure {
         /// The index of the worker.
-        index: usize,
+        worker_index: usize,
         /// What the handler returned.
         #[source]
         source: io::Error,
@@ -82,7 +82,7 @@ impl ThreadPoolBuilder {
     }
 
     /// The budget by which the caller and the workers idle at a stage boundary.
-    pub fn spin(mut self, budget: SpinBudget) -> Self {
+    pub fn spin_budget(mut self, budget: SpinBudget) -> Self {
         self.spin = budget;
         self
     }
@@ -117,12 +117,12 @@ impl ThreadPoolBuilder {
     ///
     /// # Errors
     ///
-    /// [`BuildError::TooManyThreads`] for more than [`MAX_THREADS`](Self::MAX_THREADS) workers,
-    /// [`BuildError::NoSpawnHandler`] for workers with no handler, and [`BuildError::Spawn`] when
+    /// [`ThreadPoolBuildError::TooManyThreads`] for more than [`MAX_THREADS`](Self::MAX_THREADS) workers,
+    /// [`ThreadPoolBuildError::NoSpawnHandler`] for workers with no handler, and [`ThreadPoolBuildError::SpawnFailure`] when
     /// the handler fails.
-    pub fn build(self) -> Result<ThreadPool, BuildError> {
+    pub fn build(self) -> Result<ThreadPool, ThreadPoolBuildError> {
         if self.workers > Self::MAX_THREADS {
-            return Err(BuildError::TooManyThreads {
+            return Err(ThreadPoolBuildError::TooManyThreads {
                 requested: self.workers,
                 max: Self::MAX_THREADS,
             });
@@ -131,7 +131,7 @@ impl ThreadPoolBuilder {
             Some(spawn) => Some(spawn),
             None if self.workers == 0 => None,
             None => {
-                return Err(BuildError::NoSpawnHandler {
+                return Err(ThreadPoolBuildError::NoSpawnHandler {
                     workers: self.workers,
                 });
             }
@@ -154,7 +154,10 @@ impl ThreadPoolBuilder {
                     registry: Arc::clone(&pool.registry),
                     index,
                 };
-                spawn(worker).map_err(|source| BuildError::Spawn { index, source })?;
+                spawn(worker).map_err(|source| ThreadPoolBuildError::SpawnFailure {
+                    worker_index: index,
+                    source,
+                })?;
             }
         }
         Ok(pool)
@@ -314,13 +317,13 @@ impl Drop for Latch<'_> {
         }
         // The wait is for workers already inside, each of which leaves once it finishes the task
         // it holds: it is bounded by the longest task, never by a worker that has not entered.
-        let mut idle = Idle::new(Role::Caller, &registry.spin, 0);
+        let mut spin_wait = SpinWait::new(Role::Caller, &registry.spin, 0);
         loop {
             let state = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
             if state.inside == 0 {
                 break;
             }
-            let _: Wait = idle.wait(u32::from(state.inside));
+            let _: SpinStep = spin_wait.spin(u32::from(state.inside));
         }
         registry.job.store(std::ptr::null_mut(), Ordering::Relaxed);
         let idle_state = BroadcastState::new(Phase::Idle, self.epoch, 0);
@@ -355,9 +358,9 @@ impl ThreadPool {
         self.num_threads() + 1
     }
 
-    /// Runs `op` once for every task of `schedule`, on the calling thread and on every worker
+    /// Runs `work` once for every task of `schedule`, on the calling thread and on every worker
     /// that joins before the block finishes, and returns once every task has finished and no
-    /// worker is inside `op`. A task starts only after every task of an earlier stage has
+    /// worker is inside `work`. A task starts only after every task of an earlier stage has
     /// finished, and its tasks' writes are visible to it.
     ///
     /// With no worker, or none that joins, the calling thread runs the tasks in schedule order.
@@ -369,13 +372,13 @@ impl ThreadPool {
     ///
     /// # Panics
     ///
-    /// If `op` panics on any thread, the other threads leave the block, the call waits for the
+    /// If `work` panics on any thread, the other threads leave the block, the call waits for the
     /// workers inside, and the panic of the first task to fail resumes on the calling thread. The
     /// pool locks nothing to keep it and frees no payload: the only allocation is the one made
     /// while panicking (SPEC R90), and the payload of a second panic in the same block is leaked,
     /// because dropping it would run its destructor on a pool thread (SPEC R34). The pool is
     /// usable afterwards.
-    pub fn for_each(&mut self, schedule: &Schedule, op: impl Fn(TaskId) + Sync) {
+    pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskId) + Sync) {
         if schedule.is_empty() {
             return;
         }
@@ -383,7 +386,7 @@ impl ThreadPool {
         let work = |role: Role| {
             registry
                 .dispatch
-                .work(role, schedule, &registry.spin, &registry.panics, &op);
+                .work(role, schedule, &registry.spin, &registry.panics, &work);
         };
         let job = Job { work: &work };
         let idle = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));

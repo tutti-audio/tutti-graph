@@ -211,13 +211,13 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
 /// program holds. The tasks are listed in the order they run, so the stage ends say which stage
 /// each belongs to.
 fn stage_of_tasks(draft: &Draft) -> Result<Vec<usize>, VerifyError> {
-    let (tasks, stages) = (draft.program.tasks.len(), draft.stages.len());
+    let (tasks, stages) = (draft.program.tasks.len(), draft.stages.num_tasks());
     if tasks != stages {
         return Err(VerifyError::TaskCount { tasks, stages });
     }
     let mut stage_of = vec![0; tasks];
     for stage in 0..draft.stages.num_stages() {
-        if let Some(group) = draft.stages.stage(stage) {
+        if let Some(group) = draft.stages.tasks_in_stage(stage) {
             stage_of[group].fill(stage);
         }
     }

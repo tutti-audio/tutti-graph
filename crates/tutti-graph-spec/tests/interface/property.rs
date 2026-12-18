@@ -129,7 +129,7 @@ fn serial(draft: &Draft) -> Result {
         idle: None,
     };
     let mut reads = BTreeMap::new();
-    for position in 0..draft.stages.len() {
+    for position in 0..draft.stages.num_tasks() {
         run_task(draft, task_at(position), &mut memory, &mut reads);
     }
     Result {
@@ -170,7 +170,14 @@ fn task_at(position: usize) -> TaskId {
 
 fn stages_of(draft: &Draft) -> Vec<Vec<TaskId>> {
     (0..draft.stages.num_stages())
-        .map(|s| draft.stages.stage(s).unwrap().map(task_at).collect())
+        .map(|s| {
+            draft
+                .stages
+                .tasks_in_stage(s)
+                .unwrap()
+                .map(task_at)
+                .collect()
+        })
         .collect()
 }
 

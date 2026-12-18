@@ -16,7 +16,7 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
         let mut pool = ThreadPoolBuilder::new()
-            .spin(step_budget())
+            .spin_budget(step_budget())
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()
@@ -31,7 +31,9 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
             .build()
             .unwrap();
         let schedule = schedule();
-        let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
+        let runs: Vec<AtomicU32> = (0..schedule.num_tasks())
+            .map(|_| AtomicU32::new(0))
+            .collect();
 
         // A call before the window lets every worker publish itself and park once.
         pool.for_each(&schedule, |_| {});

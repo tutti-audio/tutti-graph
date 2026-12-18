@@ -61,10 +61,10 @@ impl Schedule {
     /// # Errors
     ///
     /// [`ScheduleError::TooManyTasks`] if the stages hold more than `u32::MAX` tasks in all.
-    pub fn new(stage_lens: impl IntoIterator<Item = usize>) -> Result<Self, ScheduleError> {
+    pub fn new(tasks_per_stage: impl IntoIterator<Item = usize>) -> Result<Self, ScheduleError> {
         let mut end = 0u32;
         let mut stage_ends = Vec::new();
-        for len in stage_lens {
+        for len in tasks_per_stage {
             let len = u32::try_from(len).map_err(|_| ScheduleError::TooManyTasks)?;
             if len > 0 {
                 end = end.checked_add(len).ok_or(ScheduleError::TooManyTasks)?;
@@ -78,7 +78,7 @@ impl Schedule {
 
     /// The number of tasks.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub fn num_tasks(&self) -> usize {
         self.stage_ends.last().map_or(0, |&end| end as usize)
     }
 
@@ -96,7 +96,7 @@ impl Schedule {
 
     /// The positions of the tasks of stage `stage`, or `None` past the last stage.
     #[must_use]
-    pub fn stage(&self, stage: usize) -> Option<Range<usize>> {
+    pub fn tasks_in_stage(&self, stage: usize) -> Option<Range<usize>> {
         let end = *self.stage_ends.get(stage)? as usize;
         let start = stage
             .checked_sub(1)
@@ -122,12 +122,12 @@ mod tests {
     #[test]
     fn stages_keep_their_order_and_drop_empty_ones() {
         let schedule = Schedule::new([2, 0, 1, 3]).unwrap();
-        assert_eq!(schedule.len(), 6);
+        assert_eq!(schedule.num_tasks(), 6);
         assert_eq!(schedule.num_stages(), 3);
-        assert_eq!(schedule.stage(0), Some(0..2));
-        assert_eq!(schedule.stage(1), Some(2..3));
-        assert_eq!(schedule.stage(2), Some(3..6));
-        assert_eq!(schedule.stage(3), None);
+        assert_eq!(schedule.tasks_in_stage(0), Some(0..2));
+        assert_eq!(schedule.tasks_in_stage(1), Some(2..3));
+        assert_eq!(schedule.tasks_in_stage(2), Some(3..6));
+        assert_eq!(schedule.tasks_in_stage(3), None);
     }
 
     #[test]
@@ -141,7 +141,7 @@ mod tests {
     fn an_empty_schedule_has_no_stage() {
         let schedule = Schedule::new([0, 0]).unwrap();
         assert!(schedule.is_empty());
-        assert_eq!(schedule.len(), 0);
+        assert_eq!(schedule.num_tasks(), 0);
         assert_eq!(schedule.num_stages(), 0);
         assert_eq!(schedule, Schedule::default());
     }
@@ -151,6 +151,6 @@ mod tests {
         let most = u32::MAX as usize;
         assert_eq!(Schedule::new([most, 1]), Err(ScheduleError::TooManyTasks));
         assert_eq!(Schedule::new([most + 1]), Err(ScheduleError::TooManyTasks));
-        assert_eq!(Schedule::new([most]).unwrap().len(), most);
+        assert_eq!(Schedule::new([most]).unwrap().num_tasks(), most);
     }
 }

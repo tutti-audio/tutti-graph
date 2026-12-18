@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::idle::{Idle, Role, SpinBudget, Wait};
+use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
 use crate::schedule::{Schedule, TaskId};
 use crate::sync::{AtomicBool, AtomicU32, Exclusive, Ordering, Padded};
 
@@ -86,8 +86,8 @@ impl Dispatch {
         panics: &PanicSlot,
         run: impl Fn(TaskId),
     ) {
-        let len = schedule.len();
-        let mut idle = Idle::new(role, budget, self.finished.0.load(Ordering::Relaxed));
+        let len = schedule.num_tasks();
+        let mut spin_wait = SpinWait::new(role, budget, self.finished.0.load(Ordering::Relaxed));
         loop {
             if self.aborted.load(Ordering::Acquire) {
                 return;
@@ -100,9 +100,9 @@ impl Dispatch {
             // reached the stage's start, every earlier task's writes happen before this read.
             let finished = self.finished.0.load(Ordering::Acquire);
             if finished < schedule.stage_start_of(next) {
-                match idle.wait(finished) {
-                    Wait::Stay => continue,
-                    Wait::Leave => return,
+                match spin_wait.spin(finished) {
+                    SpinStep::Stay => continue,
+                    SpinStep::Leave => return,
                 }
             }
             if self
@@ -113,7 +113,7 @@ impl Dispatch {
             {
                 continue;
             }
-            idle.reset(finished);
+            spin_wait.reset(finished);
             match catch_unwind(AssertUnwindSafe(|| run(TaskId::new(next)))) {
                 Ok(()) => {
                     self.finished.0.fetch_add(1, Ordering::Release);
@@ -172,7 +172,7 @@ mod loom_tests {
                         runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
                     });
                     // Tasks still untaken when `work` returned: the worker left at the boundary.
-                    (dispatch.next.0.load(Ordering::Relaxed) as usize) < schedule.len()
+                    (dispatch.next.0.load(Ordering::Relaxed) as usize) < schedule.num_tasks()
                 })
             };
             dispatch.work(Role::Caller, &schedule, &budget, &panics, |task| {

@@ -4,19 +4,19 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use tutti_graph_pool::testing::step_budget;
-use tutti_graph_pool::{BuildError, ThreadPoolBuilder};
+use tutti_graph_pool::{ThreadPoolBuildError, ThreadPoolBuilder};
 
 #[test]
 fn more_workers_than_the_pool_counts_are_refused() {
     let error = ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(ThreadPoolBuilder::MAX_THREADS + 1)
         .spawn_handler(|_| Ok(()))
         .build()
         .unwrap_err();
     assert!(matches!(
         error,
-        BuildError::TooManyThreads { requested, max }
+        ThreadPoolBuildError::TooManyThreads { requested, max }
             if requested == ThreadPoolBuilder::MAX_THREADS + 1 && max == ThreadPoolBuilder::MAX_THREADS
     ));
 }
@@ -24,11 +24,14 @@ fn more_workers_than_the_pool_counts_are_refused() {
 #[test]
 fn workers_with_no_spawn_handler_are_refused() {
     let error = ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(2)
         .build()
         .unwrap_err();
-    assert!(matches!(error, BuildError::NoSpawnHandler { workers: 2 }));
+    assert!(matches!(
+        error,
+        ThreadPoolBuildError::NoSpawnHandler { workers: 2 }
+    ));
 }
 
 #[test]
@@ -36,7 +39,7 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
     let handed = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&handed);
     let error = ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(3)
         .spawn_handler(move |worker| {
             if worker.index() == 1 {
@@ -47,7 +50,13 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
         })
         .build()
         .unwrap_err();
-    assert!(matches!(error, BuildError::Spawn { index: 1, .. }));
+    assert!(matches!(
+        error,
+        ThreadPoolBuildError::SpawnFailure {
+            worker_index: 1,
+            ..
+        }
+    ));
     assert!(
         std::error::Error::source(&error).is_some(),
         "the cause is kept"
@@ -62,7 +71,7 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
 fn no_worker_needs_no_handler() {
     assert_eq!(
         ThreadPoolBuilder::new()
-            .spin(step_budget())
+            .spin_budget(step_budget())
             .build()
             .unwrap()
             .num_threads(),
@@ -76,7 +85,7 @@ fn the_participants_are_the_workers_and_the_caller() {
         let handed = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&handed);
         let pool = ThreadPoolBuilder::new()
-            .spin(step_budget())
+            .spin_budget(step_budget())
             .num_threads(workers)
             .spawn_handler(move |worker| {
                 sink.lock().unwrap().push(worker);
@@ -92,7 +101,7 @@ fn the_participants_are_the_workers_and_the_caller() {
 #[test]
 fn a_builder_with_its_handler_moves_to_another_thread() {
     let builder = ThreadPoolBuilder::new()
-        .spin(step_budget())
+        .spin_budget(step_budget())
         .num_threads(2)
         .spawn_handler(|_| Ok(()));
     let pool = std::thread::spawn(move || builder.build())

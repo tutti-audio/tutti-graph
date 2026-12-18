@@ -13,7 +13,7 @@ let schedule = Schedule::new([2, 1]).unwrap();
 
 // No workers: the calling thread runs the tasks in schedule order. A pool with workers starts
 // them through `spawn_handler`; the pool starts no thread itself.
-// `.spin(budget)` sets the idle budget; the default is `SpinBudget::default()`.
+// `.spin_budget(budget)` sets the idle budget; the default is `SpinBudget::default()`.
 let mut pool = ThreadPoolBuilder::new().build().unwrap();
 
 let ran = std::sync::atomic::AtomicU32::new(0);
@@ -23,7 +23,7 @@ pool.for_each(&schedule, |_task| {
 assert_eq!(ran.into_inner(), 3);
 ```
 
-A thread that waits at a stage boundary spins for a `SpinBudget`, in time on a `Clock`: the caller yields after 250 µs and a worker leaves the block after 15 µs, unless set otherwise. The default budget reads a `MonotonicClock` (`web_time::Instant`, so it also runs on the web); `ThreadPoolBuilder::spin` sets another. The crate's `testing` module has a clock that steps a fixed time at each read, for tests.
+A thread that waits at a stage boundary spins for a `SpinBudget`, in time on a `Clock`: the caller yields after 250 µs and a worker leaves the block after 15 µs, unless set otherwise. The default budget reads a `MonotonicClock` (`web_time::Instant`, so it also runs on the web); `ThreadPoolBuilder::spin_budget` sets another. The crate's `testing` module has a clock that steps a fixed time at each read, for tests.
 
 `for_each` allocates, frees, locks and waits for nothing but the tasks in flight on threads that already entered: it never waits for a worker that has not joined. Dropping the pool stops it and wakes every worker, whose `run` then returns; the executor that started the threads joins them.
 

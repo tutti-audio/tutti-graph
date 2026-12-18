@@ -41,7 +41,7 @@ fn pool(workers: usize) -> (ThreadPool, Workers) {
     let handles: Workers = Arc::default();
     let kept = Arc::clone(&handles);
     let pool = ThreadPoolBuilder::new()
-        .spin(budget())
+        .spin_budget(budget())
         .num_threads(workers)
         .spawn_handler(move |worker| {
             kept.lock()
@@ -95,7 +95,7 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
         pool.for_each(&schedule, |task| {
             assert!(
                 !returned.load(Ordering::Acquire),
-                "a worker is inside the op after for_each returned"
+                "a worker is inside the work after for_each returned"
             );
             if loom::thread::current().id() != caller {
                 workers_ran.fetch_add(1, Ordering::Relaxed);
