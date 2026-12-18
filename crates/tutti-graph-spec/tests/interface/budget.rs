@@ -13,7 +13,7 @@ use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, EditError, Event,
     Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots,
-    Tables, Task, ValueId, Values, VerifiedPlan,
+    Tables, Task, ValueId, Values, VerifiedPlan, Wire,
 };
 use tutti_units::Samples;
 
@@ -29,11 +29,7 @@ impl Relaxation {
             .keys()
             .map(|k| (k, graph.declaration(k).unwrap().latency().samples().get()))
             .collect();
-        let edges = graph
-            .audio_wires()
-            .map(|w| (w.from.key, w.to.key))
-            .chain(extra)
-            .collect();
+        let edges = graph.wires().map(Wire::keys).chain(extra).collect();
         Self { latency, edges }
     }
 
@@ -84,8 +80,8 @@ fn compile(graph: &Graph) -> Plan {
 
     // The delays, in key order, with the delay of an output after the join of its port.
     let mut delays: BTreeMap<AudioDelayKey, usize> = BTreeMap::new();
-    for w in graph.audio_wires() {
-        let (s, n) = (w.from.key, w.to.key);
+    for w in graph.wires() {
+        let (s, n) = w.keys();
         let d = a[&n] - a[&s] - relax.latency[&s];
         if d > 0 {
             delays.insert(AudioDelayKey::Wire(w), d);
@@ -94,7 +90,7 @@ fn compile(graph: &Graph) -> Plan {
     for &k in &outputs {
         let port = Port::new(k, input_of(k));
         let d = alignment - a[&k];
-        if d > 0 && graph.audio_wires_into(port).next().is_some() {
+        if d > 0 && graph.audio_sources(port).next().is_some() {
             delays.insert(AudioDelayKey::Output(port), d);
         }
     }
@@ -117,7 +113,7 @@ fn compile(graph: &Graph) -> Plan {
         .copied()
         .chain(outputs.iter().copied().filter(|&k| {
             graph
-                .audio_wires_into(Port::new(k, input_of(k)))
+                .audio_sources(Port::new(k, input_of(k)))
                 .next()
                 .is_some()
         }))
@@ -130,8 +126,9 @@ fn compile(graph: &Graph) -> Plan {
         let port = Port::new(k, input_of(k));
         let mut ops = Vec::new();
         let mut sources = Vec::new();
-        for w in graph.audio_wires_into(port) {
-            let mut v = value_of(w.from.key);
+        for from in graph.audio_sources(port) {
+            let w = Wire::Audio { from, to: port };
+            let mut v = value_of(from.key);
             if delays.contains_key(&AudioDelayKey::Wire(w)) {
                 let out = fresh();
                 ops.push(Op::AlignAudio(Align {
@@ -285,7 +282,7 @@ fn run(seed: u64, steps: usize) -> Tally {
                     }) => {
                         // Refused exactly when the wire would make some arrival pass the budget,
                         // and the arrival named is the largest one it makes.
-                        assert_eq!(named, wire.into());
+                        assert_eq!(named, wire);
                         let largest = Relaxation::of(&before, Some((from, to)))
                             .arrivals()
                             .into_values()
@@ -300,7 +297,7 @@ fn run(seed: u64, steps: usize) -> Tally {
                 }
             }
             8 => {
-                let wires: Vec<_> = graph.audio_wires().collect();
+                let wires: Vec<_> = graph.wires().collect();
                 if !wires.is_empty() {
                     assert!(graph.disconnect(wires[rng.below(wires.len())]).unwrap());
                 }
@@ -313,6 +310,12 @@ fn run(seed: u64, steps: usize) -> Tally {
         }
         let arrivals = Relaxation::of(&graph, None).arrivals();
         assert!(arrivals.values().all(|&a| a <= MAX));
+        let found: BTreeMap<NodeKey, usize> = graph
+            .arrivals()
+            .into_iter()
+            .map(|(key, arrival)| (key, arrival.get().get()))
+            .collect();
+        assert_eq!(found, arrivals);
         verifies(&graph);
     }
     tally

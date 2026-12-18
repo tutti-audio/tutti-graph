@@ -1,12 +1,12 @@
 //! Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
 
 use super::{Facts, OpAt, ValueRef, VerifyError};
-use crate::graph::{Graph, MAX_LATENCY, PortRef};
+use crate::graph::{Graph, MAX_LATENCY};
 use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::Plan;
 use crate::program::{Align, Delay, Input, Join, Op, ValueId, Values};
 use crate::slots::Arena;
-use crate::wire::NodeKey;
+use crate::wire::{NodeKey, Wire};
 use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
@@ -80,13 +80,17 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
     let idle_audio = check_arena(&program.audio.values, &plan.slots.audio)?;
     check_arena(&program.events.values, &plan.slots.events)?;
     check_delays(&program.audio.delays, |key| match key {
-        crate::program::AudioDelayKey::Wire(w) => graph.contains_wire(*w),
+        crate::program::AudioDelayKey::Wire(w) => {
+            matches!(w, Wire::Audio { .. }) && graph.contains(*w)
+        }
         crate::program::AudioDelayKey::Output(port) => graph
             .declaration(port.key)
             .filter(|_| graph.is_output(port.key))
             .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     })?;
-    check_delays(&program.events.delays, |wire| graph.contains_wire(*wire))?;
+    check_delays(&program.events.delays, |wire| {
+        matches!(wire, Wire::Event { .. }) && graph.contains(*wire)
+    })?;
 
     let audio_values = program.audio.values.len();
     let total = audio_values + program.events.values.len();
@@ -354,11 +358,6 @@ fn check_process(
             });
         }
     }
-    let port = |kind, position| PortRef {
-        key: node,
-        kind,
-        position,
-    };
     for (position, ((_, map), input)) in declaration
         .audio_inputs()
         .iter()
@@ -366,12 +365,12 @@ fn check_process(
         .enumerate()
     {
         let expected = map.channels().count();
-        let port = port(PortKind::AudioInput, position);
         match input {
             Input::Idle if idle_audio < expected => {
-                return Err(VerifyError::IdleBufferTooNarrow {
+                return Err(VerifyError::IdleWidth {
                     at,
-                    port,
+                    node,
+                    position,
                     expected,
                     idle: idle_audio,
                 });
@@ -381,7 +380,9 @@ fn check_process(
                 if found != expected {
                     return Err(VerifyError::PortSize {
                         at,
-                        port,
+                        node,
+                        kind: PortKind::AudioInput,
+                        position,
                         expected,
                         found,
                     });
@@ -401,7 +402,9 @@ fn check_process(
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
-                port: port(PortKind::AudioOutput, position),
+                node,
+                kind: PortKind::AudioOutput,
+                position,
                 expected,
                 found,
             });
@@ -418,7 +421,9 @@ fn check_process(
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
-                port: port(PortKind::EventOutput, position),
+                node,
+                kind: PortKind::EventOutput,
+                position,
                 expected,
                 found,
             });

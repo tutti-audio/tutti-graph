@@ -1,89 +1,37 @@
-//! What a [`Graph`](crate::Graph) derives from its wires: the index of the sources into each input
-//! port and the node-to-node adjacency its cycle and latency searches walk.
+//! What a [`Graph`](crate::Graph) derives from its wires: the sources of each input port and the
+//! node-to-node links its cycle and latency searches walk.
 
-use crate::kind::Kind;
-use crate::wire::{AnyWire, NodeKey, Port, Wire};
+use crate::wire::{NodeKey, Port, Wire};
 use std::collections::{BTreeMap, BTreeSet};
+use tutti_graph_node::{AudioInput, AudioOutput, EventInput, EventOutput};
 
 /// For each node, the nodes at the other end of its wires, with the number of wires to each.
 type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
-/// The wires of one kind, with the index of the sources of each input port they lead into.
+/// What a [`Graph`](crate::Graph) derives from its wires: the sources of each input port, in
+/// source order, and the node-to-node links its cycle and latency searches walk.
 ///
-/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so `into` is a
-/// function of `set`.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Wires<K: Kind> {
-    pub(super) set: BTreeSet<Wire<K::Out, K::In>>,
-    /// For each input port, the output ports wired to it.
-    pub(super) into: BTreeMap<Port<K::In>, BTreeSet<Port<K::Out>>>,
-}
-
-impl<K: Kind> Default for Wires<K> {
-    fn default() -> Self {
-        Self {
-            set: BTreeSet::new(),
-            into: BTreeMap::new(),
-        }
-    }
-}
-
-impl<K: Kind> Wires<K> {
-    /// Adds `wire` and reports whether it was new.
-    pub(super) fn insert(&mut self, wire: Wire<K::Out, K::In>) -> bool {
-        let new = self.set.insert(wire);
-        if new {
-            self.into.entry(wire.to).or_default().insert(wire.from);
-        }
-        new
-    }
-
-    /// Drops `wire` and reports whether it was there.
-    pub(super) fn remove(&mut self, wire: Wire<K::Out, K::In>) -> bool {
-        let there = self.set.remove(&wire);
-        if there && let Some(sources) = self.into.get_mut(&wire.to) {
-            sources.remove(&wire.from);
-            if sources.is_empty() {
-                self.into.remove(&wire.to);
-            }
-        }
-        there
-    }
-
-    /// The wires into the input `port`, in the order of their sources.
-    pub(super) fn wires_into(
-        &self,
-        port: Port<K::In>,
-    ) -> impl Iterator<Item = Wire<K::Out, K::In>> {
-        let sources = self.into.get(&port).into_iter().flatten().copied();
-        sources.map(move |from| Wire::new(from, port))
-    }
-
-    /// The wires that leave or enter the node `key`.
-    pub(super) fn touching(&self, key: NodeKey) -> Vec<Wire<K::Out, K::In>> {
-        self.set
-            .iter()
-            .copied()
-            .filter(|w| w.from.key == key || w.to.key == key)
-            .collect()
-    }
-}
-
-/// The graph of nodes the cycle and latency searches walk, derived from the wires of a `Graph`.
-///
-/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so the maps are a
-/// function of the wires they were given.
+/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so every map is a
+/// function of the wires it was given.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Adjacency {
+pub(super) struct Index {
+    /// For each audio input port, the audio output ports wired to it.
+    audio: BTreeMap<Port<AudioInput>, BTreeSet<Port<AudioOutput>>>,
+    /// For each event input port, the event output ports wired to it.
+    events: BTreeMap<Port<EventInput>, BTreeSet<Port<EventOutput>>>,
     /// For each node, the nodes its wires lead to, with the number of wires to each.
     successors: Links,
     /// The same wires from the other end: for each node, the nodes with a wire to it, and how many.
     predecessors: Links,
 }
 
-impl Adjacency {
-    /// Records the new wire `wire` in both maps.
-    pub(super) fn insert(&mut self, wire: AnyWire) {
+impl Index {
+    /// Records the new wire `wire`.
+    pub(super) fn insert(&mut self, wire: Wire) {
+        match wire {
+            Wire::Audio { from, to } => self.audio.entry(to).or_default().insert(from),
+            Wire::Event { from, to } => self.events.entry(to).or_default().insert(from),
+        };
         let (from, to) = wire.keys();
         *self
             .successors
@@ -99,24 +47,64 @@ impl Adjacency {
             .or_default() += 1;
     }
 
-    /// Drops the wire `wire`, which was recorded, from both maps.
-    pub(super) fn remove(&mut self, wire: AnyWire) {
+    /// Drops the wire `wire`, which was recorded.
+    pub(super) fn remove(&mut self, wire: Wire) {
+        match wire {
+            Wire::Audio { from, to } => drop_source(&mut self.audio, to, from),
+            Wire::Event { from, to } => drop_source(&mut self.events, to, from),
+        }
         let (from, to) = wire.keys();
         drop_link(&mut self.successors, from, to);
         drop_link(&mut self.predecessors, to, from);
+    }
+
+    /// The output ports wired to the audio input `port`, in source order.
+    pub(super) fn audio_sources(
+        &self,
+        port: Port<AudioInput>,
+    ) -> impl Iterator<Item = Port<AudioOutput>> {
+        self.audio.get(&port).into_iter().flatten().copied()
+    }
+
+    /// The output ports wired to the event input `port`, in source order.
+    pub(super) fn event_sources(
+        &self,
+        port: Port<EventInput>,
+    ) -> impl Iterator<Item = Port<EventOutput>> {
+        self.events.get(&port).into_iter().flatten().copied()
     }
 
     /// The arrival `a(node)`: the largest, over the wires into `node`, of the arrival of the
     /// wire's source plus its latency, or 0 with no wire in. Each node upstream is visited once.
     /// `latency` is the frames of the latency a node states.
     pub(super) fn arrival(&self, node: NodeKey, latency: impl Fn(NodeKey) -> usize) -> usize {
-        longest(node, &self.predecessors, true, latency)
+        longest(
+            &mut BTreeMap::new(),
+            node,
+            &self.predecessors,
+            true,
+            latency,
+        )
+    }
+
+    /// The arrival of each of `nodes`, and of every node upstream of them, in one postorder pass:
+    /// the walks of all the nodes share one table, so each node is visited once in all.
+    pub(super) fn arrivals(
+        &self,
+        nodes: impl IntoIterator<Item = NodeKey>,
+        latency: impl Fn(NodeKey) -> usize,
+    ) -> BTreeMap<NodeKey, usize> {
+        let mut best = BTreeMap::new();
+        for node in nodes {
+            longest(&mut best, node, &self.predecessors, true, &latency);
+        }
+        best
     }
 
     /// The largest sum of the latencies of the nodes along a path from `node`, the path's last
     /// node left out, or 0 for a node with no wire out. Each node downstream is visited once.
     pub(super) fn reach(&self, node: NodeKey, latency: impl Fn(NodeKey) -> usize) -> usize {
-        longest(node, &self.successors, false, latency)
+        longest(&mut BTreeMap::new(), node, &self.successors, false, latency)
     }
 
     /// Whether `target` is `start` or can be reached from it along wires: a depth-first search,
@@ -143,6 +131,20 @@ impl Adjacency {
     }
 }
 
+/// Drops `from` from the sources of `port`, and the entry once it has none.
+fn drop_source<I: Ord, O: Ord>(
+    sources: &mut BTreeMap<Port<I>, BTreeSet<Port<O>>>,
+    port: Port<I>,
+    from: Port<O>,
+) {
+    if let Some(ports) = sources.get_mut(&port) {
+        ports.remove(&from);
+        if ports.is_empty() {
+            sources.remove(&port);
+        }
+    }
+}
+
 /// Drops one wire between `node` and `other` from `links`.
 fn drop_link(links: &mut Links, node: NodeKey, other: NodeKey) {
     let Some(ends) = links.get_mut(&node) else {
@@ -162,14 +164,16 @@ fn drop_link(links: &mut Links, node: NodeKey, other: NodeKey) {
 /// The largest sum of latencies along a path from `node` over `links`, the path's last node
 /// left out. A step from a node to the next adds the latency of the next node when `of_next`
 /// (a walk backwards: the arrival of a node is that of its source plus the source's latency)
-/// and of the node it leaves otherwise. A postorder walk, each node visited once.
+/// and of the node it leaves otherwise. A postorder walk, each node visited once: `best` holds
+/// the result of every node walked so far and is shared by the walks that pass it, so a node
+/// walked once is never walked again.
 fn longest(
+    best: &mut BTreeMap<NodeKey, usize>,
     node: NodeKey,
     links: &Links,
     of_next: bool,
     latency: impl Fn(NodeKey) -> usize,
 ) -> usize {
-    let mut best: BTreeMap<NodeKey, usize> = BTreeMap::new();
     let mut stack = vec![(node, false)];
     while let Some((key, expanded)) = stack.pop() {
         if best.contains_key(&key) {

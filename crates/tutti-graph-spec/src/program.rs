@@ -1,7 +1,7 @@
 //! The program: the ops one block runs and the values they read and write.
 
 use crate::kind::{Audio, Event, Kind, kind_id};
-use crate::wire::{AudioWire, NodeKey, Port};
+use crate::wire::{NodeKey, Port, Wire};
 use tutti_graph_node::{Arrival, AudioInput};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
@@ -84,14 +84,14 @@ pub enum Input<K> {
     Value(ValueId<K>),
 }
 
-/// What names an audio delay: a wire, or the input port of an output.
+/// What names an audio delay: an audio wire, or the input port of an output.
 ///
 /// The delay of an output sits after the join of the port's wires, so it has no single wire; it is
 /// keyed by the port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioDelayKey {
     /// The delay on this wire.
-    Wire(AudioWire),
+    Wire(Wire),
     /// The delay after the join at this input port of an output.
     Output(Port<AudioInput>),
 }

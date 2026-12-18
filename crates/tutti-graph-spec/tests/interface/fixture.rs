@@ -13,9 +13,9 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, BufferId, Delay, DelayId, Event,
-    EventWire, Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule,
-    Slots, Tables, Task, ValueId, Values,
+    Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, Event, Graph, Input,
+    Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots, Tables, Task,
+    ValueId, Values, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -81,29 +81,44 @@ pub(crate) fn diamond() -> (Graph, Plan) {
     graph.add(B, b).unwrap();
     graph.add(MIX, mix).unwrap();
     let out_in = graph.add_output(OUT, stereo).unwrap();
-    let a_to_mix = AudioWire::new(Port::new(A, a_out), Port::new(MIX, mix_in));
+    let a_to_mix = Wire::Audio {
+        from: Port::new(A, a_out),
+        to: Port::new(MIX, mix_in),
+    };
     let mix_out = {
         let d = graph.declaration(MIX).unwrap();
         d.audio_outputs().indices::<1>().unwrap()[0]
     };
     graph
-        .connect(AudioWire::new(Port::new(SRC, src_out), Port::new(A, a_in)))
+        .connect(Wire::Audio {
+            from: Port::new(SRC, src_out),
+            to: Port::new(A, a_in),
+        })
         .unwrap();
     graph
-        .connect(AudioWire::new(Port::new(SRC, src_out), Port::new(B, b_in)))
+        .connect(Wire::Audio {
+            from: Port::new(SRC, src_out),
+            to: Port::new(B, b_in),
+        })
         .unwrap();
     graph.connect(a_to_mix).unwrap();
     graph
-        .connect(AudioWire::new(Port::new(B, b_out), Port::new(MIX, mix_in)))
+        .connect(Wire::Audio {
+            from: Port::new(B, b_out),
+            to: Port::new(MIX, mix_in),
+        })
         .unwrap();
     graph
-        .connect(AudioWire::new(Port::new(MIX, mix_out), out_in))
+        .connect(Wire::Audio {
+            from: Port::new(MIX, mix_out),
+            to: out_in,
+        })
         .unwrap();
     graph
-        .connect(EventWire::new(
-            Port::new(SRC, src_events),
-            Port::new(A, a_events),
-        ))
+        .connect(Wire::Event {
+            from: Port::new(SRC, src_events),
+            to: Port::new(A, a_events),
+        })
         .unwrap();
 
     // Values: v0 src.out, v1 a.out, v2 b.out, v3 the aligned v1, v4 the join of v3 and v2, v5

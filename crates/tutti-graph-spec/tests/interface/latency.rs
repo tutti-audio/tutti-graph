@@ -3,9 +3,7 @@
 
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Arrival, Declaration, EventCapacity};
-use tutti_graph_spec::{
-    AnyWire, AudioWire, EditError, EventWire, Graph, MAX_LATENCY, NodeKey, Port,
-};
+use tutti_graph_spec::{EditError, Graph, MAX_LATENCY, NodeKey, Port, Wire};
 use tutti_units::{Latency, Samples};
 
 pub(crate) const MAX: usize = 1_920_000;
@@ -32,7 +30,7 @@ pub(crate) fn pass(frames: usize) -> Declaration {
 }
 
 /// The wire from the one output port of `from` to the one input port of `to`.
-pub(crate) fn wire(graph: &Graph, from: u64, to: u64) -> AudioWire {
+pub(crate) fn wire(graph: &Graph, from: u64, to: u64) -> Wire {
     let [out] = graph
         .declaration(key(from))
         .unwrap()
@@ -45,7 +43,10 @@ pub(crate) fn wire(graph: &Graph, from: u64, to: u64) -> AudioWire {
         .audio_inputs()
         .indices()
         .unwrap();
-    AudioWire::new(Port::new(key(from), out), Port::new(key(to), input))
+    Wire::Audio {
+        from: Port::new(key(from), out),
+        to: Port::new(key(to), input),
+    }
 }
 
 fn link(graph: &mut Graph, from: u64, to: u64) -> Result<(), EditError> {
@@ -72,12 +73,12 @@ fn refuses(graph: &mut Graph, from: u64, to: u64, frames: usize) {
     assert_eq!(
         graph.connect(wire),
         Err(EditError::PathLatency {
-            wire: wire.into(),
+            wire,
             arrival: arrival(frames)
         })
     );
     assert_eq!(*graph, before);
-    assert!(!graph.contains_wire(wire));
+    assert!(!graph.contains(wire));
 }
 
 #[test]
@@ -280,17 +281,20 @@ fn an_event_wire_counts_in_the_arrival() {
         .indices()
         .unwrap();
     graph
-        .connect(EventWire::new(
-            Port::new(key(1), events_out),
-            Port::new(key(2), events_in),
-        ))
+        .connect(Wire::Event {
+            from: Port::new(key(1), events_out),
+            to: Port::new(key(2), events_in),
+        })
         .unwrap();
-    let last = AudioWire::new(Port::new(key(2), sink_out), out);
+    let last = Wire::Audio {
+        from: Port::new(key(2), sink_out),
+        to: out,
+    };
     let before = graph.clone();
     assert_eq!(
         graph.connect(last),
         Err(EditError::PathLatency {
-            wire: AnyWire::from(last),
+            wire: last,
             arrival: arrival(MAX + 1)
         })
     );
@@ -306,4 +310,19 @@ fn a_refusal_names_the_wire_in_its_message() {
     let text = error.to_string();
     assert!(text.contains(&wire.to_string()), "{text}");
     assert!(text.contains("1920001"), "{text}");
+}
+
+#[test]
+fn arrivals_name_every_node_and_output_with_the_largest_latency_into_it() {
+    // 1 (10 frames) and 2 (5 frames) feed 3, which feeds the output 100; 4 has no wire.
+    let mut graph = nodes(&[10, 5, 7, 3]);
+    link(&mut graph, 1, 3).unwrap();
+    link(&mut graph, 2, 3).unwrap();
+    link(&mut graph, 3, 100).unwrap();
+    let frames: Vec<(u64, usize)> = graph
+        .arrivals()
+        .into_iter()
+        .map(|(k, a)| (k.get(), a.get().get()))
+        .collect();
+    assert_eq!(frames, [(1, 0), (2, 0), (3, 10), (4, 0), (100, 17)],);
 }

@@ -1,13 +1,11 @@
 //! The two kinds of value, as types and as run-time names.
 
 use crate::program::AudioDelayKey;
-use crate::wire::EventWire;
+use crate::wire::Wire;
 use core::fmt;
 use core::hash::Hash;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{
-    AudioInput, AudioOutput, EventCapacity, EventInput, EventOutput, PortIndex,
-};
+use tutti_graph_node::EventCapacity;
 
 mod sealed {
     /// The private half of [`Kind`](super::Kind): only this crate names a kind.
@@ -37,7 +35,7 @@ impl fmt::Display for ValueKind {
 
 /// The two kinds of value as types: [`Audio`] and [`Event`].
 ///
-/// A kind fixes what the size of a value, the key of a delay and the indexes of its ports are. The trait is sealed: only
+/// A kind fixes what the size of a value and the key of a delay are. The trait is sealed: only
 /// those two types implement it.
 ///
 /// ```compile_fail
@@ -50,8 +48,6 @@ impl fmt::Display for ValueKind {
 ///     const KIND: tutti_graph_spec::ValueKind = tutti_graph_spec::ValueKind::Audio;
 ///     type Size = usize;
 ///     type DelayKey = usize;
-///     type Out = tutti_graph_node::AudioOutput;
-///     type In = tutti_graph_node::AudioInput;
 /// }
 /// ```
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
@@ -62,10 +58,6 @@ pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
     type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
-    /// The index of an output port of the kind.
-    type Out: PortIndex;
-    /// The index of an input port of the kind.
-    type In: PortIndex;
 
     /// The size as a number: channels for audio, events for events (none for the idle buffer).
     fn count(size: Self::Size) -> usize;
@@ -87,8 +79,6 @@ impl Kind for Audio {
     const KIND: ValueKind = ValueKind::Audio;
     type Size = ChannelCount;
     type DelayKey = AudioDelayKey;
-    type Out = AudioOutput;
-    type In = AudioInput;
 
     fn count(size: ChannelCount) -> usize {
         size.count()
@@ -98,9 +88,7 @@ impl Kind for Audio {
 impl Kind for Event {
     const KIND: ValueKind = ValueKind::Event;
     type Size = Option<EventCapacity>;
-    type DelayKey = EventWire;
-    type Out = EventOutput;
-    type In = EventInput;
+    type DelayKey = Wire;
 
     fn count(size: Option<EventCapacity>) -> usize {
         size.map_or(0, EventCapacity::get)

@@ -6,6 +6,7 @@ use tutti_graph_node::{Alignment, Arrival, EventCapacity};
 use tutti_graph_spec::{
     Arena, Audio, AudioDelayKey, BufferId, Delay, Event, Input, Join, MAX_LATENCY, NodeIndex,
     NodeKey, Op, OpAt, Plan, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
+    Wire,
 };
 use tutti_units::Samples;
 
@@ -414,7 +415,7 @@ fn an_idle_buffer_narrower_than_its_port_is_refused() {
     let error = refuse(|plan| plan.slots.audio.sizes[0] = ChannelCount::MONO);
     assert!(matches!(
         error,
-        VerifyError::IdleBufferTooNarrow {
+        VerifyError::IdleWidth {
             expected: 2,
             idle: 1,
             ..
@@ -550,7 +551,7 @@ fn an_align_must_name_a_delay_and_keep_the_size() {
 }
 
 #[test]
-fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
+fn a_delay_keyed_by_a_wire_the_graph_lacks_is_refused() {
     let (graph, mut plan) = diamond();
     let Delay {
         key: AudioDelayKey::Wire(wire),
@@ -559,8 +560,11 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
     else {
         unreachable!()
     };
-    let mut other = wire;
-    other.to.key = NodeKey::new(99);
+    let Wire::Audio { from, mut to } = wire else {
+        unreachable!()
+    };
+    to.key = NodeKey::new(99);
+    let other = Wire::Audio { from, to };
     plan.program.audio.delays[0] = Delay {
         key: AudioDelayKey::Wire(other),
         len,
@@ -574,6 +578,48 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
         }
     );
     let _ = Samples::ZERO;
+}
+
+#[test]
+fn an_audio_delay_keyed_by_an_event_wire_is_refused() {
+    let (graph, mut plan) = diamond();
+    let wire = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Event { .. }))
+        .unwrap();
+    let len = plan.program.audio.delays[0].len;
+    plan.program.audio.delays[0] = Delay {
+        key: AudioDelayKey::Wire(wire),
+        len,
+    };
+    assert_eq!(
+        VerifiedPlan::verify(&graph, plan).unwrap_err(),
+        VerifyError::UnknownDelayKey {
+            kind: ValueKind::Audio,
+            delay: 0
+        }
+    );
+}
+
+#[test]
+fn an_event_delay_keyed_by_an_audio_wire_is_refused() {
+    let (graph, mut plan) = diamond();
+    let wire = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Audio { .. }))
+        .unwrap();
+    plan.program.events.delays = vec![Delay {
+        key: wire,
+        len: Samples::new(1),
+    }]
+    .into();
+    assert_eq!(
+        VerifiedPlan::verify(&graph, plan).unwrap_err(),
+        VerifyError::UnknownDelayKey {
+            kind: ValueKind::Event,
+            delay: 0
+        }
+    );
 }
 
 #[test]

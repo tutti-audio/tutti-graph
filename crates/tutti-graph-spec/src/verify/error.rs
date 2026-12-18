@@ -1,6 +1,6 @@
 //! The verifier's error and the names it uses for the values and ops it refuses.
 
-use crate::graph::{MAX_LATENCY, PortRef};
+use crate::graph::MAX_LATENCY;
 use crate::kind::ValueKind;
 use crate::program::NodeIndex;
 use crate::wire::NodeKey;
@@ -193,24 +193,34 @@ pub enum VerifyError {
         found: usize,
     },
     /// A port's value is not of the size the declaration states.
-    #[error("{at}: the {} port {} of node {} has size {found}, the declaration states {expected}", .port.kind, .port.position, .port.key)]
+    #[error(
+        "{at}: the {kind} port {position} of node {node} has size {found}, the declaration states {expected}"
+    )]
     PortSize {
         /// The op.
         at: OpAt,
-        /// The port.
-        port: PortRef,
+        /// The node.
+        node: NodeKey,
+        /// The kind of the port.
+        kind: PortKind,
+        /// The position of the port.
+        position: usize,
         /// The size in the declaration: a width or a capacity.
         expected: usize,
         /// The size of the value.
         found: usize,
     },
     /// An input port with no wire reads an idle buffer narrower than the port.
-    #[error("{at}: the idle audio buffer has width {idle} and the input port {} of node {} needs {expected}", .port.position, .port.key)]
-    IdleBufferTooNarrow {
+    #[error(
+        "{at}: the idle audio buffer has width {idle} and the input port {position} of node {node} needs {expected}"
+    )]
+    IdleWidth {
         /// The op.
         at: OpAt,
-        /// The port.
-        port: PortRef,
+        /// The node.
+        node: NodeKey,
+        /// The position of the input port.
+        position: usize,
         /// The width of the port.
         expected: usize,
         /// The width of the idle buffer.

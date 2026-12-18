@@ -64,75 +64,46 @@ impl<P> Port<P> {
     }
 }
 
-/// A wire: the pair of ports it joins, an output port and an input port.
+/// A wire joins an output port to an input port of one kind.
 ///
-/// A wire is its two ports and nothing else: it has no gain, range, fade, delay or mode. Wires are
-/// ordered by `from`, then `to`.
+/// A wire is its two ports and nothing else: it has no gain, range, fade, delay or mode. The
+/// variants are the only constructors and name the port types, so an audio output cannot be wired
+/// to an event input. Wires are ordered by kind, then by `from`, then by `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Wire<O, I> {
-    /// The output port the wire reads.
-    pub from: Port<O>,
-    /// The input port the wire feeds.
-    pub to: Port<I>,
+pub enum Wire {
+    /// A wire from an audio output port to an audio input port.
+    Audio {
+        /// The output port the wire reads.
+        from: Port<AudioOutput>,
+        /// The input port the wire feeds.
+        to: Port<AudioInput>,
+    },
+    /// A wire from an event output port to an event input port.
+    Event {
+        /// The output port the wire reads.
+        from: Port<EventOutput>,
+        /// The input port the wire feeds.
+        to: Port<EventInput>,
+    },
 }
 
-impl<O: PortIndex, I: PortIndex> fmt::Display for Wire<O, I> {
+impl Wire {
+    /// The keys of the node the wire leaves and the node it enters.
+    #[must_use]
+    pub const fn keys(self) -> (NodeKey, NodeKey) {
+        match self {
+            Self::Audio { from, to } => (from.key, to.key),
+            Self::Event { from, to } => (from.key, to.key),
+        }
+    }
+}
+
+impl fmt::Display for Wire {
     /// Prints the wire as `audio output 0 of node 1 -> audio input 0 of node 2`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} -> {}", self.from, self.to)
-    }
-}
-
-impl<O, I> Wire<O, I> {
-    /// The wire from `from` to `to`.
-    #[must_use]
-    pub const fn new(from: Port<O>, to: Port<I>) -> Self {
-        Self { from, to }
-    }
-}
-
-/// A wire from an audio output port to an audio input port.
-pub type AudioWire = Wire<AudioOutput, AudioInput>;
-
-/// A wire from an event output port to an event input port.
-pub type EventWire = Wire<EventOutput, EventInput>;
-
-/// An audio wire or an event wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum AnyWire {
-    /// An audio wire.
-    Audio(AudioWire),
-    /// An event wire.
-    Event(EventWire),
-}
-
-impl AnyWire {
-    /// The keys of the node the wire leaves and the node it enters.
-    pub(crate) const fn keys(self) -> (NodeKey, NodeKey) {
         match self {
-            Self::Audio(w) => (w.from.key, w.to.key),
-            Self::Event(w) => (w.from.key, w.to.key),
+            Self::Audio { from, to } => write!(f, "{from} -> {to}"),
+            Self::Event { from, to } => write!(f, "{from} -> {to}"),
         }
-    }
-}
-
-impl fmt::Display for AnyWire {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Audio(wire) => wire.fmt(f),
-            Self::Event(wire) => wire.fmt(f),
-        }
-    }
-}
-
-impl From<AudioWire> for AnyWire {
-    fn from(wire: AudioWire) -> Self {
-        Self::Audio(wire)
-    }
-}
-
-impl From<EventWire> for AnyWire {
-    fn from(wire: EventWire) -> Self {
-        Self::Event(wire)
     }
 }

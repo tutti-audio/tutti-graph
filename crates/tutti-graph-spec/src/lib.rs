@@ -11,7 +11,7 @@ mod verify;
 mod weights;
 mod wire;
 
-pub use graph::{EditError, Graph, MAX_LATENCY, PortRef};
+pub use graph::{EditError, Graph, MAX_LATENCY};
 pub use kind::{Audio, Event, Kind, ValueKind};
 pub use plan::Plan;
 pub use program::{
@@ -22,4 +22,4 @@ pub use slots::{Arena, Slots};
 pub use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
 pub use verify::{OpAt, ValueRef, VerifiedPlan, VerifyError};
 pub use weights::Weights;
-pub use wire::{AnyWire, AudioWire, EventWire, NodeKey, Port, Wire};
+pub use wire::{NodeKey, Port, Wire};

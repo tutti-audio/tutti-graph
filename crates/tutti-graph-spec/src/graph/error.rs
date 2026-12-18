@@ -1,21 +1,10 @@
 //! Why an edit of a [`Graph`](crate::Graph) was refused.
 
 use super::MAX_LATENCY;
-use crate::wire::{AnyWire, NodeKey};
+use crate::wire::{NodeKey, Port, Wire};
 use tutti_buffers::ChannelMap;
-use tutti_graph_node::{Arrival, EventCapacity, PortKind};
+use tutti_graph_node::{Arrival, EventCapacity, EventInput, PortKind};
 use tutti_units::Latency;
-
-/// A port named by a call: the node, the kind of port and its position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PortRef {
-    /// The node the port belongs to.
-    pub key: NodeKey,
-    /// The kind of the port.
-    pub kind: PortKind,
-    /// The position the call named.
-    pub position: usize,
-}
 
 /// Why an edit of a [`Graph`](crate::Graph) was refused. A refused edit leaves the `Graph` unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -26,15 +15,16 @@ pub enum EditError {
     DuplicateKey(NodeKey),
     /// The call names a node or output that is not in the `Graph`.
     #[error("no node or output has the key {0}")]
-    NoSuchNode(NodeKey),
+    UnknownNode(NodeKey),
     /// The call names a port past the node's ports of that kind.
-    #[error(
-        "the node {} has no {} port at position {}: it has {count}",
-        .port.key, .port.kind, .port.position
-    )]
-    NoSuchPort {
-        /// The port the call named.
-        port: PortRef,
+    #[error("the node {key} has no {kind} port at position {position}: it has {count}")]
+    UnknownPort {
+        /// The node the call named.
+        key: NodeKey,
+        /// The kind of the port.
+        kind: PortKind,
+        /// The position the call named.
+        position: usize,
         /// How many ports of that kind the node has.
         count: usize,
     },
@@ -49,23 +39,22 @@ pub enum EditError {
     },
     /// The wire is already in the `Graph`.
     #[error("the wire {0} is already in the graph")]
-    DuplicateWire(AnyWire),
+    DuplicateWire(Wire),
     /// The wire would close a cycle.
     #[error("the wire {0} would close a cycle")]
-    Cycle(AnyWire),
-    /// The wire would make the join at its event input port hold more events than a
+    Cycle(Wire),
+    /// The wire would make the sum at its event input port hold more events than an
     /// [`EventCapacity`] can.
     #[error(
-        "the wire {wire} would make the join at {} port {} of node {} hold {events} events, \
-         at most {} fit",
-        .port.kind, .port.position, .port.key, EventCapacity::MAX.get()
+        "the wire {wire} would make the sum at {port} hold {events} events, at most {} fit",
+        EventCapacity::MAX.get()
     )]
-    JoinCapacity {
+    SumCapacity {
         /// The wire that was refused.
-        wire: AnyWire,
-        /// The event input port the wires join at.
-        port: PortRef,
-        /// The events the join would hold: the sum of the capacities of its sources.
+        wire: Wire,
+        /// The event input port the wires sum at.
+        port: Port<EventInput>,
+        /// The events the sum would hold: the sum of the capacities of its sources.
         events: usize,
     },
     /// The latency a node states is past [`MAX_LATENCY`].
@@ -87,7 +76,7 @@ pub enum EditError {
     )]
     PathLatency {
         /// The wire that was refused.
-        wire: AnyWire,
+        wire: Wire,
         /// The largest arrival the wire would cause downstream of it.
         arrival: Arrival,
     },
