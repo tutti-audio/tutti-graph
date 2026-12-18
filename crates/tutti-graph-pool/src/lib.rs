@@ -39,8 +39,10 @@
 //!
 //! # Unsafe code
 //!
-//! One block: a worker counted inside a block dereferences the caller's job on the caller's stack.
-//! The caller does not clear the job or return until no worker is counted inside.
+//! Two blocks. A worker counted inside a block dereferences the caller's job on the caller's
+//! stack; the caller does not clear the job or return until no worker is counted inside. The
+//! panic slot is a cell that the first thread to panic writes and the caller reads after the
+//! latch, with no lock; a payload that loses the claim is forgotten, never freed on a pool thread.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]

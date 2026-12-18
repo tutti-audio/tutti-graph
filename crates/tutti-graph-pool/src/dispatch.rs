@@ -5,27 +5,54 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::idle::{Idle, Role, SpinBudget, Wait};
 use crate::schedule::{Schedule, TaskId};
-use crate::sync::{AtomicBool, AtomicU32, Mutex, Ordering, Padded, lock};
+use crate::sync::{AtomicBool, AtomicU32, Exclusive, Ordering, Padded};
+
+type Payload = Box<dyn Any + Send>;
 
 /// The first panic of a block, kept for the caller to resume.
-#[derive(Debug, Default)]
-pub(crate) struct PanicSlot(Mutex<Option<Box<dyn Any + Send>>>);
+///
+/// The first thread to panic claims the slot with one atomic swap and writes its payload; no
+/// thread locks, and none frees a payload. A thread that panics after the claim forgets its
+/// payload: dropping it would run the payload's destructor on that thread, and the audio side
+/// frees nothing (SPEC R34). The slot is reached only through the block's own ordering: the winner
+/// writes before it leaves the block, and the caller reads after the latch has seen every worker
+/// leave.
+#[derive(Debug)]
+pub(crate) struct PanicSlot {
+    claimed: AtomicBool,
+    payload: Exclusive<Option<Payload>>,
+}
+
+impl Default for PanicSlot {
+    fn default() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            payload: Exclusive::new(None),
+        }
+    }
+}
 
 impl PanicSlot {
-    /// Keeps `payload` unless an earlier panic is kept; a later one is dropped here.
-    fn store(&self, payload: Box<dyn Any + Send>) {
-        let mut slot = lock(&self.0);
-        if slot.is_none() {
-            *slot = Some(payload);
+    /// Keeps `payload` if no earlier panic of the block is kept; otherwise forgets it.
+    fn store(&self, payload: Payload) {
+        if self.claimed.swap(true, Ordering::AcqRel) {
+            // Not freed here: this may be the audio thread, and a payload may own anything.
+            std::mem::forget(payload);
             return;
         }
-        drop(slot);
-        drop(payload);
+        // SAFETY: the swap above succeeds once per block, so this is the only write. The caller
+        // reads only after the latch, which comes after this thread's leave of the block.
+        unsafe { self.payload.with_mut(|slot| *slot = Some(payload)) };
     }
 
-    /// The kept panic, if any.
-    pub(crate) fn take(&self) -> Option<Box<dyn Any + Send>> {
-        lock(&self.0).take()
+    /// The kept panic, if any, and the slot open for the next block. Called by the caller after
+    /// the latch, when no worker is inside the block.
+    pub(crate) fn take(&self) -> Option<Payload> {
+        // SAFETY: the latch has seen every worker leave (`Acquire` of their `Release` leave), and
+        // the caller's own tasks are done, so no thread writes the slot now or until the next block.
+        let payload = unsafe { self.payload.with_mut(Option::take) };
+        self.claimed.store(false, Ordering::Release);
+        payload
     }
 }
 

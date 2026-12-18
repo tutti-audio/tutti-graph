@@ -1,7 +1,9 @@
 //! R90: a panic in a task makes the other threads leave and resumes on the caller.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
 
@@ -55,4 +57,46 @@ fn a_panic_ends_the_block_without_running_the_stages_after_it() {
         2,
         "tasks 0 and 1 ran; 2 and 3 did not"
     );
+}
+
+/// A panic payload that counts its drops.
+struct Marker(Arc<AtomicU32>);
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn two_tasks_that_panic_together_free_no_payload_before_the_caller_drops_the_one_it_resumes() {
+    // A pool thread must not run a payload's destructor (SPEC R34): the payload of the panic the
+    // caller does not resume is forgotten, not dropped.
+    let schedule = schedule_of(&[2]);
+    let mut rig = Rig::new(1);
+    let dropped = Arc::new(AtomicU32::new(0));
+    let arrived = [AtomicU32::new(0), AtomicU32::new(0)];
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        rig.pool().for_each(&schedule, |task| {
+            let me = task.get() as usize;
+            arrived[me].store(1, Ordering::Release);
+            // Both tasks run at once, on two threads, so both panic in the same block. The limit
+            // only guards a hang when the worker never joins.
+            let limit = Instant::now() + Duration::from_secs(60);
+            while arrived[1 - me].load(Ordering::Acquire) == 0 {
+                assert!(Instant::now() < limit, "the worker never joined the block");
+                std::hint::spin_loop();
+            }
+            panic_any(Marker(Arc::clone(&dropped)));
+        });
+    }));
+    let payload = result.expect_err("a panic resumes on the caller");
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        0,
+        "a payload was dropped inside the pool"
+    );
+    assert!(payload.downcast_ref::<Marker>().is_some());
+    drop(payload);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
 }

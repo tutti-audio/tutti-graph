@@ -14,7 +14,7 @@ pub(crate) use loom::{
 pub(crate) use std::{
     hint::spin_loop,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc,
         atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence},
     },
     thread::{Thread, current},
@@ -39,7 +39,8 @@ pub(crate) fn park_worker() {
     park();
 }
 
-/// Locks `mutex`, taking the data of a poisoned one: a panic in a task never blocks the pool.
+/// Locks `mutex`, taking the data of a poisoned one. Only the loom model of `ThreadSlot` locks.
+#[cfg(loom)]
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -98,5 +99,53 @@ impl ThreadSlot {
                 thread.unpark();
             }
         }
+    }
+}
+
+/// A value that one thread at a time reads or writes, ordered by the caller's own atomics.
+#[derive(Debug)]
+pub(crate) struct Exclusive<T> {
+    #[cfg(not(loom))]
+    value: std::cell::UnsafeCell<T>,
+    #[cfg(loom)]
+    value: loom::cell::UnsafeCell<T>,
+}
+
+// SAFETY: every access is `unsafe` and requires that no other thread accesses the value at the
+// same time (see `with_mut`), so sharing the cell between threads is no more than sending `T`.
+unsafe impl<T: Send> Sync for Exclusive<T> {}
+
+impl<T> Exclusive<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self {
+            #[cfg(not(loom))]
+            value: std::cell::UnsafeCell::new(value),
+            #[cfg(loom)]
+            value: loom::cell::UnsafeCell::new(value),
+        }
+    }
+
+    /// Runs `access` on the value.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes the value until `access` returns, and every earlier access
+    /// by another thread happens before this call.
+    #[cfg(not(loom))]
+    pub(crate) unsafe fn with_mut<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
+        // SAFETY: the caller guarantees exclusive access for the call.
+        access(unsafe { &mut *self.value.get() })
+    }
+
+    /// Runs `access` on the value, under loom's check that no access overlaps another.
+    ///
+    /// # Safety
+    ///
+    /// As off loom.
+    #[cfg(loom)]
+    pub(crate) unsafe fn with_mut<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
+        // SAFETY: the caller guarantees exclusive access for the call.
+        self.value
+            .with_mut(|pointer| access(unsafe { &mut *pointer }))
     }
 }

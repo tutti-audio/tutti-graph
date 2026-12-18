@@ -354,7 +354,10 @@ impl ThreadPool {
     ///
     /// If `op` panics on any thread, the other threads leave the block, the call waits for the
     /// workers inside, and the panic of the first task to fail resumes on the calling thread. The
-    /// payload is kept in an allocation made while panicking. The pool is usable afterwards.
+    /// pool locks nothing to keep it and frees no payload: the only allocation is the one made
+    /// while panicking (SPEC R90), and the payload of a second panic in the same block is leaked,
+    /// because dropping it would run its destructor on a pool thread (SPEC R34). The pool is
+    /// usable afterwards.
     pub fn for_each(&mut self, schedule: &Schedule, op: impl Fn(TaskId) + Sync) {
         if schedule.is_empty() {
             return;

@@ -258,6 +258,29 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
     );
 }
 
+/// Both tasks panic in one block, on two threads: one payload resumes on the caller, the other is
+/// forgotten, and the panic slot is written once and read after the latch (loom checks the cell).
+#[test]
+fn two_tasks_that_panic_together_resume_one_payload_on_the_caller() {
+    silence_panics();
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let arrived = counters(2);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            pool.for_each(&schedule(&[2]), |task| {
+                rendezvous(&arrived, task);
+                panic!("task {}", task.get());
+            });
+        }));
+        let payload = result.expect_err("a panic resumes on the caller");
+        let text = payload
+            .downcast_ref::<String>()
+            .expect("the payload of a formatted panic is a String");
+        assert!(text == "task 0" || text == "task 1", "{text}");
+        shut_down(pool, &handles);
+    });
+}
+
 #[test]
 fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
     silence_panics();
