@@ -2,63 +2,26 @@
 
 use crate::fixture::{A, B, MIX, SRC, diamond};
 use core::time::Duration;
-use tutti_graph_spec::{NodeIndex, NodeKey, Op, TaskId, Weight, Weights};
+use tutti_graph_spec::{NodeIndex, NodeKey, Op, Task, TaskId, Weights};
 
 fn micros(n: u64) -> Duration {
     Duration::from_micros(n)
 }
 
 #[test]
-fn a_node_that_was_never_measured_is_heavy() {
+fn a_node_that_was_never_measured_weighs_more_than_every_measured_time() {
     let weights = Weights::new();
     assert!(weights.is_empty());
-    assert_eq!(weights.get(NodeKey::new(1)), Weight::Heavy);
+    assert_eq!(weights.get(NodeKey::new(1)), Weights::UNMEASURED);
     let mut weights = weights;
     assert_eq!(weights.set(NodeKey::new(1), micros(30)), None);
     assert_eq!(weights.set(NodeKey::new(1), micros(35)), Some(micros(30)));
-    assert_eq!(weights.get(NodeKey::new(1)), Weight::Measured(micros(35)));
-    assert_eq!(weights.get(NodeKey::new(2)), Weight::Heavy);
+    assert_eq!(weights.get(NodeKey::new(1)), micros(35));
+    assert_eq!(weights.get(NodeKey::new(2)), Weights::UNMEASURED);
     assert_eq!(weights.len(), 1);
-}
-
-#[test]
-fn heavy_sorts_before_every_measured_weight_when_sorted_longest_first() {
-    let mut weights = vec![
-        Weight::Measured(micros(5)),
-        Weight::Heavy,
-        Weight::Measured(Duration::MAX),
-        Weight::Measured(Duration::ZERO),
-        Weight::Heavy,
-    ];
-    weights.sort_by(|a, b| b.cmp(a));
-    assert_eq!(
-        weights,
-        [
-            Weight::Heavy,
-            Weight::Heavy,
-            Weight::Measured(Duration::MAX),
-            Weight::Measured(micros(5)),
-            Weight::Measured(Duration::ZERO),
-        ]
-    );
-}
-
-#[test]
-fn a_sum_with_an_unmeasured_weight_is_heavy_and_measured_weights_add_and_saturate() {
-    let sum = |weights: &[Weight]| -> Weight { weights.iter().copied().sum() };
-    assert_eq!(sum(&[]), Weight::NONE);
-    assert_eq!(
-        sum(&[Weight::Measured(micros(3)), Weight::Measured(micros(4))]),
-        Weight::Measured(micros(7))
-    );
-    assert_eq!(
-        sum(&[Weight::Measured(micros(3)), Weight::Heavy, Weight::NONE]),
-        Weight::Heavy
-    );
-    assert_eq!(
-        sum(&[Weight::Measured(Duration::MAX), Weight::Measured(micros(1))]),
-        Weight::Measured(Duration::MAX)
-    );
+    // Longest first, an unmeasured node comes before a measured one, however long.
+    let measured = Duration::from_secs(u64::MAX / 2);
+    assert!(Weights::UNMEASURED > measured);
 }
 
 #[test]
@@ -70,25 +33,45 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
     let task = program.task(TaskId::new(3)).unwrap();
     assert!(matches!(task.ops[0], Op::AlignAudio(_)));
     assert!(matches!(task.ops[1], Op::JoinAudio(_)));
-    assert_eq!(weights.of_op(program, &task.ops[0]), Weight::NONE);
-    assert_eq!(weights.of_op(program, &task.ops[1]), Weight::NONE);
-    assert_eq!(
-        weights.of_op(program, &task.ops[2]),
-        Weight::Measured(micros(40))
-    );
-    assert_eq!(weights.of_task(program, task), Weight::Measured(micros(40)));
-    // `b` was never measured, so its task is heavy.
+    assert_eq!(weights.of_op(program, &task.ops[0]), Duration::ZERO);
+    assert_eq!(weights.of_op(program, &task.ops[1]), Duration::ZERO);
+    assert_eq!(weights.of_op(program, &task.ops[2]), micros(40));
+    assert_eq!(weights.of_task(program, task), micros(40));
+    // `b` was never measured, so its task is unmeasured.
     let b = program.task(TaskId::new(2)).unwrap();
-    assert_eq!(weights.get(B), Weight::Heavy);
-    assert_eq!(weights.of_task(program, b), Weight::Heavy);
+    assert_eq!(weights.get(B), Weights::UNMEASURED);
+    assert_eq!(weights.of_task(program, b), Weights::UNMEASURED);
     // Measured, it weighs its time.
     let mut weights = weights;
     weights.extend([(B, micros(7))]);
-    assert_eq!(weights.of_task(program, b), Weight::Measured(micros(7)));
+    assert_eq!(weights.of_task(program, b), micros(7));
 }
 
 #[test]
-fn a_process_of_a_node_outside_the_program_is_heavy() {
+fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
+    let (_, plan) = diamond();
+    let program = &plan.program;
+    // Task 3 holds an align, a join and the Process of `mix`.
+    let task = program.task(TaskId::new(3)).unwrap();
+    let weights = Weights::from_iter([(MIX, micros(40))]);
+    assert_eq!(weights.of_task(program, task), micros(40));
+    // A task of two nodes weighs their sum; a sum past `Duration::MAX` saturates to the
+    // unmeasured weight and never wraps or panics.
+    let chain = Task::new([
+        program.tasks[0].ops[0].clone(),
+        program.tasks[1].ops[0].clone(),
+    ]);
+    let weights = Weights::from_iter([(SRC, micros(10)), (A, micros(20))]);
+    assert_eq!(weights.of_task(program, &chain), micros(30));
+    let weights = Weights::from_iter([(SRC, Duration::MAX), (A, micros(1))]);
+    assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
+    let weights = Weights::from_iter([(SRC, micros(10))]);
+    assert_eq!(weights.of_task(program, &chain), Weights::UNMEASURED);
+    assert_eq!(Weights::new().of_task(program, task), Weights::UNMEASURED);
+}
+
+#[test]
+fn a_process_of_a_node_outside_the_program_is_unmeasured() {
     let (_, plan) = diamond();
     let Op::Process(process) = &plan.program.tasks[0].ops[0] else {
         unreachable!()
@@ -98,6 +81,6 @@ fn a_process_of_a_node_outside_the_program_is_heavy() {
     let weights = Weights::from_iter([(SRC, micros(10))]);
     assert_eq!(
         weights.of_op(&plan.program, &Op::Process(process)),
-        Weight::Heavy
+        Weights::UNMEASURED
     );
 }
