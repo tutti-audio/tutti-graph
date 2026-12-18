@@ -25,9 +25,9 @@ fn audio(id: u32) -> ValueRef {
 
 /// The error `verify` gives for the diamond's plan after `mutate`.
 fn refuse(mutate: impl FnOnce(&mut Plan)) -> VerifyError {
-    let (spec, mut plan) = diamond();
+    let (graph, mut plan) = diamond();
     mutate(&mut plan);
-    VerifiedPlan::verify(&spec, plan).unwrap_err()
+    VerifiedPlan::verify(&graph, plan).unwrap_err()
 }
 
 /// Stores the tasks of `plan` in the order `order` lists (by their place in the diamond) and cuts
@@ -47,16 +47,16 @@ fn ops_of(plan: &mut Plan, task: usize) -> Vec<Op> {
 
 #[test]
 fn a_correct_plan_is_accepted() {
-    let (spec, plan) = diamond();
-    let verified = VerifiedPlan::verify(&spec, plan.clone()).unwrap();
+    let (graph, plan) = diamond();
+    let verified = VerifiedPlan::verify(&graph, plan.clone()).unwrap();
     assert_eq!(verified.plan(), &plan);
 }
 
 #[test]
 fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
-    let (spec, mut plan) = diamond();
+    let (graph, mut plan) = diamond();
     arrange(&mut plan, &[0, 2, 1, 3], &[1, 2, 1]);
-    VerifiedPlan::verify(&spec, plan).unwrap();
+    VerifiedPlan::verify(&graph, plan).unwrap();
 }
 
 // Order: a read after its write.
@@ -177,7 +177,7 @@ const INTERVALS: [(usize, usize); 6] = [(0, 1), (1, 2), (1, 2), (2, 2), (2, 2), 
 
 #[test]
 fn every_single_reassignment_is_accepted_exactly_when_the_intervals_are_disjoint() {
-    let (spec, plan) = diamond();
+    let (graph, plan) = diamond();
     let buffers = plan.slots.audio.sizes.len() as u32;
     let overlap =
         |a: usize, b: usize| INTERVALS[a].0 <= INTERVALS[b].1 && INTERVALS[b].0 <= INTERVALS[a].1;
@@ -193,7 +193,7 @@ fn every_single_reassignment_is_accepted_exactly_when_the_intervals_are_disjoint
                         || others[other] != BufferId::new(buffer)
                         || !overlap(value, other)
                 });
-            let verdict = VerifiedPlan::verify(&spec, plan);
+            let verdict = VerifiedPlan::verify(&graph, plan);
             assert_eq!(verdict.is_ok(), safe, "value {value} into buffer {buffer}");
             accepted += usize::from(safe);
         }
@@ -231,14 +231,14 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
 #[test]
 fn a_node_with_no_outputs_has_exactly_one_process() {
     use tutti_graph_node::Declaration;
-    use tutti_graph_spec::{Bindings, Process, Program, Slots, Spec, Tables, Values};
+    use tutti_graph_spec::{Bindings, Graph, Process, Program, Slots, Tables, Values};
     use tutti_units::Latency;
     let sink = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
         .build()
         .unwrap();
-    let mut spec = Spec::new();
-    spec.add(NodeKey::new(1), sink).unwrap();
+    let mut graph = Graph::new();
+    graph.add(NodeKey::new(1), sink).unwrap();
     let process = || {
         Op::Process(Process::new(
             NodeIndex::new(0),
@@ -264,13 +264,13 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
             Alignment::ZERO,
         )
     };
-    VerifiedPlan::verify(&spec, plan(vec![process()])).unwrap();
-    let error = VerifiedPlan::verify(&spec, plan(vec![process(), process()])).unwrap_err();
+    VerifiedPlan::verify(&graph, plan(vec![process()])).unwrap();
+    let error = VerifiedPlan::verify(&graph, plan(vec![process(), process()])).unwrap_err();
     assert!(
         matches!(error, VerifyError::DuplicateProcess { first, second, .. }
         if first == at(0, 0) && second == at(0, 1))
     );
-    let error = VerifiedPlan::verify(&spec, plan(vec![])).unwrap_err();
+    let error = VerifiedPlan::verify(&graph, plan(vec![])).unwrap_err();
     assert_eq!(
         error,
         VerifyError::MissingProcess {
@@ -473,10 +473,10 @@ fn the_outputs_must_be_the_specs_outputs() {
 
 #[test]
 fn an_output_of_the_wrong_width_is_refused() {
-    let (mut spec, plan) = diamond();
-    spec.remove(OUT).unwrap();
-    spec.add_output(OUT, ChannelMap::MONO).unwrap();
-    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    let (mut graph, plan) = diamond();
+    graph.remove(OUT).unwrap();
+    graph.add_output(OUT, ChannelMap::MONO).unwrap();
+    let error = VerifiedPlan::verify(&graph, plan).unwrap_err();
     assert_eq!(
         error,
         VerifyError::OutputSize {
@@ -494,8 +494,8 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 }
 
 /// The diamond with an event join of `e0` twice, writing a value of capacity `out`.
-fn with_event_join(out: usize) -> (tutti_graph_spec::Spec, Plan) {
-    let (spec, mut plan) = diamond();
+fn with_event_join(out: usize) -> (tutti_graph_spec::Graph, Plan) {
+    let (graph, mut plan) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
@@ -509,15 +509,15 @@ fn with_event_join(out: usize) -> (tutti_graph_spec::Spec, Plan) {
         }),
     );
     plan.program.tasks[3].ops = ops.into();
-    (spec, plan)
+    (graph, plan)
 }
 
 #[test]
 fn a_join_of_events_holds_the_sum_of_its_sources() {
-    let (spec, plan) = with_event_join(16);
-    VerifiedPlan::verify(&spec, plan).unwrap();
-    let (spec, plan) = with_event_join(8);
-    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    let (graph, plan) = with_event_join(16);
+    VerifiedPlan::verify(&graph, plan).unwrap();
+    let (graph, plan) = with_event_join(8);
+    let error = VerifiedPlan::verify(&graph, plan).unwrap_err();
     assert!(matches!(
         error,
         VerifyError::OpSize {
@@ -551,7 +551,7 @@ fn an_align_must_name_a_delay_and_keep_the_size() {
 
 #[test]
 fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
-    let (spec, mut plan) = diamond();
+    let (graph, mut plan) = diamond();
     let Delay {
         key: AudioDelayKey::Wire(wire),
         len,
@@ -565,7 +565,7 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
         key: AudioDelayKey::Wire(other),
         len,
     };
-    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    let error = VerifiedPlan::verify(&graph, plan).unwrap_err();
     assert_eq!(
         error,
         VerifyError::UnknownDelayKey {
@@ -619,8 +619,8 @@ fn the_first_failing_check_is_the_error() {
 
 /// The diamond with a second align, of the value `mix.out`, that names delay `delay` and writes a
 /// new value in a buffer of its own.
-fn with_second_align(delay: u32) -> (tutti_graph_spec::Spec, Plan) {
-    let (spec, mut plan) = diamond();
+fn with_second_align(delay: u32) -> (tutti_graph_spec::Graph, Plan) {
+    let (graph, mut plan) = diamond();
     let v = audio_value;
     plan.program.audio.values = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
     plan.slots.audio.sizes = [ChannelCount::STEREO; 7].into();
@@ -634,13 +634,13 @@ fn with_second_align(delay: u32) -> (tutti_graph_spec::Spec, Plan) {
         delay: tutti_graph_spec::DelayId::new(delay),
     }));
     plan.program.tasks[3].ops = ops.into();
-    (spec, plan)
+    (graph, plan)
 }
 
 #[test]
 fn two_aligns_that_name_one_delay_are_refused() {
-    let (spec, plan) = with_second_align(0);
-    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    let (graph, plan) = with_second_align(0);
+    let error = VerifiedPlan::verify(&graph, plan).unwrap_err();
     assert_eq!(
         error,
         VerifyError::DelayShared {
@@ -655,18 +655,18 @@ fn two_aligns_that_name_one_delay_are_refused() {
 #[test]
 fn a_second_align_naming_a_missing_delay_is_the_unknown_delay_and_not_a_shared_one() {
     // Delay 1 does not exist, so the refusal is the unknown delay and not a shared one.
-    let (spec, plan) = with_second_align(1);
+    let (graph, plan) = with_second_align(1);
     assert!(matches!(
-        VerifiedPlan::verify(&spec, plan).unwrap_err(),
+        VerifiedPlan::verify(&graph, plan).unwrap_err(),
         VerifyError::UnknownDelay { delay: 1, .. }
     ));
 }
 
 #[test]
 fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
-    let (spec, mut plan) = diamond();
+    let (graph, mut plan) = diamond();
     plan.program.audio.delays[0].len = MAX_LATENCY.samples();
-    VerifiedPlan::verify(&spec, plan).unwrap();
+    VerifiedPlan::verify(&graph, plan).unwrap();
     let error = refuse(|plan| {
         plan.program.audio.delays[0].len = Samples::new(MAX_LATENCY.samples().get() + 1);
     });
@@ -691,8 +691,8 @@ fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refus
 // EventCapacity: a join's sum is a capacity.
 
 /// The diamond with an event join of `sources` copies of `e0` that writes a value of capacity `out`.
-fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Spec, Plan) {
-    let (spec, mut plan) = diamond();
+fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Graph, Plan) {
+    let (graph, mut plan) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
@@ -706,20 +706,20 @@ fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Spec, 
         }),
     );
     plan.program.tasks[3].ops = ops.into();
-    (spec, plan)
+    (graph, plan)
 }
 
 #[test]
 fn a_join_of_events_that_sums_to_exactly_the_ceiling_is_accepted() {
     // 131 072 sources of capacity 8 sum to 1 048 576, which is EventCapacity::MAX.
-    let (spec, plan) = with_wide_event_join(131_072, EventCapacity::MAX.get());
-    VerifiedPlan::verify(&spec, plan).unwrap();
+    let (graph, plan) = with_wide_event_join(131_072, EventCapacity::MAX.get());
+    VerifiedPlan::verify(&graph, plan).unwrap();
 }
 
 #[test]
 fn a_join_of_events_that_sums_past_the_ceiling_is_refused_without_a_panic() {
-    let (spec, plan) = with_wide_event_join(131_073, EventCapacity::MAX.get());
-    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    let (graph, plan) = with_wide_event_join(131_073, EventCapacity::MAX.get());
+    let error = VerifiedPlan::verify(&graph, plan).unwrap_err();
     assert_eq!(
         error,
         VerifyError::JoinCapacity {

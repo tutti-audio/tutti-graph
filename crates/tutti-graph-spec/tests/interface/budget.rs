@@ -1,8 +1,8 @@
-//! The latency budget as a property: whatever edits a `Spec` accepts, a plan compiled from it
+//! The latency budget as a property: whatever edits a `Graph` accepts, a plan compiled from it
 //! passes `verify`, and an edit is refused exactly when it would make an arrival pass the budget.
 //!
 //! The test holds a small reference compiler for graphs of mono nodes: it computes the arrivals
-//! and delays of 7.2 by repeated relaxation, which shares nothing with the `Spec`'s search, builds
+//! and delays of 7.2 by repeated relaxation, which shares nothing with the `Graph`'s search, builds
 //! one task per node and stages them by depth. A seeded generator makes the edits.
 
 use crate::latency::{MAX, key, pass, wire};
@@ -12,24 +12,24 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, EditError, Event,
-    Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots, Spec,
+    Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots,
     Tables, Task, ValueId, Values, VerifiedPlan,
 };
 use tutti_units::Samples;
 
 /// Each node's latency, and the edges of the audio wires between nodes and outputs.
-struct Graph {
+struct Relaxation {
     latency: BTreeMap<NodeKey, usize>,
     edges: Vec<(NodeKey, NodeKey)>,
 }
 
-impl Graph {
-    fn of(spec: &Spec, extra: Option<(NodeKey, NodeKey)>) -> Self {
-        let latency = spec
+impl Relaxation {
+    fn of(graph: &Graph, extra: Option<(NodeKey, NodeKey)>) -> Self {
+        let latency = graph
             .keys()
-            .map(|k| (k, spec.declaration(k).unwrap().latency().samples().get()))
+            .map(|k| (k, graph.declaration(k).unwrap().latency().samples().get()))
             .collect();
-        let edges = spec
+        let edges = graph
             .audio_wires()
             .map(|w| (w.from.key, w.to.key))
             .chain(extra)
@@ -64,17 +64,18 @@ impl Graph {
     }
 }
 
-/// A plan for `spec`, a graph of mono nodes and mono outputs joined by audio wires, that follows
+/// A plan for `graph`, a graph of mono nodes and mono outputs joined by audio wires, that follows
 /// 7.2: a wire is delayed by `a(n) − a(s) − λ(s)`, and an output by `A − a(k)`.
-fn compile(spec: &Spec) -> Plan {
-    let graph = Graph::of(spec, None);
-    let a = graph.arrivals();
-    let depth = graph.depths();
-    let nodes: Vec<NodeKey> = spec.nodes().map(|(k, _)| k).collect();
-    let outputs: Vec<NodeKey> = spec.outputs().map(|(k, _)| k).collect();
+fn compile(graph: &Graph) -> Plan {
+    let relax = Relaxation::of(graph, None);
+    let a = relax.arrivals();
+    let depth = relax.depths();
+    let nodes: Vec<NodeKey> = graph.nodes().map(|(k, _)| k).collect();
+    let outputs: Vec<NodeKey> = graph.outputs().map(|(k, _)| k).collect();
     let alignment = outputs.iter().map(|k| a[k]).max().unwrap_or(0);
     let input_of = |k: NodeKey| {
-        spec.declaration(k)
+        graph
+            .declaration(k)
             .unwrap()
             .audio_inputs()
             .indices::<1>()
@@ -83,9 +84,9 @@ fn compile(spec: &Spec) -> Plan {
 
     // The delays, in key order, with the delay of an output after the join of its port.
     let mut delays: BTreeMap<AudioDelayKey, usize> = BTreeMap::new();
-    for w in spec.audio_wires() {
+    for w in graph.audio_wires() {
         let (s, n) = (w.from.key, w.to.key);
-        let d = a[&n] - a[&s] - graph.latency[&s];
+        let d = a[&n] - a[&s] - relax.latency[&s];
         if d > 0 {
             delays.insert(AudioDelayKey::Wire(w), d);
         }
@@ -93,7 +94,7 @@ fn compile(spec: &Spec) -> Plan {
     for &k in &outputs {
         let port = Port::new(k, input_of(k));
         let d = alignment - a[&k];
-        if d > 0 && spec.audio_wires_into(port).next().is_some() {
+        if d > 0 && graph.audio_wires_into(port).next().is_some() {
             delays.insert(AudioDelayKey::Output(port), d);
         }
     }
@@ -115,7 +116,8 @@ fn compile(spec: &Spec) -> Plan {
         .iter()
         .copied()
         .chain(outputs.iter().copied().filter(|&k| {
-            spec.audio_wires_into(Port::new(k, input_of(k)))
+            graph
+                .audio_wires_into(Port::new(k, input_of(k)))
                 .next()
                 .is_some()
         }))
@@ -128,7 +130,7 @@ fn compile(spec: &Spec) -> Plan {
         let port = Port::new(k, input_of(k));
         let mut ops = Vec::new();
         let mut sources = Vec::new();
-        for w in spec.audio_wires_into(port) {
+        for w in graph.audio_wires_into(port) {
             let mut v = value_of(w.from.key);
             if delays.contains_key(&AudioDelayKey::Wire(w)) {
                 let out = fresh();
@@ -153,7 +155,7 @@ fn compile(spec: &Spec) -> Plan {
                 Input::Value(out)
             }
         };
-        if spec.is_output(k) {
+        if graph.is_output(k) {
             if delays.contains_key(&AudioDelayKey::Output(port)) {
                 let (Input::Value(source), out) = (input, fresh()) else {
                     unreachable!("an output with a delay has a wire")
@@ -221,14 +223,14 @@ fn compile(spec: &Spec) -> Plan {
     )
 }
 
-/// Compiles `spec` and asserts that `verify` accepts it.
+/// Compiles `graph` and asserts that `verify` accepts it.
 #[track_caller]
-fn verifies(spec: &Spec) {
-    if spec.nodes().len() == 0 {
+fn verifies(graph: &Graph) {
+    if graph.nodes().len() == 0 {
         return;
     }
-    let plan = compile(spec);
-    if let Err(error) = VerifiedPlan::verify(spec, plan) {
+    let plan = compile(graph);
+    if let Err(error) = VerifiedPlan::verify(graph, plan) {
         panic!("verify refused the plan of an accepted graph: {error}");
     }
 }
@@ -244,12 +246,12 @@ struct Tally {
 
 fn run(seed: u64, steps: usize) -> Tally {
     let mut rng = Rng(seed);
-    let mut spec = Spec::new();
+    let mut graph = Graph::new();
     let mut tally = Tally::default();
     let mut next = 1;
     for _ in 0..steps {
-        let keys: Vec<NodeKey> = spec.keys().collect();
-        let nodes: Vec<NodeKey> = spec.nodes().map(|(k, _)| k).collect();
+        let keys: Vec<NodeKey> = graph.keys().collect();
+        let nodes: Vec<NodeKey> = graph.nodes().map(|(k, _)| k).collect();
         match rng.below(10) {
             0 | 1 if nodes.len() < 10 => {
                 let frames = match rng.below(4) {
@@ -258,23 +260,23 @@ fn run(seed: u64, steps: usize) -> Tally {
                     2 => 200_000 + rng.below(700_000),
                     _ => MAX - 500 + rng.below(1_000),
                 };
-                let result = spec.add(key(next), pass(frames));
+                let result = graph.add(key(next), pass(frames));
                 assert_eq!(result.is_err(), frames > MAX);
                 if result.is_err() {
                     tally.refused_node += 1;
                 }
                 next += 1;
             }
-            2 if spec.outputs().len() < 3 => {
-                spec.add_output(key(next), ChannelMap::MONO).unwrap();
+            2 if graph.outputs().len() < 3 => {
+                graph.add_output(key(next), ChannelMap::MONO).unwrap();
                 next += 1;
             }
             3..=7 if !nodes.is_empty() => {
                 let from = nodes[rng.below(nodes.len())];
                 let to = keys[rng.below(keys.len())];
-                let before = spec.clone();
-                let wire = wire(&spec, from.get(), to.get());
-                match spec.connect(wire) {
+                let before = graph.clone();
+                let wire = wire(&graph, from.get(), to.get());
+                match graph.connect(wire) {
                     Ok(()) => tally.wires += 1,
                     Err(EditError::Cycle(_) | EditError::DuplicateWire(_)) => {}
                     Err(EditError::PathLatency {
@@ -284,34 +286,34 @@ fn run(seed: u64, steps: usize) -> Tally {
                         // Refused exactly when the wire would make some arrival pass the budget,
                         // and the arrival named is the largest one it makes.
                         assert_eq!(named, wire.into());
-                        let largest = Graph::of(&before, Some((from, to)))
+                        let largest = Relaxation::of(&before, Some((from, to)))
                             .arrivals()
                             .into_values()
                             .max()
                             .unwrap();
                         assert!(largest > MAX);
                         assert_eq!(arrival.get().get(), largest);
-                        assert_eq!(spec, before);
+                        assert_eq!(graph, before);
                         tally.refused += 1;
                     }
                     Err(other) => panic!("unexpected {other}"),
                 }
             }
             8 => {
-                let wires: Vec<_> = spec.audio_wires().collect();
+                let wires: Vec<_> = graph.audio_wires().collect();
                 if !wires.is_empty() {
-                    assert!(spec.disconnect(wires[rng.below(wires.len())]).unwrap());
+                    assert!(graph.disconnect(wires[rng.below(wires.len())]).unwrap());
                 }
             }
             9 if !keys.is_empty() => {
-                spec.remove(keys[rng.below(keys.len())]).unwrap();
+                graph.remove(keys[rng.below(keys.len())]).unwrap();
                 tally.removed += 1;
             }
             _ => {}
         }
-        let arrivals = Graph::of(&spec, None).arrivals();
+        let arrivals = Relaxation::of(&graph, None).arrivals();
         assert!(arrivals.values().all(|&a| a <= MAX));
-        verifies(&spec);
+        verifies(&graph);
     }
     tally
 }
@@ -342,16 +344,16 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan_verify_accepts() {
 fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_budget_is_not() {
     // The reference compiler is only a witness if it can be refused: lengthen a delay past the
     // budget and `verify` says so.
-    let mut spec = Spec::new();
-    spec.add(key(1), pass(MAX)).unwrap();
-    spec.add(key(2), pass(0)).unwrap();
-    spec.add(key(3), pass(0)).unwrap();
-    spec.add_output(key(100), ChannelMap::MONO).unwrap();
-    spec.connect(wire(&spec, 1, 3)).unwrap();
-    spec.connect(wire(&spec, 2, 3)).unwrap();
-    spec.connect(wire(&spec, 3, 100)).unwrap();
-    verifies(&spec);
-    let mut plan = compile(&spec);
+    let mut graph = Graph::new();
+    graph.add(key(1), pass(MAX)).unwrap();
+    graph.add(key(2), pass(0)).unwrap();
+    graph.add(key(3), pass(0)).unwrap();
+    graph.add_output(key(100), ChannelMap::MONO).unwrap();
+    graph.connect(wire(&graph, 1, 3)).unwrap();
+    graph.connect(wire(&graph, 2, 3)).unwrap();
+    graph.connect(wire(&graph, 3, 100)).unwrap();
+    verifies(&graph);
+    let mut plan = compile(&graph);
     plan.program.audio.delays[0].len = Samples::new(MAX + 1);
-    assert!(VerifiedPlan::verify(&spec, plan).is_err());
+    assert!(VerifiedPlan::verify(&graph, plan).is_err());
 }

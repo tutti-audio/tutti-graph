@@ -19,7 +19,7 @@ kind_id! {
     DelayId
 }
 
-/// The index of a node among the `Spec`'s nodes in key order: the rank of its key. Outputs have no
+/// The index of a node among the `Graph`'s nodes in key order: the rank of its key. Outputs have no
 /// index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeIndex(u32);
@@ -266,7 +266,7 @@ impl Task {
 ///
 /// The tasks are listed in the order they run, so the position of a task is its [`TaskId`]; the
 /// schedule says where each stage ends.
-/// A program holds one [`Process`] for each node of its `Spec` and an entry for each output.
+/// A program holds one [`Process`] for each node of its `Graph` and an entry for each output.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]

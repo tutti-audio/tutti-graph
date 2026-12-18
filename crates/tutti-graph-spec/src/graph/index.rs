@@ -1,4 +1,4 @@
-//! What a [`Spec`](crate::Spec) derives from its wires: the index of the sources into each input
+//! What a [`Graph`](crate::Graph) derives from its wires: the index of the sources into each input
 //! port and the node-to-node adjacency its cycle and latency searches walk.
 
 use crate::kind::Kind;
@@ -69,7 +69,7 @@ impl<K: Kind> Wires<K> {
     }
 }
 
-/// The graph of nodes the cycle and latency searches walk, derived from the wires of a `Spec`.
+/// The graph of nodes the cycle and latency searches walk, derived from the wires of a `Graph`.
 ///
 /// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so the maps are a
 /// function of the wires they were given.

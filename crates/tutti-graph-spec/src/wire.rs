@@ -1,9 +1,9 @@
-//! The names a `Spec` is built from: node keys, ports and wires.
+//! The names a `Graph` is built from: node keys, ports and wires.
 
 use core::fmt;
 use tutti_graph_node::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};
 
-/// The key of a node or an output: a `u64` the caller supplies, unique in a [`Spec`](crate::Spec).
+/// The key of a node or an output: a `u64` the caller supplies, unique in a [`Graph`](crate::Graph).
 ///
 /// The numeric order of the keys is the canonical order of the graph: it orders the sum of several
 /// wires into one port, the merge of events and the index of a node.
@@ -39,7 +39,7 @@ impl fmt::Display for NodeKey {
 
 /// A port of a node: the node's key and a port index into that node's declaration.
 ///
-/// Ports are ordered by key, then by index. A `Spec` checks that the index names a port of the
+/// Ports are ordered by key, then by index. A `Graph` checks that the index names a port of the
 /// node's declaration when a wire that holds the port is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Port<P> {

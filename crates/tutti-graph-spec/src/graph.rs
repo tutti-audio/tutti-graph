@@ -1,4 +1,4 @@
-//! The `Spec`: the structure of a graph, valid by construction.
+//! The `Graph`: the structure of a graph, valid by construction.
 
 mod error;
 mod index;
@@ -19,10 +19,10 @@ pub use error::{EditError, PortRef};
 /// ([`SampleRate::HZ_192000`](tutti_units::SampleRate::HZ_192000)), which is 1 920 000 frames.
 ///
 /// One figure bounds both what a node states and what a path adds up to, so it is named for the
-/// quantity it bounds, as `MAX_PORTS` is. [`Spec::add`] refuses a node that states more with
+/// quantity it bounds, as `MAX_PORTS` is. [`Graph::add`] refuses a node that states more with
 /// [`EditError::Latency`]. The arrival `a(n)` of every node and output (the largest latency summed
 /// over the paths into it, which does not include the node's own latency) is at most this, and
-/// [`Spec::connect`] refuses a wire that would break that with [`EditError::PathLatency`]. A delay
+/// [`Graph::connect`] refuses a wire that would break that with [`EditError::PathLatency`]. A delay
 /// is the difference of two arrivals or an arrival less one, so no delay in a plan is longer; the
 /// verifier checks that too ([`VerifyError::DelayTooLong`](crate::VerifyError::DelayTooLong)).
 /// Nothing clamps.
@@ -37,9 +37,9 @@ pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 /// The structure of a graph: the nodes with their declarations, the outputs with their channel
 /// maps and the audio and event wires.
 ///
-/// Its fields are private and only its edits change it, so every `Spec` is valid: every wire joins
+/// Its fields are private and only its edits change it, so every `Graph` is valid: every wire joins
 /// two existing ports of equal channel maps, every key is unique and the wires form no cycle. An
-/// edit that fails changes nothing. A `Spec` holds structure only: no gain, range, fade, mode, mix,
+/// edit that fails changes nothing. A `Graph` holds structure only: no gain, range, fade, mode, mix,
 /// smoothing or delay.
 ///
 /// An *output* is the boundary of the graph: a key with one audio input port of a channel map, no
@@ -49,20 +49,20 @@ pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 /// ```
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
-/// use tutti_graph_spec::{AudioWire, NodeKey, Port, Spec};
+/// use tutti_graph_spec::{AudioWire, NodeKey, Port, Graph};
 /// use tutti_units::Latency;
 ///
-/// let mut spec = Spec::new();
+/// let mut graph = Graph::new();
 /// let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 /// let [from] = source.audio_outputs().indices()?;
-/// spec.add(NodeKey::new(1), source)?;
-/// let to = spec.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
-/// spec.connect(AudioWire::new(Port::new(NodeKey::new(1), from), to))?;
-/// assert_eq!(spec.audio_wires().count(), 1);
+/// graph.add(NodeKey::new(1), source)?;
+/// let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+/// graph.connect(AudioWire::new(Port::new(NodeKey::new(1), from), to))?;
+/// assert_eq!(graph.audio_wires().count(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Spec {
+pub struct Graph {
     nodes: BTreeMap<NodeKey, Declaration>,
     /// The declaration of an output: one audio input of its map.
     outputs: BTreeMap<NodeKey, Declaration>,
@@ -72,8 +72,8 @@ pub struct Spec {
     adjacency: Adjacency,
 }
 
-impl Spec {
-    /// An empty `Spec`.
+impl Graph {
+    /// An empty `Graph`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -137,7 +137,7 @@ impl Spec {
         }
     }
 
-    /// Whether the `Spec` holds `wire`.
+    /// Whether the `Graph` holds `wire`.
     #[must_use]
     pub fn contains_wire(&self, wire: impl Into<AnyWire>) -> bool {
         match wire.into() {
@@ -152,7 +152,7 @@ impl Spec {
     ///
     /// [`EditError::DuplicateKey`] when `key` is a node or an output, and
     /// [`EditError::Latency`] when the stated latency is past [`MAX_LATENCY`]. The key is
-    /// checked first. The `Spec` is unchanged on an error.
+    /// checked first. The `Graph` is unchanged on an error.
     pub fn add(&mut self, key: NodeKey, declaration: Declaration) -> Result<(), EditError> {
         if self.declaration(key).is_some() {
             return Err(EditError::DuplicateKey(key));
@@ -169,7 +169,7 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateKey`] when `key` is a node or an output. The `Spec` is unchanged on an
+    /// [`EditError::DuplicateKey`] when `key` is a node or an output. The `Graph` is unchanged on an
     /// error.
     pub fn add_output(
         &mut self,
@@ -224,7 +224,7 @@ impl Spec {
     ///
     /// [`EditError::NoSuchNode`], [`EditError::NoSuchPort`], [`EditError::ChannelMismatch`],
     /// [`EditError::DuplicateWire`], [`EditError::Cycle`], [`EditError::JoinCapacity`] or
-    /// [`EditError::PathLatency`]. The `Spec` is unchanged on an error.
+    /// [`EditError::PathLatency`]. The `Graph` is unchanged on an error.
     pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), EditError> {
         let wire = wire.into();
         if let Some((from, to)) = self.ports_of(wire)?
@@ -250,14 +250,14 @@ impl Spec {
         Ok(())
     }
 
-    /// Removes `wire` and reports whether it was there: `Ok(false)` is a wire that this `Spec` does
+    /// Removes `wire` and reports whether it was there: `Ok(false)` is a wire that this `Graph` does
     /// not hold between two ports that exist.
     ///
     /// # Errors
     ///
-    /// [`EditError::NoSuchNode`] when either end names a node or output that is not in the `Spec`,
+    /// [`EditError::NoSuchNode`] when either end names a node or output that is not in the `Graph`,
     /// and [`EditError::NoSuchPort`] when a port is past the node's ports of its kind (the output
-    /// port first). The `Spec` is unchanged on an error.
+    /// port first). The `Graph` is unchanged on an error.
     #[must_use = "a refused disconnect is an error, and `false` says the wire was not there"]
     pub fn disconnect(&mut self, wire: impl Into<AnyWire>) -> Result<bool, EditError> {
         let wire = wire.into();

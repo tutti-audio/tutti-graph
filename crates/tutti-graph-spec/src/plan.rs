@@ -1,16 +1,16 @@
-//! The plan: a compiled `Spec`, as plain data.
+//! The plan: a compiled `Graph`, as plain data.
 
 use crate::program::Program;
 use crate::slots::Slots;
 use tutti_graph_node::Alignment;
 use tutti_graph_pool::Schedule;
 
-/// The compiled form of a [`Spec`](crate::Spec): what a block runs, where its values live and in
+/// The compiled form of a [`Graph`](crate::Graph): what a block runs, where its values live and in
 /// which order its tasks run.
 ///
 /// It is plain data with no behaviour and no sample type. Its fields carry no promise by
 /// themselves: [`VerifiedPlan::verify`](crate::VerifiedPlan::verify) is what checks that they agree
-/// with one another and with the `Spec`, and the audio side runs only a verified plan.
+/// with one another and with the `Graph`, and the audio side runs only a verified plan.
 ///
 /// The struct is `#[non_exhaustive]`: the compiler builds one with [`new`](Self::new), and a later
 /// field is no break for it. The fields stay public to read and to change.

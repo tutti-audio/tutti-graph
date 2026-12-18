@@ -11,7 +11,7 @@ mod verify;
 mod weights;
 mod wire;
 
-pub use graph::{EditError, MAX_LATENCY, PortRef, Spec};
+pub use graph::{EditError, Graph, MAX_LATENCY, PortRef};
 pub use kind::{Audio, Event, Kind, ValueKind};
 pub use plan::Plan;
 pub use program::{

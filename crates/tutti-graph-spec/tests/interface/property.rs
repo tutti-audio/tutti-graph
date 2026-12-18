@@ -269,7 +269,7 @@ fn mutate(plan: &mut Plan, rng: &mut Rng) {
 
 #[test]
 fn what_verify_accepts_simulates_like_the_serial_run() {
-    let (spec, base) = diamond();
+    let (graph, base) = diamond();
     let mut rng = Rng(0x7_7357);
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..4000 {
@@ -277,7 +277,7 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
         for _ in 0..=rng.below(3) {
             mutate(&mut plan, &mut rng);
         }
-        let verdict = VerifiedPlan::verify(&spec, plan.clone());
+        let verdict = VerifiedPlan::verify(&graph, plan.clone());
         match verdict {
             Ok(_) => {
                 accepted += 1;
@@ -297,8 +297,8 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
 #[test]
 fn the_simulator_sees_a_clobber() {
     // v1 and v2 are written by two tasks of one stage; in one run, whichever writes second wins.
-    let (spec, mut plan) = diamond();
+    let (graph, mut plan) = diamond();
     plan.slots.audio.of_value[2] = plan.slots.audio.of_value[1];
-    assert!(VerifiedPlan::verify(&spec, plan.clone()).is_err());
+    assert!(VerifiedPlan::verify(&graph, plan.clone()).is_err());
     assert!(!agrees(&plan, &mut Rng(1)));
 }

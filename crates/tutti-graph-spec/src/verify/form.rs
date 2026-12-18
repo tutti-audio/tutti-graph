@@ -1,7 +1,7 @@
 //! Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
 
 use super::{Facts, OpAt, ValueRef, VerifyError};
-use crate::graph::{MAX_LATENCY, PortRef, Spec};
+use crate::graph::{Graph, MAX_LATENCY, PortRef};
 use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::Plan;
 use crate::program::{Align, Delay, Input, Join, Op, ValueId, Values};
@@ -56,7 +56,7 @@ fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
 }
 
 /// Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
-pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
+pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyError> {
     let program = &plan.program;
     let stage_of = schedule_stages(plan)?;
 
@@ -64,7 +64,7 @@ pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError
         .nodes
         .iter()
         .copied()
-        .eq(spec.nodes().map(|(key, _)| key))
+        .eq(graph.nodes().map(|(key, _)| key))
     {
         return Err(VerifyError::NodeTable);
     }
@@ -72,7 +72,7 @@ pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError
         .outputs
         .iter()
         .map(|o| o.0)
-        .eq(spec.outputs().map(|(key, _)| key))
+        .eq(graph.outputs().map(|(key, _)| key))
     {
         return Err(VerifyError::OutputTable);
     }
@@ -80,13 +80,13 @@ pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError
     let idle_audio = check_arena(&program.audio.values, &plan.slots.audio)?;
     check_arena(&program.events.values, &plan.slots.events)?;
     check_delays(&program.audio.delays, |key| match key {
-        crate::program::AudioDelayKey::Wire(w) => spec.contains_wire(*w),
-        crate::program::AudioDelayKey::Output(port) => spec
+        crate::program::AudioDelayKey::Wire(w) => graph.contains_wire(*w),
+        crate::program::AudioDelayKey::Output(port) => graph
             .declaration(port.key)
-            .filter(|_| spec.is_output(port.key))
+            .filter(|_| graph.is_output(port.key))
             .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     })?;
-    check_delays(&program.events.delays, |wire| spec.contains_wire(*wire))?;
+    check_delays(&program.events.delays, |wire| graph.contains_wire(*wire))?;
 
     let audio_values = program.audio.values.len();
     let total = audio_values + program.events.values.len();
@@ -149,7 +149,7 @@ pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError
                             second: at,
                         });
                     }
-                    if let Some(declaration) = spec.declaration(node) {
+                    if let Some(declaration) = graph.declaration(node) {
                         check_process(program, declaration, p, node, at, idle_audio)?;
                     }
                 }
@@ -183,7 +183,7 @@ pub(super) fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError
         }
     }
 
-    for ((key, input), (_, declaration)) in program.outputs.iter().zip(spec.outputs()) {
+    for ((key, input), (_, declaration)) in program.outputs.iter().zip(graph.outputs()) {
         let expected = declaration
             .audio_inputs()
             .iter()

@@ -1,4 +1,4 @@
-//! Why an edit of a [`Spec`](crate::Spec) was refused.
+//! Why an edit of a [`Graph`](crate::Graph) was refused.
 
 use super::MAX_LATENCY;
 use crate::wire::{AnyWire, NodeKey};
@@ -17,14 +17,14 @@ pub struct PortRef {
     pub position: usize,
 }
 
-/// Why an edit of a [`Spec`](crate::Spec) was refused. A refused edit leaves the `Spec` unchanged.
+/// Why an edit of a [`Graph`](crate::Graph) was refused. A refused edit leaves the `Graph` unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EditError {
-    /// The key is already a node or an output of the `Spec`.
+    /// The key is already a node or an output of the `Graph`.
     #[error("the key {0} is already in the graph")]
     DuplicateKey(NodeKey),
-    /// The call names a node or output that is not in the `Spec`.
+    /// The call names a node or output that is not in the `Graph`.
     #[error("no node or output has the key {0}")]
     NoSuchNode(NodeKey),
     /// The call names a port past the node's ports of that kind.
@@ -47,7 +47,7 @@ pub enum EditError {
         /// The map of the input port.
         to: Box<ChannelMap>,
     },
-    /// The wire is already in the `Spec`.
+    /// The wire is already in the `Graph`.
     #[error("the wire {0} is already in the graph")]
     DuplicateWire(AnyWire),
     /// The wire would close a cycle.

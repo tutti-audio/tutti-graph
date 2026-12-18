@@ -1,6 +1,6 @@
 //! The verifier: the checks that alone make a [`VerifiedPlan`].
 //!
-//! It derives every access from the program and the schedule inside the plan and reads the `Spec`
+//! It derives every access from the program and the schedule inside the plan and reads the `Graph`
 //! only for the declarations, the keys and the wires. It shares no code with the compiler that
 //! builds plans.
 
@@ -9,7 +9,7 @@ mod form;
 mod order;
 mod storage;
 
-use crate::graph::Spec;
+use crate::graph::Graph;
 use crate::kind::ValueKind;
 use crate::plan::Plan;
 
@@ -22,14 +22,14 @@ pub use error::{OpAt, ValueRef, VerifyError};
 /// three checks, whichever code built the plan.
 ///
 /// When it is accepted, every id is in range; every value has one writer; the program has one
-/// `Process` for each node of the `Spec`; every port's size, and every buffer's, agrees with the
+/// `Process` for each node of the `Graph`; every port's size, and every buffer's, agrees with the
 /// declarations; every read follows its write by the schedule's own order; and values that share a
 /// buffer have disjoint stage intervals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedPlan(Plan);
 
 impl VerifiedPlan {
-    /// Checks `plan` against `spec` and wraps it if every check holds.
+    /// Checks `plan` against `graph` and wraps it if every check holds.
     ///
     /// The checks run in order and the first to fail is the error: well-formedness, then order, then
     /// storage. Ordering and storage are decided from the schedule's stages alone: a task's stage is
@@ -40,8 +40,8 @@ impl VerifiedPlan {
     /// # Errors
     ///
     /// [`VerifyError`], naming the check that failed and the ops or values involved.
-    pub fn verify(spec: &Spec, plan: Plan) -> Result<Self, VerifyError> {
-        let facts = form::well_formed(spec, &plan)?;
+    pub fn verify(graph: &Graph, plan: Plan) -> Result<Self, VerifyError> {
+        let facts = form::well_formed(graph, &plan)?;
         order::ordered(&facts)?;
         storage::stored(&plan, &facts)?;
         Ok(Self(plan))

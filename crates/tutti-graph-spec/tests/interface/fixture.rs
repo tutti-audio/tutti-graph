@@ -14,8 +14,8 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, BufferId, Delay, DelayId, Event,
-    EventWire, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots,
-    Spec, Tables, Task, ValueId, Values,
+    EventWire, Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule,
+    Slots, Tables, Task, ValueId, Values,
 };
 use tutti_units::{Latency, Samples};
 
@@ -45,8 +45,8 @@ fn buffer(id: u32) -> BufferId<Audio> {
     BufferId::new(id)
 }
 
-/// The spec of the diamond and the plan that compiles it.
-pub(crate) fn diamond() -> (Spec, Plan) {
+/// The graph of the diamond and the plan that compiles it.
+pub(crate) fn diamond() -> (Graph, Plan) {
     let stereo = ChannelMap::STEREO;
     let events = EventCapacity::new(8).unwrap();
     let src = Declaration::new(Latency::ZERO)
@@ -75,31 +75,36 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     let [b_out] = b.audio_outputs().indices().unwrap();
     let [mix_in] = mix.audio_inputs().indices().unwrap();
 
-    let mut spec = Spec::new();
-    spec.add(SRC, src).unwrap();
-    spec.add(A, a).unwrap();
-    spec.add(B, b).unwrap();
-    spec.add(MIX, mix).unwrap();
-    let out_in = spec.add_output(OUT, stereo).unwrap();
+    let mut graph = Graph::new();
+    graph.add(SRC, src).unwrap();
+    graph.add(A, a).unwrap();
+    graph.add(B, b).unwrap();
+    graph.add(MIX, mix).unwrap();
+    let out_in = graph.add_output(OUT, stereo).unwrap();
     let a_to_mix = AudioWire::new(Port::new(A, a_out), Port::new(MIX, mix_in));
     let mix_out = {
-        let d = spec.declaration(MIX).unwrap();
+        let d = graph.declaration(MIX).unwrap();
         d.audio_outputs().indices::<1>().unwrap()[0]
     };
-    spec.connect(AudioWire::new(Port::new(SRC, src_out), Port::new(A, a_in)))
+    graph
+        .connect(AudioWire::new(Port::new(SRC, src_out), Port::new(A, a_in)))
         .unwrap();
-    spec.connect(AudioWire::new(Port::new(SRC, src_out), Port::new(B, b_in)))
+    graph
+        .connect(AudioWire::new(Port::new(SRC, src_out), Port::new(B, b_in)))
         .unwrap();
-    spec.connect(a_to_mix).unwrap();
-    spec.connect(AudioWire::new(Port::new(B, b_out), Port::new(MIX, mix_in)))
+    graph.connect(a_to_mix).unwrap();
+    graph
+        .connect(AudioWire::new(Port::new(B, b_out), Port::new(MIX, mix_in)))
         .unwrap();
-    spec.connect(AudioWire::new(Port::new(MIX, mix_out), out_in))
+    graph
+        .connect(AudioWire::new(Port::new(MIX, mix_out), out_in))
         .unwrap();
-    spec.connect(EventWire::new(
-        Port::new(SRC, src_events),
-        Port::new(A, a_events),
-    ))
-    .unwrap();
+    graph
+        .connect(EventWire::new(
+            Port::new(SRC, src_events),
+            Port::new(A, a_events),
+        ))
+        .unwrap();
 
     // Values: v0 src.out, v1 a.out, v2 b.out, v3 the aligned v1, v4 the join of v3 and v2, v5
     // mix.out. Event value e0 is src's event output.
@@ -174,5 +179,5 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     );
     let schedule = Schedule::new([1, 2, 1]).unwrap();
     let plan = Plan::new(program, slots, schedule, Alignment::new(Samples::new(64)));
-    (spec, plan)
+    (graph, plan)
 }

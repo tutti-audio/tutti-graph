@@ -50,11 +50,11 @@ pub enum VerifyError {
         /// The tasks the schedule counts.
         schedule: usize,
     },
-    /// The program's node table is not the keys of the `Spec`'s nodes in order.
-    #[error("the program's node table is not the Spec's nodes in key order")]
+    /// The program's node table is not the keys of the `Graph`'s nodes in order.
+    #[error("the program's node table is not the Graph's nodes in key order")]
     NodeTable,
-    /// The program's outputs are not the `Spec`'s outputs in key order.
-    #[error("the program's outputs are not the Spec's outputs in key order")]
+    /// The program's outputs are not the `Graph`'s outputs in key order.
+    #[error("the program's outputs are not the Graph's outputs in key order")]
     OutputTable,
     /// An arena has no buffer, so no idle buffer.
     #[error("the {kind} arena has no idle buffer")]
@@ -98,15 +98,15 @@ pub enum VerifyError {
         /// The kind of the delays.
         kind: ValueKind,
     },
-    /// A delay is keyed by a wire or an output port the `Spec` does not have.
-    #[error("{kind} delay {delay} is keyed by a wire or port the Spec does not have")]
+    /// A delay is keyed by a wire or an output port the `Graph` does not have.
+    #[error("{kind} delay {delay} is keyed by a wire or port the Graph does not have")]
     UnknownDelayKey {
         /// The kind of the delay.
         kind: ValueKind,
         /// The delay.
         delay: u32,
     },
-    /// A delay is longer than [`MAX_LATENCY`]: a backstop, since no edit of a `Spec` can lead to one.
+    /// A delay is longer than [`MAX_LATENCY`]: a backstop, since no edit of a `Graph` can lead to one.
     #[error("{kind} delay {delay} is {len} frames long, past the bound of {} frames", MAX_LATENCY.samples().get())]
     DelayTooLong {
         /// The kind of the delay.
