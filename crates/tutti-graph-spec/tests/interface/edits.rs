@@ -459,7 +459,7 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     assert_eq!(spec, reference);
 }
 
-// The join at an event input port holds at most `Capacity::MAX` events.
+// The join at an event input port holds at most `EventCapacity::MAX` events.
 
 /// A node with one event output of `capacity` events.
 fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput) {
@@ -481,9 +481,9 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
     let [input] = sink.event_inputs().indices().unwrap();
     spec.add(key(100), sink).unwrap();
     let big = EventCapacity::MAX.get();
-    // Four outputs of the largest capacity fill the ceiling exactly.
-    for n in 0..4 {
-        let (declaration, output) = event_source(big);
+    // Two outputs that together hold the ceiling fill it exactly.
+    for n in 0..2 {
+        let (declaration, output) = event_source(big / 2);
         spec.add(key(n), declaration).unwrap();
         spec.connect(EventWire::new(
             Port::new(key(n), output),
@@ -492,8 +492,8 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
         .unwrap();
     }
     let (declaration, output) = event_source(1);
-    spec.add(key(4), declaration).unwrap();
-    let extra = EventWire::new(Port::new(key(4), output), Port::new(key(100), input));
+    spec.add(key(2), declaration).unwrap();
+    let extra = EventWire::new(Port::new(key(2), output), Port::new(key(100), input));
     let error = refused(&mut spec, |s| s.connect(extra));
     assert_eq!(
         error,
@@ -504,13 +504,13 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
                 kind: PortKind::EventInput,
                 position: 0
             },
-            events: 4 * big + 1,
+            events: big + 1,
         }
     );
     assert_eq!(
         error.to_string(),
-        "the wire event output 0 of node 4 -> event input 0 of node 100 would make the join at \
-         event input port 0 of node 100 hold 4194305 events, at most 4194304 fit"
+        "the wire event output 0 of node 2 -> event input 0 of node 100 would make the join at \
+         event input port 0 of node 100 hold 1048577 events, at most 1048576 fit"
     );
     // Removing one source makes room again.
     assert!(
@@ -534,15 +534,25 @@ fn the_join_ceiling_counts_each_input_port_on_its_own() {
     let [first, second] = sink.event_inputs().indices().unwrap();
     spec.add(key(100), sink).unwrap();
     let big = EventCapacity::MAX.get();
-    for n in 0..8 {
+    // One source of the whole ceiling into each port: summed over the ports they would pass it.
+    for (n, port) in [first, second].into_iter().enumerate() {
         let (declaration, output) = event_source(big);
-        spec.add(key(n), declaration).unwrap();
-        let port = if n < 4 { first } else { second };
+        spec.add(key(n as u64), declaration).unwrap();
         spec.connect(EventWire::new(
-            Port::new(key(n), output),
+            Port::new(key(n as u64), output),
             Port::new(key(100), port),
         ))
         .unwrap();
+    }
+    // Each port is full on its own: one more event into either is refused.
+    let (declaration, output) = event_source(1);
+    spec.add(key(2), declaration).unwrap();
+    for port in [first, second] {
+        let wire = EventWire::new(Port::new(key(2), output), Port::new(key(100), port));
+        assert!(matches!(
+            spec.connect(wire),
+            Err(EditError::JoinCapacity { events, .. }) if events == big + 1
+        ));
     }
 }
 

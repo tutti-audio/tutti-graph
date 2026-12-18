@@ -11,16 +11,21 @@ use tutti_units::{Latency, Unit};
 /// A [`Ports`] list holds at most this many, so a port index, a `u8`, never names one past it.
 pub const MAX_PORTS: usize = 64;
 
-/// The most events an event output holds in one block, from `1` to `1_048_576`.
+/// The most events a port or a value holds in one block, from `1` to `1_048_576`.
 ///
 /// The capacity of an event output is fixed when the node is built and the output refuses a push
-/// past it.
+/// past it. A value that joins event wires holds the sum of its sources' capacities, which may
+/// pass the capacity of any one output but never this ceiling: the graph refuses the wire that
+/// would make it. A run of that many events is `1_048_576 * 24` bytes, 24 MiB (an event is a
+/// 4-word message and its offset). A plan sizes an event run `Option<EventCapacity>`: `None` is the
+/// idle run, which holds no event.
 ///
 /// ```
 /// use tutti_graph_node::EventCapacity;
 ///
 /// assert_eq!(EventCapacity::new(256).map(EventCapacity::get), Some(256));
 /// assert_eq!(EventCapacity::new(0), None);
+/// assert_eq!(EventCapacity::new(EventCapacity::MAX.get() + 1), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Unit)]
 #[unit(range(min = 1, max = 1_048_576))]

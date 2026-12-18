@@ -1,12 +1,11 @@
 //! The `Spec`: the structure of a graph, valid by construction.
 
 use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port};
-use crate::program::Capacity;
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
-    Arrival, AudioInput, AudioOutput, Declaration, EventInput, EventOutput, PortIndex, PortKind,
-    RenderConfig,
+    Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput,
+    PortIndex, PortKind, RenderConfig,
 };
 use tutti_units::{Latency, Samples};
 
@@ -82,11 +81,11 @@ pub enum EditError {
     #[error("the wire {0} would close a cycle")]
     Cycle(AnyWire),
     /// The wire would make the join at its event input port hold more events than a
-    /// [`Capacity`] can.
+    /// [`EventCapacity`] can.
     #[error(
         "the wire {wire} would make the join at {} port {} of node {} hold {events} events, \
          at most {} fit",
-        .port.kind, .port.position, .port.key, Capacity::MAX.get()
+        .port.kind, .port.position, .port.key, EventCapacity::MAX.get()
     )]
     JoinCapacity {
         /// The wire that was refused.
@@ -344,7 +343,7 @@ impl Spec {
     /// The checks run in this order, and the first that fails is the error: both nodes exist, both
     /// ports exist (the output port first), an audio wire joins equal channel maps, the wire is new,
     /// it closes no cycle, an event wire leaves the join at its input port within
-    /// [`Capacity::MAX`], and no arrival downstream of the wire passes [`MAX_LATENCY`]. The cycle
+    /// [`EventCapacity::MAX`], and no arrival downstream of the wire passes [`MAX_LATENCY`]. The cycle
     /// test is a search from the wire's target node for its source node over the wires, in time
     /// linear in the nodes and wires. An event wire closes a cycle with audio wires too.
     ///
@@ -449,7 +448,7 @@ impl Spec {
     }
 
     /// Refuses the event wire `wire` if the join at its input port would hold more than
-    /// [`Capacity::MAX`] events with it.
+    /// [`EventCapacity::MAX`] events with it.
     fn check_join(&self, wire: EventWire) -> Result<(), EditError> {
         let capacity = |w: &EventWire| {
             self.declaration(w.from.key)
@@ -462,7 +461,7 @@ impl Spec {
             .filter(|w| w.to == wire.to)
             .map(capacity)
             .fold(capacity(&wire), usize::saturating_add);
-        if events > Capacity::MAX.get() {
+        if events > EventCapacity::MAX.get() {
             return Err(EditError::JoinCapacity {
                 wire: wire.into(),
                 port: PortRef {

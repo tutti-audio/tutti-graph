@@ -8,7 +8,6 @@ use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
-use tutti_units::Unit;
 
 mod sealed {
     /// The private half of [`Kind`](super::Kind): only this crate names a kind.
@@ -56,7 +55,8 @@ impl fmt::Display for ValueKind {
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     /// This kind as a run-time value.
     const KIND: ValueKind;
-    /// The size of a value and of a run: a width in channels or a capacity in events.
+    /// The size of a value and of a run: a width in channels or a capacity in events, where `None`
+    /// is no event (the idle run).
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
     type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
@@ -82,54 +82,8 @@ impl Kind for Audio {
 
 impl Kind for Event {
     const KIND: ValueKind = ValueKind::Event;
-    type Size = Capacity;
+    type Size = Option<EventCapacity>;
     type DelayKey = EventWire;
-}
-
-/// The most events one event value holds in one block, from `0` to [`Capacity::MAX`].
-///
-/// A join's capacity is the sum of its sources' capacities, so it may exceed the capacity of any
-/// event output port. The ceiling is `4_194_304` events, four times the largest event output
-/// ([`EventCapacity`]): a run of that many events is `4_194_304 * 24` bytes, 96 MiB (an event is a
-/// 4-word message and its offset), which a run of an instance holds on a 32-bit target as well. A
-/// [`Spec`](crate::Spec) refuses the wire that would make a join pass it
-/// ([`EditError::JoinCapacity`](crate::EditError::JoinCapacity)) and the verifier refuses a plan
-/// whose join does ([`VerifyError::JoinCapacity`](crate::VerifyError::JoinCapacity)). Capacity `0`
-/// is the idle run's.
-///
-/// ```
-/// use tutti_graph_spec::Capacity;
-///
-/// assert_eq!(Capacity::new(256).map(Capacity::get), Some(256));
-/// assert_eq!(Capacity::new(Capacity::MAX.get() + 1), None);
-/// let two = Capacity::new(Capacity::MAX.get() / 2).unwrap();
-/// assert_eq!(two.checked_add(two), Some(Capacity::MAX));
-/// assert_eq!(Capacity::MAX.checked_add(Capacity::new(1).unwrap()), None);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
-#[unit(range(min = 0, max = 4_194_304))]
-pub struct Capacity(usize);
-
-const _: () = assert!(
-    EventCapacity::MAX.get() <= Capacity::MAX.get(),
-    "an event output's capacity is a capacity"
-);
-
-impl Capacity {
-    /// This capacity and `other` together, or `None` if the sum is past [`Capacity::MAX`].
-    #[must_use]
-    pub const fn checked_add(self, other: Self) -> Option<Self> {
-        match self.0.checked_add(other.0) {
-            Some(sum) => Self::new(sum),
-            None => None,
-        }
-    }
-}
-
-impl From<EventCapacity> for Capacity {
-    fn from(capacity: EventCapacity) -> Self {
-        Self(capacity.get())
-    }
 }
 
 /// Defines an index newtype over `u32`, generic over a [`Kind`]. A derive cannot do it: it would

@@ -7,12 +7,12 @@
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
-    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
+    Align, Audio, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
 };
 use crate::slots::Arena;
 use crate::spec::{MAX_LATENCY, PortRef, Spec};
 use core::fmt;
-use tutti_graph_node::PortKind;
+use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
 /// A value of a plan, named by its kind and its id.
@@ -258,8 +258,8 @@ pub enum VerifyError {
         /// The width it reads.
         found: usize,
     },
-    /// An event join's sources hold more events together than a [`Capacity`] can.
-    #[error("{at}: the sources of an event join hold {sum} events, at most {} fit", Capacity::MAX.get())]
+    /// An event join's sources hold more events together than an [`EventCapacity`] can.
+    #[error("{at}: the sources of an event join hold {sum} events, at most {} fit", EventCapacity::MAX.get())]
     JoinCapacity {
         /// The op.
         at: OpAt,
@@ -487,7 +487,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     }
 
     let idle_audio = check_arena(&program.audio, &plan.slots.audio, |s| s.count())?;
-    check_arena(&program.events, &plan.slots.events, Capacity::get)?;
+    check_arena(&program.events, &plan.slots.events, events_in)?;
     check_delays(&program.audio_delays, |key| match key {
         crate::program::AudioDelayKey::Wire(w) => spec.contains_wire(*w),
         crate::program::AudioDelayKey::Output(port) => spec
@@ -581,7 +581,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         a,
                         at,
                         &mut event_users,
-                        |s| s.get(),
+                        events_in,
                     )?;
                 }
             }
@@ -834,7 +834,7 @@ fn check_process(
         .enumerate()
     {
         let expected = capacity.get();
-        let found = program.events.size(*value).map_or(0, Capacity::get);
+        let found = program.events.size(*value).map_or(0, events_in);
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
@@ -878,10 +878,10 @@ fn check_join_events(
     at: OpAt,
 ) -> Result<(), VerifyError> {
     let sum = join.sources.iter().try_fold(0usize, |sum, source| {
-        sum.checked_add(values.size(*source).map_or(0, Capacity::get))
+        sum.checked_add(values.size(*source).map_or(0, events_in))
     });
     let expected = match sum {
-        Some(sum) if sum <= Capacity::MAX.get() => sum,
+        Some(sum) if sum <= EventCapacity::MAX.get() => sum,
         Some(sum) => return Err(VerifyError::JoinCapacity { at, sum }),
         None => {
             return Err(VerifyError::JoinCapacity {
@@ -890,7 +890,7 @@ fn check_join_events(
             });
         }
     };
-    let found = values.size(join.out).map_or(0, Capacity::get);
+    let found = values.size(join.out).map_or(0, events_in);
     if found == expected {
         Ok(())
     } else {
@@ -1026,4 +1026,9 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         }
     }
     Ok(())
+}
+
+/// The events an event run or value of size `size` holds: none for the idle run.
+fn events_in(size: Option<EventCapacity>) -> usize {
+    size.map_or(0, EventCapacity::get)
 }

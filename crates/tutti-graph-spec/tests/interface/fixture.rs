@@ -16,9 +16,9 @@ use tutti_graph_node::{
     RenderMode,
 };
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, AudioWire, Capacity, Delay, DelayId, Event, EventWire,
-    Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots,
-    Spec, Task, TaskId, ValueId, Values,
+    Align, Arena, Audio, AudioDelayKey, AudioWire, Delay, DelayId, Event, EventWire, Input, Join,
+    NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Task,
+    TaskId, ValueId, Values,
 };
 use tutti_units::{Latency, SampleRate, Samples};
 
@@ -169,7 +169,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         [SRC, A, B, MIX],
         tasks,
         Values::<Audio>::new([ChannelCount::STEREO; 6]),
-        Values::<Event>::new([Capacity::new(8).unwrap()]),
+        Values::<Event>::new([EventCapacity::new(8)]),
         [Delay {
             key: AudioDelayKey::Wire(a_to_mix),
             len: Samples::new(64),
@@ -179,10 +179,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     );
     let slots = Slots::new(
         Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(run), [ChannelCount::STEREO; 6]),
-        Arena::<Event>::new(
-            [RunId::new(1)],
-            [Capacity::new(0).unwrap(), Capacity::new(8).unwrap()],
-        ),
+        Arena::<Event>::new([RunId::new(1)], [None, EventCapacity::new(8)]),
     );
     let schedule = Schedule::new([
         vec![TaskId::new(0)],
