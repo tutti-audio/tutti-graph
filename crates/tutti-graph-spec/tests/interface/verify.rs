@@ -755,7 +755,7 @@ fn an_event_delay_is_checked_at_an_event_wire_and_refused_at_an_output_port() {
     let (graph, draft) = with_event_delay(DelaySite::Wire(event), 0);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnneededDelay {
+        VerifyError::ExtraDelay {
             at: at(3, 0),
             site: DelaySite::Wire(event)
         }
@@ -838,7 +838,7 @@ fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     // Nothing needs a delay on this wire: even a zero-length one is refused.
     assert_eq!(
         Plan::verify(&graph, draft.clone()).unwrap_err(),
-        VerifyError::UnneededDelay {
+        VerifyError::ExtraDelay {
             at: at(3, 0),
             site: DelaySite::Wire(wire)
         }
@@ -912,7 +912,7 @@ fn a_delay_as_long_as_the_budget_is_accepted_and_one_frame_more_is_refused() {
 }
 
 #[test]
-fn a_needed_wire_delay_that_is_missing_is_refused() {
+fn a_missing_wire_delay_is_refused() {
     let (graph, draft) = budget_wide(None);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
@@ -929,7 +929,7 @@ fn a_needed_wire_delay_that_is_missing_is_refused() {
 }
 
 #[test]
-fn a_needed_output_delay_that_is_missing_is_refused() {
+fn a_missing_output_delay_is_refused() {
     let (graph, draft) = two_outputs(None);
     let VerifyError::MissingDelay {
         site: DelaySite::Output(port),
@@ -942,7 +942,7 @@ fn a_needed_output_delay_that_is_missing_is_refused() {
 }
 
 #[test]
-fn a_needed_event_delay_that_is_missing_is_refused() {
+fn a_missing_event_delay_is_refused() {
     // `slow` (latency 100) feeds `sink` audio and `fast` (latency 0) feeds it events, so the event
     // wire is 100 frames early.
     let mut graph = Graph::new();

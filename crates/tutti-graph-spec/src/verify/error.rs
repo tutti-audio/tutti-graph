@@ -281,7 +281,7 @@ pub enum VerifyError {
     },
     /// A delay op is at a site that needs no delay.
     #[error("{at}: a delay op at {site}, which needs none")]
-    UnneededDelay {
+    ExtraDelay {
         /// The op.
         at: OperationId,
         /// The site.

@@ -27,7 +27,7 @@ A `Draft` is what a compiler makes of a `Graph`: a `Program`, the `Buffers` (whi
 3. values that share a buffer are never live in one stage;
 4. every `Process::arrival`, every delay length and `Draft::alignment` equal the ones the verifier derives from the graph's wires and declarations by its own longest path, and every delay the timing needs is there.
 
-Check 4 also requires a `Delay` op at every wire or output whose slack is positive and none where it is zero (`MissingDelay`, `UnneededDelay`). The checks do not prove that each port reads the value its wires name: the compiler's own tests show that. The audio side runs only a `Plan`.
+Check 4 also requires a `Delay` op at every wire or output whose slack is positive and none where it is zero (`MissingDelay`, `ExtraDelay`). The checks do not prove that each port reads the value its wires name: the compiler's own tests show that. The audio side runs only a `Plan`.
 
 ```rust
 use tutti_buffers::ChannelMap;
