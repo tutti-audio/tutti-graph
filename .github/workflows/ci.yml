@@ -93,6 +93,8 @@ jobs:
     timeout-minutes: 30
     env:
       LOOM_MAX_PREEMPTIONS: 3
+      # Plain text, so the canary below reads cargo's `Running` lines.
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -111,7 +113,7 @@ jobs:
           cargo --config "$cfg" test $crates --release --locked --tests 2>&1 | tee "${RUNNER_TEMP:-/tmp}/loom.log"
           # Canary: the step fails when no loom model ran.
           # Only the tests of a `tests/loom.rs` count: the unit tests also run under the cfg.
-          ran=$(awk '/^ *Running /{in_loom = ($0 ~ /Running tests\/loom/)} in_loom && /^test .* \.\.\. ok$/{n++} END{print n+0}' "${RUNNER_TEMP:-/tmp}/loom.log")
+          ran=$(awk '/Running/{in_loom = ($0 ~ /Running.*tests\/loom/)} in_loom && /^test .* \.\.\. ok$/{n++} END{print n+0}' "${RUNNER_TEMP:-/tmp}/loom.log")
           echo "$ran loom tests ran"
           if [ "$ran" -eq 0 ]; then
             echo "no loom test ran: the --cfg=loom build did not reach the test run"
