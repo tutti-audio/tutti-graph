@@ -8,7 +8,7 @@
 
 use crate::fixture::diamond;
 use std::collections::BTreeMap;
-use tutti_graph_spec::{Audio, BufferId, Draft, Op, Plan, Schedule, TaskId, ValueId};
+use tutti_graph_spec::{Audio, BufferId, Draft, Op, Plan, Stages, TaskId, ValueId};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -264,7 +264,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
                 lens.push(len);
                 left -= len;
             }
-            draft.stages = Schedule::new(lens).unwrap();
+            draft.stages = Stages::new(lens).unwrap();
         }
     }
 }

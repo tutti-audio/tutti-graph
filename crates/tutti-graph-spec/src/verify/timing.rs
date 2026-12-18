@@ -3,10 +3,10 @@
 use super::VerifyError;
 use crate::graph::Graph;
 use crate::plan::Draft;
+use crate::program::TaskId;
 use crate::program::{DelaySite, Op, OpId};
 use crate::wire::{NodeKey, Wire};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use tutti_graph_pool::TaskId;
 
 /// The time the `Graph`'s declarations and wires give, by the verifier's own longest path.
 ///

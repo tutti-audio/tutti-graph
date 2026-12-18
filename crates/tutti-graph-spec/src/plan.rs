@@ -3,10 +3,10 @@
 use crate::graph::Graph;
 use crate::kind::{Audio, Event, Kind, kind_id};
 use crate::program::{Program, ValueId};
+use crate::stages::Stages;
 use crate::verify::{self, VerifyError};
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::Alignment;
-use tutti_graph_pool::Schedule;
 
 kind_id! {
     /// The id of a buffer of kind `K`: its position among the numbered buffers of that kind. The
@@ -76,7 +76,7 @@ pub struct Draft {
     /// The ops, values and delays.
     pub program: Program,
     /// Where each stage of the tasks ends.
-    pub stages: Schedule,
+    pub stages: Stages,
     /// The audio buffers, by interval colouring over the stages.
     pub audio: Buffers<Audio>,
     /// The event buffers.
@@ -95,7 +95,7 @@ impl Draft {
     #[must_use]
     pub const fn new(
         program: Program,
-        stages: Schedule,
+        stages: Stages,
         audio: Buffers<Audio>,
         events: Buffers<Event>,
         idle: ChannelCount,

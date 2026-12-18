@@ -5,7 +5,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, Declaration, EventCapacity};
 use tutti_graph_spec::{
     Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, MAX_LATENCY,
-    NodeKey, Op, OpId, Plan, Port, Process, Program, Schedule, Sum, Task, TaskId, ValueKind,
+    NodeKey, Op, OpId, Plan, Port, Process, Program, Stages, Sum, Task, TaskId, ValueKind,
     VerifyError, Wire,
 };
 use tutti_units::{Latency, Samples};
@@ -32,7 +32,7 @@ fn arrange(draft: &mut Draft, order: &[usize], lens: &[usize]) {
         .map(|&t| draft.program.tasks[t].clone())
         .collect();
     draft.program.tasks = tasks.into();
-    draft.stages = Schedule::new(lens.iter().copied()).unwrap();
+    draft.stages = Stages::new(lens.iter().copied()).unwrap();
 }
 
 fn ops_of(draft: &mut Draft, task: usize) -> Vec<Op> {
@@ -241,7 +241,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     let draft = |ops: Vec<Op>| {
         Draft::new(
             Program::new([Task::new(ops)], [], [], []),
-            Schedule::new([1]).unwrap(),
+            Stages::new([1]).unwrap(),
             Buffers::new([], []),
             Buffers::new([], []),
             ChannelCount::MONO,
@@ -984,7 +984,7 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
                 vec![capacity; events],
                 [],
             ),
-            Schedule::new([2, 1]).unwrap(),
+            Stages::new([2, 1]).unwrap(),
             Buffers::new([BufferId::new(0)], [ChannelCount::MONO]),
             Buffers::new(
                 (0..events).map(|v| BufferId::new(u32::try_from(v).unwrap())),
@@ -1047,7 +1047,7 @@ fn mono_draft(
 ) -> Draft {
     Draft::new(
         Program::new(tasks, vec![ChannelCount::MONO; values], [], outputs),
-        Schedule::new(lens.iter().copied()).unwrap(),
+        Stages::new(lens.iter().copied()).unwrap(),
         Buffers::new(
             (0..values).map(|v| BufferId::new(u32::try_from(v).unwrap())),
             vec![ChannelCount::MONO; values],

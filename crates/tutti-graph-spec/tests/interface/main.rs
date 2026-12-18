@@ -6,5 +6,6 @@ mod edits;
 mod fixture;
 mod latency;
 mod property;
+mod stages;
 mod verify;
 mod weights;

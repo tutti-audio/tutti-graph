@@ -14,7 +14,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
     Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, NodeKey, Op, Port,
-    Process, Program, Schedule, Sum, Task, ValueId, Wire,
+    Process, Program, Stages, Sum, Task, ValueId, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -169,7 +169,7 @@ pub(crate) fn diamond() -> (Graph, Draft) {
     );
     let audio = Buffers::<Audio>::new([0, 1, 2, 0, 3, 4].map(buffer), [ChannelCount::STEREO; 5]);
     let events = Buffers::<Event>::new([BufferId::new(0)], [EventCapacity::new(8).unwrap()]);
-    let stages = Schedule::new([1, 2, 1]).unwrap();
+    let stages = Stages::new([1, 2, 1]).unwrap();
     let draft = Draft::new(
         program,
         stages,

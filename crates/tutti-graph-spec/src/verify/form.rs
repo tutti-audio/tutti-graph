@@ -4,12 +4,12 @@ use super::{Facts, VerifyError};
 use crate::graph::Graph;
 use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::{Buffers, Draft};
+use crate::program::TaskId;
 use crate::program::{Delay, DelaySite, Op, OpId, Sum, ValueId};
 use crate::wire::{NodeKey, Wire};
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Declaration, EventCapacity, PortKind};
-use tutti_graph_pool::TaskId;
 
 /// The kind and the id of a value, as the lists of accesses hold them.
 type Access = (ValueKind, u32);

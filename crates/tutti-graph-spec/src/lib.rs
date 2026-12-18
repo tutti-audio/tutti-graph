@@ -6,6 +6,7 @@ mod graph;
 mod kind;
 mod plan;
 mod program;
+mod stages;
 mod verify;
 mod weights;
 mod wire;
@@ -13,8 +14,10 @@ mod wire;
 pub use graph::{EditError, Graph, MAX_LATENCY};
 pub use kind::{Audio, Event, Kind, ValueKind};
 pub use plan::{BufferId, Buffers, Draft, Plan};
-pub use program::{Bindings, Delay, DelaySite, Op, OpId, Process, Program, Sum, Task, ValueId};
-pub use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
+pub use program::{
+    Bindings, Delay, DelaySite, Op, OpId, Process, Program, Sum, Task, TaskId, ValueId,
+};
+pub use stages::{Stages, StagesError};
 pub use verify::VerifyError;
 pub use weights::Weights;
 pub use wire::{NodeKey, Port, Wire};

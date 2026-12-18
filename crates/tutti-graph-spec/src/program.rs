@@ -5,12 +5,35 @@ use crate::wire::{NodeKey, Port, Wire};
 use core::fmt;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
-use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
 kind_id! {
     /// The id of a value of kind `K`: its position in the program's list of values of that kind.
     ValueId
+}
+
+/// A task of a program: its position in the order the tasks run, counted from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskId(u32);
+
+impl TaskId {
+    /// The task numbered `id`.
+    #[must_use]
+    pub const fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// An op of a program, named by its task and its place in the task.

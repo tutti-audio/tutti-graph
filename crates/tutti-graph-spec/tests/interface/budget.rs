@@ -14,7 +14,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, Event, Graph, NodeKey,
-    Op, Plan, Port, Process, Program, Schedule, Sum, Task, ValueId, VerifyError, Wire,
+    Op, Plan, Port, Process, Program, Stages, Sum, Task, ValueId, VerifyError, Wire,
 };
 use tutti_units::Samples;
 
@@ -180,7 +180,7 @@ fn compile(graph: &Graph) -> Draft {
     levels.sort_unstable();
     levels.dedup();
     // The tasks run in stage order, so they are stored by depth.
-    let stage_lens: Vec<usize> = levels
+    let tasks_per_stage: Vec<usize> = levels
         .iter()
         .map(|&level| task_depth.iter().filter(|&&depth| depth == level).count())
         .collect();
@@ -200,7 +200,7 @@ fn compile(graph: &Graph) -> Draft {
         (0..values).map(|v| BufferId::new(v as u32)),
         vec![ChannelCount::MONO; values],
     );
-    let stages = Schedule::new(stage_lens).unwrap();
+    let stages = Stages::new(tasks_per_stage).unwrap();
     Draft::new(
         program,
         stages,

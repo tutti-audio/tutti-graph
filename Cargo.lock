@@ -456,7 +456,6 @@ dependencies = [
  "thiserror",
  "tutti-buffers",
  "tutti-graph-node",
- "tutti-graph-pool",
  "tutti-units",
 ]
 
