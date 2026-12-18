@@ -10,12 +10,12 @@ use tutti_graph_node::{EventCapacity, PortKind};
 #[non_exhaustive]
 pub enum VerifyError {
     /// The stages count a different number of tasks than the program holds.
-    #[error("the program has {tasks} tasks and the stages count {stages}")]
-    TaskCount {
+    #[error("the program has {program_tasks} tasks and the stages count {stage_tasks}")]
+    TaskCountMismatch {
         /// The tasks in the program.
-        tasks: usize,
+        program_tasks: usize,
         /// The tasks the stages count.
-        stages: usize,
+        stage_tasks: usize,
     },
     /// The program's outputs are not the `Graph`'s outputs in key order.
     #[error("the program's outputs are not the Graph's outputs in key order")]

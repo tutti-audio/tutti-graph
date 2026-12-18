@@ -556,17 +556,17 @@ fn the_stages_must_count_the_tasks_of_the_program() {
     let error = refuse(|draft| arrange(draft, &[0, 1, 2, 3], &[1, 2]));
     assert_eq!(
         error,
-        VerifyError::TaskCount {
-            tasks: 4,
-            stages: 3
+        VerifyError::TaskCountMismatch {
+            program_tasks: 4,
+            stage_tasks: 3
         }
     );
     let error = refuse(|draft| arrange(draft, &[0, 1, 2, 3], &[1, 2, 1, 1]));
     assert_eq!(
         error,
-        VerifyError::TaskCount {
-            tasks: 4,
-            stages: 5
+        VerifyError::TaskCountMismatch {
+            program_tasks: 4,
+            stage_tasks: 5
         }
     );
 }

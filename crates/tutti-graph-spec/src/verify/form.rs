@@ -1,267 +1,552 @@
 //! Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count.
 
-use super::{DraftIndex, VerifyError};
+use super::{Dataflow, ValueAccess, VerifyError, id_number, program_operations};
 use crate::graph::Graph;
 use crate::plan::{Buffers, Draft};
-use crate::program::TaskId;
-use crate::program::{Delay, DelaySite, Operation, OperationId, Sum, ValueId};
-use crate::signal::{AudioSignal, EventSignal, Signal, SignalKind};
+use crate::program::{Delay, DelaySite, Operation, OperationId, Process, Program, Sum, ValueId};
+use crate::signal::{AudioSignal, EventSignal, SignalKind};
 use crate::wire::{NodeKey, Wire};
+use core::marker::PhantomData;
 use std::collections::BTreeMap;
-use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Declaration, EventCapacity, PortKind};
 
-/// The signal and the id of a value, as the lists of accesses hold them.
-type Access = (Signal, u32);
-
-fn access<K: SignalKind>(id: ValueId<K>) -> Access {
-    (K::SIGNAL, id.get())
-}
-
-fn task_id(index: usize) -> TaskId {
-    TaskId::new(u32::try_from(index).unwrap_or(u32::MAX))
-}
-
-/// Pushes the values `op` reads and writes.
-fn accesses(op: &Operation, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
-    match op {
-        Operation::Process(p) => {
-            reads.extend(p.audio.inputs.iter().flatten().map(|v| access(*v)));
-            reads.extend(p.events.inputs.iter().flatten().map(|v| access(*v)));
-            writes.extend(p.audio.outputs.iter().map(|v| access(*v)));
-            writes.extend(p.events.outputs.iter().map(|v| access(*v)));
-        }
-        Operation::SumAudio(s) => {
-            reads.extend(s.inputs.iter().map(|v| access(*v)));
-            writes.push(access(s.output));
-        }
-        Operation::SumEvents(s) => {
-            reads.extend(s.inputs.iter().map(|v| access(*v)));
-            writes.push(access(s.output));
-        }
-        Operation::DelayAudio(d) => {
-            reads.push(access(d.input));
-            writes.push(access(d.output));
-        }
-        Operation::DelayEvents(d) => {
-            reads.push(access(d.input));
-            writes.push(access(d.output));
-        }
-    }
-}
-
 /// Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count of
-/// the stages.
-pub(super) fn check_form(graph: &Graph, draft: &Draft) -> Result<DraftIndex, VerifyError> {
+/// the stages. Returns the dataflow the draft's program describes.
+pub(super) fn check_form(graph: &Graph, draft: &Draft) -> Result<Dataflow, VerifyError> {
     let program = &draft.program;
-    let stage_of = stage_of_tasks(draft)?;
-
-    if !program
-        .output_values
-        .iter()
-        .map(|o| o.0)
-        .eq(graph.outputs().map(|(key, _)| key))
-    {
-        return Err(VerifyError::OutputKeyMismatch);
-    }
-
-    let silence_width = draft.silence_width.count();
-    check_buffers(&program.audio_widths, &draft.audio)?;
-    check_buffers(&program.event_capacities, &draft.events)?;
-
-    let audio_values = program.audio_widths.len();
-    let total = audio_values + program.event_capacities.len();
-    let mut draft_index = DraftIndex {
-        stage_of,
-        stages: draft.stages.num_stages(),
-        audio_values,
-        writer: Vec::new(),
-        reads: Vec::new(),
-        output_values: Vec::new(),
-    };
-    let mut writer: Vec<Option<OperationId>> = vec![None; total];
-    // Each node of the graph, with its declaration and the op that processes it so far.
-    let mut processed: BTreeMap<NodeKey, (&Declaration, Option<OperationId>)> = graph
-        .nodes()
-        .map(|(key, declaration)| (key, (declaration, None)))
-        .collect();
-    // The delay op at each site so far.
-    let mut sites: BTreeMap<DelaySite, OperationId> = BTreeMap::new();
-    let (mut reads, mut writes) = (Vec::new(), Vec::new());
-
-    for (t, task) in program.tasks.iter().enumerate() {
-        for (i, op) in task.operations.iter().enumerate() {
-            let at = OperationId {
-                task: task_id(t),
-                index: i,
-            };
-            reads.clear();
-            writes.clear();
-            accesses(op, &mut reads, &mut writes);
-            for &(signal, value) in reads.iter().chain(&writes) {
-                let len = match signal {
-                    Signal::Audio => program.audio_widths.len(),
-                    Signal::Event => program.event_capacities.len(),
-                };
-                if value as usize >= len {
-                    return Err(VerifyError::UnknownValue { at, signal, value });
-                }
-            }
-            for &(signal, value) in &reads {
-                draft_index
-                    .reads
-                    .push((draft_index.index(signal, value), at));
-            }
-            for &(signal, value) in &writes {
-                let slot = &mut writer[draft_index.index(signal, value)];
-                if let Some(first) = *slot {
-                    return Err(VerifyError::DuplicateWriter {
-                        signal,
-                        value,
-                        first,
-                        second: at,
-                    });
-                }
-                *slot = Some(at);
-            }
-            match op {
-                Operation::Process(p) => {
-                    let node = p.node;
-                    let Some((declaration, seen)) = processed.get_mut(&node) else {
-                        return Err(VerifyError::UnknownNode { at, node });
-                    };
-                    let declaration = *declaration;
-                    if let Some(first) = seen.replace(at) {
-                        return Err(VerifyError::DuplicateProcess {
-                            node,
-                            first,
-                            second: at,
-                        });
-                    }
-                    check_process(program, declaration, p, node, at, silence_width)?;
-                }
-                Operation::SumAudio(s) => check_sum(&program.audio_widths, s, at)?,
-                Operation::SumEvents(s) => check_sum_events(&program.event_capacities, s, at)?,
-                Operation::DelayAudio(d) => {
-                    let known = audio_site_exists(graph, d.site);
-                    check_delay(&program.audio_widths, d, at, known, &mut sites)?;
-                }
-                Operation::DelayEvents(d) => {
-                    let known = event_site_exists(graph, d.site);
-                    check_delay(&program.event_capacities, d, at, known, &mut sites)?;
-                }
-            }
-        }
-    }
-
-    if let Some((&node, _)) = processed.iter().find(|(_, (_, op))| op.is_none()) {
-        return Err(VerifyError::MissingProcess { node });
-    }
-
-    for ((key, input), (_, declaration)) in program.output_values.iter().zip(graph.outputs()) {
-        let expected = declaration
-            .audio_inputs()
-            .iter()
-            .next()
-            .map_or(0, |(_, map)| map.channels().count());
-        match input {
-            None => {
-                if silence_width < expected {
-                    return Err(VerifyError::OutputBufferSize {
-                        output: *key,
-                        expected,
-                        found: silence_width,
-                    });
-                }
-            }
-            Some(v) => {
-                let Some(found) = program.audio_widths.get(v.get() as usize) else {
-                    return Err(VerifyError::UnknownOutputValue {
-                        output: *key,
-                        value: v.get(),
-                    });
-                };
-                if found.count() != expected {
-                    return Err(VerifyError::OutputBufferSize {
-                        output: *key,
-                        expected,
-                        found: found.count(),
-                    });
-                }
-                draft_index
-                    .output_values
-                    .push(draft_index.index(Signal::Audio, v.get()));
-            }
-        }
-    }
-
-    let mut resolved = Vec::with_capacity(total);
-    for (index, slot) in writer.iter().enumerate() {
-        match slot {
-            Some(at) => resolved.push(*at),
-            None => {
-                let (signal, value) = draft_index.value(index);
-                return Err(VerifyError::MissingWriter { signal, value });
-            }
-        }
-    }
-    draft_index.writer = resolved;
-    Ok(draft_index)
+    let stage_of_task = stage_of_each_task(draft)?;
+    check_one_entry_per_output(graph, program)?;
+    check_every_value_is_in_a_buffer_of_its_size(&program.audio_widths, &draft.audio)?;
+    check_every_value_is_in_a_buffer_of_its_size(&program.event_capacities, &draft.events)?;
+    let accesses = read_accesses(program)?;
+    check_one_process_per_node(graph, program)?;
+    check_every_process_agrees_with_its_declaration(graph, draft)?;
+    check_every_sum_agrees(program)?;
+    check_every_delay_is_at_a_distinct_site_of_the_graph(graph, program)?;
+    check_every_delay_moves_a_value_into_one_of_its_size(program)?;
+    let output_values = check_every_output_reads_a_value_of_its_width(graph, draft)?;
+    accesses.into_dataflow(stage_of_task, output_values)
 }
 
 /// The stage of each task, or the error if the stages count a different number of tasks than the
-/// program holds. The tasks are listed in the order they run, so the stage ends say which stage
+/// program has. The tasks are listed in the order they run, so the stage ends say which stage
 /// each belongs to.
-fn stage_of_tasks(draft: &Draft) -> Result<Vec<usize>, VerifyError> {
-    let (tasks, stages) = (draft.program.tasks.len(), draft.stages.num_tasks());
-    if tasks != stages {
-        return Err(VerifyError::TaskCount { tasks, stages });
+fn stage_of_each_task(draft: &Draft) -> Result<Vec<usize>, VerifyError> {
+    let program_tasks = draft.program.tasks.len();
+    let stage_tasks = draft.stages.num_tasks();
+    if program_tasks != stage_tasks {
+        return Err(VerifyError::TaskCountMismatch {
+            program_tasks,
+            stage_tasks,
+        });
     }
-    let mut stage_of = vec![0; tasks];
+    let mut stage_of_task = vec![0; program_tasks];
     for stage in 0..draft.stages.num_stages() {
-        if let Some(group) = draft.stages.tasks_in_stage(stage) {
-            stage_of[group].fill(stage);
+        if let Some(tasks) = draft.stages.tasks_in_stage(stage) {
+            stage_of_task[tasks].fill(stage);
         }
     }
-    Ok(stage_of)
+    Ok(stage_of_task)
 }
 
-/// The size of `value` as a number, or zero past the last value.
-fn count_of<K: SignalKind>(sizes: &[K::BufferSize], value: ValueId<K>) -> usize {
-    sizes
+/// Checks that the program has one entry for each output of the `Graph`, in key order.
+fn check_one_entry_per_output(graph: &Graph, program: &Program) -> Result<(), VerifyError> {
+    let entry_keys = program.output_values.iter().map(|&(node, _)| node);
+    let output_keys = graph.outputs().map(|(node, _)| node);
+    if entry_keys.eq(output_keys) {
+        Ok(())
+    } else {
+        Err(VerifyError::OutputKeyMismatch)
+    }
+}
+
+/// The buffer size of `value` as a number, or zero past the last value.
+fn buffer_size_of_value<K: SignalKind>(buffer_sizes: &[K::BufferSize], value: ValueId<K>) -> usize {
+    buffer_sizes
         .get(value.get() as usize)
-        .map_or(0, |s| K::buffer_size_to_usize(*s))
+        .map_or(0, |size| K::buffer_size_to_usize(*size))
 }
 
-/// Checks that the buffers map each value to a buffer of the value's size.
-fn check_buffers<K: SignalKind>(
-    sizes: &[K::BufferSize],
+/// Checks that the buffers map each value to a buffer that exists and has the value's size.
+/// `value_sizes` is the size of each value, by [`ValueId`].
+fn check_every_value_is_in_a_buffer_of_its_size<K: SignalKind>(
+    value_sizes: &[K::BufferSize],
     buffers: &Buffers<K>,
 ) -> Result<(), VerifyError> {
     let signal = K::SIGNAL;
-    if buffers.buffer_of_value.len() != sizes.len() {
+    if buffers.buffer_of_value.len() != value_sizes.len() {
         return Err(VerifyError::ValueBufferCount {
             signal,
-            values: sizes.len(),
+            values: value_sizes.len(),
             buffer_entries: buffers.buffer_of_value.len(),
         });
     }
-    for (id, (buffer, size)) in buffers.buffer_of_value.iter().zip(sizes).enumerate() {
-        let value = u32::try_from(id).unwrap_or(u32::MAX);
-        let Some(found) = buffers.buffer_sizes.get(buffer.get() as usize) else {
+    for (position, (buffer, value_size)) in
+        buffers.buffer_of_value.iter().zip(value_sizes).enumerate()
+    {
+        let value = id_number(position);
+        let Some(buffer_size) = buffers.buffer_sizes.get(buffer.get() as usize) else {
             return Err(VerifyError::UnknownBuffer {
                 signal,
                 value,
                 buffer: buffer.get(),
             });
         };
-        if found != size {
+        if buffer_size != value_size {
             return Err(VerifyError::BufferSize {
                 signal,
                 value,
                 buffer: buffer.get(),
-                expected: K::buffer_size_to_usize(*size),
-                found: K::buffer_size_to_usize(*found),
+                expected: K::buffer_size_to_usize(*value_size),
+                found: K::buffer_size_to_usize(*buffer_size),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Who writes and who reads each value, before every value is known to have a writer.
+struct Accesses {
+    audio_writers: Vec<Option<OperationId>>,
+    audio_readers: Vec<Vec<OperationId>>,
+    event_writers: Vec<Option<OperationId>>,
+    event_readers: Vec<Vec<OperationId>>,
+}
+
+impl Accesses {
+    /// The dataflow of the program, with the task stages and the output values: fails with the
+    /// first value that has no writer.
+    fn into_dataflow(
+        self,
+        stage_of_task: Vec<usize>,
+        output_values: Vec<ValueId<AudioSignal>>,
+    ) -> Result<Dataflow, VerifyError> {
+        Ok(Dataflow {
+            stage_of_task,
+            audio: ValueAccess {
+                writer: every_value_has_a_writer::<AudioSignal>(self.audio_writers)?,
+                readers: self.audio_readers,
+                signal: PhantomData,
+            },
+            events: ValueAccess {
+                writer: every_value_has_a_writer::<EventSignal>(self.event_writers)?,
+                readers: self.event_readers,
+                signal: PhantomData,
+            },
+            output_values,
+        })
+    }
+}
+
+/// Reads who writes and who reads each value of `program`, and checks that every id is in range
+/// and that no value has two writers.
+fn read_accesses(program: &Program) -> Result<Accesses, VerifyError> {
+    let audio_count = program.audio_widths.len();
+    let event_count = program.event_capacities.len();
+    let mut accesses = Accesses {
+        audio_writers: vec![None; audio_count],
+        audio_readers: vec![Vec::new(); audio_count],
+        event_writers: vec![None; event_count],
+        event_readers: vec![Vec::new(); event_count],
+    };
+    for item in program_operations(program) {
+        let at = item.id;
+        match item.operation {
+            Operation::Process(process) => {
+                for &value in process.audio.inputs.iter().flatten() {
+                    add_reader(&mut accesses.audio_readers, value, at)?;
+                }
+                for &value in process.events.inputs.iter().flatten() {
+                    add_reader(&mut accesses.event_readers, value, at)?;
+                }
+                for &value in &process.audio.outputs {
+                    set_writer(&mut accesses.audio_writers, value, at)?;
+                }
+                for &value in &process.events.outputs {
+                    set_writer(&mut accesses.event_writers, value, at)?;
+                }
+            }
+            Operation::SumAudio(sum) => {
+                for &value in &sum.inputs {
+                    add_reader(&mut accesses.audio_readers, value, at)?;
+                }
+                set_writer(&mut accesses.audio_writers, sum.output, at)?;
+            }
+            Operation::SumEvents(sum) => {
+                for &value in &sum.inputs {
+                    add_reader(&mut accesses.event_readers, value, at)?;
+                }
+                set_writer(&mut accesses.event_writers, sum.output, at)?;
+            }
+            Operation::DelayAudio(delay) => {
+                add_reader(&mut accesses.audio_readers, delay.input, at)?;
+                set_writer(&mut accesses.audio_writers, delay.output, at)?;
+            }
+            Operation::DelayEvents(delay) => {
+                add_reader(&mut accesses.event_readers, delay.input, at)?;
+                set_writer(&mut accesses.event_writers, delay.output, at)?;
+            }
+        }
+    }
+    Ok(accesses)
+}
+
+/// Records that `at` reads `value`, or fails if the program has no such value.
+fn add_reader<K: SignalKind>(
+    readers: &mut [Vec<OperationId>],
+    value: ValueId<K>,
+    at: OperationId,
+) -> Result<(), VerifyError> {
+    let Some(readers_of_value) = readers.get_mut(value.get() as usize) else {
+        return Err(VerifyError::UnknownValue {
+            at,
+            signal: K::SIGNAL,
+            value: value.get(),
+        });
+    };
+    readers_of_value.push(at);
+    Ok(())
+}
+
+/// Records that `at` writes `value`, or fails if the program has no such value or another
+/// operation already writes it.
+fn set_writer<K: SignalKind>(
+    writers: &mut [Option<OperationId>],
+    value: ValueId<K>,
+    at: OperationId,
+) -> Result<(), VerifyError> {
+    let Some(writer) = writers.get_mut(value.get() as usize) else {
+        return Err(VerifyError::UnknownValue {
+            at,
+            signal: K::SIGNAL,
+            value: value.get(),
+        });
+    };
+    if let Some(first) = *writer {
+        return Err(VerifyError::DuplicateWriter {
+            signal: K::SIGNAL,
+            value: value.get(),
+            first,
+            second: at,
+        });
+    }
+    *writer = Some(at);
+    Ok(())
+}
+
+/// The writer of each value of signal `K`, or the first value with none.
+fn every_value_has_a_writer<K: SignalKind>(
+    writers: Vec<Option<OperationId>>,
+) -> Result<Vec<OperationId>, VerifyError> {
+    let mut writer_of_value = Vec::with_capacity(writers.len());
+    for (position, writer) in writers.into_iter().enumerate() {
+        let Some(writer) = writer else {
+            return Err(VerifyError::MissingWriter {
+                signal: K::SIGNAL,
+                value: id_number(position),
+            });
+        };
+        writer_of_value.push(writer);
+    }
+    Ok(writer_of_value)
+}
+
+/// The declaration of the node `node`, or `None` for an output or a key the `Graph` lacks.
+fn declaration_of_node(graph: &Graph, node: NodeKey) -> Option<&Declaration> {
+    graph.declaration(node).filter(|_| !graph.is_output(node))
+}
+
+/// Checks that each `Process` is of a node of the `Graph`, that no node has two, and that every
+/// node has one.
+fn check_one_process_per_node(graph: &Graph, program: &Program) -> Result<(), VerifyError> {
+    let mut process_of_node: BTreeMap<NodeKey, OperationId> = BTreeMap::new();
+    for item in program_operations(program) {
+        let Operation::Process(process) = item.operation else {
+            continue;
+        };
+        if declaration_of_node(graph, process.node).is_none() {
+            return Err(VerifyError::UnknownNode {
+                at: item.id,
+                node: process.node,
+            });
+        }
+        if let Some(first) = process_of_node.insert(process.node, item.id) {
+            return Err(VerifyError::DuplicateProcess {
+                node: process.node,
+                first,
+                second: item.id,
+            });
+        }
+    }
+    for (node, _) in graph.nodes() {
+        if !process_of_node.contains_key(&node) {
+            return Err(VerifyError::MissingProcess { node });
+        }
+    }
+    Ok(())
+}
+
+/// Checks each `Process` against its node's declaration: the number of ports of each kind and the
+/// size of each port's value.
+fn check_every_process_agrees_with_its_declaration(
+    graph: &Graph,
+    draft: &Draft,
+) -> Result<(), VerifyError> {
+    let silence_width = draft.silence_width.count();
+    for item in program_operations(&draft.program) {
+        let Operation::Process(process) = item.operation else {
+            continue;
+        };
+        let Some(declaration) = declaration_of_node(graph, process.node) else {
+            continue;
+        };
+        let at = item.id;
+        check_port_counts(at, process, declaration)?;
+        check_audio_input_widths(&draft.program, at, process, declaration, silence_width)?;
+        check_audio_output_widths(&draft.program, at, process, declaration)?;
+        check_event_output_capacities(&draft.program, at, process, declaration)?;
+    }
+    Ok(())
+}
+
+/// Checks that `process` has as many ports of each kind as `declaration`.
+fn check_port_counts(
+    at: OperationId,
+    process: &Process,
+    declaration: &Declaration,
+) -> Result<(), VerifyError> {
+    let node = process.node;
+    check_port_count(
+        at,
+        node,
+        PortKind::AudioInput,
+        declaration.audio_inputs().len(),
+        process.audio.inputs.len(),
+    )?;
+    check_port_count(
+        at,
+        node,
+        PortKind::AudioOutput,
+        declaration.audio_outputs().len(),
+        process.audio.outputs.len(),
+    )?;
+    check_port_count(
+        at,
+        node,
+        PortKind::EventInput,
+        declaration.event_inputs().len(),
+        process.events.inputs.len(),
+    )?;
+    check_port_count(
+        at,
+        node,
+        PortKind::EventOutput,
+        declaration.event_outputs().len(),
+        process.events.outputs.len(),
+    )
+}
+
+/// Checks that the `process` at `at` has `expected` ports of `port_kind`, as it has `found`.
+fn check_port_count(
+    at: OperationId,
+    node: NodeKey,
+    port_kind: PortKind,
+    expected: usize,
+    found: usize,
+) -> Result<(), VerifyError> {
+    if expected == found {
+        Ok(())
+    } else {
+        Err(VerifyError::ProcessPortCount {
+            at,
+            node,
+            port_kind,
+            expected,
+            found,
+        })
+    }
+}
+
+/// Checks that each audio input port reads a value of its channel map's width, or the silence
+/// buffer if it has no wire, which must be at least as wide.
+fn check_audio_input_widths(
+    program: &Program,
+    at: OperationId,
+    process: &Process,
+    declaration: &Declaration,
+    silence_width: usize,
+) -> Result<(), VerifyError> {
+    let ports = declaration.audio_inputs().iter().zip(&process.audio.inputs);
+    for (position, ((_, map), input)) in ports.enumerate() {
+        let expected = map.channels().count();
+        match input {
+            None if silence_width < expected => {
+                return Err(VerifyError::SilenceWidth {
+                    at,
+                    node: process.node,
+                    position,
+                    expected,
+                    silence_width,
+                });
+            }
+            Some(value) => {
+                let found = buffer_size_of_value::<AudioSignal>(&program.audio_widths, *value);
+                if found != expected {
+                    return Err(VerifyError::ProcessPortBufferSize {
+                        at,
+                        node: process.node,
+                        port_kind: PortKind::AudioInput,
+                        position,
+                        expected,
+                        found,
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks that each audio output port writes a value of its channel map's width.
+fn check_audio_output_widths(
+    program: &Program,
+    at: OperationId,
+    process: &Process,
+    declaration: &Declaration,
+) -> Result<(), VerifyError> {
+    let ports = declaration
+        .audio_outputs()
+        .iter()
+        .zip(&process.audio.outputs);
+    for (position, ((_, map), value)) in ports.enumerate() {
+        let expected = map.channels().count();
+        let found = buffer_size_of_value::<AudioSignal>(&program.audio_widths, *value);
+        if found != expected {
+            return Err(VerifyError::ProcessPortBufferSize {
+                at,
+                node: process.node,
+                port_kind: PortKind::AudioOutput,
+                position,
+                expected,
+                found,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Checks that each event output port writes a value of its capacity.
+fn check_event_output_capacities(
+    program: &Program,
+    at: OperationId,
+    process: &Process,
+    declaration: &Declaration,
+) -> Result<(), VerifyError> {
+    let ports = declaration
+        .event_outputs()
+        .iter()
+        .zip(&process.events.outputs);
+    for (position, ((_, capacity), value)) in ports.enumerate() {
+        let expected = capacity.get();
+        let found = buffer_size_of_value::<EventSignal>(&program.event_capacities, *value);
+        if found != expected {
+            return Err(VerifyError::ProcessPortBufferSize {
+                at,
+                node: process.node,
+                port_kind: PortKind::EventOutput,
+                position,
+                expected,
+                found,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Checks that each sum's result has the width of its inputs (audio) or the total capacity of its
+/// inputs (events), and that the total is a capacity.
+fn check_every_sum_agrees(program: &Program) -> Result<(), VerifyError> {
+    for item in program_operations(program) {
+        match item.operation {
+            Operation::SumAudio(sum) => check_audio_sum(&program.audio_widths, sum, item.id)?,
+            Operation::SumEvents(sum) => check_event_sum(&program.event_capacities, sum, item.id)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks that an audio sum's inputs and result have one width.
+fn check_audio_sum(
+    widths: &[tutti_buffers::ChannelCount],
+    sum: &Sum<AudioSignal>,
+    at: OperationId,
+) -> Result<(), VerifyError> {
+    let expected = buffer_size_of_value::<AudioSignal>(widths, sum.output);
+    for &input in &sum.inputs {
+        let found = buffer_size_of_value::<AudioSignal>(widths, input);
+        if found != expected {
+            return Err(VerifyError::OperationBufferSize {
+                at,
+                signal: AudioSignal::SIGNAL,
+                expected,
+                found,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Checks that an event sum's result has the total capacity of its inputs, and that the total is a
+/// capacity.
+fn check_event_sum(
+    capacities: &[EventCapacity],
+    sum: &Sum<EventSignal>,
+    at: OperationId,
+) -> Result<(), VerifyError> {
+    let mut total_events = 0usize;
+    for &input in &sum.inputs {
+        let capacity = buffer_size_of_value::<EventSignal>(capacities, input);
+        total_events = total_events.saturating_add(capacity);
+    }
+    if total_events > EventCapacity::MAX.get() {
+        return Err(VerifyError::EventSumCapacity { at, total_events });
+    }
+    let found = buffer_size_of_value::<EventSignal>(capacities, sum.output);
+    if found == total_events {
+        Ok(())
+    } else {
+        Err(VerifyError::OperationBufferSize {
+            at,
+            signal: EventSignal::SIGNAL,
+            expected: total_events,
+            found,
+        })
+    }
+}
+
+/// Checks that each delay op is at a site of its signal in the `Graph`, and that no two delay ops
+/// are at one site.
+fn check_every_delay_is_at_a_distinct_site_of_the_graph(
+    graph: &Graph,
+    program: &Program,
+) -> Result<(), VerifyError> {
+    let mut delay_at_site: BTreeMap<DelaySite, OperationId> = BTreeMap::new();
+    for item in program_operations(program) {
+        let (site, site_exists) = match item.operation {
+            Operation::DelayAudio(delay) => (delay.site, audio_site_exists(graph, delay.site)),
+            Operation::DelayEvents(delay) => (delay.site, event_site_exists(graph, delay.site)),
+            _ => continue,
+        };
+        if !site_exists {
+            return Err(VerifyError::UnknownDelaySite { at: item.id });
+        }
+        if let Some(first) = delay_at_site.insert(site, item.id) {
+            return Err(VerifyError::DuplicateDelaySite {
+                site,
+                first,
+                second: item.id,
             });
         }
     }
@@ -275,7 +560,7 @@ fn audio_site_exists(graph: &Graph, site: DelaySite) -> bool {
         DelaySite::Output(port) => graph
             .declaration(port.node)
             .filter(|_| graph.is_output(port.node))
-            .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
+            .is_some_and(|declaration| declaration.audio_inputs().get(port.index).is_some()),
     }
 }
 
@@ -287,198 +572,32 @@ fn event_site_exists(graph: &Graph, site: DelaySite) -> bool {
     }
 }
 
-/// Checks a `Process` against its node's declaration.
-fn check_process(
-    program: &crate::program::Program,
-    declaration: &Declaration,
-    p: &crate::program::Process,
-    node: NodeKey,
-    at: OperationId,
-    silence_width: usize,
+/// Checks that each delay op reads and writes values of one size.
+fn check_every_delay_moves_a_value_into_one_of_its_size(
+    program: &Program,
 ) -> Result<(), VerifyError> {
-    let counts = [
-        (
-            PortKind::AudioInput,
-            declaration.audio_inputs().len(),
-            p.audio.inputs.len(),
-        ),
-        (
-            PortKind::AudioOutput,
-            declaration.audio_outputs().len(),
-            p.audio.outputs.len(),
-        ),
-        (
-            PortKind::EventInput,
-            declaration.event_inputs().len(),
-            p.events.inputs.len(),
-        ),
-        (
-            PortKind::EventOutput,
-            declaration.event_outputs().len(),
-            p.events.outputs.len(),
-        ),
-    ];
-    for (kind, expected, found) in counts {
-        if expected != found {
-            return Err(VerifyError::ProcessPortCount {
-                at,
-                node,
-                port_kind: kind,
-                expected,
-                found,
-            });
-        }
-    }
-    for (position, ((_, map), input)) in declaration
-        .audio_inputs()
-        .iter()
-        .zip(&p.audio.inputs)
-        .enumerate()
-    {
-        let expected = map.channels().count();
-        match input {
-            None if silence_width < expected => {
-                return Err(VerifyError::SilenceWidth {
-                    at,
-                    node,
-                    position,
-                    expected,
-                    silence_width,
-                });
+    for item in program_operations(program) {
+        match item.operation {
+            Operation::DelayAudio(delay) => {
+                check_delay_sizes(&program.audio_widths, delay, item.id)?;
             }
-            Some(v) => {
-                let found = count_of::<AudioSignal>(&program.audio_widths, *v);
-                if found != expected {
-                    return Err(VerifyError::ProcessPortBufferSize {
-                        at,
-                        node,
-                        port_kind: PortKind::AudioInput,
-                        position,
-                        expected,
-                        found,
-                    });
-                }
+            Operation::DelayEvents(delay) => {
+                check_delay_sizes(&program.event_capacities, delay, item.id)?;
             }
-            None => {}
-        }
-    }
-    for (position, ((_, map), value)) in declaration
-        .audio_outputs()
-        .iter()
-        .zip(&p.audio.outputs)
-        .enumerate()
-    {
-        let expected = map.channels().count();
-        let found = count_of::<AudioSignal>(&program.audio_widths, *value);
-        if found != expected {
-            return Err(VerifyError::ProcessPortBufferSize {
-                at,
-                node,
-                port_kind: PortKind::AudioOutput,
-                position,
-                expected,
-                found,
-            });
-        }
-    }
-    for (position, ((_, capacity), value)) in declaration
-        .event_outputs()
-        .iter()
-        .zip(&p.events.outputs)
-        .enumerate()
-    {
-        let expected = capacity.get();
-        let found = count_of::<EventSignal>(&program.event_capacities, *value);
-        if found != expected {
-            return Err(VerifyError::ProcessPortBufferSize {
-                at,
-                node,
-                port_kind: PortKind::EventOutput,
-                position,
-                expected,
-                found,
-            });
+            _ => {}
         }
     }
     Ok(())
 }
 
-/// Checks that an audio sum's inputs and result have one width.
-fn check_sum(
-    sizes: &[ChannelCount],
-    sum: &Sum<AudioSignal>,
-    at: OperationId,
-) -> Result<(), VerifyError> {
-    let expected = count_of::<AudioSignal>(sizes, sum.output);
-    for input in &sum.inputs {
-        let found = count_of::<AudioSignal>(sizes, *input);
-        if found != expected {
-            return Err(VerifyError::OperationBufferSize {
-                at,
-                signal: Signal::Audio,
-                expected,
-                found,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Checks that an event sum holds the sum of its inputs' capacities, and that the sum is a
-/// capacity.
-fn check_sum_events(
-    sizes: &[EventCapacity],
-    sum: &Sum<EventSignal>,
-    at: OperationId,
-) -> Result<(), VerifyError> {
-    let total = sum.inputs.iter().try_fold(0usize, |total, input| {
-        total.checked_add(count_of::<EventSignal>(sizes, *input))
-    });
-    let expected = match total {
-        Some(total) if total <= EventCapacity::MAX.get() => total,
-        Some(total_events) => return Err(VerifyError::EventSumCapacity { at, total_events }),
-        None => {
-            return Err(VerifyError::EventSumCapacity {
-                at,
-                total_events: usize::MAX,
-            });
-        }
-    };
-    let found = count_of::<EventSignal>(sizes, sum.output);
-    if found == expected {
-        Ok(())
-    } else {
-        Err(VerifyError::OperationBufferSize {
-            at,
-            signal: Signal::Event,
-            expected,
-            found,
-        })
-    }
-}
-
-/// Checks that a delay op is at a site of the `Graph` that no other delay op names, and moves a
-/// value into one of its own size. `known` says whether the site is a
-/// site of the op's signal in the `Graph`.
-fn check_delay<K: SignalKind>(
-    sizes: &[K::BufferSize],
+/// Checks that the value `delay` writes has the size of the value it reads.
+fn check_delay_sizes<K: SignalKind>(
+    value_sizes: &[K::BufferSize],
     delay: &Delay<K>,
     at: OperationId,
-    known: bool,
-    sites: &mut BTreeMap<DelaySite, OperationId>,
 ) -> Result<(), VerifyError> {
-    if !known {
-        return Err(VerifyError::UnknownDelaySite { at });
-    }
-    if let Some(first) = sites.insert(delay.site, at) {
-        return Err(VerifyError::DuplicateDelaySite {
-            site: delay.site,
-            first,
-            second: at,
-        });
-    }
-    let expected = count_of(sizes, delay.input);
-    let found = count_of(sizes, delay.output);
+    let expected = buffer_size_of_value(value_sizes, delay.input);
+    let found = buffer_size_of_value(value_sizes, delay.output);
     if found == expected {
         Ok(())
     } else {
@@ -489,4 +608,51 @@ fn check_delay<K: SignalKind>(
             found,
         })
     }
+}
+
+/// The audio value each output with a wire reads. Checks that each exists and has the width of the
+/// output's channel map, and that an output with no wire is no wider than the silence buffer.
+fn check_every_output_reads_a_value_of_its_width(
+    graph: &Graph,
+    draft: &Draft,
+) -> Result<Vec<ValueId<AudioSignal>>, VerifyError> {
+    let silence_width = draft.silence_width.count();
+    let mut output_values = Vec::new();
+    for (&(output, value), (_, declaration)) in
+        draft.program.output_values.iter().zip(graph.outputs())
+    {
+        let expected = declaration
+            .audio_inputs()
+            .iter()
+            .next()
+            .map_or(0, |(_, map)| map.channels().count());
+        match value {
+            None => {
+                if silence_width < expected {
+                    return Err(VerifyError::OutputBufferSize {
+                        output,
+                        expected,
+                        found: silence_width,
+                    });
+                }
+            }
+            Some(value) => {
+                let Some(width) = draft.program.audio_widths.get(value.get() as usize) else {
+                    return Err(VerifyError::UnknownOutputValue {
+                        output,
+                        value: value.get(),
+                    });
+                };
+                if width.count() != expected {
+                    return Err(VerifyError::OutputBufferSize {
+                        output,
+                        expected,
+                        found: width.count(),
+                    });
+                }
+                output_values.push(value);
+            }
+        }
+    }
+    Ok(output_values)
 }

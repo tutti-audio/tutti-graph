@@ -1,64 +1,98 @@
 //! Check 3: values in one buffer have disjoint stage intervals.
 
-use super::{DraftIndex, VerifyError};
-use crate::plan::Draft;
-use crate::signal::Signal;
+use super::{Dataflow, ValueAccess, VerifyError};
+use crate::plan::{Buffers, Draft};
+use crate::program::ValueId;
+use crate::signal::SignalKind;
+
+/// The stages in which a value is live: from the stage of its writer to the stage of its last
+/// reader, or to one past the last stage for the value of an output.
+#[derive(Clone, Copy)]
+struct StageInterval {
+    first_stage: usize,
+    last_stage: usize,
+}
 
 /// Check 3: values in one buffer have disjoint stage intervals.
-pub(super) fn check_storage(draft: &Draft, draft_index: &DraftIndex) -> Result<(), VerifyError> {
-    // The stage interval of each value: from its writer's stage to its last reader's, or to one
-    // past the last stage for the value of an output.
-    let mut end: Vec<usize> = draft_index
-        .writer
-        .iter()
-        .map(|w| draft_index.stage_of[w.task.get() as usize])
-        .collect();
-    let start = end.clone();
-    for &(value, reader) in &draft_index.reads {
-        end[value] = end[value].max(draft_index.stage_of[reader.task.get() as usize]);
-    }
-    for &value in &draft_index.output_values {
-        end[value] = draft_index.stages;
-    }
+pub(super) fn check_storage(draft: &Draft, dataflow: &Dataflow) -> Result<(), VerifyError> {
+    let num_stages = draft.stages.num_stages();
+    check_values_in_one_buffer_have_disjoint_intervals(
+        &draft.audio,
+        &stage_intervals(
+            dataflow,
+            &dataflow.audio,
+            &dataflow.output_values,
+            num_stages,
+        ),
+    )?;
+    check_values_in_one_buffer_have_disjoint_intervals(
+        &draft.events,
+        &stage_intervals(dataflow, &dataflow.events, &[], num_stages),
+    )
+}
 
-    let buffers: Vec<(Signal, u32, usize)> = draft
-        .audio
-        .buffer_of_value
-        .iter()
-        .enumerate()
-        .map(|(id, buffer)| (Signal::Audio, buffer.get(), id))
-        .chain(
-            draft
-                .events
-                .buffer_of_value
+/// The stage interval of each value of signal `K`, by [`ValueId`]. `output_values` are the values
+/// the outputs read.
+fn stage_intervals<K: SignalKind>(
+    dataflow: &Dataflow,
+    access: &ValueAccess<K>,
+    output_values: &[ValueId<K>],
+    num_stages: usize,
+) -> Vec<StageInterval> {
+    let mut intervals: Vec<StageInterval> = access
+        .values()
+        .map(|value| {
+            let first_stage = dataflow.stage_of(access.writer_of(value));
+            let last_stage = access
+                .readers_of(value)
                 .iter()
-                .enumerate()
-                .map(|(id, buffer)| (Signal::Event, buffer.get(), draft_index.audio_values + id)),
-        )
+                .map(|&reader| dataflow.stage_of(reader))
+                .fold(first_stage, usize::max);
+            StageInterval {
+                first_stage,
+                last_stage,
+            }
+        })
         .collect();
+    for output_value in output_values {
+        intervals[output_value.get() as usize].last_stage = num_stages;
+    }
+    intervals
+}
 
-    let mut order: Vec<(Signal, u32, usize, usize)> = buffers
-        .into_iter()
-        .map(|(signal, buffer, value)| (signal, buffer, start[value], value))
-        .collect();
-    order.sort_unstable();
-    let mut live: Option<(Signal, u32, usize)> = None;
-    for &(signal, buffer, s, value) in &order {
-        if let Some((live_signal, live_buffer, holder)) = live
-            && (live_signal, live_buffer) == (signal, buffer)
-            && s <= end[holder]
-        {
-            return Err(VerifyError::BufferOverlap {
-                signal,
-                buffer,
-                first: draft_index.value(holder).1,
-                second: draft_index.value(value).1,
+/// Checks that, in each buffer of signal `K`, no value starts in a stage a value that came before
+/// it is still live in. `intervals` is by [`ValueId`].
+fn check_values_in_one_buffer_have_disjoint_intervals<K: SignalKind>(
+    buffers: &Buffers<K>,
+    intervals: &[StageInterval],
+) -> Result<(), VerifyError> {
+    let mut values_of_buffer: Vec<Vec<ValueId<K>>> = vec![Vec::new(); buffers.buffer_sizes.len()];
+    for (position, buffer) in buffers.buffer_of_value.iter().enumerate() {
+        let value = ValueId::new(u32::try_from(position).unwrap_or(u32::MAX));
+        values_of_buffer[buffer.get() as usize].push(value);
+    }
+    for (buffer, values) in values_of_buffer.iter_mut().enumerate() {
+        values.sort_by_key(|value| (intervals[value.get() as usize].first_stage, value.get()));
+        // The value that ends last so far: the one a later value must start after.
+        let mut last_to_end: Option<ValueId<K>> = None;
+        for &value in values.iter() {
+            let interval = intervals[value.get() as usize];
+            if let Some(earlier) = last_to_end
+                && interval.first_stage <= intervals[earlier.get() as usize].last_stage
+            {
+                return Err(VerifyError::BufferOverlap {
+                    signal: K::SIGNAL,
+                    buffer: u32::try_from(buffer).unwrap_or(u32::MAX),
+                    first: earlier.get(),
+                    second: value.get(),
+                });
+            }
+            let ends_last = last_to_end.is_none_or(|earlier| {
+                interval.last_stage > intervals[earlier.get() as usize].last_stage
             });
-        }
-        // The value that ends last in the buffer so far is the one a later value must clear.
-        let keeps = matches!(live, Some((ls, lr, h)) if (ls, lr) == (signal, buffer) && end[h] >= end[value]);
-        if !keeps {
-            live = Some((signal, buffer, value));
+            if ends_last {
+                last_to_end = Some(value);
+            }
         }
     }
     Ok(())
