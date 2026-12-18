@@ -253,7 +253,7 @@ impl<F: Float> Rig<F> {
         drop(views);
         match ran {
             Fused::Ran(()) => {}
-            Fused::Panicked(payload) | Fused::Raced(payload) => {
+            Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
                 self.faults += 1;
                 self.payload = Some(payload);
                 self.silence();
