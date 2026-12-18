@@ -501,7 +501,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     let total = audio_values + program.events.len();
     let mut facts = Facts {
         stage_of,
-        stages: plan.schedule.stages(),
+        stages: plan.schedule.num_stages(),
         audio_values,
         writer: Vec::new(),
         reads: Vec::new(),
@@ -647,7 +647,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
 /// The stage of each task, or the error if the schedule does not list every task once.
 fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
     let mut stage_of = vec![usize::MAX; plan.program.tasks.len()];
-    for stage in 0..plan.schedule.stages() {
+    for stage in 0..plan.schedule.num_stages() {
         for &task in plan.schedule.stage(stage).unwrap_or_default() {
             let slot = stage_of
                 .get_mut(task.get() as usize)

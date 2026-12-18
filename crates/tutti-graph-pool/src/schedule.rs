@@ -105,7 +105,7 @@ impl Schedule {
 
     /// The number of stages.
     #[must_use]
-    pub fn stages(&self) -> usize {
+    pub fn num_stages(&self) -> usize {
         self.stage_starts.len()
     }
 
@@ -152,7 +152,7 @@ mod tests {
     fn stages_keep_their_order_and_drop_empty_ones() {
         let schedule = Schedule::new([ids(&[5, 4]), ids(&[]), ids(&[9]), ids(&[1, 2, 3])]).unwrap();
         assert_eq!(schedule.len(), 6);
-        assert_eq!(schedule.stages(), 3);
+        assert_eq!(schedule.num_stages(), 3);
         assert_eq!(schedule.stage(0), Some(ids(&[5, 4]).as_slice()));
         assert_eq!(schedule.stage(1), Some(ids(&[9]).as_slice()));
         assert_eq!(schedule.stage(2), Some(ids(&[1, 2, 3]).as_slice()));
@@ -171,7 +171,7 @@ mod tests {
     fn an_empty_schedule_has_no_stage() {
         let schedule = Schedule::new(Vec::<Vec<TaskId>>::new()).unwrap();
         assert!(schedule.is_empty());
-        assert_eq!(schedule.stages(), 0);
+        assert_eq!(schedule.num_stages(), 0);
         assert_eq!(schedule, Schedule::default());
     }
 }

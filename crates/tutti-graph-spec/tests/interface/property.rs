@@ -168,7 +168,7 @@ fn shared(plan: &Plan, order: &[Vec<TaskId>]) -> Result {
 }
 
 fn stages_of(plan: &Plan) -> Vec<Vec<TaskId>> {
-    (0..plan.schedule.stages())
+    (0..plan.schedule.num_stages())
         .map(|s| plan.schedule.stage(s).unwrap().to_vec())
         .collect()
 }
