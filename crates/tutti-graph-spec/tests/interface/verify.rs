@@ -30,8 +30,15 @@ fn refuse(mutate: impl FnOnce(&mut Plan)) -> VerifyError {
     VerifiedPlan::verify(&spec, plan).unwrap_err()
 }
 
-fn stages(stages: &[&[u32]]) -> Schedule {
-    Schedule::new(stages.iter().map(|s| s.iter().map(|&t| TaskId::new(t)))).unwrap()
+/// Stores the tasks of `plan` in the order `order` lists (by their place in the diamond) and cuts
+/// them into stages of the lengths `lens`.
+fn arrange(plan: &mut Plan, order: &[usize], lens: &[usize]) {
+    let tasks: Vec<_> = order
+        .iter()
+        .map(|&t| plan.program.tasks[t].clone())
+        .collect();
+    plan.program.tasks = tasks.into();
+    plan.schedule = Schedule::new(lens.iter().copied()).unwrap();
 }
 
 fn ops_of(plan: &mut Plan, task: usize) -> Vec<Op> {
@@ -48,7 +55,7 @@ fn a_correct_plan_is_accepted() {
 #[test]
 fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
     let (spec, mut plan) = diamond();
-    plan.schedule = stages(&[&[0], &[2, 1], &[3]]);
+    arrange(&mut plan, &[0, 2, 1, 3], &[1, 2, 1]);
     VerifiedPlan::verify(&spec, plan).unwrap();
 }
 
@@ -56,17 +63,19 @@ fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
 
 #[test]
 fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
-    let error = refuse(|plan| plan.schedule = stages(&[&[0], &[3], &[1, 2]]));
+    // The tasks run as the diamond's 0, 3, 1, 2: the writer of v1 is now at position 2 and its
+    // reader, the mix, at position 1.
+    let error = refuse(|plan| arrange(plan, &[0, 3, 1, 2], &[1, 1, 2]));
     assert!(matches!(
         error,
         VerifyError::ReadBeforeWrite { value, writer, reader }
-            if value == audio(1) && writer == at(1, 0) && reader == at(3, 0)
+            if value == audio(1) && writer == at(2, 0) && reader == at(1, 0)
     ));
 }
 
 #[test]
 fn a_read_in_the_same_stage_as_its_write_is_refused() {
-    let error = refuse(|plan| plan.schedule = stages(&[&[0], &[1, 2, 3]]));
+    let error = refuse(|plan| arrange(plan, &[0, 1, 2, 3], &[1, 3]));
     assert!(
         matches!(error, VerifyError::ReadBeforeWrite { .. }),
         "{error}"
@@ -249,7 +258,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
                 Arena::<Audio>::new([], [ChannelCount::MONO]),
                 Arena::<Event>::new([], [None]),
             ),
-            stages(&[&[0]]),
+            Schedule::new([1]).unwrap(),
             Alignment::ZERO,
         )
     };
@@ -566,26 +575,21 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
 }
 
 #[test]
-fn the_schedule_must_list_every_task_once() {
-    let error = refuse(|plan| plan.schedule = stages(&[&[0], &[1, 2]]));
+fn the_schedule_must_count_the_tasks_of_the_program() {
+    let error = refuse(|plan| arrange(plan, &[0, 1, 2, 3], &[1, 2]));
     assert_eq!(
         error,
-        VerifyError::TaskUnscheduled {
-            task: TaskId::new(3)
+        VerifyError::TaskCount {
+            program: 4,
+            schedule: 3
         }
     );
-    let error = refuse(|plan| plan.schedule = stages(&[&[0], &[1, 2], &[3, 1]]));
+    let error = refuse(|plan| arrange(plan, &[0, 1, 2, 3], &[1, 2, 1, 1]));
     assert_eq!(
         error,
-        VerifyError::TaskRepeated {
-            task: TaskId::new(1)
-        }
-    );
-    let error = refuse(|plan| plan.schedule = stages(&[&[0], &[1, 2], &[3], &[4]]));
-    assert_eq!(
-        error,
-        VerifyError::UnknownTask {
-            task: TaskId::new(4)
+        VerifyError::TaskCount {
+            program: 4,
+            schedule: 5
         }
     );
 }
@@ -594,13 +598,13 @@ fn the_schedule_must_list_every_task_once() {
 fn the_first_failing_check_is_the_error() {
     // A plan that breaks all three: the well-formed check names it.
     let error = refuse(|plan| {
-        plan.schedule = stages(&[&[0], &[3], &[1, 2]]);
+        arrange(plan, &[0, 3, 1, 2], &[1, 1, 2]);
         plan.slots.audio.of_value[4] = RunId::new(1);
         plan.program.nodes = [SRC, A, B].into();
     });
     assert_eq!(error, VerifyError::NodeTable);
     let error = refuse(|plan| {
-        plan.schedule = stages(&[&[0], &[3], &[1, 2]]);
+        arrange(plan, &[0, 3, 1, 2], &[1, 1, 2]);
         plan.slots.audio.of_value[4] = RunId::new(1);
     });
     assert!(

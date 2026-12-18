@@ -50,23 +50,13 @@ impl fmt::Display for OpAt {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
-    /// The schedule lists a task the program does not have.
-    #[error("the schedule lists task {task}, which the program does not have")]
-    UnknownTask {
-        /// The task listed.
-        task: TaskId,
-    },
-    /// The schedule lists a task twice.
-    #[error("the schedule lists task {task} more than once")]
-    TaskRepeated {
-        /// The task listed twice.
-        task: TaskId,
-    },
-    /// The schedule does not list a task.
-    #[error("the schedule does not list task {task}")]
-    TaskUnscheduled {
-        /// The task left out.
-        task: TaskId,
+    /// The schedule counts a different number of tasks than the program holds.
+    #[error("the program has {program} tasks and the schedule counts {schedule}")]
+    TaskCount {
+        /// The tasks in the program.
+        program: usize,
+        /// The tasks the schedule counts.
+        schedule: usize,
     },
     /// The program's node table is not the keys of the `Spec`'s nodes in order.
     #[error("the program's node table is not the Spec's nodes in key order")]
@@ -450,7 +440,7 @@ fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
     }
 }
 
-/// Check 1: ids, writers, the node and output tables, sizes and the schedule's coverage.
+/// Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
 fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     let program = &plan.program;
     let stage_of = schedule_stages(plan)?;
@@ -628,24 +618,19 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     Ok(facts)
 }
 
-/// The stage of each task, or the error if the schedule does not list every task once.
+/// The stage of each task, or the error if the schedule counts a different number of tasks than the
+/// program holds. The tasks are listed in the order they run, so the stage ends say which stage
+/// each belongs to.
 fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
-    let mut stage_of = vec![usize::MAX; plan.program.tasks.len()];
-    for stage in 0..plan.schedule.num_stages() {
-        for &task in plan.schedule.stage(stage).unwrap_or_default() {
-            let slot = stage_of
-                .get_mut(task.get() as usize)
-                .ok_or(VerifyError::UnknownTask { task })?;
-            if *slot != usize::MAX {
-                return Err(VerifyError::TaskRepeated { task });
-            }
-            *slot = stage;
-        }
+    let (program, schedule) = (plan.program.tasks.len(), plan.schedule.len());
+    if program != schedule {
+        return Err(VerifyError::TaskCount { program, schedule });
     }
-    if let Some(missing) = stage_of.iter().position(|&s| s == usize::MAX) {
-        return Err(VerifyError::TaskUnscheduled {
-            task: task_id(missing),
-        });
+    let mut stage_of = vec![0; program];
+    for stage in 0..plan.schedule.num_stages() {
+        if let Some(tasks) = plan.schedule.stage(stage) {
+            stage_of[tasks].fill(stage);
+        }
     }
     Ok(stage_of)
 }

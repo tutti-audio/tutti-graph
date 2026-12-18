@@ -15,7 +15,7 @@ use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration,
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, Delay, DelayId, Event, EventWire,
     Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots,
-    Spec, Tables, Task, TaskId, ValueId, Values,
+    Spec, Tables, Task, ValueId, Values,
 };
 use tutti_units::{Latency, Samples};
 
@@ -172,12 +172,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(run), [ChannelCount::STEREO; 6]),
         Arena::<Event>::new([RunId::new(1)], [None, EventCapacity::new(8)]),
     );
-    let schedule = Schedule::new([
-        vec![TaskId::new(0)],
-        vec![TaskId::new(1), TaskId::new(2)],
-        vec![TaskId::new(3)],
-    ])
-    .unwrap();
+    let schedule = Schedule::new([1, 2, 1]).unwrap();
     let plan = Plan::new(program, slots, schedule, Alignment::new(Samples::new(64)));
     (spec, plan)
 }

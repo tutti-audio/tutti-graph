@@ -114,7 +114,7 @@ impl Dispatch {
                 continue;
             }
             idle.reset(finished);
-            match catch_unwind(AssertUnwindSafe(|| run(schedule.task(next)))) {
+            match catch_unwind(AssertUnwindSafe(|| run(TaskId::new(next)))) {
                 Ok(()) => {
                     self.finished.0.fetch_add(1, Ordering::Release);
                 }
@@ -151,10 +151,7 @@ mod loom_tests {
         static LEFT_EARLY: StdBool = StdBool::new(false);
         loom::model(|| {
             let dispatch = Arc::new(Dispatch::default());
-            let schedule = Arc::new(
-                Schedule::new([vec![TaskId::new(0), TaskId::new(1)], vec![TaskId::new(2)]])
-                    .unwrap(),
-            );
+            let schedule = Arc::new(Schedule::new([2, 1]).unwrap());
             let budget = Arc::new(
                 SpinBudget::new(StepClock::new(Duration::from_micros(1)))
                     .worker_leave_after(Duration::ZERO),

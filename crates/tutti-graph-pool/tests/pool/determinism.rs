@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tutti_graph_pool::{Schedule, TaskId};
+use tutti_graph_pool::Schedule;
 
 use crate::rig::{Rig, WORKER_COUNTS, busy};
 
@@ -12,10 +12,7 @@ const STAGES: u32 = 6;
 /// A wide fixed graph: task `(stage, lane)` folds the previous stage's cells, in lane order, with
 /// a float expression whose result depends on the order of its operands.
 fn schedule() -> Schedule {
-    Schedule::new(
-        (0..STAGES).map(|stage| (0..WIDTH).map(move |lane| TaskId::new(stage * WIDTH + lane))),
-    )
-    .unwrap()
+    Schedule::new((0..STAGES).map(|_| WIDTH as usize)).unwrap()
 }
 
 fn render(rig: &mut Rig, input: f64) -> Vec<u64> {

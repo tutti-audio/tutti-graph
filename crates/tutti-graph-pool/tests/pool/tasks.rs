@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use tutti_graph_pool::Schedule;
 use tutti_graph_pool::testing::step_budget;
-use tutti_graph_pool::{Schedule, TaskId};
 
 use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
 
@@ -28,21 +28,6 @@ fn every_task_runs_exactly_once_per_call() {
             }
         }
     }
-}
-
-#[test]
-fn a_task_id_is_handed_to_the_closure_as_listed() {
-    // The listed order is the order of `tasks`, not the numeric order of the ids.
-    let schedule = Schedule::new([
-        [TaskId::new(40), TaskId::new(7)],
-        [TaskId::new(3), TaskId::new(99)],
-    ])
-    .unwrap();
-    let mut rig = Rig::new(0);
-    let seen = Mutex::new(Vec::new());
-    rig.pool()
-        .for_each(&schedule, |task| seen.lock().unwrap().push(task.get()));
-    assert_eq!(seen.into_inner().unwrap(), [40, 7, 3, 99]);
 }
 
 #[test]

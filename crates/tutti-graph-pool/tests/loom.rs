@@ -63,13 +63,7 @@ fn shut_down(pool: ThreadPool, handles: &Workers) {
 }
 
 fn schedule(widths: &[u32]) -> Schedule {
-    let mut next = 0;
-    Schedule::new(widths.iter().map(|&width| {
-        let stage: Vec<TaskId> = (next..next + width).map(TaskId::new).collect();
-        next += width;
-        stage
-    }))
-    .unwrap()
+    Schedule::new(widths.iter().map(|&width| width as usize)).unwrap()
 }
 
 fn counters(len: usize) -> Arc<Vec<AtomicU32>> {

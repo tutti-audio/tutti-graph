@@ -13,7 +13,7 @@ use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, Bindings, Delay, DelayId, EditError, Event, Input, Join,
     NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Tables,
-    Task, TaskId, ValueId, Values, VerifiedPlan,
+    Task, ValueId, Values, VerifiedPlan,
 };
 use tutti_units::Samples;
 
@@ -181,15 +181,14 @@ fn compile(spec: &Spec) -> Plan {
     let mut levels: Vec<usize> = task_depth.clone();
     levels.sort_unstable();
     levels.dedup();
-    let stages: Vec<Vec<TaskId>> = levels
+    // The tasks run in stage order, so they are stored by depth.
+    let stage_lens: Vec<usize> = levels
         .iter()
-        .map(|&level| {
-            (0..tasks.len())
-                .filter(|&t| task_depth[t] == level)
-                .map(|t| TaskId::new(t as u32))
-                .collect()
-        })
+        .map(|&level| task_depth.iter().filter(|&&depth| depth == level).count())
         .collect();
+    let mut by_depth: Vec<usize> = (0..tasks.len()).collect();
+    by_depth.sort_by_key(|&t| task_depth[t]);
+    let tasks: Vec<Task> = by_depth.into_iter().map(|t| tasks[t].clone()).collect();
 
     let program = Program::new(
         nodes.iter().copied(),
@@ -213,7 +212,7 @@ fn compile(spec: &Spec) -> Plan {
         ),
         Arena::<Event>::new([], [None]),
     );
-    let schedule = Schedule::new(stages).unwrap();
+    let schedule = Schedule::new(stage_lens).unwrap();
     Plan::new(
         program,
         slots,

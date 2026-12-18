@@ -130,8 +130,8 @@ fn serial(plan: &Plan) -> Result {
         idle: None,
     };
     let mut reads = BTreeMap::new();
-    for &task in plan.schedule.tasks() {
-        run_task(plan, task, &mut memory, &mut reads);
+    for position in 0..plan.schedule.len() {
+        run_task(plan, task_at(position), &mut memory, &mut reads);
     }
     Result {
         outputs: outputs(plan, &memory),
@@ -168,9 +168,13 @@ fn shared(plan: &Plan, order: &[Vec<TaskId>]) -> Result {
     }
 }
 
+fn task_at(position: usize) -> TaskId {
+    TaskId::new(u32::try_from(position).unwrap())
+}
+
 fn stages_of(plan: &Plan) -> Vec<Vec<TaskId>> {
     (0..plan.schedule.num_stages())
-        .map(|s| plan.schedule.stage(s).unwrap().to_vec())
+        .map(|s| plan.schedule.stage(s).unwrap().map(task_at).collect())
         .collect()
 }
 
@@ -235,18 +239,12 @@ fn mutate(plan: &mut Plan, rng: &mut Rng) {
                 RunId::new(rng.below(plan.slots.audio.sizes.len()) as u32);
         }
         1 => {
-            let mut stages = stages_of(plan);
-            let from = rng.below(stages.len());
-            let at = rng.below(stages[from].len());
-            let task = stages[from].remove(at);
-            let to = rng.below(stages.len() + 1);
-            if to == stages.len() || rng.below(3) == 0 {
-                stages.insert(to, vec![task]);
-            } else {
-                let place = rng.below(stages[to].len() + 1);
-                stages[to].insert(place, task);
-            }
-            plan.schedule = Schedule::new(stages).unwrap();
+            // Move a task to another place in the run order, across a stage boundary or not.
+            let mut tasks = plan.program.tasks.to_vec();
+            let from = rng.below(tasks.len());
+            let task = tasks.remove(from);
+            tasks.insert(rng.below(tasks.len() + 1), task);
+            plan.program.tasks = tasks.into();
         }
         2 => {
             let t = rng.below(plan.program.tasks.len());
@@ -256,12 +254,15 @@ fn mutate(plan: &mut Plan, rng: &mut Rng) {
             plan.program.tasks[t].ops = ops.into();
         }
         _ => {
-            let mut stages = stages_of(plan);
-            let s = rng.below(stages.len());
-            let len = stages[s].len();
-            let (a, b) = (rng.below(len), rng.below(len));
-            stages[s].swap(a, b);
-            plan.schedule = Schedule::new(stages).unwrap();
+            // Cut the tasks into other stages: random stage lengths with the same total.
+            let mut left = plan.program.tasks.len();
+            let mut lens = Vec::new();
+            while left > 0 {
+                let len = 1 + rng.below(left);
+                lens.push(len);
+                left -= len;
+            }
+            plan.schedule = Schedule::new(lens).unwrap();
         }
     }
 }

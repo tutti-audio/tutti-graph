@@ -21,7 +21,7 @@ pub struct Plan {
     pub program: Program,
     /// The run of each value.
     pub slots: Slots,
-    /// The order and the stages of the tasks.
+    /// Where each stage of the tasks ends.
     pub schedule: Schedule,
     /// The output alignment `A`: the largest arrival over the outputs, the one latency of the
     /// graph. Every output is delayed to it.

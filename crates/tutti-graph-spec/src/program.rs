@@ -381,7 +381,8 @@ impl Task {
 
 /// What a block runs, with no memory assigned.
 ///
-/// The tasks are numbered in [`TaskId`] order; the schedule says in which order and stage they run.
+/// The tasks are listed in the order they run, so the position of a task is its [`TaskId`]; the
+/// schedule says where each stage ends.
 /// A program holds one [`Process`] for each node of its `Spec` and an entry for each output.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
@@ -390,7 +391,7 @@ impl Task {
 pub struct Program {
     /// The keys of the nodes in order: the index of a node is its position here.
     pub nodes: Box<[NodeKey]>,
-    /// The tasks, by [`TaskId`].
+    /// The tasks in the order they run: the position of a task is its [`TaskId`].
     pub tasks: Box<[Task]>,
     /// The audio values and delays.
     pub audio: Tables<Audio>,

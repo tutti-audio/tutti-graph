@@ -1,11 +1,12 @@
 //! The order and grouping of one block's tasks.
 
 use std::fmt;
+use std::ops::Range;
 
-/// A task of a [`Schedule`]: a number the caller of `for_each` turns into work.
+/// A task of a [`Schedule`]: its position in the order the tasks run, counted from 0.
 ///
-/// The pool never reads the number; two tasks of one schedule may share one only if the caller's
-/// closure means them to.
+/// The caller of `for_each` turns it into work, usually by indexing the tasks it stored in that
+/// order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskId(u32);
 
@@ -38,93 +39,79 @@ pub enum ScheduleError {
     TooManyTasks,
 }
 
-/// The tasks of one block, in stage order.
+/// The stages of one block's tasks.
 ///
-/// Stages run in order and the tasks of one stage are independent; within a stage the tasks are
-/// listed in the order the pool hands them out, so a caller lists them longest first. A stage is
-/// never empty. The pool takes a task only after every task of an earlier stage has finished.
+/// The tasks are numbered in the order they run, `0..len`, and a schedule says where each stage
+/// ends. Stages run in order and the tasks of one stage are independent; the pool hands the tasks
+/// of a stage out in position order, so a caller stores them longest first. A stage is never
+/// empty. The pool takes a task only after every task of an earlier stage has finished.
 ///
 /// It is plain data: built on the control side, read on the audio side.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Schedule {
-    tasks: Box<[TaskId]>,
-    /// The index in `tasks` of the first task of each stage, strictly increasing.
-    stage_starts: Box<[u32]>,
+    /// The position one past the last task of each stage, strictly increasing; the last is the
+    /// number of tasks.
+    stage_ends: Box<[u32]>,
 }
 
 impl Schedule {
-    /// Builds a schedule from its stages, in order; an empty stage is dropped.
+    /// Builds a schedule from the number of tasks in each stage, in order; an empty stage is
+    /// dropped.
     ///
     /// # Errors
     ///
     /// [`ScheduleError::TooManyTasks`] if the stages hold more than `u32::MAX` tasks in all.
-    pub fn new<S, T>(stages: S) -> Result<Self, ScheduleError>
-    where
-        S: IntoIterator<Item = T>,
-        T: IntoIterator<Item = TaskId>,
-    {
-        let mut tasks = Vec::new();
-        let mut stage_starts = Vec::new();
-        for stage in stages {
-            let start = tasks.len();
-            tasks.extend(stage);
-            if tasks.len() > start {
-                stage_starts.push(u32::try_from(start).map_err(|_| ScheduleError::TooManyTasks)?);
+    pub fn new(stage_lens: impl IntoIterator<Item = usize>) -> Result<Self, ScheduleError> {
+        let mut end = 0u32;
+        let mut stage_ends = Vec::new();
+        for len in stage_lens {
+            let len = u32::try_from(len).map_err(|_| ScheduleError::TooManyTasks)?;
+            if len > 0 {
+                end = end.checked_add(len).ok_or(ScheduleError::TooManyTasks)?;
+                stage_ends.push(end);
             }
         }
-        u32::try_from(tasks.len()).map_err(|_| ScheduleError::TooManyTasks)?;
         Ok(Self {
-            tasks: tasks.into(),
-            stage_starts: stage_starts.into(),
+            stage_ends: stage_ends.into(),
         })
     }
 
     /// The number of tasks.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.tasks.len()
+        self.stage_ends.last().map_or(0, |&end| end as usize)
     }
 
     /// Whether the schedule holds no task.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
+        self.stage_ends.is_empty()
     }
 
     /// The number of stages.
     #[must_use]
     pub fn num_stages(&self) -> usize {
-        self.stage_starts.len()
+        self.stage_ends.len()
     }
 
-    /// The tasks of every stage, in schedule order.
+    /// The positions of the tasks of stage `stage`, or `None` past the last stage.
     #[must_use]
-    pub fn tasks(&self) -> &[TaskId] {
-        &self.tasks
-    }
-
-    /// The tasks of stage `stage`, or `None` past the last stage.
-    #[must_use]
-    pub fn stage(&self, stage: usize) -> Option<&[TaskId]> {
-        let start = *self.stage_starts.get(stage)? as usize;
-        let end = self
-            .stage_starts
-            .get(stage + 1)
-            .map_or(self.tasks.len(), |&next| next as usize);
-        self.tasks.get(start..end)
-    }
-
-    /// The task at schedule position `index`; the pool only asks below [`len`](Self::len).
-    pub(crate) fn task(&self, index: u32) -> TaskId {
-        self.tasks[index as usize]
+    pub fn stage(&self, stage: usize) -> Option<Range<usize>> {
+        let end = *self.stage_ends.get(stage)? as usize;
+        let start = stage
+            .checked_sub(1)
+            .map_or(0, |before| self.stage_ends[before] as usize);
+        Some(start..end)
     }
 
     /// The position of the first task of the stage that task position `index` belongs to: the
     /// number of tasks that must have finished before that task may start. Binary search over
-    /// the stage starts, so bounded by the log of the stage count.
+    /// the stage ends, so bounded by the log of the stage count.
     pub(crate) fn stage_start_of(&self, index: u32) -> u32 {
-        let stage = self.stage_starts.partition_point(|&start| start <= index);
-        self.stage_starts[stage - 1]
+        let stage = self.stage_ends.partition_point(|&end| end <= index);
+        stage
+            .checked_sub(1)
+            .map_or(0, |before| self.stage_ends[before])
     }
 }
 
@@ -132,34 +119,38 @@ impl Schedule {
 mod tests {
     use super::*;
 
-    fn ids(ids: &[u32]) -> Vec<TaskId> {
-        ids.iter().map(|&id| TaskId::new(id)).collect()
-    }
-
     #[test]
     fn stages_keep_their_order_and_drop_empty_ones() {
-        let schedule = Schedule::new([ids(&[5, 4]), ids(&[]), ids(&[9]), ids(&[1, 2, 3])]).unwrap();
+        let schedule = Schedule::new([2, 0, 1, 3]).unwrap();
         assert_eq!(schedule.len(), 6);
         assert_eq!(schedule.num_stages(), 3);
-        assert_eq!(schedule.stage(0), Some(ids(&[5, 4]).as_slice()));
-        assert_eq!(schedule.stage(1), Some(ids(&[9]).as_slice()));
-        assert_eq!(schedule.stage(2), Some(ids(&[1, 2, 3]).as_slice()));
+        assert_eq!(schedule.stage(0), Some(0..2));
+        assert_eq!(schedule.stage(1), Some(2..3));
+        assert_eq!(schedule.stage(2), Some(3..6));
         assert_eq!(schedule.stage(3), None);
-        assert_eq!(schedule.tasks(), ids(&[5, 4, 9, 1, 2, 3]).as_slice());
     }
 
     #[test]
     fn stage_start_of_is_the_first_position_of_the_stage() {
-        let schedule = Schedule::new([ids(&[0, 1]), ids(&[2]), ids(&[3, 4, 5])]).unwrap();
+        let schedule = Schedule::new([2, 1, 3]).unwrap();
         let starts: Vec<u32> = (0..6).map(|i| schedule.stage_start_of(i)).collect();
         assert_eq!(starts, [0, 0, 2, 3, 3, 3]);
     }
 
     #[test]
     fn an_empty_schedule_has_no_stage() {
-        let schedule = Schedule::new(Vec::<Vec<TaskId>>::new()).unwrap();
+        let schedule = Schedule::new([0, 0]).unwrap();
         assert!(schedule.is_empty());
+        assert_eq!(schedule.len(), 0);
         assert_eq!(schedule.num_stages(), 0);
         assert_eq!(schedule, Schedule::default());
+    }
+
+    #[test]
+    fn more_tasks_than_a_u32_counts_is_refused() {
+        let most = u32::MAX as usize;
+        assert_eq!(Schedule::new([most, 1]), Err(ScheduleError::TooManyTasks));
+        assert_eq!(Schedule::new([most + 1]), Err(ScheduleError::TooManyTasks));
+        assert_eq!(Schedule::new([most]).unwrap().len(), most);
     }
 }

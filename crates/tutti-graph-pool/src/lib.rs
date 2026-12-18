@@ -1,20 +1,18 @@
 //! The worker pool of the tutti graph.
 //!
-//! A [`Schedule`] lists the tasks of one block in stages. [`ThreadPool::for_each`] runs every task
+//! A [`Schedule`] says how many tasks each stage of one block has; the tasks are numbered in the
+//! order they run. [`ThreadPool::for_each`] runs every task
 //! once, on the calling thread and on every worker that joins before the block finishes. A task
 //! starts only after every task of an earlier stage has finished, and sees that task's writes. The
-//! pool knows no graph: a task is a [`TaskId`] the caller's closure turns into work.
+//! pool knows no graph: a task is a [`TaskId`], its position in the schedule, which the caller's
+//! closure turns into work.
 //!
 //! ```
 //! use std::sync::atomic::{AtomicU32, Ordering};
-//! use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
+//! use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
 //!
 //! // Two stages: tasks 0 and 1 are independent, task 2 runs after both.
-//! let schedule = Schedule::new([
-//!     vec![TaskId::new(0), TaskId::new(1)],
-//!     vec![TaskId::new(2)],
-//! ])
-//! .unwrap();
+//! let schedule = Schedule::new([2, 1]).unwrap();
 //!
 //! // No workers: the calling thread runs the tasks in schedule order. `.spin(budget)` sets the
 //! // idle budget; the default is `SpinBudget::default()`.

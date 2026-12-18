@@ -2,19 +2,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tutti_graph_pool::testing::step_budget;
-use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
+use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
 
 use crate::{COUNTED, WINDOW, opt_in};
 
 fn schedule() -> Schedule {
-    let widths = [4u32, 1, 8, 2, 6];
-    let mut next = 0;
-    Schedule::new(widths.iter().map(|&width| {
-        let stage: Vec<TaskId> = (next..next + width).map(TaskId::new).collect();
-        next += width;
-        stage
-    }))
-    .unwrap()
+    Schedule::new([4, 1, 8, 2, 6]).unwrap()
 }
 
 #[test]
