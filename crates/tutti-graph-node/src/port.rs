@@ -2,17 +2,12 @@
 
 use core::fmt;
 
-/// A position in the list of ports of one kind in a [`Declaration`](crate::Declaration), as the
-/// token a [`PortIndex`] is made from.
-///
-/// Only this crate makes one, so only this crate makes a port index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position(u8);
-
-impl Position {
-    /// The position `index`, which the caller keeps below [`MAX_PORTS`](crate::MAX_PORTS).
-    pub(crate) const fn new(index: u8) -> Self {
-        Self(index)
+mod sealed {
+    /// The private half of [`PortIndex`](super::PortIndex): only this crate makes an index.
+    pub trait Sealed {
+        /// The index at `position` in a list of ports of its kind, which holds at most
+        /// [`MAX_PORTS`](crate::MAX_PORTS).
+        fn at(position: u8) -> Self;
     }
 }
 
@@ -20,12 +15,22 @@ impl Position {
 ///
 /// An index is the position of a port in the [`Declaration`](crate::Declaration) of the node that
 /// holds it, and means nothing else. Its only source is a finished declaration
-/// ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)), because
-/// [`from_position`](Self::from_position) takes a [`Position`], which only this crate makes.
-pub trait PortIndex: Copy + fmt::Debug + Eq + core::hash::Hash + Ord {
-    /// The port at `position`.
-    fn from_position(position: Position) -> Self;
-
+/// ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)). The trait is
+/// sealed: only these four types implement it.
+///
+/// ```compile_fail
+/// use tutti_graph_node::PortIndex;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// struct Mine;
+///
+/// impl PortIndex for Mine {
+///     fn position(self) -> usize {
+///         0
+///     }
+/// }
+/// ```
+pub trait PortIndex: sealed::Sealed + Copy + fmt::Debug + Eq + core::hash::Hash + Ord {
     /// The position in the declaration's list of ports of this kind.
     fn position(self) -> usize;
 }
@@ -46,44 +51,56 @@ pub struct EventInput(u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventOutput(u8);
 
-impl PortIndex for AudioInput {
-    fn from_position(position: Position) -> Self {
-        Self(position.0)
+impl sealed::Sealed for AudioInput {
+    fn at(position: u8) -> Self {
+        Self(position)
     }
+}
+
+impl PortIndex for AudioInput {
     fn position(self) -> usize {
         usize::from(self.0)
+    }
+}
+
+impl sealed::Sealed for AudioOutput {
+    fn at(position: u8) -> Self {
+        Self(position)
     }
 }
 
 impl PortIndex for AudioOutput {
-    fn from_position(position: Position) -> Self {
-        Self(position.0)
-    }
     fn position(self) -> usize {
         usize::from(self.0)
+    }
+}
+
+impl sealed::Sealed for EventInput {
+    fn at(position: u8) -> Self {
+        Self(position)
     }
 }
 
 impl PortIndex for EventInput {
-    fn from_position(position: Position) -> Self {
-        Self(position.0)
-    }
     fn position(self) -> usize {
         usize::from(self.0)
+    }
+}
+
+impl sealed::Sealed for EventOutput {
+    fn at(position: u8) -> Self {
+        Self(position)
     }
 }
 
 impl PortIndex for EventOutput {
-    fn from_position(position: Position) -> Self {
-        Self(position.0)
-    }
     fn position(self) -> usize {
         usize::from(self.0)
     }
 }
 
-/// The index at `position`, which is below [`MAX_PORTS`](crate::MAX_PORTS) because a list holds no more.
-pub(crate) fn index<P: PortIndex>(position: usize) -> P {
-    let position = u8::try_from(position).unwrap_or(u8::MAX);
-    P::from_position(Position::new(position))
+/// The index at `position`, a number below [`MAX_PORTS`](crate::MAX_PORTS) because the lists it
+/// numbers hold no more.
+pub(crate) fn index<P: PortIndex>(position: u8) -> P {
+    P::at(position)
 }

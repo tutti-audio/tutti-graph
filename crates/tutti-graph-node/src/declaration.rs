@@ -131,8 +131,8 @@ impl<P: PortIndex, V> Ports<P, V> {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (P, &V)> {
         self.states
             .iter()
-            .enumerate()
-            .map(|(i, v)| (index::<P>(i), v))
+            .zip(0..u8::MAX)
+            .map(|(v, i)| (index::<P>(i), v))
     }
 
     /// The indices of exactly `N` ports, in order.
@@ -147,7 +147,12 @@ impl<P: PortIndex, V> Ports<P, V> {
                 found: self.states.len(),
             });
         }
-        Ok(core::array::from_fn(index::<P>))
+        let mut position = 0u8;
+        Ok(core::array::from_fn(|_| {
+            let index = index::<P>(position);
+            position = position.saturating_add(1);
+            index
+        }))
     }
 }
 

@@ -9,11 +9,52 @@ use tutti_graph_node::{Arrival, AudioInput};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
-/// The two kinds of value: [`Audio`] and [`Event`].
+mod sealed {
+    /// The private half of [`Kind`](super::Kind): only this crate names a kind.
+    pub trait Sealed {}
+}
+
+/// The two kinds of value as a run-time value: audio and event.
 ///
-/// A kind fixes what the size of a value and the key of a delay are. Only those two types
-/// implement it.
-pub trait Kind: Copy + fmt::Debug + Eq + Ord + Hash + 'static {
+/// [`Kind::KIND`] gives the one of a kind type; a [`ValueRef`](crate::ValueRef) and the errors of
+/// the verifier name a kind by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ValueKind {
+    /// Audio values.
+    Audio,
+    /// Event values.
+    Event,
+}
+
+impl fmt::Display for ValueKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Audio => "audio",
+            Self::Event => "event",
+        })
+    }
+}
+
+/// The two kinds of value as types: [`Audio`] and [`Event`].
+///
+/// A kind fixes what the size of a value and the key of a delay are. The trait is sealed: only
+/// those two types implement it.
+///
+/// ```compile_fail
+/// use tutti_graph_spec::Kind;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// enum Mine {}
+///
+/// impl Kind for Mine {
+///     const KIND: tutti_graph_spec::ValueKind = tutti_graph_spec::ValueKind::Audio;
+///     type Size = usize;
+///     type DelayKey = usize;
+/// }
+/// ```
+pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
+    /// This kind as a run-time value.
+    const KIND: ValueKind;
     /// The size of a value and of a run: a width in channels or a capacity in events.
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
@@ -28,12 +69,18 @@ pub enum Audio {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Event {}
 
+impl sealed::Sealed for Audio {}
+
+impl sealed::Sealed for Event {}
+
 impl Kind for Audio {
+    const KIND: ValueKind = ValueKind::Audio;
     type Size = ChannelCount;
     type DelayKey = AudioDelayKey;
 }
 
 impl Kind for Event {
+    const KIND: ValueKind = ValueKind::Event;
     type Size = Capacity;
     type DelayKey = EventWire;
 }

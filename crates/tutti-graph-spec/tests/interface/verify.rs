@@ -5,7 +5,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, NodeIndex, NodeKey,
-    Op, OpAt, Plan, RunId, Schedule, Stream, TaskId, ValueRef, VerifiedPlan, VerifyError,
+    Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -18,7 +18,7 @@ fn at(task: u32, op: usize) -> OpAt {
 
 fn audio(id: u32) -> ValueRef {
     ValueRef {
-        stream: Stream::Audio,
+        kind: ValueKind::Audio,
         id,
     }
 }
@@ -108,7 +108,7 @@ fn two_values_live_in_one_stage_in_one_run_are_refused() {
     assert_eq!(error.check(), Check::Stored);
     assert!(matches!(
         error,
-        VerifyError::SharedRun { stream: Stream::Audio, run: 1, first, second }
+        VerifyError::SharedRun { kind: ValueKind::Audio, run: 1, first, second }
             if first == audio(3) && second == audio(4)
     ));
 }
@@ -155,7 +155,7 @@ fn an_event_value_in_the_idle_run_is_refused() {
         plan.slots.events.of_value[0] = Arena::<Event>::idle();
     });
     assert!(
-        matches!(error, VerifyError::IdleRunAssigned { value } if value.stream == Stream::Events)
+        matches!(error, VerifyError::IdleRunAssigned { value } if value.kind == ValueKind::Event)
     );
 }
 
@@ -516,7 +516,7 @@ fn a_join_of_events_holds_the_sum_of_its_sources() {
     assert!(matches!(
         error,
         VerifyError::OpSize {
-            stream: Stream::Events,
+            kind: ValueKind::Event,
             expected: 16,
             found: 8,
             ..
@@ -537,7 +537,7 @@ fn an_align_must_name_a_delay_and_keep_the_size() {
     assert!(matches!(
         error,
         VerifyError::UnknownDelay {
-            stream: Stream::Audio,
+            kind: ValueKind::Audio,
             delay: 3,
             ..
         }
@@ -564,7 +564,7 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownDelayKey {
-            stream: Stream::Audio,
+            kind: ValueKind::Audio,
             delay: 0
         }
     );

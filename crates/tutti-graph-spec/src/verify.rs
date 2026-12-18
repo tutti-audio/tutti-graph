@@ -7,7 +7,7 @@
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
-    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, Values,
+    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
 };
 use crate::slots::Arena;
 use crate::spec::{PortRef, Spec};
@@ -15,36 +15,18 @@ use core::fmt;
 use tutti_graph_node::PortKind;
 use tutti_graph_pool::TaskId;
 
-/// The two streams of values a plan carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Stream {
-    /// Audio values.
-    Audio,
-    /// Event values.
-    Events,
-}
-
-impl fmt::Display for Stream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Audio => "audio",
-            Self::Events => "event",
-        })
-    }
-}
-
-/// A value of a plan, named by its stream and its id.
+/// A value of a plan, named by its kind and its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValueRef {
-    /// The stream the value belongs to.
-    pub stream: Stream,
-    /// The value's id in that stream.
+    /// The kind the value belongs to.
+    pub kind: ValueKind,
+    /// The value's id in that kind.
     pub id: u32,
 }
 
 impl fmt::Display for ValueRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} value {}", self.stream, self.id)
+        write!(f, "{} value {}", self.kind, self.id)
     }
 }
 
@@ -105,16 +87,16 @@ pub enum VerifyError {
     #[error("the program's outputs are not the Spec's outputs in key order")]
     OutputTable,
     /// An arena has no run, so no idle run.
-    #[error("the {stream} arena has no idle run")]
+    #[error("the {kind} arena has no idle run")]
     NoIdleRun {
-        /// The stream of the arena.
-        stream: Stream,
+        /// The kind of the arena.
+        kind: ValueKind,
     },
     /// An arena does not map every value to a run.
-    #[error("the {stream} arena maps {mapped} values, and the program has {values}")]
+    #[error("the {kind} arena maps {mapped} values, and the program has {values}")]
     ArenaLength {
-        /// The stream of the arena.
-        stream: Stream,
+        /// The kind of the arena.
+        kind: ValueKind,
         /// How many values the program has.
         values: usize,
         /// How many values the arena maps.
@@ -141,16 +123,16 @@ pub enum VerifyError {
         found: usize,
     },
     /// A delay table is not sorted by key with no repeat.
-    #[error("the {stream} delays are not sorted by key without repeats")]
+    #[error("the {kind} delays are not sorted by key without repeats")]
     DelayTable {
-        /// The stream of the delays.
-        stream: Stream,
+        /// The kind of the delays.
+        kind: ValueKind,
     },
     /// A delay is keyed by a wire or an output port the `Spec` does not have.
-    #[error("{stream} delay {delay} is keyed by a wire or port the Spec does not have")]
+    #[error("{kind} delay {delay} is keyed by a wire or port the Spec does not have")]
     UnknownDelayKey {
-        /// The stream of the delay.
-        stream: Stream,
+        /// The kind of the delay.
+        kind: ValueKind,
         /// The delay.
         delay: u32,
     },
@@ -171,12 +153,12 @@ pub enum VerifyError {
         value: ValueRef,
     },
     /// An align names a delay the program does not have.
-    #[error("{at} names {stream} delay {delay}, which does not exist")]
+    #[error("{at} names {kind} delay {delay}, which does not exist")]
     UnknownDelay {
         /// The op.
         at: OpAt,
-        /// The stream of the delay.
-        stream: Stream,
+        /// The kind of the delay.
+        kind: ValueKind,
         /// The delay.
         delay: u32,
     },
@@ -255,12 +237,12 @@ pub enum VerifyError {
         found: usize,
     },
     /// A join or an align has values of sizes that do not fit.
-    #[error("{at}: a {stream} op needs size {expected} and finds {found}")]
+    #[error("{at}: a {kind} op needs size {expected} and finds {found}")]
     OpSize {
         /// The op.
         at: OpAt,
-        /// The stream of the op.
-        stream: Stream,
+        /// The kind of the op.
+        kind: ValueKind,
         /// The size the op needs.
         expected: usize,
         /// The size it finds.
@@ -301,8 +283,8 @@ pub enum VerifyError {
     /// Two values live in one stage share a run.
     #[error("{first} and {second} are live in one stage and share run {run}")]
     SharedRun {
-        /// The stream of the run.
-        stream: Stream,
+        /// The kind of the run.
+        kind: ValueKind,
         /// The run.
         run: u32,
         /// The value that starts first.
@@ -381,20 +363,20 @@ struct Facts {
 
 impl Facts {
     fn index(&self, value: ValueRef) -> usize {
-        match value.stream {
-            Stream::Audio => value.id as usize,
-            Stream::Events => self.audio_values + value.id as usize,
+        match value.kind {
+            ValueKind::Audio => value.id as usize,
+            ValueKind::Event => self.audio_values + value.id as usize,
         }
     }
 
     fn value(&self, index: usize) -> ValueRef {
-        let (stream, base) = if index < self.audio_values {
-            (Stream::Audio, 0)
+        let (kind, base) = if index < self.audio_values {
+            (ValueKind::Audio, 0)
         } else {
-            (Stream::Events, self.audio_values)
+            (ValueKind::Event, self.audio_values)
         };
         ValueRef {
-            stream,
+            kind,
             id: u32::try_from(index - base).unwrap_or(u32::MAX),
         }
     }
@@ -402,14 +384,14 @@ impl Facts {
 
 fn audio(id: crate::program::ValueId<Audio>) -> ValueRef {
     ValueRef {
-        stream: Stream::Audio,
+        kind: ValueKind::Audio,
         id: id.get(),
     }
 }
 
 fn events(id: crate::program::ValueId<Event>) -> ValueRef {
     ValueRef {
-        stream: Stream::Events,
+        kind: ValueKind::Event,
         id: id.get(),
     }
 }
@@ -474,25 +456,16 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
         return Err(VerifyError::OutputTable);
     }
 
-    let idle_audio = check_arena(Stream::Audio, &program.audio, &plan.slots.audio, |s| {
-        s.count()
-    })?;
-    check_arena(
-        Stream::Events,
-        &program.events,
-        &plan.slots.events,
-        Capacity::get,
-    )?;
-    check_delays(Stream::Audio, &program.audio_delays, |key| match key {
+    let idle_audio = check_arena(&program.audio, &plan.slots.audio, |s| s.count())?;
+    check_arena(&program.events, &plan.slots.events, Capacity::get)?;
+    check_delays(&program.audio_delays, |key| match key {
         crate::program::AudioDelayKey::Wire(w) => spec.contains_wire(*w),
         crate::program::AudioDelayKey::Output(port) => spec
             .declaration(port.key)
             .filter(|_| spec.is_output(port.key))
             .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     })?;
-    check_delays(Stream::Events, &program.event_delays, |wire| {
-        spec.contains_wire(*wire)
-    })?;
+    check_delays(&program.event_delays, |wire| spec.contains_wire(*wire))?;
 
     let audio_values = program.audio.len();
     let total = audio_values + program.events.len();
@@ -518,9 +491,9 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
             writes.clear();
             accesses(op, &mut reads, &mut writes);
             for &value in reads.iter().chain(&writes) {
-                let len = match value.stream {
-                    Stream::Audio => program.audio.len(),
-                    Stream::Events => program.events.len(),
+                let len = match value.kind {
+                    ValueKind::Audio => program.audio.len(),
+                    ValueKind::Event => program.events.len(),
                 };
                 if value.id as usize >= len {
                     return Err(VerifyError::UnknownValue { at, value });
@@ -557,29 +530,13 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         check_process(program, declaration, p, node, at, idle_audio)?;
                     }
                 }
-                Op::JoinAudio(j) => {
-                    check_join(Stream::Audio, &program.audio, j, at, |s| s.count())?
-                }
+                Op::JoinAudio(j) => check_join(&program.audio, j, at, |s| s.count())?,
                 Op::JoinEvents(j) => check_join_events(&program.events, j, at)?,
                 Op::AlignAudio(a) => {
-                    check_align(
-                        Stream::Audio,
-                        &program.audio,
-                        &program.audio_delays,
-                        a,
-                        at,
-                        |s| s.count(),
-                    )?;
+                    check_align(&program.audio, &program.audio_delays, a, at, |s| s.count())?;
                 }
                 Op::AlignEvents(a) => {
-                    check_align(
-                        Stream::Events,
-                        &program.events,
-                        &program.event_delays,
-                        a,
-                        at,
-                        |s| s.get(),
-                    )?;
+                    check_align(&program.events, &program.event_delays, a, at, |s| s.get())?;
                 }
             }
         }
@@ -666,24 +623,24 @@ fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
 /// Checks that an arena maps each value to a run of the value's size, and returns the idle run's
 /// size as a number.
 fn check_arena<K: Kind>(
-    stream: Stream,
     values: &Values<K>,
     arena: &Arena<K>,
     number: impl Fn(K::Size) -> usize,
 ) -> Result<usize, VerifyError> {
+    let kind = K::KIND;
     let Some(idle) = arena.sizes.first() else {
-        return Err(VerifyError::NoIdleRun { stream });
+        return Err(VerifyError::NoIdleRun { kind });
     };
     if arena.of_value.len() != values.len() {
         return Err(VerifyError::ArenaLength {
-            stream,
+            kind,
             values: values.len(),
             mapped: arena.of_value.len(),
         });
     }
     for (id, (run, size)) in arena.of_value.iter().zip(&values.sizes).enumerate() {
         let value = ValueRef {
-            stream,
+            kind,
             id: u32::try_from(id).unwrap_or(u32::MAX),
         };
         let Some(found) = arena.size_of(*run) else {
@@ -706,16 +663,16 @@ fn check_arena<K: Kind>(
 
 /// Checks that delays are sorted by key without repeat and that `known` accepts each key.
 fn check_delays<K: Kind>(
-    stream: Stream,
     delays: &[Delay<K>],
     known: impl Fn(&K::DelayKey) -> bool,
 ) -> Result<(), VerifyError> {
+    let kind = K::KIND;
     if !delays.windows(2).all(|pair| pair[0].key < pair[1].key) {
-        return Err(VerifyError::DelayTable { stream });
+        return Err(VerifyError::DelayTable { kind });
     }
     match delays.iter().position(|d| !known(&d.key)) {
         Some(delay) => Err(VerifyError::UnknownDelayKey {
-            stream,
+            kind,
             delay: u32::try_from(delay).unwrap_or(u32::MAX),
         }),
         None => Ok(()),
@@ -839,19 +796,19 @@ fn check_process(
 
 /// Checks that an audio join's sources and result have one width.
 fn check_join<K: Kind>(
-    stream: Stream,
     values: &Values<K>,
     join: &Join<K>,
     at: OpAt,
     number: impl Fn(K::Size) -> usize,
 ) -> Result<(), VerifyError> {
+    let kind = K::KIND;
     let expected = values.size(join.out).map_or(0, &number);
     for source in &join.sources {
         let found = values.size(*source).map_or(0, &number);
         if found != expected {
             return Err(VerifyError::OpSize {
                 at,
-                stream,
+                kind,
                 expected,
                 found,
             });
@@ -877,7 +834,7 @@ fn check_join_events(
     } else {
         Err(VerifyError::OpSize {
             at,
-            stream: Stream::Events,
+            kind: ValueKind::Event,
             expected,
             found,
         })
@@ -886,17 +843,17 @@ fn check_join_events(
 
 /// Checks that an align names a delay and moves a value into one of its own size.
 fn check_align<K: Kind>(
-    stream: Stream,
     values: &Values<K>,
     delays: &[Delay<K>],
     align: &Align<K>,
     at: OpAt,
     number: impl Fn(K::Size) -> usize,
 ) -> Result<(), VerifyError> {
+    let kind = K::KIND;
     if align.delay.get() as usize >= delays.len() {
         return Err(VerifyError::UnknownDelay {
             at,
-            stream,
+            kind,
             delay: align.delay.get(),
         });
     }
@@ -907,7 +864,7 @@ fn check_align<K: Kind>(
     } else {
         Err(VerifyError::OpSize {
             at,
-            stream,
+            kind,
             expected,
             found,
         })
@@ -949,20 +906,20 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         end[value] = facts.stages;
     }
 
-    let runs: Vec<(Stream, u32, usize)> = plan
+    let runs: Vec<(ValueKind, u32, usize)> = plan
         .slots
         .audio
         .of_value
         .iter()
         .enumerate()
-        .map(|(id, run)| (Stream::Audio, run.get(), id))
+        .map(|(id, run)| (ValueKind::Audio, run.get(), id))
         .chain(
             plan.slots
                 .events
                 .of_value
                 .iter()
                 .enumerate()
-                .map(|(id, run)| (Stream::Events, run.get(), facts.audio_values + id)),
+                .map(|(id, run)| (ValueKind::Event, run.get(), facts.audio_values + id)),
         )
         .collect();
 
@@ -972,19 +929,19 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         });
     }
 
-    let mut order: Vec<(Stream, u32, usize, usize)> = runs
+    let mut order: Vec<(ValueKind, u32, usize, usize)> = runs
         .into_iter()
-        .map(|(stream, run, value)| (stream, run, start[value], value))
+        .map(|(kind, run, value)| (kind, run, start[value], value))
         .collect();
     order.sort_unstable();
-    let mut live: Option<(Stream, u32, usize)> = None;
-    for &(stream, run, s, value) in &order {
-        if let Some((live_stream, live_run, holder)) = live
-            && (live_stream, live_run) == (stream, run)
+    let mut live: Option<(ValueKind, u32, usize)> = None;
+    for &(kind, run, s, value) in &order {
+        if let Some((live_kind, live_run, holder)) = live
+            && (live_kind, live_run) == (kind, run)
             && s <= end[holder]
         {
             return Err(VerifyError::SharedRun {
-                stream,
+                kind,
                 run,
                 first: facts.value(holder),
                 second: facts.value(value),
@@ -992,9 +949,9 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         }
         // The value that ends last in the run so far is the one a later value must clear.
         let keeps =
-            matches!(live, Some((ls, lr, h)) if (ls, lr) == (stream, run) && end[h] >= end[value]);
+            matches!(live, Some((ls, lr, h)) if (ls, lr) == (kind, run) && end[h] >= end[value]);
         if !keeps {
-            live = Some((stream, run, value));
+            live = Some((kind, run, value));
         }
     }
     Ok(())

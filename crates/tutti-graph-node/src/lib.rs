@@ -89,4 +89,4 @@ pub use declaration::{
 };
 pub use io::{Alignment, Arrival, EmptyBlock, Inputs, Io, OutputFrame, Outputs, Views};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
-pub use port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, Position};
+pub use port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};

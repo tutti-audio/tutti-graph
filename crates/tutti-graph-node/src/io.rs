@@ -98,6 +98,19 @@ impl Arrival {
 /// );
 /// assert_eq!(output.frame(), Frame::new(1_064));
 /// ```
+///
+/// An alignment where an arrival goes, and the other way round, is a type error:
+///
+/// ```compile_fail
+/// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
+/// use tutti_units::{Frame, Samples};
+///
+/// let _ = OutputFrame::new(
+///     Frame::new(1_000),
+///     Arrival::new(Samples::new(192)),
+///     Alignment::new(Samples::new(256)),
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputFrame {
     block_start: Frame,
@@ -440,8 +453,8 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
         let frames = self.frames;
         self.runs
             .iter()
-            .enumerate()
-            .map(move |(i, run)| (index(i), read(run, frames)))
+            .zip(0..u8::MAX)
+            .map(move |(run, i)| (index(i), read(run, frames)))
     }
 }
 
@@ -484,8 +497,8 @@ impl<F: Float> Outputs<'_, '_, F> {
         let frames = self.frames;
         self.runs
             .iter_mut()
-            .enumerate()
-            .map(move |(i, run)| (index(i), write(run, frames)))
+            .zip(0..u8::MAX)
+            .map(move |(run, i)| (index(i), write(run, frames)))
     }
 }
 
