@@ -4,8 +4,8 @@ use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, EventCapacity};
 use tutti_graph_spec::{
-    Arena, Audio, AudioDelayKey, Check, Delay, Event, Input, Join, MAX_LATENCY, NodeIndex, NodeKey,
-    Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
+    Arena, Audio, AudioDelayKey, Delay, Event, Input, Join, MAX_LATENCY, NodeIndex, NodeKey, Op,
+    OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -52,12 +52,11 @@ fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
     VerifiedPlan::verify(&spec, plan).unwrap();
 }
 
-// Ordered: a read after its write.
+// Order: a read after its write.
 
 #[test]
 fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
     let error = refuse(|plan| plan.schedule = stages(&[&[0], &[3], &[1, 2]]));
-    assert_eq!(error.check(), Check::Ordered);
     assert!(matches!(
         error,
         VerifyError::ReadBeforeWrite { value, writer, reader }
@@ -68,7 +67,10 @@ fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
 #[test]
 fn a_read_in_the_same_stage_as_its_write_is_refused() {
     let error = refuse(|plan| plan.schedule = stages(&[&[0], &[1, 2, 3]]));
-    assert_eq!(error.check(), Check::Ordered);
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
 }
 
 #[test]
@@ -96,16 +98,18 @@ fn an_op_that_reads_its_own_output_is_refused() {
         });
         plan.program.tasks[3].ops = ops.into();
     });
-    assert_eq!(error.check(), Check::Ordered);
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
 }
 
-// Stored: values that share a run have disjoint stage intervals.
+// Storage: values that share a run have disjoint stage intervals.
 
 #[test]
 fn two_values_live_in_one_stage_in_one_run_are_refused() {
     // v3 and v4 are both written in stage 2.
     let error = refuse(|plan| plan.slots.audio.of_value[4] = RunId::new(1));
-    assert_eq!(error.check(), Check::Stored);
     assert!(matches!(
         error,
         VerifyError::SharedRun { kind: ValueKind::Audio, run: 1, first, second }
@@ -127,7 +131,7 @@ fn a_value_is_live_until_its_last_read() {
 fn an_output_value_is_live_to_the_end() {
     // v5 is the output's value, so it is live past stage 2 and overlaps v3 in stage 2.
     let error = refuse(|plan| plan.slots.audio.of_value[5] = RunId::new(1));
-    assert_eq!(error.check(), Check::Stored);
+    assert!(matches!(error, VerifyError::SharedRun { .. }), "{error}");
 }
 
 #[test]
@@ -145,7 +149,6 @@ fn an_output_value_stays_live_after_the_last_stage() {
 fn a_value_in_the_idle_run_is_refused() {
     let error = refuse(|plan| plan.slots.audio.of_value[0] = Arena::<Audio>::idle());
     assert_eq!(error, VerifyError::IdleRunAssigned { value: audio(0) });
-    assert_eq!(error.check(), Check::Stored);
 }
 
 #[test]
@@ -198,7 +201,6 @@ fn a_node_with_no_process_op_is_refused() {
         plan.program.tasks[3].ops = ops.into();
     });
     assert_eq!(error, VerifyError::MissingProcess { node: MIX });
-    assert_eq!(error.check(), Check::WellFormed);
 }
 
 #[test]
@@ -600,12 +602,15 @@ fn the_first_failing_check_is_the_error() {
         plan.slots.audio.of_value[4] = RunId::new(1);
         plan.program.nodes = [SRC, A, B].into();
     });
-    assert_eq!(error.check(), Check::WellFormed);
+    assert_eq!(error, VerifyError::NodeTable);
     let error = refuse(|plan| {
         plan.schedule = stages(&[&[0], &[3], &[1, 2]]);
         plan.slots.audio.of_value[4] = RunId::new(1);
     });
-    assert_eq!(error.check(), Check::Ordered);
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
 }
 
 // Delays: one align for each delay line, and a bounded length.
@@ -643,7 +648,6 @@ fn two_aligns_that_name_one_delay_are_refused() {
             second: at(3, 3),
         }
     );
-    assert_eq!(error.check(), Check::WellFormed);
 }
 
 #[test]
@@ -721,5 +725,4 @@ fn a_join_of_events_that_sums_past_the_ceiling_is_refused_without_a_panic() {
             sum: 1_048_584,
         }
     );
-    assert_eq!(error.check(), Check::WellFormed);
 }

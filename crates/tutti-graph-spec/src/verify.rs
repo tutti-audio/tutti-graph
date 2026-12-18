@@ -45,20 +45,7 @@ impl fmt::Display for OpAt {
     }
 }
 
-/// The three checks of the verifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Check {
-    /// Every id is in range, every value has one writer, every node has one `Process`, and sizes
-    /// agree with the declarations.
-    WellFormed,
-    /// Every read follows its write: in an earlier stage, or earlier in the same task.
-    Ordered,
-    /// Values that share a run have disjoint stage intervals, and none is in the idle run.
-    Stored,
-}
-
-/// Why a plan was refused. Each variant belongs to one [`Check`], which
-/// [`check`](VerifyError::check) names. A refusal from a compiler is a bug in the compiler.
+/// Why a plan was refused. A refusal from a compiler is a bug in the compiler.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
@@ -324,18 +311,6 @@ pub enum VerifyError {
     },
 }
 
-impl VerifyError {
-    /// The check the error comes from.
-    #[must_use]
-    pub const fn check(&self) -> Check {
-        match self {
-            Self::ReadBeforeWrite { .. } => Check::Ordered,
-            Self::IdleRunAssigned { .. } | Self::SharedRun { .. } => Check::Stored,
-            _ => Check::WellFormed,
-        }
-    }
-}
-
 /// A plan the verifier accepted.
 ///
 /// Its only constructor is [`verify`](Self::verify): there is no `From`, `Default` or `Deserialize`,
@@ -352,8 +327,8 @@ pub struct VerifiedPlan(Plan);
 impl VerifiedPlan {
     /// Checks `plan` against `spec` and wraps it if every check holds.
     ///
-    /// The checks run in order and the first to fail is the error: well-formed, then ordered, then
-    /// stored. Ordering and storage are decided from the schedule's stages alone: a task's stage is
+    /// The checks run in order and the first to fail is the error: well-formedness, then order, then
+    /// storage. Ordering and storage are decided from the schedule's stages alone: a task's stage is
     /// the position of its group in the schedule, and a value is live from the stage of its writer
     /// to the last stage of a reader, or to one past the last stage if it is an output's value.
     /// Time is linear in the size of the plan.

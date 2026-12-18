@@ -19,5 +19,5 @@ pub use program::{
 pub use slots::{Arena, Slots};
 pub use spec::{EditError, MAX_LATENCY, MapMismatch, PortRef, Spec};
 pub use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
-pub use verify::{Check, OpAt, ValueRef, VerifiedPlan, VerifyError};
+pub use verify::{OpAt, ValueRef, VerifiedPlan, VerifyError};
 pub use weights::Weights;
