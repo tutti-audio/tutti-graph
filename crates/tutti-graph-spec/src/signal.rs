@@ -88,8 +88,8 @@ impl SignalKind for EventSignal {
 
 /// Defines an index newtype over `u32`, generic over a [`SignalKind`]. A derive cannot do it: it would
 /// bound the phantom signal by each trait, which `SignalKind` already implies, so the macro only saves
-/// writing the same body three times.
-macro_rules! kind_id {
+/// writing the same body twice, once for the value ids and once for the buffer ids.
+macro_rules! signal_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -111,4 +111,4 @@ macro_rules! kind_id {
     };
 }
 
-pub(crate) use kind_id;
+pub(crate) use signal_id;

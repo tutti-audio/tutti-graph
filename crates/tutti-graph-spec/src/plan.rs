@@ -2,13 +2,13 @@
 
 use crate::graph::Graph;
 use crate::program::{Program, ValueId};
-use crate::signal::{AudioSignal, EventSignal, SignalKind, kind_id};
+use crate::signal::{AudioSignal, EventSignal, SignalKind, signal_id};
 use crate::stages::Stages;
 use crate::verify::{self, VerifyError};
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::Alignment;
 
-kind_id! {
+signal_id! {
     /// The id of a buffer of signal `K`: its position among the numbered buffers of that signal. The
     /// silence buffer is not among them and has no `BufferId`.
     BufferId

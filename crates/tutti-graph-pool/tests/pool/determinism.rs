@@ -9,8 +9,8 @@ use crate::rig::{Rig, WORKER_COUNTS, busy};
 const WIDTH: u32 = 8;
 const STAGES: u32 = 6;
 
-/// A wide fixed graph: task `(stage, lane)` folds the previous stage's cells, in lane order, with
-/// a float expression whose result depends on the order of its operands.
+/// A wide fixed graph: task `(stage, column)` folds the previous stage's cells, in column order,
+/// with a float expression whose result depends on the order of its operands.
 fn schedule() -> Schedule {
     Schedule::new((0..STAGES).map(|_| WIDTH as usize)).unwrap()
 }
@@ -18,12 +18,13 @@ fn schedule() -> Schedule {
 fn render(rig: &mut Rig, input: f64) -> Vec<u64> {
     let cells: Vec<AtomicU64> = (0..STAGES * WIDTH).map(|_| AtomicU64::new(0)).collect();
     rig.pool().for_each(&schedule(), |task| {
-        let (stage, lane) = (task.get() / WIDTH, task.get() % WIDTH);
+        let stage = task.get() / WIDTH;
+        let column = task.get() % WIDTH;
         busy(task.get());
         let value = if stage == 0 {
-            input * f64::from(lane + 1) + 1.0 / f64::from(lane + 3)
+            input * f64::from(column + 1) + 1.0 / f64::from(column + 3)
         } else {
-            let mut acc = 0.1 * f64::from(lane + 1);
+            let mut acc = 0.1 * f64::from(column + 1);
             for from in 0..WIDTH {
                 let previous = f64::from_bits(
                     cells[((stage - 1) * WIDTH + from) as usize].load(Ordering::Relaxed),

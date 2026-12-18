@@ -1,13 +1,13 @@
 //! The program: the ops of one block and the values they read and write.
 
-use crate::signal::{AudioSignal, EventSignal, kind_id};
+use crate::signal::{AudioSignal, EventSignal, signal_id};
 use crate::wire::{NodeKey, Port, Wire};
 use core::fmt;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
 use tutti_units::Samples;
 
-kind_id! {
+signal_id! {
     /// The id of a value of signal `K`: its position in the program's list of values of that signal.
     ValueId
 }
