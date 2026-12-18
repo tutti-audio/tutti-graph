@@ -8,7 +8,7 @@ pub(crate) use loom::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence},
     },
-    thread::{Thread, current, park, yield_now},
+    thread::{Thread, current, park},
 };
 #[cfg(not(loom))]
 pub(crate) use std::{
@@ -17,8 +17,14 @@ pub(crate) use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence},
     },
-    thread::{Thread, current, yield_now},
+    thread::{Thread, current},
 };
+// Only the Linux and Android idle policy yields (`yielding_unix.rs`); elsewhere the import would
+// be unused.
+#[cfg(all(loom, any(target_os = "linux", target_os = "android")))]
+pub(crate) use loom::thread::yield_now;
+#[cfg(all(not(loom), any(target_os = "linux", target_os = "android")))]
+pub(crate) use std::thread::yield_now;
 
 /// How long a parked worker sleeps before it looks at the state again, in case a wake-up was
 /// lost. Every wake-up the pool needs is sent with `unpark`, so the timeout is a backstop only.
