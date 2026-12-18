@@ -1,6 +1,5 @@
 //! The pool: the broadcast of one block to the caller and the workers that join.
 
-use std::any::Any;
 use std::io;
 use std::panic::resume_unwind;
 
@@ -415,13 +414,9 @@ impl ThreadPool {
         work(Role::Caller);
         drop(latch);
         if let Some(payload) = registry.panics.take() {
-            resume(payload);
+            resume_unwind(payload);
         }
     }
-}
-
-fn resume(payload: Box<dyn Any + Send>) -> ! {
-    resume_unwind(payload)
 }
 
 impl Drop for ThreadPool {
