@@ -4,12 +4,12 @@
 //!
 //! Run with `cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-pool --release
 //! --tests` (nextest does not take the cfg from a `--config` before its subcommand). The models
-//! cover: one caller with two workers; a worker that arrives in
-//! `Finishing` or `Idle` (loom runs the worker thread at every point of the caller's call and
-//! after it); a panic on the caller and on a worker; the dispatcher with two stages of two tasks;
-//! a worker that leaves at a stage boundary (the count budgets: a caller yields every second
-//! empty wait, a worker leaves on its third); the wake-up pairing of a block and of shutdown (a
-//! worker parked on a stale state is always woken); and shutdown.
+//! cover: one caller with two workers; a worker that misses a block (it arrives in `Finishing` or
+//! `Idle`, or after the tasks are taken) and joins the next, which the model asserts happened; a
+//! panic on the caller and on a worker; the dispatcher with two stages of two tasks; the wake-up
+//! pairing of a block and of shutdown (a worker parked on a stale state is always woken); and
+//! shutdown. The model of a worker that leaves at a stage boundary needs the dispatcher alone and
+//! lives in `src/dispatch.rs`.
 #![cfg(loom)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -145,23 +145,52 @@ fn a_worker_that_registered_before_the_drop_returns() {
     });
 }
 
+/// A worker that missed the first block (it arrived after the block's tasks were taken, or after
+/// the latch moved to `Finishing` or `Idle`) takes part in the next one, and its tasks of the
+/// second block run before `for_each` returns. The model reaches that case, which the final
+/// assertion needs.
 #[test]
 fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
+    static JOINED_ONLY_THE_SECOND: StdBool = StdBool::new(false);
+    static JOINED_THE_FIRST: StdBool = StdBool::new(false);
     loom::model(|| {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 1]);
         let runs = counters(3);
         let returned = Arc::new(AtomicBool::new(false));
+        let caller = loom::thread::current().id();
+        let on_worker = [AtomicBool::new(false), AtomicBool::new(false)];
         for call in 1..=2 {
             pool.for_each(&schedule, |task| {
                 assert!(!returned.load(Ordering::Acquire));
+                if loom::thread::current().id() != caller {
+                    on_worker[call as usize - 1].store(true, Ordering::Relaxed);
+                }
                 runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
             assert_each_ran_once(&runs, call);
         }
         returned.store(true, Ordering::Release);
+        let (first, second) = (
+            on_worker[0].load(Ordering::Relaxed),
+            on_worker[1].load(Ordering::Relaxed),
+        );
+        if first {
+            JOINED_THE_FIRST.store(true, StdOrdering::Relaxed);
+        }
+        if !first && second {
+            JOINED_ONLY_THE_SECOND.store(true, StdOrdering::Relaxed);
+        }
         shut_down(pool, &handles);
     });
+    assert!(
+        JOINED_THE_FIRST.load(StdOrdering::Relaxed),
+        "no execution had the worker take part in the first block"
+    );
+    assert!(
+        JOINED_ONLY_THE_SECOND.load(StdOrdering::Relaxed),
+        "no execution had a worker miss the first block and join the second"
+    );
 }
 
 #[test]

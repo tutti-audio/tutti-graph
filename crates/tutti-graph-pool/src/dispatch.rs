@@ -127,3 +127,65 @@ impl Dispatch {
         }
     }
 }
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
+
+    use loom::sync::Arc;
+
+    use super::*;
+    use crate::idle::CountedBudget;
+
+    /// A worker whose budget is spent at a stage boundary returns from `work` while tasks remain
+    /// untaken, and the caller then runs the rest: each task runs once. The model reaches the
+    /// leave, which the final assertion needs. A worker leaves on its first empty wait here: loom
+    /// switches threads at every spin, so with a budget of three the caller finishes its task
+    /// between the waits and the leave is out of reach at three preemptions.
+    #[test]
+    fn a_worker_whose_budget_is_spent_at_a_stage_boundary_leaves_and_the_caller_finishes_the_block()
+    {
+        static LEFT_EARLY: StdBool = StdBool::new(false);
+        loom::model(|| {
+            let dispatch = Arc::new(Dispatch::default());
+            let schedule = Arc::new(
+                Schedule::new([vec![TaskId::new(0), TaskId::new(1)], vec![TaskId::new(2)]])
+                    .unwrap(),
+            );
+            let budget = Arc::new(SpinBudget::from(CountedBudget::new(2, 1)));
+            let panics = Arc::new(PanicSlot::default());
+            let runs: Arc<Vec<AtomicU32>> = Arc::new((0..3).map(|_| AtomicU32::new(0)).collect());
+            dispatch.begin();
+            let worker = {
+                let (dispatch, schedule, budget, panics, runs) = (
+                    Arc::clone(&dispatch),
+                    Arc::clone(&schedule),
+                    Arc::clone(&budget),
+                    Arc::clone(&panics),
+                    Arc::clone(&runs),
+                );
+                loom::thread::spawn(move || {
+                    dispatch.work(Role::Worker, &schedule, &budget, &panics, |task| {
+                        runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                    });
+                    // Tasks still untaken when `work` returned: the worker left at the boundary.
+                    (dispatch.next.0.load(Ordering::Relaxed) as usize) < schedule.len()
+                })
+            };
+            dispatch.work(Role::Caller, &schedule, &budget, &panics, |task| {
+                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            });
+            if worker.join().unwrap() {
+                LEFT_EARLY.store(true, StdOrdering::Relaxed);
+            }
+            for count in runs.iter() {
+                assert_eq!(count.load(Ordering::Relaxed), 1);
+            }
+            assert!(panics.take().is_none());
+        });
+        assert!(
+            LEFT_EARLY.load(StdOrdering::Relaxed),
+            "no execution had the worker leave at the stage boundary"
+        );
+    }
+}
