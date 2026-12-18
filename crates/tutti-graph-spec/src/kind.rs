@@ -1,4 +1,4 @@
-//! The two kinds of value, as types and as run-time names.
+//! The two kinds of value, as types and as a value.
 
 use core::fmt;
 use core::hash::Hash;
@@ -10,7 +10,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// The two kinds of value as a run-time value: audio and event.
+/// The two kinds of value as data: audio and event.
 ///
 /// [`Kind::KIND`] gives the one of a kind type; the errors of the verifier name a kind by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,7 +47,7 @@ impl fmt::Display for ValueKind {
 /// }
 /// ```
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
-    /// This kind as a run-time value.
+    /// This kind as a [`ValueKind`].
     const KIND: ValueKind;
     /// The size of a value and of a buffer: a width in channels or a capacity in events.
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;

@@ -1,4 +1,4 @@
-//! The program: the ops one block runs and the values they read and write.
+//! The program: the ops of one block and the values they read and write.
 
 use crate::kind::{Audio, Event, kind_id};
 use crate::wire::{NodeKey, Port, Wire};
@@ -182,12 +182,13 @@ impl Task {
     }
 }
 
-/// What a block runs, with no memory assigned.
+/// What a block does, with no memory assigned: the dataflow graph of one block. Its vertices are
+/// ops, and an edge is the pair (writer, reader) of one read of a value, so a value read `k` times
+/// is `k` edges.
 ///
 /// The tasks are listed in the order they run, so the position of a task is its [`TaskId`]; the
-/// schedule says where each stage ends.
-/// A program holds one [`Process`] for each node of its `Graph` and an entry for each output. A value
-/// is written by one op and read by any number.
+/// draft's stages say where each stage ends. A program holds one [`Process`] for each node of its
+/// `Graph` and an entry for each output. A value is written by one op and read by any number.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]

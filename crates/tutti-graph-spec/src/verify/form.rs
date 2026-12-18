@@ -50,7 +50,8 @@ fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
     }
 }
 
-/// Check 1: ids, writers, the processes, the output list, sizes and the task count of the stages.
+/// Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count of
+/// the stages.
 pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyError> {
     let program = &draft.program;
     let stage_of = stage_of_tasks(draft)?;

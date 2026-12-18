@@ -62,7 +62,7 @@ impl<K: Kind> Buffers<K> {
 }
 
 /// What a compiler makes of a [`Graph`]: the program, where its values live and in which order its
-/// tasks run. Plain data that nothing trusts.
+/// tasks run. Plain data that nothing trusts; a [`Plan`] is a draft that [`Plan::verify`] accepted.
 ///
 /// It has no behaviour and no sample type. Its fields carry no promise by themselves:
 /// [`Plan::verify`] is what checks that they agree with one another and with the `Graph`, and the
@@ -91,7 +91,7 @@ pub struct Draft {
 
 impl Draft {
     /// The draft of `program` with its `audio` and `events` buffers and the width `idle` of the idle
-    /// audio buffer, run in the order of `stages`, for the output alignment `alignment`.
+    /// audio buffer, ordered by `stages`, for the output alignment `alignment`.
     #[must_use]
     pub const fn new(
         program: Program,
@@ -112,7 +112,8 @@ impl Draft {
     }
 }
 
-/// A [`Draft`] the verifier accepted. The only way to make one is [`Plan::verify`].
+/// A [`Draft`] the verifier accepted. The only way to make one is [`Plan::verify`]: a draft is
+/// unchecked, a plan is a draft that passed.
 ///
 /// There is no `From`, `Default` or `Deserialize`, and the draft inside is offered only by
 /// reference, through [`draft`](Self::draft). Any `Plan` that exists has passed the checks,
@@ -120,8 +121,9 @@ impl Draft {
 ///
 /// When it is accepted, every id is in range; every value has one writer; the program has one
 /// `Process` for each node of the `Graph`; every port's size, and every buffer's, agrees with the
-/// declarations; every read follows its write by the stages' own order; and values that share a
-/// buffer have disjoint stage intervals.
+/// declarations; every read follows its write by the stages' own order; values that share a buffer
+/// have disjoint stage intervals; and every `Process`'s arrival, every delay's length and the
+/// alignment equal what the `Graph`'s wires and declarations give.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan(Draft);
 
@@ -129,7 +131,7 @@ impl Plan {
     /// Checks `draft` against `graph` and wraps it if every check holds.
     ///
     /// The checks run in order and the first to fail is the error: well-formedness, then order, then
-    /// storage. Ordering and storage are decided from the stages alone: a task's stage is the
+    /// storage, then timing. Ordering and storage are decided from the stages alone: a task's stage is the
     /// position of its group in the schedule, and a value is live from the stage of its writer to
     /// the last stage of a reader, or to one past the last stage if it is an output's value. Time is
     /// linear in the size of the draft.
