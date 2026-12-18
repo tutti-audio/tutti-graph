@@ -4,13 +4,13 @@
 //! only for the declarations, the keys and the wires. It shares no code with the compiler that
 //! builds plans.
 
+use crate::graph::{MAX_LATENCY, PortRef, Spec};
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
     Align, Audio, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueId, ValueKind, Values,
 };
 use crate::slots::Arena;
-use crate::spec::{MAX_LATENCY, PortRef, Spec};
 use core::fmt;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{EventCapacity, PortKind};
