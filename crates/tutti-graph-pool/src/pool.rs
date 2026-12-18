@@ -376,8 +376,12 @@ impl ThreadPool {
             "for_each runs on an idle pool"
         );
         let epoch = idle.epoch.wrapping_add(1);
+        // The latch exists before anything of this block is visible to a worker: whatever
+        // unwinds from here on, its drop waits for every worker inside, clears the job and leaves
+        // the pool `Idle`, so no worker outlives the job on this stack.
+        let latch = Latch { registry, epoch };
         registry.dispatch.begin();
-        // The lifetime of the job is erased to put it in the atomic; the latch below keeps the
+        // The lifetime of the job is erased to put it in the atomic; the latch keeps the
         // pointer from outliving it.
         registry.job.store(
             std::ptr::from_ref(&job).cast_mut().cast(),
@@ -390,7 +394,6 @@ impl ThreadPool {
         // `a_worker_that_registered_before_the_block_joins_it` fails without this fence.
         fence(Ordering::SeqCst);
         registry.wake_all();
-        let latch = Latch { registry, epoch };
         work(Role::Caller);
         drop(latch);
         if let Some(payload) = registry.panics.take() {
