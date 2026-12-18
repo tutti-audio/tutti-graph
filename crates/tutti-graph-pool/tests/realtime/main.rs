@@ -3,6 +3,10 @@
 //! threads that opted in while a window is open; a worker's last free of the pool's shared state,
 //! after the pool is dropped, falls outside the window.
 
+// These run the pool on real threads; under `--cfg loom` the pool's primitives are loom's and
+// work only inside a model, so the loom build runs `tests/loom.rs` alone.
+#![cfg(not(loom))]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
