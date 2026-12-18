@@ -1,7 +1,6 @@
 //! The program: the ops one block runs and the values they read and write.
 
 use crate::key::{AudioWire, EventWire, NodeKey, Port};
-use crate::spec::MAX_NODE_LATENCY;
 use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
@@ -248,16 +247,7 @@ pub enum AudioDelayKey {
     Output(Port<AudioInput>),
 }
 
-/// The longest delay line a plan may hold: 15 360 000 frames, eight times [`MAX_NODE_LATENCY`].
-///
-/// A delay is the difference of two arrivals, and an arrival is a sum of the latencies on a path of
-/// nodes, each at most [`MAX_NODE_LATENCY`]. The bound admits eight nodes in a row at that latency,
-/// which is 80 s at 192 kHz. A line of that length over two channels of `f64` is 245 MB, which an
-/// instance holds on a 32-bit target as well; one frame more is a
-/// [`VerifyError::DelayTooLong`](crate::VerifyError::DelayTooLong).
-pub const MAX_DELAY: Samples = Samples::new(8 * MAX_NODE_LATENCY.samples().get());
-
-/// A delay line: what names it and its length in frames, at most [`MAX_DELAY`].
+/// A delay line: what names it and its length in frames, at most [`MAX_LATENCY`](crate::MAX_LATENCY).
 ///
 /// The renderer knows no latency figure: the length is the compiler's. A delay carries its contents
 /// to a later plan through its key.

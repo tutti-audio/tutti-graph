@@ -4,8 +4,8 @@ use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, MAX_DELAY, NodeIndex,
-    NodeKey, Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan,
+    Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, MAX_LATENCY,
+    NodeIndex, NodeKey, Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan,
     VerifyError,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -666,17 +666,17 @@ fn a_second_align_naming_a_missing_delay_is_the_unknown_delay_and_not_a_shared_o
 #[test]
 fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
     let (spec, mut plan) = diamond();
-    plan.program.audio_delays[0].len = MAX_DELAY;
+    plan.program.audio_delays[0].len = MAX_LATENCY.samples();
     VerifiedPlan::verify(&spec, plan).unwrap();
     let error = refuse(|plan| {
-        plan.program.audio_delays[0].len = Samples::new(MAX_DELAY.get() + 1);
+        plan.program.audio_delays[0].len = Samples::new(MAX_LATENCY.samples().get() + 1);
     });
     assert_eq!(
         error,
         VerifyError::DelayTooLong {
             kind: ValueKind::Audio,
             delay: 0,
-            len: MAX_DELAY.get() + 1,
+            len: MAX_LATENCY.samples().get() + 1,
         }
     );
     let error = refuse(|plan| plan.program.audio_delays[0].len = Samples::new(usize::MAX));

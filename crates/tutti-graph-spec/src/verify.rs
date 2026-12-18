@@ -7,11 +7,10 @@
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
-    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, MAX_DELAY, NodeIndex, Op, ValueKind,
-    Values,
+    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
 };
 use crate::slots::Arena;
-use crate::spec::{PortRef, Spec};
+use crate::spec::{MAX_LATENCY, PortRef, Spec};
 use core::fmt;
 use tutti_graph_node::PortKind;
 use tutti_graph_pool::TaskId;
@@ -137,8 +136,8 @@ pub enum VerifyError {
         /// The delay.
         delay: u32,
     },
-    /// A delay is longer than [`MAX_DELAY`].
-    #[error("{kind} delay {delay} is {len} frames long, past the bound of {} frames", MAX_DELAY.get())]
+    /// A delay is longer than [`MAX_LATENCY`]: a backstop, since no edit of a `Spec` can lead to one.
+    #[error("{kind} delay {delay} is {len} frames long, past the bound of {} frames", MAX_LATENCY.samples().get())]
     DelayTooLong {
         /// The kind of the delay.
         kind: ValueKind,
@@ -723,7 +722,7 @@ fn check_delays<K: Kind>(
             delay: u32::try_from(delay).unwrap_or(u32::MAX),
         });
     }
-    match delays.iter().position(|d| d.len > MAX_DELAY) {
+    match delays.iter().position(|d| d.len > MAX_LATENCY.samples()) {
         Some(delay) => Err(VerifyError::DelayTooLong {
             kind,
             delay: u32::try_from(delay).unwrap_or(u32::MAX),

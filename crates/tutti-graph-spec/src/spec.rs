@@ -5,23 +5,29 @@ use crate::program::Capacity;
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
-    AudioInput, AudioOutput, Declaration, EventInput, EventOutput, PortIndex, PortKind,
+    Arrival, AudioInput, AudioOutput, Declaration, EventInput, EventOutput, PortIndex, PortKind,
     RenderConfig,
 };
 use tutti_units::{Latency, Samples};
 
-/// The largest latency a node may declare: 10 s at 192 kHz, the highest rate the units name
+/// The latency budget: 10 s at 192 kHz, the highest rate the units name
 /// ([`SampleRate::HZ_192000`](tutti_units::SampleRate::HZ_192000)), which is 1 920 000 frames.
 ///
-/// A latency sizes every alignment delay on the paths through its node, so [`Spec::add`] refuses a
-/// declaration past it with [`EditError::Latency`] and never clamps it.
+/// One figure bounds both what a node states and what a path adds up to, so it is named for the
+/// quantity it bounds, as `MAX_PORTS` is. [`Spec::add`] refuses a node that states more with
+/// [`EditError::Latency`]. The arrival `a(n)` of every node and output (the largest latency summed
+/// over the paths into it, which does not include the node's own latency) is at most this, and
+/// [`Spec::connect`] refuses a wire that would break that with [`EditError::PathLatency`]. A delay
+/// is the difference of two arrivals or an arrival less one, so no delay in a plan is longer; the
+/// verifier checks that too ([`VerifyError::DelayTooLong`](crate::VerifyError::DelayTooLong)).
+/// Nothing clamps.
 ///
 /// ```
-/// use tutti_graph_spec::MAX_NODE_LATENCY;
+/// use tutti_graph_spec::MAX_LATENCY;
 ///
-/// assert_eq!(MAX_NODE_LATENCY.samples().get(), 10 * 192_000);
+/// assert_eq!(MAX_LATENCY.samples().get(), 10 * 192_000);
 /// ```
-pub const MAX_NODE_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
+pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 
 /// A port named by a call: the node, the kind of port and its position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,16 +96,28 @@ pub enum EditError {
         /// The events the join would hold: the sum of the capacities of its sources.
         events: usize,
     },
-    /// The latency a node states is past [`MAX_NODE_LATENCY`].
+    /// The latency a node states is past [`MAX_LATENCY`].
     #[error(
-        "the node {node} states a latency of {} frames, past the bound of {} frames",
-        .latency.samples().get(), MAX_NODE_LATENCY.samples().get()
+        "the node {node} states a latency of {} frames, past the budget of {} frames",
+        .latency.samples().get(), MAX_LATENCY.samples().get()
     )]
     Latency {
         /// The node whose declaration was refused.
         node: NodeKey,
         /// The latency it states.
         latency: Latency,
+    },
+    /// The wire would make the arrival of a node or output past [`MAX_LATENCY`].
+    #[error(
+        "the wire {wire} would make a node or output arrive after {} frames, past the budget of \
+         {} frames",
+        .arrival.get().get(), MAX_LATENCY.samples().get()
+    )]
+    PathLatency {
+        /// The wire that was refused.
+        wire: AnyWire,
+        /// The largest arrival the wire would cause downstream of it.
+        arrival: Arrival,
     },
 }
 
@@ -145,9 +163,14 @@ pub struct Spec {
     /// The same for the event wires.
     event_into: BTreeMap<Port<EventInput>, BTreeSet<Port<EventOutput>>>,
     /// For each node, the nodes its wires lead to, with the number of wires to each: the graph
-    /// the cycle search walks. It is a function of the two wire sets.
-    successors: BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>,
+    /// the cycle and latency searches walk. It is a function of the two wire sets.
+    successors: Links,
+    /// The same wires from the other end: for each node, the nodes with a wire to it, and how many.
+    predecessors: Links,
 }
+
+/// For each node, the nodes at the other end of its wires, with the number of wires to each.
+type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
 impl Spec {
     /// An empty `Spec` for `config`.
@@ -162,6 +185,7 @@ impl Spec {
             audio_into: BTreeMap::new(),
             event_into: BTreeMap::new(),
             successors: BTreeMap::new(),
+            predecessors: BTreeMap::new(),
         }
     }
 
@@ -251,14 +275,14 @@ impl Spec {
     /// # Errors
     ///
     /// [`EditError::DuplicateKey`] when `key` is a node or an output, and
-    /// [`EditError::Latency`] when the stated latency is past [`MAX_NODE_LATENCY`]. The key is
+    /// [`EditError::Latency`] when the stated latency is past [`MAX_LATENCY`]. The key is
     /// checked first. The `Spec` is unchanged on an error.
     pub fn add(&mut self, key: NodeKey, declaration: Declaration) -> Result<(), EditError> {
         if self.declaration(key).is_some() {
             return Err(EditError::DuplicateKey(key));
         }
         let latency = declaration.latency();
-        if latency > MAX_NODE_LATENCY {
+        if latency > MAX_LATENCY {
             return Err(EditError::Latency { node: key, latency });
         }
         self.nodes.insert(key, declaration);
@@ -319,16 +343,23 @@ impl Spec {
     ///
     /// The checks run in this order, and the first that fails is the error: both nodes exist, both
     /// ports exist (the output port first), an audio wire joins equal channel maps, the wire is new,
-    /// it closes no cycle, and an event wire leaves the join at its input port within
-    /// [`Capacity::MAX`]. The cycle test is a search from the wire's target node for its source
-    /// node over the wires, in time linear in the nodes and wires. An event wire closes a cycle
-    /// with audio wires too.
+    /// it closes no cycle, an event wire leaves the join at its input port within
+    /// [`Capacity::MAX`], and no arrival downstream of the wire passes [`MAX_LATENCY`]. The cycle
+    /// test is a search from the wire's target node for its source node over the wires, in time
+    /// linear in the nodes and wires. An event wire closes a cycle with audio wires too.
+    ///
+    /// The latency test adds the largest arrival into the wire's source node and that node's own
+    /// latency to the largest sum of latencies along a path leaving the target node. Every arrival
+    /// before the edit is within the budget, so this sum alone says whether the edit keeps them so.
+    /// It walks the nodes upstream of the source and downstream of the target, each once, and no
+    /// other: O(V' + E') over those nodes and the wires between them, never the whole graph, and
+    /// nothing is stored between edits.
     ///
     /// # Errors
     ///
     /// [`EditError::NoSuchNode`], [`EditError::NoSuchPort`], [`EditError::ChannelMismatch`],
-    /// [`EditError::DuplicateWire`], [`EditError::Cycle`] or [`EditError::JoinCapacity`]. The `Spec`
-    /// is unchanged on an error.
+    /// [`EditError::DuplicateWire`], [`EditError::Cycle`], [`EditError::JoinCapacity`] or
+    /// [`EditError::PathLatency`]. The `Spec` is unchanged on an error.
     pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), EditError> {
         let wire = wire.into();
         if let Some((from, to)) = self.ports_of(wire)?
@@ -352,6 +383,7 @@ impl Spec {
         if let AnyWire::Event(w) = wire {
             self.check_join(w)?;
         }
+        self.check_arrival(wire, from, to)?;
         self.put(wire);
         Ok(())
     }
@@ -444,6 +476,68 @@ impl Spec {
         Ok(())
     }
 
+    /// Refuses `wire`, from `from` to `to`, if it would make an arrival past [`MAX_LATENCY`].
+    fn check_arrival(&self, wire: AnyWire, from: NodeKey, to: NodeKey) -> Result<(), EditError> {
+        let arrival = self
+            .arrival(from)
+            .saturating_add(self.latency_of(from))
+            .saturating_add(self.reach(to));
+        if arrival > MAX_LATENCY.samples().get() {
+            return Err(EditError::PathLatency {
+                wire,
+                arrival: Arrival::new(Samples::new(arrival)),
+            });
+        }
+        Ok(())
+    }
+
+    /// The frames of the latency `key` states: an output states none.
+    fn latency_of(&self, key: NodeKey) -> usize {
+        self.nodes
+            .get(&key)
+            .map_or(0, |d| d.latency().samples().get())
+    }
+
+    /// The arrival `a(node)`: the largest, over the wires into `node`, of the arrival of the
+    /// wire's source plus its latency, or 0 with no wire in. Each node upstream is visited once.
+    fn arrival(&self, node: NodeKey) -> usize {
+        self.longest(node, &self.predecessors, true)
+    }
+
+    /// The largest sum of the latencies of the nodes along a path from `node`, the path's last
+    /// node left out, or 0 for a node with no wire out. Each node downstream is visited once.
+    fn reach(&self, node: NodeKey) -> usize {
+        self.longest(node, &self.successors, false)
+    }
+
+    /// The largest sum of latencies along a path from `node` over `links`, the path's last node
+    /// left out. A step from a node to the next adds the latency of the next node when `of_next`
+    /// (a walk backwards: the arrival of a node is that of its source plus the source's latency)
+    /// and of the node it leaves otherwise. A postorder walk, each node visited once.
+    fn longest(&self, node: NodeKey, links: &Links, of_next: bool) -> usize {
+        let mut best: BTreeMap<NodeKey, usize> = BTreeMap::new();
+        let mut stack = vec![(node, false)];
+        while let Some((key, expanded)) = stack.pop() {
+            if best.contains_key(&key) {
+                continue;
+            }
+            let next = links.get(&key).into_iter().flat_map(BTreeMap::keys);
+            if expanded {
+                let longest = next
+                    .map(|&n| {
+                        best[&n].saturating_add(self.latency_of(if of_next { n } else { key }))
+                    })
+                    .max()
+                    .unwrap_or(0);
+                best.insert(key, longest);
+            } else {
+                stack.push((key, true));
+                stack.extend(next.filter(|n| !best.contains_key(*n)).map(|&n| (n, false)));
+            }
+        }
+        best[&node]
+    }
+
     /// Whether `target` is `start` or can be reached from it along wires: a depth-first search,
     /// each node visited once.
     fn reaches(&self, start: NodeKey, target: NodeKey) -> bool {
@@ -487,6 +581,12 @@ impl Spec {
             .or_default()
             .entry(to)
             .or_default() += 1;
+        *self
+            .predecessors
+            .entry(to)
+            .or_default()
+            .entry(from)
+            .or_default() += 1;
     }
 
     /// Drops `wire` from every index of the wires, and reports whether it was there.
@@ -517,20 +617,26 @@ impl Spec {
         removed
     }
 
-    /// Drops one wire from `from` to `to` from the successor counts.
+    /// Drops one wire from `from` to `to` from the counts of the two ends.
     fn unlink(&mut self, from: NodeKey, to: NodeKey) {
-        let Some(targets) = self.successors.get_mut(&from) else {
-            return;
-        };
-        if let Some(count) = targets.get_mut(&to) {
-            *count -= 1;
-            if *count == 0 {
-                targets.remove(&to);
-            }
+        drop_link(&mut self.successors, from, to);
+        drop_link(&mut self.predecessors, to, from);
+    }
+}
+
+/// Drops one wire between `node` and `other` from `links`.
+fn drop_link(links: &mut Links, node: NodeKey, other: NodeKey) {
+    let Some(ends) = links.get_mut(&node) else {
+        return;
+    };
+    if let Some(count) = ends.get_mut(&other) {
+        *count -= 1;
+        if *count == 0 {
+            ends.remove(&other);
         }
-        if targets.is_empty() {
-            self.successors.remove(&from);
-        }
+    }
+    if ends.is_empty() {
+        links.remove(&node);
     }
 }
 
