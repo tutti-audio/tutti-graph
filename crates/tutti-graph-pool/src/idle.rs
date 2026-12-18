@@ -51,10 +51,16 @@ where
 /// Linux and Android, and spins on elsewhere; it never leaves while tasks remain. A worker leaves
 /// the block after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER): it takes no task then,
 /// because it takes one only when its stage is open. The clock is read at the first empty wait and
-/// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at most that many spins.
+/// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at
+/// most that many spins.
 ///
 /// The clock is required: a pool is built with a budget, so no pool runs on a count that differs
 /// from these times. The budget is built on the control side; reading the clock allocates nothing.
+///
+/// A pool keeps its budget for its life. The caller's yield is a share of the block period, so
+/// the owner builds the budget from the driver's buffer period and builds a new pool when the
+/// device, rate or buffer size changes. The worker's leave follows how fast the OS wakes a parked
+/// thread, not the driver.
 #[derive(Clone)]
 pub struct SpinBudget {
     clock: Arc<dyn Clock>,
