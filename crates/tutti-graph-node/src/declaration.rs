@@ -261,11 +261,13 @@ impl Declaration {
     )]
     pub fn new(latency: Latency) -> DeclarationBuilder {
         DeclarationBuilder {
-            latency,
-            audio_inputs: Ports::new(),
-            audio_outputs: Ports::new(),
-            event_inputs: Ports::new(),
-            event_outputs: Ports::new(),
+            declaration: Declaration {
+                latency,
+                audio_inputs: Ports::new(),
+                audio_outputs: Ports::new(),
+                event_inputs: Ports::new(),
+                event_outputs: Ports::new(),
+            },
             asked: [0; 4],
         }
     }
@@ -307,41 +309,43 @@ impl Declaration {
 #[derive(Clone, Debug)]
 #[must_use = "a declaration builder does nothing until `build` is called"]
 pub struct DeclarationBuilder {
-    latency: Latency,
-    audio_inputs: Ports<AudioInput, ChannelMap>,
-    audio_outputs: Ports<AudioOutput, ChannelMap>,
-    event_inputs: Ports<EventInput, ()>,
-    event_outputs: Ports<EventOutput, EventCapacity>,
-    /// How many ports of each kind the chain asked for, in the order of [`PortKind`].
+    declaration: Declaration,
+    /// How many ports the chain asked for, indexed by [`PortKind`].
     asked: [usize; 4],
 }
 
 impl DeclarationBuilder {
+    /// Counts one more port of `kind` asked for.
+    fn ask(&mut self, kind: PortKind) {
+        let asked = &mut self.asked[kind as usize];
+        *asked = asked.saturating_add(1);
+    }
+
     /// Adds an audio input port of `map`.
     pub fn audio_input(mut self, map: ChannelMap) -> Self {
-        self.asked[0] = self.asked[0].saturating_add(1);
-        let _ = self.audio_inputs.values.try_push(map);
+        self.ask(PortKind::AudioInput);
+        let _ = self.declaration.audio_inputs.values.try_push(map);
         self
     }
 
     /// Adds an audio output port of `map`.
     pub fn audio_output(mut self, map: ChannelMap) -> Self {
-        self.asked[1] = self.asked[1].saturating_add(1);
-        let _ = self.audio_outputs.values.try_push(map);
+        self.ask(PortKind::AudioOutput);
+        let _ = self.declaration.audio_outputs.values.try_push(map);
         self
     }
 
     /// Adds an event input port.
     pub fn event_input(mut self) -> Self {
-        self.asked[2] = self.asked[2].saturating_add(1);
-        let _ = self.event_inputs.values.try_push(());
+        self.ask(PortKind::EventInput);
+        let _ = self.declaration.event_inputs.values.try_push(());
         self
     }
 
     /// Adds an event output port that holds at most `capacity` events in one block.
     pub fn event_output(mut self, capacity: EventCapacity) -> Self {
-        self.asked[3] = self.asked[3].saturating_add(1);
-        let _ = self.event_outputs.values.try_push(capacity);
+        self.ask(PortKind::EventOutput);
+        let _ = self.declaration.event_outputs.values.try_push(capacity);
         self
     }
 
@@ -358,19 +362,13 @@ impl DeclarationBuilder {
             PortKind::EventInput,
             PortKind::EventOutput,
         ];
-        if let Some((&kind, &count)) = KINDS
-            .iter()
-            .zip(&self.asked)
-            .find(|&(_, &count)| count > MAX_PORTS)
+        if let Some(kind) = KINDS
+            .into_iter()
+            .find(|&kind| self.asked[kind as usize] > MAX_PORTS)
         {
+            let count = self.asked[kind as usize];
             return Err(TooManyPorts { kind, count });
         }
-        Ok(Declaration {
-            latency: self.latency,
-            audio_inputs: self.audio_inputs,
-            audio_outputs: self.audio_outputs,
-            event_inputs: self.event_inputs,
-            event_outputs: self.event_outputs,
-        })
+        Ok(self.declaration)
     }
 }
