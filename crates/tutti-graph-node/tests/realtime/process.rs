@@ -66,11 +66,7 @@ impl<F: Float> Processor<F> for Everything {
 }
 
 fn rig<F: Float>(mode: RenderMode) -> (Rig<F>, EventInput) {
-    let config = RenderConfig {
-        rate: SampleRate::HZ_48000,
-        max_block: MaxBlock::of(Samples::new(64)),
-        mode,
-    };
+    let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(mode);
     let declaration = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
@@ -145,11 +141,8 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
             panic!("the first call blows the fuse");
         }
     }
-    let config = RenderConfig {
-        rate: SampleRate::HZ_48000,
-        max_block: MaxBlock::of(Samples::new(8)),
-        mode: RenderMode::Realtime,
-    };
+    let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(8)))
+        .mode(RenderMode::Realtime);
     let declaration = Declaration::new(Latency::ZERO)
         .audio_output(ChannelMap::MONO)
         .build()

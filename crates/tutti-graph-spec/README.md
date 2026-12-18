@@ -12,11 +12,7 @@ use tutti_graph_node::{Declaration, RenderConfig, RenderMode};
 use tutti_graph_spec::{AudioWire, NodeKey, Port, Spec};
 use tutti_units::{Latency, SampleRate, Samples};
 
-let config = RenderConfig {
-    rate: SampleRate::HZ_48000,
-    max_block: MaxBlock::of(Samples::new(64)),
-    mode: RenderMode::Offline,
-};
+let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(RenderMode::Offline);
 let mut spec = Spec::new(config);
 let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 let [from] = source.audio_outputs().indices()?;

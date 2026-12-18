@@ -14,9 +14,5 @@ mod views;
 
 /// The config of every test: 48 kHz, blocks of at most 64 frames.
 fn config(mode: RenderMode) -> RenderConfig {
-    RenderConfig {
-        rate: SampleRate::HZ_48000,
-        max_block: MaxBlock::of(Samples::new(64)),
-        mode,
-    }
+    RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(mode)
 }

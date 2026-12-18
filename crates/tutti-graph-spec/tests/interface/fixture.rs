@@ -29,11 +29,8 @@ pub(crate) const MIX: NodeKey = NodeKey::new(4);
 pub(crate) const OUT: NodeKey = NodeKey::new(5);
 
 pub(crate) fn config() -> RenderConfig {
-    RenderConfig {
-        rate: SampleRate::HZ_48000,
-        max_block: MaxBlock::of(Samples::new(64)),
-        mode: RenderMode::Offline,
-    }
+    RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64)))
+        .mode(RenderMode::Offline)
 }
 
 /// A node with one stereo input and one stereo output.
@@ -121,98 +118,78 @@ pub(crate) fn diamond() -> (Spec, Plan) {
                    audio_outputs: Vec<u32>,
                    event_inputs: Vec<Input<Event>>,
                    event_outputs: Vec<u32>| {
-        Op::Process(Process {
-            node: NodeIndex::new(node),
-            arrival: Arrival::new(Samples::new(arrival)),
-            audio_inputs: audio_inputs.into(),
-            audio_outputs: audio_outputs.into_iter().map(v).collect(),
-            event_inputs: event_inputs.into(),
-            event_outputs: event_outputs.into_iter().map(ValueId::new).collect(),
-        })
+        Op::Process(Process::new(
+            NodeIndex::new(node),
+            Arrival::new(Samples::new(arrival)),
+            audio_inputs,
+            audio_outputs.into_iter().map(v),
+            event_inputs,
+            event_outputs.into_iter().map(ValueId::new),
+        ))
     };
     let tasks: Vec<Task> = vec![
-        Task {
-            ops: [process(0, 0, vec![Input::Idle], vec![0], vec![], vec![0])].into(),
-        },
-        Task {
-            ops: [process(
-                1,
-                0,
-                vec![Input::Value(v(0))],
-                vec![1],
-                vec![Input::Value(ValueId::new(0))],
-                vec![],
-            )]
-            .into(),
-        },
-        Task {
-            ops: [process(
-                2,
-                0,
-                vec![Input::Value(v(0))],
-                vec![2],
+        Task::new([process(0, 0, vec![Input::Idle], vec![0], vec![], vec![0])]),
+        Task::new([process(
+            1,
+            0,
+            vec![Input::Value(v(0))],
+            vec![1],
+            vec![Input::Value(ValueId::new(0))],
+            vec![],
+        )]),
+        Task::new([process(
+            2,
+            0,
+            vec![Input::Value(v(0))],
+            vec![2],
+            vec![Input::Idle],
+            vec![],
+        )]),
+        Task::new([
+            Op::AlignAudio(Align {
+                source: v(1),
+                out: v(3),
+                delay: DelayId::new(0),
+            }),
+            Op::JoinAudio(Join {
+                sources: [v(3), v(2)].into(),
+                out: v(4),
+            }),
+            process(
+                3,
+                64,
+                vec![Input::Value(v(4))],
+                vec![5],
                 vec![Input::Idle],
                 vec![],
-            )]
-            .into(),
-        },
-        Task {
-            ops: [
-                Op::AlignAudio(Align {
-                    source: v(1),
-                    out: v(3),
-                    delay: DelayId::new(0),
-                }),
-                Op::JoinAudio(Join {
-                    sources: [v(3), v(2)].into(),
-                    out: v(4),
-                }),
-                process(
-                    3,
-                    64,
-                    vec![Input::Value(v(4))],
-                    vec![5],
-                    vec![Input::Idle],
-                    vec![],
-                ),
-            ]
-            .into(),
-        },
+            ),
+        ]),
     ];
-    let program = Program {
-        nodes: [SRC, A, B, MIX].into(),
-        tasks: tasks.into(),
-        audio: Values::<Audio>::new([ChannelCount::STEREO; 6]),
-        events: Values::<Event>::new([Capacity::new(8).unwrap()]),
-        audio_delays: [Delay {
+    let program = Program::new(
+        [SRC, A, B, MIX],
+        tasks,
+        Values::<Audio>::new([ChannelCount::STEREO; 6]),
+        Values::<Event>::new([Capacity::new(8).unwrap()]),
+        [Delay {
             key: AudioDelayKey::Wire(a_to_mix),
             len: Samples::new(64),
-        }]
-        .into(),
-        event_delays: [].into(),
-        outputs: [(OUT, Input::Value(v(5)))].into(),
-    };
-    let slots = Slots {
-        audio: Arena::<Audio> {
-            of_value: [1, 2, 3, 1, 4, 5].map(run).into(),
-            sizes: [ChannelCount::STEREO; 6].into(),
-        },
-        events: Arena::<Event> {
-            of_value: [RunId::new(1)].into(),
-            sizes: [Capacity::new(0).unwrap(), Capacity::new(8).unwrap()].into(),
-        },
-    };
+        }],
+        [],
+        [(OUT, Input::Value(v(5)))],
+    );
+    let slots = Slots::new(
+        Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(run), [ChannelCount::STEREO; 6]),
+        Arena::<Event>::new(
+            [RunId::new(1)],
+            [Capacity::new(0).unwrap(), Capacity::new(8).unwrap()],
+        ),
+    );
     let schedule = Schedule::new([
         vec![TaskId::new(0)],
         vec![TaskId::new(1), TaskId::new(2)],
         vec![TaskId::new(3)],
     ])
     .unwrap();
-    let plan = Plan {
-        program,
-        slots,
-        schedule,
-        alignment: Alignment::new(Samples::new(64)),
-    };
+    let plan = Plan::new(program, slots, schedule, Alignment::new(Samples::new(64)));
     (spec, plan)
 }

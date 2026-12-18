@@ -41,7 +41,37 @@ pub trait Processor<F: Float>: Send {
 ///
 /// One value is given to every node's [`prepare`](Node::prepare) and kept by the graph, so every node
 /// and the renderer agree on it.
+///
+/// The struct is `#[non_exhaustive]`: a later fact of the render adds a field without breaking a
+/// caller, so a value is made with [`new`](Self::new) and [`mode`](Self::mode), and read through
+/// its public fields.
+///
+/// ```
+/// use tutti_buffers::MaxBlock;
+/// use tutti_graph_node::{RenderConfig, RenderMode};
+/// use tutti_units::{SampleRate, Samples};
+///
+/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(256)))
+///     .mode(RenderMode::Offline);
+/// assert_eq!(config.mode, RenderMode::Offline);
+/// assert_eq!(config.max_block, MaxBlock::of(Samples::new(256)));
+/// ```
+///
+/// A literal does not compile outside this crate:
+///
+/// ```compile_fail
+/// use tutti_buffers::MaxBlock;
+/// use tutti_graph_node::{RenderConfig, RenderMode};
+/// use tutti_units::{SampleRate, Samples};
+///
+/// let _ = RenderConfig {
+///     rate: SampleRate::HZ_48000,
+///     max_block: MaxBlock::of(Samples::new(256)),
+///     mode: RenderMode::Offline,
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RenderConfig {
     /// The graph's sample rate.
     pub rate: SampleRate,
@@ -49,6 +79,26 @@ pub struct RenderConfig {
     pub max_block: MaxBlock,
     /// Whether blocks arrive under realtime pressure.
     pub mode: RenderMode,
+}
+
+impl RenderConfig {
+    /// A configuration for `rate` and blocks of at most `max_block` frames, in the default
+    /// [`RenderMode::Realtime`].
+    #[must_use]
+    pub const fn new(rate: SampleRate, max_block: MaxBlock) -> Self {
+        Self {
+            rate,
+            max_block,
+            mode: RenderMode::Realtime,
+        }
+    }
+
+    /// This configuration in `mode`.
+    #[must_use]
+    pub const fn mode(mut self, mode: RenderMode) -> Self {
+        self.mode = mode;
+        self
+    }
 }
 
 /// Whether blocks arrive under realtime pressure.

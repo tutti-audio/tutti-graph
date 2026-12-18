@@ -25,11 +25,7 @@
 //!     }
 //! }
 //!
-//! let config = RenderConfig {
-//!     rate: SampleRate::HZ_48000,
-//!     max_block: MaxBlock::of(Samples::new(64)),
-//!     mode: RenderMode::Realtime,
-//! };
+//! let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(RenderMode::Realtime);
 //! let declaration = Declaration::new(Latency::ZERO).audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = Rig::<f32>::new(declaration, Box::new(Ones), config);

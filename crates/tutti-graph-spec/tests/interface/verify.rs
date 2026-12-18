@@ -229,37 +229,33 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     let mut spec = Spec::new(crate::fixture::config());
     spec.add(NodeKey::new(1), sink).unwrap();
     let process = || {
-        Op::Process(Process {
-            node: NodeIndex::new(0),
-            arrival: Arrival::ZERO,
-            audio_inputs: [Input::Idle].into(),
-            audio_outputs: [].into(),
-            event_inputs: [].into(),
-            event_outputs: [].into(),
-        })
+        Op::Process(Process::new(
+            NodeIndex::new(0),
+            Arrival::ZERO,
+            [Input::Idle],
+            [],
+            [],
+            [],
+        ))
     };
-    let plan = |ops: Vec<Op>| Plan {
-        program: Program {
-            nodes: [NodeKey::new(1)].into(),
-            tasks: [tutti_graph_spec::Task { ops: ops.into() }].into(),
-            audio: Values::new([]),
-            events: Values::new([]),
-            audio_delays: [].into(),
-            event_delays: [].into(),
-            outputs: [].into(),
-        },
-        slots: Slots {
-            audio: Arena::<Audio> {
-                of_value: [].into(),
-                sizes: [ChannelCount::MONO].into(),
-            },
-            events: Arena::<Event> {
-                of_value: [].into(),
-                sizes: [Capacity::new(0).unwrap()].into(),
-            },
-        },
-        schedule: stages(&[&[0]]),
-        alignment: Alignment::ZERO,
+    let plan = |ops: Vec<Op>| {
+        Plan::new(
+            Program::new(
+                [NodeKey::new(1)],
+                [tutti_graph_spec::Task::new(ops)],
+                Values::new([]),
+                Values::new([]),
+                [],
+                [],
+                [],
+            ),
+            Slots::new(
+                Arena::<Audio>::new([], [ChannelCount::MONO]),
+                Arena::<Event>::new([], [Capacity::new(0).unwrap()]),
+            ),
+            stages(&[&[0]]),
+            Alignment::ZERO,
+        )
     };
     VerifiedPlan::verify(&spec, plan(vec![process()])).unwrap();
     let error = VerifiedPlan::verify(&spec, plan(vec![process(), process()])).unwrap_err();

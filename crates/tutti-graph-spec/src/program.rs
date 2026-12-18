@@ -191,7 +191,10 @@ impl NodeIndex {
 }
 
 /// The sizes of the values of one kind, indexed by [`ValueId`].
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Values<K: Kind> {
     /// The size of each value: a width for audio, a capacity for events.
     pub sizes: Box<[K::Size]>,
@@ -270,7 +273,10 @@ pub struct Delay<K: Kind> {
 ///
 /// There is one value for each output port, and the run of each value comes from the arena's
 /// `of_value`. An input port reads a value or the idle run.
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Process {
     /// The node, by its index in the program's node table.
     pub node: NodeIndex,
@@ -285,6 +291,29 @@ pub struct Process {
     pub event_inputs: Box<[Input<Event>]>,
     /// The value of each event output port, in port order.
     pub event_outputs: Box<[ValueId<Event>]>,
+}
+
+impl Process {
+    /// The call of the node `node`, whose arrival is `arrival`, reading `audio_inputs` and
+    /// `event_inputs` and writing `audio_outputs` and `event_outputs`, each list in port order.
+    #[must_use]
+    pub fn new(
+        node: NodeIndex,
+        arrival: Arrival,
+        audio_inputs: impl IntoIterator<Item = Input<Audio>>,
+        audio_outputs: impl IntoIterator<Item = ValueId<Audio>>,
+        event_inputs: impl IntoIterator<Item = Input<Event>>,
+        event_outputs: impl IntoIterator<Item = ValueId<Event>>,
+    ) -> Self {
+        Self {
+            node,
+            arrival,
+            audio_inputs: audio_inputs.into_iter().collect(),
+            audio_outputs: audio_outputs.into_iter().collect(),
+            event_inputs: event_inputs.into_iter().collect(),
+            event_outputs: event_outputs.into_iter().collect(),
+        }
+    }
 }
 
 /// The sum of several values of one kind into one: audio is added, events are merged.
@@ -326,17 +355,33 @@ pub enum Op {
 
 /// A task: a chain of nodes as a list of ops, run in order on one thread. For each node of the
 /// chain in path order it lists the node's aligns and joins, then its [`Process`].
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Task {
     /// The ops in the order they run.
     pub ops: Box<[Op]>,
+}
+
+impl Task {
+    /// A task of the ops `ops`, in the order they run.
+    #[must_use]
+    pub fn new(ops: impl IntoIterator<Item = Op>) -> Self {
+        Self {
+            ops: ops.into_iter().collect(),
+        }
+    }
 }
 
 /// What a block runs, with no memory assigned.
 ///
 /// The tasks are numbered in [`TaskId`] order; the schedule says in which order and stage they run.
 /// A program holds one [`Process`] for each node of its `Spec` and an entry for each output.
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Program {
     /// The keys of the nodes in order: the index of a node is its position here.
     pub nodes: Box<[NodeKey]>,
@@ -355,6 +400,29 @@ pub struct Program {
 }
 
 impl Program {
+    /// A program of the node table `nodes`, the `tasks`, the sizes of the `audio` and `events`
+    /// values, the sorted `audio_delays` and `event_delays`, and what each output reads.
+    #[must_use]
+    pub fn new(
+        nodes: impl IntoIterator<Item = NodeKey>,
+        tasks: impl IntoIterator<Item = Task>,
+        audio: Values<Audio>,
+        events: Values<Event>,
+        audio_delays: impl IntoIterator<Item = Delay<Audio>>,
+        event_delays: impl IntoIterator<Item = Delay<Event>>,
+        outputs: impl IntoIterator<Item = (NodeKey, Input<Audio>)>,
+    ) -> Self {
+        Self {
+            nodes: nodes.into_iter().collect(),
+            tasks: tasks.into_iter().collect(),
+            audio,
+            events,
+            audio_delays: audio_delays.into_iter().collect(),
+            event_delays: event_delays.into_iter().collect(),
+            outputs: outputs.into_iter().collect(),
+        }
+    }
+
     /// The index of the node `key`.
     #[must_use]
     pub fn node_of(&self, key: NodeKey) -> Option<NodeIndex> {
