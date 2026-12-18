@@ -21,7 +21,7 @@ pub trait Node<F: Float>: Send {
     /// # Errors
     ///
     /// [`PrepareError`], with the node's own reason in [`Failed`](PrepareError::Failed). A port past
-    /// [`MAX_PORTS`](crate::MAX_PORTS) and a wrong port count reach it through `?`.
+    /// [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) and a wrong port count reach it through `?`.
     fn prepare(
         &mut self,
         config: &RenderConfig,
@@ -74,7 +74,7 @@ pub trait Processor<F: Float>: Send {
 #[non_exhaustive]
 pub struct RenderConfig {
     /// The graph's sample rate.
-    pub rate: SampleRate,
+    pub sample_rate: SampleRate,
     /// The largest block, in frames, that [`Processor::process`] is called with.
     pub max_block: MaxBlock,
     /// Whether blocks arrive under realtime pressure.
@@ -87,7 +87,7 @@ impl RenderConfig {
     #[must_use]
     pub const fn new(rate: SampleRate, max_block: MaxBlock) -> Self {
         Self {
-            rate,
+            sample_rate: rate,
             max_block,
             mode: RenderMode::Realtime,
         }

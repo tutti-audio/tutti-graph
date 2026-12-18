@@ -10,7 +10,7 @@
 //! - A *block* is the frames a processor renders in one call, from one to
 //!   [`RenderConfig::max_block`].
 //! - The *output frame* of a call is the frame of the graph's outputs at which the block's first
-//!   input frame comes out ([`Io::frame`]).
+//!   input frame comes out ([`Io::output_frame`]).
 //!
 //! # Writing a node
 //!
@@ -84,9 +84,11 @@ mod port;
 pub mod testing;
 
 pub use declaration::{
-    Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS, PortCountError, PortKind, Ports,
-    TooManyPorts,
+    Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS_PER_KIND, PortCountError, PortKind,
+    Ports, TooManyPorts,
 };
-pub use io::{Alignment, Arrival, EmptyBlock, Inputs, Io, OutputFrame, Outputs, Views};
+pub use io::{
+    Alignment, Arrival, AudioInputs, AudioOutputs, EmptyBlock, Io, OutputFrame, PortViews,
+};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};

@@ -7,7 +7,7 @@ mod sealed {
     /// The private half of [`PortIndex`](super::PortIndex): only this crate makes an index.
     pub trait Sealed {
         /// The index at `position` in a list of ports of its kind, which holds at most
-        /// [`MAX_PORTS`](crate::MAX_PORTS).
+        /// [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND).
         fn at(position: u8) -> Self;
     }
 }
@@ -35,7 +35,7 @@ pub trait PortIndex:
     sealed::Sealed + Copy + fmt::Debug + fmt::Display + Eq + core::hash::Hash + Ord
 {
     /// The kind of port the index names.
-    const KIND: PortKind;
+    const PORT_KIND: PortKind;
 
     /// The position in the declaration's list of ports of this kind.
     fn position(self) -> usize;
@@ -66,12 +66,12 @@ impl sealed::Sealed for AudioInput {
 
 impl fmt::Display for AudioInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::KIND, self.0)
+        write!(f, "{} {}", Self::PORT_KIND, self.0)
     }
 }
 
 impl PortIndex for AudioInput {
-    const KIND: PortKind = PortKind::AudioInput;
+    const PORT_KIND: PortKind = PortKind::AudioInput;
 
     fn position(self) -> usize {
         usize::from(self.0)
@@ -86,12 +86,12 @@ impl sealed::Sealed for AudioOutput {
 
 impl fmt::Display for AudioOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::KIND, self.0)
+        write!(f, "{} {}", Self::PORT_KIND, self.0)
     }
 }
 
 impl PortIndex for AudioOutput {
-    const KIND: PortKind = PortKind::AudioOutput;
+    const PORT_KIND: PortKind = PortKind::AudioOutput;
 
     fn position(self) -> usize {
         usize::from(self.0)
@@ -106,12 +106,12 @@ impl sealed::Sealed for EventInput {
 
 impl fmt::Display for EventInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::KIND, self.0)
+        write!(f, "{} {}", Self::PORT_KIND, self.0)
     }
 }
 
 impl PortIndex for EventInput {
-    const KIND: PortKind = PortKind::EventInput;
+    const PORT_KIND: PortKind = PortKind::EventInput;
 
     fn position(self) -> usize {
         usize::from(self.0)
@@ -126,19 +126,19 @@ impl sealed::Sealed for EventOutput {
 
 impl fmt::Display for EventOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::KIND, self.0)
+        write!(f, "{} {}", Self::PORT_KIND, self.0)
     }
 }
 
 impl PortIndex for EventOutput {
-    const KIND: PortKind = PortKind::EventOutput;
+    const PORT_KIND: PortKind = PortKind::EventOutput;
 
     fn position(self) -> usize {
         usize::from(self.0)
     }
 }
 
-/// The index at `position`, a number below [`MAX_PORTS`](crate::MAX_PORTS) because the lists it
+/// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) because the lists it
 /// numbers hold no more.
 pub(crate) fn index<P: PortIndex>(position: u8) -> P {
     P::at(position)

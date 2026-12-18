@@ -1,6 +1,6 @@
 //! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
 
-use crate::declaration::{MAX_PORTS, PortKind, TooManyPorts};
+use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 use crate::port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, index};
 use arrayvec::ArrayVec;
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
@@ -152,14 +152,14 @@ impl OutputFrame {
 /// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
 /// block's frames when a node asks for it.
 #[derive(Debug)]
-pub struct Views<'b, F: Float> {
-    audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS>,
-    audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS>,
-    event_inputs: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS>,
-    event_outputs: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS>,
+pub struct PortViews<'b, F: Float> {
+    audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
+    audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
+    event_inputs: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS_PER_KIND>,
+    event_outputs: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS_PER_KIND>,
 }
 
-impl<'b, F: Float> Views<'b, F> {
+impl<'b, F: Float> PortViews<'b, F> {
     /// A table with no port.
     #[must_use]
     pub fn new() -> Self {
@@ -175,7 +175,7 @@ impl<'b, F: Float> Views<'b, F> {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio inputs.
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] audio inputs.
     pub fn push_audio_input(&mut self, buffer: Planes<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_inputs
             .try_push(buffer)
@@ -186,7 +186,7 @@ impl<'b, F: Float> Views<'b, F> {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio outputs.
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] audio outputs.
     pub fn push_audio_output(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_outputs
             .try_push(buffer)
@@ -197,7 +197,7 @@ impl<'b, F: Float> Views<'b, F> {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event inputs.
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] event inputs.
     pub fn push_event_input(&mut self, buffer: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
         self.event_inputs
             .try_push(buffer)
@@ -208,7 +208,7 @@ impl<'b, F: Float> Views<'b, F> {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event outputs.
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] event outputs.
     pub fn push_event_output(&mut self, buffer: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
         self.event_outputs
             .try_push(buffer)
@@ -216,7 +216,7 @@ impl<'b, F: Float> Views<'b, F> {
     }
 }
 
-impl<F: Float> Default for Views<'_, F> {
+impl<F: Float> Default for PortViews<'_, F> {
     fn default() -> Self {
         Self::new()
     }
@@ -224,8 +224,8 @@ impl<F: Float> Default for Views<'_, F> {
 
 fn too_many(kind: PortKind) -> TooManyPorts {
     TooManyPorts {
-        kind,
-        count: MAX_PORTS + 1,
+        port_kind: kind,
+        count: MAX_PORTS_PER_KIND + 1,
     }
 }
 
@@ -278,13 +278,13 @@ fn write<'p, F: Float>(planes: &'p mut PlanesMut<'_, F>, frames: Samples) -> Pla
 /// A processor gets one in [`process`](crate::Processor::process) and keeps nothing from it past the
 /// call. The renderer builds it with [`Io::new`]; a node author never does.
 ///
-/// Every view has exactly the width of its port's channel map and [`frames`](Self::frames) frames. A
-/// port index is looked up in the node's own [`Views`] and in nothing else, with one bounds compare
+/// Every view has exactly the width of its port's channel map and [`frames`](Self::block_frames) frames. A
+/// port index is looked up in the node's own [`PortViews`] and in nothing else, with one bounds compare
 /// that is the same in every build: an index that is out of range panics, and the node's fuse turns
 /// the panic into silence. An index that is in range names this node's own port at that position.
 #[derive(Debug)]
 pub struct Io<'a, 'b, F: Float> {
-    views: &'a mut Views<'b, F>,
+    views: &'a mut PortViews<'b, F>,
     frames: Samples,
     frame: Frame,
 }
@@ -298,7 +298,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     ///
     /// [`EmptyBlock`] when `frames` is zero: a processor is never called with no frames.
     pub fn new(
-        views: &'a mut Views<'b, F>,
+        views: &'a mut PortViews<'b, F>,
         frames: Samples,
         output: OutputFrame,
     ) -> Result<Self, EmptyBlock> {
@@ -314,7 +314,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// The block's length in frames, from one to the render's largest block.
     #[must_use]
-    pub const fn frames(&self) -> Samples {
+    pub const fn block_frames(&self) -> Samples {
         self.frames
     }
 
@@ -327,24 +327,24 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// comes out, whatever the node's own latency. The rate and render mode are in
     /// [`RenderConfig`](crate::RenderConfig); the block is never split for transport, loop or tempo.
     #[must_use]
-    pub const fn frame(&self) -> Frame {
+    pub const fn output_frame(&self) -> Frame {
         self.frame
     }
 
     /// Every audio input and every audio output, for a node that visits several ports.
-    pub fn audio(&mut self) -> (Inputs<'_, 'b, F>, Outputs<'_, 'b, F>) {
+    pub fn audio(&mut self) -> (AudioInputs<'_, 'b, F>, AudioOutputs<'_, 'b, F>) {
         let frames = self.frames;
-        let Views {
+        let PortViews {
             audio_inputs,
             audio_outputs,
             ..
         } = &mut *self.views;
         (
-            Inputs {
+            AudioInputs {
                 buffers: audio_inputs,
                 frames,
             },
-            Outputs {
+            AudioOutputs {
                 buffers: audio_outputs,
                 frames,
             },
@@ -357,7 +357,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     ///
     /// If `input` or `output` is out of range for this node.
     #[track_caller]
-    pub fn block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
+    pub fn audio_block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
         let frames = self.frames;
         let input = read(
             entry(
@@ -378,7 +378,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         Block::new(input, output).expect("the views of one call have the call's frame count")
     }
 
-    /// The events at an event input port, sorted by offset, every offset before [`frames`](Self::frames).
+    /// The events at an event input port, sorted by offset, every offset before [`frames`](Self::block_frames).
     ///
     /// # Panics
     ///
@@ -416,12 +416,12 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
 /// The audio inputs of one call, as [`Io::audio`] gives them.
 #[derive(Debug)]
-pub struct Inputs<'a, 'b, F: Float> {
+pub struct AudioInputs<'a, 'b, F: Float> {
     buffers: &'a [Planes<'b, F>],
     frames: Samples,
 }
 
-impl<'b, F: Float> Inputs<'_, 'b, F> {
+impl<'b, F: Float> AudioInputs<'_, 'b, F> {
     /// The number of audio input ports.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -460,12 +460,12 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
 
 /// The audio outputs of one call, as [`Io::audio`] gives them.
 #[derive(Debug)]
-pub struct Outputs<'a, 'b, F: Float> {
+pub struct AudioOutputs<'a, 'b, F: Float> {
     buffers: &'a mut [PlanesMut<'b, F>],
     frames: Samples,
 }
 
-impl<'b, F: Float> Outputs<'_, 'b, F> {
+impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
     /// The number of audio output ports.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_table_of_four_buffers_is_not_larger_than_the_stack_budget() {
-        let size = core::mem::size_of::<Views<'static, f64>>();
+        let size = core::mem::size_of::<PortViews<'static, f64>>();
         assert!(size <= 8 * 1024, "{size}");
     }
 }

@@ -9,7 +9,7 @@ use tutti_units::{Latency, Unit};
 /// The most ports of one kind on one side of a node.
 ///
 /// A [`Ports`] list holds at most this many, so a port index, a `u8`, never names one past it.
-pub const MAX_PORTS: usize = 64;
+pub const MAX_PORTS_PER_KIND: usize = 64;
 
 /// The most events a port or a value holds in one block, from `1` to `1_048_576`.
 ///
@@ -55,14 +55,14 @@ impl core::fmt::Display for PortKind {
     }
 }
 
-/// A node asked for more than [`MAX_PORTS`] ports of one kind.
+/// A node asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind.
 ///
-/// [`DeclarationBuilder::build`] and the `push` methods of [`Views`](crate::Views) return it.
+/// [`DeclarationBuilder::build`] and the `push` methods of [`PortViews`](crate::PortViews) return it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{count} {kind} ports asked for, at most {MAX_PORTS} fit")]
+#[error("{count} {port_kind} ports asked for, at most {MAX_PORTS_PER_KIND} fit")]
 pub struct TooManyPorts {
     /// The kind of port that went past the bound.
-    pub kind: PortKind,
+    pub port_kind: PortKind,
     /// How many ports of that kind were asked for.
     pub count: usize,
 }
@@ -81,7 +81,7 @@ pub struct PortCountError {
 ///
 /// `P` is the kind's index type and `V` what a port of that kind states: a [`ChannelMap`] for an
 /// audio port, the [`EventCapacity`] for an event output and `()` for an event input. A list holds
-/// at most [`MAX_PORTS`] ports.
+/// at most [`MAX_PORTS_PER_KIND`] ports.
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
@@ -100,7 +100,7 @@ pub struct PortCountError {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ports<P, V> {
-    values: ArrayVec<V, MAX_PORTS>,
+    values: ArrayVec<V, MAX_PORTS_PER_KIND>,
     kind: PhantomData<fn() -> P>,
 }
 
@@ -272,7 +272,7 @@ impl Declaration {
 
 /// The chain that builds a [`Declaration`]: one call per port, then [`build`](Self::build).
 ///
-/// A port past [`MAX_PORTS`] of its kind is counted and not kept; `build` is where it is refused.
+/// A port past [`MAX_PORTS_PER_KIND`] of its kind is counted and not kept; `build` is where it is refused.
 #[derive(Clone, Debug)]
 #[must_use = "a declaration builder does nothing until `build` is called"]
 pub struct DeclarationBuilder {
@@ -320,7 +320,7 @@ impl DeclarationBuilder {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the chain asked for more than [`MAX_PORTS`] ports of one kind. The kind
+    /// [`TooManyPorts`] when the chain asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind. The kind
     /// named is the first in the order audio input, audio output, event input, event output.
     pub fn build(self) -> Result<Declaration, TooManyPorts> {
         const KINDS: [PortKind; 4] = [
@@ -331,10 +331,13 @@ impl DeclarationBuilder {
         ];
         if let Some(kind) = KINDS
             .into_iter()
-            .find(|&kind| self.asked[kind as usize] > MAX_PORTS)
+            .find(|&kind| self.asked[kind as usize] > MAX_PORTS_PER_KIND)
         {
             let count = self.asked[kind as usize];
-            return Err(TooManyPorts { kind, count });
+            return Err(TooManyPorts {
+                port_kind: kind,
+                count,
+            });
         }
         Ok(self.declaration)
     }

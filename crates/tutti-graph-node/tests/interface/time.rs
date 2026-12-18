@@ -4,7 +4,7 @@ use crate::config;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tutti_buffers::{ChannelMap, Float};
-use tutti_graph_node::testing::Rig;
+use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderMode};
 use tutti_units::{Frame, Latency, Samples};
 
@@ -13,20 +13,20 @@ struct Recorder(Arc<AtomicU64>);
 
 impl<F: Float> Processor<F> for Recorder {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-        self.0.store(io.frame().get(), Ordering::Relaxed);
+        self.0.store(io.output_frame().get(), Ordering::Relaxed);
     }
 }
 
-/// A rig whose node records `io.frame()` into the returned cell. `with_output` gives the node an
+/// A rig whose node records `io.output_frame()` into the returned cell. `with_output` gives the node an
 /// audio output; a tap has none.
-fn recorder(with_output: bool, latency: usize) -> (Rig<f32>, Arc<AtomicU64>) {
+fn recorder(with_output: bool, latency: usize) -> (NodeRig<f32>, Arc<AtomicU64>) {
     let cell = Arc::new(AtomicU64::new(u64::MAX));
     let mut chain =
         Declaration::new(Latency::new(Samples::new(latency))).audio_input(ChannelMap::MONO);
     if with_output {
         chain = chain.audio_output(ChannelMap::MONO);
     }
-    let rig = Rig::new(
+    let rig = NodeRig::new(
         chain.build().unwrap(),
         Box::new(Recorder(cell.clone())),
         config(RenderMode::Realtime),
@@ -35,7 +35,13 @@ fn recorder(with_output: bool, latency: usize) -> (Rig<f32>, Arc<AtomicU64>) {
 }
 
 /// The frame a node of arrival `arrival` records for block start `f` and alignment `alignment`.
-fn recorded(rig: &mut Rig<f32>, cell: &AtomicU64, f: u64, alignment: usize, arrival: usize) -> u64 {
+fn recorded(
+    rig: &mut NodeRig<f32>,
+    cell: &AtomicU64,
+    f: u64,
+    alignment: usize,
+    arrival: usize,
+) -> u64 {
     let output = OutputFrame::new(
         Frame::new(f),
         Alignment::new(Samples::new(alignment)),
@@ -165,7 +171,8 @@ fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_
     struct Reader(Arc<AtomicU64>);
     impl<F: Float> Processor<F> for Reader {
         fn process(&mut self, io: &mut Io<'_, '_, F>) {
-            self.0.store(transport(io.frame()), Ordering::Relaxed);
+            self.0
+                .store(transport(io.output_frame()), Ordering::Relaxed);
         }
     }
     let read = |arrival: usize| {
@@ -174,7 +181,7 @@ fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_
             .audio_input(ChannelMap::MONO)
             .build()
             .unwrap();
-        let mut rig = Rig::<f32>::new(
+        let mut rig = NodeRig::<f32>::new(
             declaration,
             Box::new(Reader(cell.clone())),
             config(RenderMode::Offline),

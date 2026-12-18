@@ -59,10 +59,10 @@ fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
         io,
         set([
             "new",
-            "frames",
-            "frame",
+            "block_frames",
+            "output_frame",
             "audio",
-            "block",
+            "audio_block",
             "event_input",
             "event_output"
         ])
@@ -70,17 +70,17 @@ fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
 }
 
 #[test]
-fn the_audio_views_the_table_and_the_time_offer_what_a_processor_and_the_renderer_need() {
+fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_the_renderer_need() {
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> Inputs<'_, 'b, F> {"),
+        fns_of(IO, "impl<'b, F: Float> AudioInputs<'_, 'b, F> {"),
         set(["len", "is_empty", "get", "iter"])
     );
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> Outputs<'_, 'b, F> {"),
+        fns_of(IO, "impl<'b, F: Float> AudioOutputs<'_, 'b, F> {"),
         set(["len", "is_empty", "get_mut", "iter_mut"])
     );
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> Views<'b, F> {"),
+        fns_of(IO, "impl<'b, F: Float> PortViews<'b, F> {"),
         set([
             "new",
             "push_audio_input",

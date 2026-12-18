@@ -4,7 +4,7 @@ use crate::config;
 use std::sync::{Arc, Mutex};
 use tutti_buffers::Float;
 use tutti_events::{PushError, Timed};
-use tutti_graph_node::testing::Rig;
+use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, Declaration, EventCapacity, EventInput, EventOutput, Io, OutputFrame,
     Processor, RenderMode,
@@ -83,7 +83,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
         remaining: remaining.clone(),
         entry_len: entry_len.clone(),
     };
-    let mut rig = Rig::<f32>::new(declaration, Box::new(node), config(RenderMode::Realtime));
+    let mut rig = NodeRig::<f32>::new(declaration, Box::new(node), config(RenderMode::Realtime));
     rig.run(Samples::new(8), at_zero()).unwrap();
     assert_eq!(
         *answers.lock().unwrap(),
@@ -112,7 +112,7 @@ fn an_event_that_is_past_the_block_and_out_of_order_is_past_the_block() {
         remaining: Arc::default(),
         entry_len: Arc::default(),
     };
-    let mut rig = Rig::<f32>::new(declaration, Box::new(node), config(RenderMode::Realtime));
+    let mut rig = NodeRig::<f32>::new(declaration, Box::new(node), config(RenderMode::Realtime));
     rig.run(Samples::new(8), at_zero()).unwrap();
     assert_eq!(*answers.lock().unwrap(), ["ok", "past block"]);
 }
@@ -152,7 +152,7 @@ fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
     let [from] = declaration.event_inputs().indices().unwrap();
     let [to] = declaration.event_outputs().indices().unwrap();
     let read = Arc::new(Mutex::new(Vec::new()));
-    let mut rig = Rig::<f32>::new(
+    let mut rig = NodeRig::<f32>::new(
         declaration,
         Box::new(Relay {
             from,
@@ -199,7 +199,7 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
         .unwrap();
     let [port] = declaration.event_outputs().indices().unwrap();
     let lost = Arc::new(Mutex::new(0));
-    let mut rig = Rig::<f32>::new(
+    let mut rig = NodeRig::<f32>::new(
         declaration,
         Box::new(Counts(lost.clone(), port)),
         config(RenderMode::Realtime),

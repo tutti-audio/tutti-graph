@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_events::Timed;
-use tutti_graph_node::testing::Rig;
+use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
     EventOutput, Io, OutputFrame, Processor, RenderConfig, RenderMode,
@@ -21,10 +21,10 @@ struct Everything {
 
 impl<F: Float> Processor<F> for Everything {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-        let frames = io.frames();
-        let output = io.frame();
+        let frames = io.block_frames();
+        let output = io.output_frame();
         {
-            let mut block = io.block(self.input, self.output);
+            let mut block = io.audio_block(self.input, self.output);
             let (input, mut output) = block.split();
             for (src, dst) in input.iter().zip(output.iter_mut()) {
                 dst.copy_from_slice(src);
@@ -65,7 +65,7 @@ impl<F: Float> Processor<F> for Everything {
     }
 }
 
-fn rig<F: Float>(mode: RenderMode) -> (Rig<F>, EventInput) {
+fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
     let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(mode);
     let declaration = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::STEREO)
@@ -84,7 +84,10 @@ fn rig<F: Float>(mode: RenderMode) -> (Rig<F>, EventInput) {
         event_inputs,
         event_outputs,
     };
-    (Rig::new(declaration, Box::new(node), config), event_inputs)
+    (
+        NodeRig::new(declaration, Box::new(node), config),
+        event_inputs,
+    )
 }
 
 fn run_without_allocating<F: Float>(mode: RenderMode) {
@@ -147,7 +150,7 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
-    let mut rig = Rig::<f32>::new(declaration, Box::new(Panics), config);
+    let mut rig = NodeRig::<f32>::new(declaration, Box::new(Panics), config);
     let output = OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),

@@ -2,7 +2,7 @@
 
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
-    AudioInput, Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS, PortCountError,
+    AudioInput, Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS_PER_KIND, PortCountError,
     PortIndex, PortKind, PrepareError, TooManyPorts,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -30,29 +30,29 @@ const KINDS: [PortKind; 4] = [
 ];
 
 #[test]
-fn max_ports_of_a_kind_build_and_one_more_is_refused() {
+fn max_ports_per_kind_build_and_one_more_is_refused() {
     for kind in KINDS {
-        let full = with_ports(kind, MAX_PORTS).build().unwrap();
+        let full = with_ports(kind, MAX_PORTS_PER_KIND).build().unwrap();
         let len = match kind {
             PortKind::AudioInput => full.audio_inputs().len(),
             PortKind::AudioOutput => full.audio_outputs().len(),
             PortKind::EventInput => full.event_inputs().len(),
             PortKind::EventOutput => full.event_outputs().len(),
         };
-        assert_eq!(len, MAX_PORTS, "{kind}");
+        assert_eq!(len, MAX_PORTS_PER_KIND, "{kind}");
         assert_eq!(
-            with_ports(kind, MAX_PORTS + 1).build(),
+            with_ports(kind, MAX_PORTS_PER_KIND + 1).build(),
             Err(TooManyPorts {
-                kind,
-                count: MAX_PORTS + 1
+                port_kind: kind,
+                count: MAX_PORTS_PER_KIND + 1
             }),
             "{kind}"
         );
         assert_eq!(
-            with_ports(kind, 3 * MAX_PORTS).build(),
+            with_ports(kind, 3 * MAX_PORTS_PER_KIND).build(),
             Err(TooManyPorts {
-                kind,
-                count: 3 * MAX_PORTS
+                port_kind: kind,
+                count: 3 * MAX_PORTS_PER_KIND
             }),
             "{kind}"
         );
@@ -62,26 +62,27 @@ fn max_ports_of_a_kind_build_and_one_more_is_refused() {
 #[test]
 fn the_chain_never_refuses_before_build() {
     // Every call of the chain returns the builder: the refusal is `build`'s alone.
-    let chain: DeclarationBuilder = with_ports(PortKind::AudioInput, MAX_PORTS + 10);
+    let chain: DeclarationBuilder = with_ports(PortKind::AudioInput, MAX_PORTS_PER_KIND + 10);
     assert!(chain.build().is_err());
 }
 
 #[test]
 fn when_several_kinds_are_over_the_first_in_kind_order_is_named() {
-    let chain = with_ports(PortKind::EventOutput, MAX_PORTS + 1);
-    let chain = (0..=MAX_PORTS).fold(chain, |chain, _| chain.audio_output(ChannelMap::MONO));
-    assert_eq!(chain.build().unwrap_err().kind, PortKind::AudioOutput);
+    let chain = with_ports(PortKind::EventOutput, MAX_PORTS_PER_KIND + 1);
+    let chain =
+        (0..=MAX_PORTS_PER_KIND).fold(chain, |chain, _| chain.audio_output(ChannelMap::MONO));
+    assert_eq!(chain.build().unwrap_err().port_kind, PortKind::AudioOutput);
 }
 
 #[test]
 fn too_many_ports_reaches_prepare_error_through_the_question_mark() {
     fn prepare() -> Result<Declaration, PrepareError> {
-        Ok(with_ports(PortKind::EventInput, MAX_PORTS + 1).build()?)
+        Ok(with_ports(PortKind::EventInput, MAX_PORTS_PER_KIND + 1).build()?)
     }
     assert!(matches!(
         prepare(),
         Err(PrepareError::TooManyPorts(TooManyPorts {
-            kind: PortKind::EventInput,
+            port_kind: PortKind::EventInput,
             ..
         }))
     ));
@@ -255,15 +256,20 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
 
 #[test]
 fn the_indices_of_a_full_list_are_its_positions_up_to_the_last() {
-    let full = with_ports(PortKind::AudioInput, MAX_PORTS).build().unwrap();
+    let full = with_ports(PortKind::AudioInput, MAX_PORTS_PER_KIND)
+        .build()
+        .unwrap();
     let positions: Vec<usize> = full
         .audio_inputs()
         .iter()
         .map(|(port, _)| port.position())
         .collect();
-    assert_eq!(positions, (0..MAX_PORTS).collect::<Vec<_>>());
-    let all = full.audio_inputs().indices::<MAX_PORTS>().unwrap();
-    assert_eq!(all[MAX_PORTS - 1].position(), MAX_PORTS - 1);
+    assert_eq!(positions, (0..MAX_PORTS_PER_KIND).collect::<Vec<_>>());
+    let all = full.audio_inputs().indices::<MAX_PORTS_PER_KIND>().unwrap();
+    assert_eq!(
+        all[MAX_PORTS_PER_KIND - 1].position(),
+        MAX_PORTS_PER_KIND - 1
+    );
 }
 
 #[test]

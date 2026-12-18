@@ -5,7 +5,7 @@
 
 use crate::config;
 use tutti_buffers::{ChannelMap, Float};
-use tutti_graph_node::testing::Rig;
+use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
     EventOutput, Io, OutputFrame, Processor, RenderMode,
@@ -79,8 +79,8 @@ impl<F: Float> Processor<F> for Stale {
         match self.call {
             Call::Get => drop(io.audio().0.get(self.input)),
             Call::GetMut => drop(io.audio().1.get_mut(self.output)),
-            Call::BlockInput => drop(io.block(self.input, self.own_output)),
-            Call::BlockOutput => drop(io.block(self.own_input, self.output)),
+            Call::BlockInput => drop(io.audio_block(self.input, self.own_output)),
+            Call::BlockOutput => drop(io.audio_block(self.own_input, self.output)),
             Call::EventsIn => drop(io.event_input(self.event_inputs)),
             Call::EventsOut => drop(io.event_output(self.event_outputs)),
         }
@@ -124,9 +124,9 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
             own_input,
             own_output,
         };
-        let mut rig = Rig::<f32>::new(narrow(), Box::new(stale), config(RenderMode::Realtime));
+        let mut rig = NodeRig::<f32>::new(narrow(), Box::new(stale), config(RenderMode::Realtime));
         // A bystander of the same shape renders its analytic figure every block.
-        let mut bystander = Rig::<f32>::new(
+        let mut bystander = NodeRig::<f32>::new(
             narrow(),
             Box::new(Constant(0.25)),
             config(RenderMode::Realtime),
@@ -166,12 +166,12 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
                 .for_each(|p| p.fill(F::from_design(1.0)));
         }
     }
-    let mut a = Rig::<f32>::new(
+    let mut a = NodeRig::<f32>::new(
         wide(),
         Box::new(WritesSecond(second)),
         config(RenderMode::Realtime),
     );
-    let mut b = Rig::<f32>::new(
+    let mut b = NodeRig::<f32>::new(
         wide(),
         Box::new(Constant(7.0)),
         config(RenderMode::Realtime),

@@ -1,16 +1,16 @@
 //! A rig that runs a node the way the renderer does, for the tests of a node and of the crates above.
 //!
-//! [`Rig`] owns the buffers of one node's ports. Each [`run`](Rig::run) fills every audio output with
-//! NaN, empties every event output, builds the node's [`Views`] and [`Io`] and calls `process` under
+//! [`NodeRig`] owns the buffers of one node's ports. Each [`run`](NodeRig::run) fills every audio output with
+//! NaN, empties every event output, builds the node's [`PortViews`] and [`Io`] and calls `process` under
 //! a [`Fuse`]; a panic silences the outputs and counts one fault, and the node
 //! is skipped from then on. It is built on the public API of this crate only.
 //!
 //! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
-//! with finite inputs, [`outputs_finite`](Rig::outputs_finite) is false after a call that skipped one.
+//! with finite inputs, [`outputs_finite`](NodeRig::outputs_finite) is false after a call that skipped one.
 //!
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
-//! use tutti_graph_node::testing::Rig;
+//! use tutti_graph_node::testing::NodeRig;
 //! use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderConfig, RenderMode};
 //! use tutti_buffers::MaxBlock;
 //! use tutti_units::{Frame, Latency, SampleRate, Samples};
@@ -28,7 +28,7 @@
 //! let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(RenderMode::Realtime);
 //! let declaration = Declaration::new(Latency::ZERO).audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
-//! let mut rig = Rig::<f32>::new(declaration, Box::new(Ones), config);
+//! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
 //! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -36,7 +36,7 @@
 
 use crate::{
     AudioInput, AudioOutput, Declaration, EmptyBlock, EventInput, EventOutput, Io, Node,
-    OutputFrame, PortIndex, PrepareError, Processor, RenderConfig, Views,
+    OutputFrame, PortIndex, PortViews, PrepareError, Processor, RenderConfig,
 };
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::EventBuf;
@@ -45,7 +45,7 @@ use tutti_ump::Ump;
 use tutti_units::Samples;
 
 /// One node and the buffers of its ports, run block by block as the renderer runs it.
-pub struct Rig<F: Float> {
+pub struct NodeRig<F: Float> {
     declaration: Declaration,
     config: RenderConfig,
     processor: Box<dyn Processor<F>>,
@@ -59,9 +59,9 @@ pub struct Rig<F: Float> {
     last: Samples,
 }
 
-impl<F: Float> std::fmt::Debug for Rig<F> {
+impl<F: Float> std::fmt::Debug for NodeRig<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Rig")
+        f.debug_struct("NodeRig")
             .field("declaration", &self.declaration)
             .field("fused", &self.payload.is_some())
             .finish_non_exhaustive()
@@ -77,7 +77,7 @@ fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> 
     }
 }
 
-impl<F: Float> Rig<F> {
+impl<F: Float> NodeRig<F> {
     /// A rig over `processor`, with a buffer for each port of `declaration`, each as long as
     /// `config`'s largest block. Input audio starts as silence and event inputs start empty.
     #[must_use]
@@ -225,7 +225,7 @@ impl<F: Float> Rig<F> {
             fuse,
             ..
         } = self;
-        let mut views = Views::new();
+        let mut views = PortViews::new();
         for buf in audio_inputs.iter() {
             views
                 .push_audio_input(buf.as_planes())
