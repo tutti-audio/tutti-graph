@@ -298,10 +298,10 @@ impl<F: Float> Processor<F> for Loops {
         let (inputs, mut outputs) = io.audio();
         let mut seen = self.0.lock().unwrap();
         seen.clear();
-        for (port, input) in &inputs {
+        for (port, input) in inputs.iter() {
             seen.push((port.position(), input.frames().get()));
         }
-        for (port, mut output) in &mut outputs {
+        for (port, mut output) in outputs.iter_mut() {
             let marker = F::from_design(port_number(port));
             output.iter_mut().for_each(|plane| plane.fill(marker));
         }

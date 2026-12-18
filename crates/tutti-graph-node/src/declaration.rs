@@ -133,12 +133,29 @@ impl<P: PortIndex, V> Ports<P, V> {
     }
 
     /// Every port in order, with what it states.
-    #[must_use]
-    pub fn iter(&self) -> PortsIter<'_, P, V> {
-        PortsIter {
-            ports: self.values.iter().zip(0..u8::MAX),
-            kind: PhantomData,
-        }
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::Declaration;
+    /// use tutti_units::Latency;
+    ///
+    /// let declaration = Declaration::new(Latency::ZERO)
+    ///     .audio_output(ChannelMap::MONO)
+    ///     .audio_output(ChannelMap::STEREO)
+    ///     .build()?;
+    /// let mut widths = Vec::new();
+    /// for (port, map) in declaration.audio_outputs().iter() {
+    ///     widths.push((port, map.channels().count()));
+    /// }
+    /// let [first, second] = declaration.audio_outputs().indices()?;
+    /// assert_eq!(widths, [(first, 1), (second, 2)]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (P, &V)> + Clone {
+        self.values
+            .iter()
+            .zip(0..u8::MAX)
+            .map(|(value, position)| (index::<P>(position), value))
     }
 
     /// The indices of exactly `N` ports, in order.
@@ -161,56 +178,6 @@ impl<P: PortIndex, V> Ports<P, V> {
         }))
     }
 }
-
-impl<'a, P: PortIndex, V> IntoIterator for &'a Ports<P, V> {
-    type Item = (P, &'a V);
-    type IntoIter = PortsIter<'a, P, V>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-/// The ports of a [`Ports`] list in order, each with its index and what it states, as
-/// [`Ports::iter`] gives them.
-///
-/// ```
-/// use tutti_buffers::ChannelMap;
-/// use tutti_graph_node::Declaration;
-/// use tutti_units::Latency;
-///
-/// let declaration = Declaration::new(Latency::ZERO)
-///     .audio_output(ChannelMap::MONO)
-///     .audio_output(ChannelMap::STEREO)
-///     .build()?;
-/// let mut widths = Vec::new();
-/// for (port, map) in declaration.audio_outputs() {
-///     widths.push((port, map.channels().count()));
-/// }
-/// let [first, second] = declaration.audio_outputs().indices()?;
-/// assert_eq!(widths, [(first, 1), (second, 2)]);
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[derive(Clone, Debug)]
-pub struct PortsIter<'a, P, V> {
-    ports: core::iter::Zip<core::slice::Iter<'a, V>, core::ops::Range<u8>>,
-    kind: PhantomData<fn() -> P>,
-}
-
-impl<'a, P: PortIndex, V> Iterator for PortsIter<'a, P, V> {
-    type Item = (P, &'a V);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (value, position) = self.ports.next()?;
-        Some((index::<P>(position), value))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.ports.size_hint()
-    }
-}
-
-impl<P: PortIndex, V> ExactSizeIterator for PortsIter<'_, P, V> {}
 
 /// A node's shape: its ports and its latency.
 ///

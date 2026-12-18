@@ -224,7 +224,7 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
         .unwrap();
     let [a, b, c] = declaration.audio_inputs().indices().unwrap();
     let mut seen = Vec::new();
-    for (port, map) in declaration.audio_inputs() {
+    for (port, map) in declaration.audio_inputs().iter() {
         seen.push((port, *map));
     }
     assert_eq!(
@@ -245,10 +245,10 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
         [(b, &ChannelMap::STEREO), (c, &ChannelMap::MONO)]
     );
     // An empty list yields nothing, and a list of events yields its capacities.
-    assert_eq!(declaration.event_inputs().into_iter().count(), 0);
+    assert_eq!(declaration.event_inputs().iter().count(), 0);
     let [only] = declaration.event_outputs().indices().unwrap();
     assert_eq!(
-        declaration.event_outputs().into_iter().collect::<Vec<_>>(),
+        declaration.event_outputs().iter().collect::<Vec<_>>(),
         [(only, &capacity())]
     );
 }
@@ -258,7 +258,7 @@ fn the_indices_of_a_full_list_are_its_positions_up_to_the_last() {
     let full = with_ports(PortKind::AudioInput, MAX_PORTS).build().unwrap();
     let positions: Vec<usize> = full
         .audio_inputs()
-        .into_iter()
+        .iter()
         .map(|(port, _)| port.position())
         .collect();
     assert_eq!(positions, (0..MAX_PORTS).collect::<Vec<_>>());

@@ -449,48 +449,14 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
     }
 
     /// Every input in port order.
-    #[must_use]
-    pub fn iter(&self) -> InputsIter<'_, 'b, F> {
-        InputsIter {
-            runs: self.runs.iter().zip(0..u8::MAX),
-            frames: self.frames,
-        }
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)> + Clone {
+        let frames = self.frames;
+        self.runs
+            .iter()
+            .zip(0..u8::MAX)
+            .map(move |(run, position)| (index(position), read(run, frames)))
     }
 }
-
-impl<'a, 'b, F: Float> IntoIterator for &Inputs<'a, 'b, F> {
-    type Item = (AudioInput, Planes<'b, F>);
-    type IntoIter = InputsIter<'a, 'b, F>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        InputsIter {
-            runs: self.runs.iter().zip(0..u8::MAX),
-            frames: self.frames,
-        }
-    }
-}
-
-/// The audio inputs of one call in port order, as [`Inputs::iter`] gives them.
-#[derive(Clone, Debug)]
-pub struct InputsIter<'a, 'b, F: Float> {
-    runs: core::iter::Zip<core::slice::Iter<'a, Planes<'b, F>>, core::ops::Range<u8>>,
-    frames: Samples,
-}
-
-impl<'b, F: Float> Iterator for InputsIter<'_, 'b, F> {
-    type Item = (AudioInput, Planes<'b, F>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (run, position) = self.runs.next()?;
-        Some((index(position), read(run, self.frames)))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.runs.size_hint()
-    }
-}
-
-impl<F: Float> ExactSizeIterator for InputsIter<'_, '_, F> {}
 
 /// The audio outputs of one call, as [`Io::audio`] gives them.
 #[derive(Debug)]
@@ -527,45 +493,14 @@ impl<'b, F: Float> Outputs<'_, 'b, F> {
     }
 
     /// Every output in port order.
-    #[must_use]
-    pub fn iter_mut(&mut self) -> OutputsIter<'_, 'b, F> {
-        OutputsIter {
-            runs: self.runs.iter_mut().zip(0..u8::MAX),
-            frames: self.frames,
-        }
+    pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (AudioOutput, PlanesMut<'_, F>)> {
+        let frames = self.frames;
+        self.runs
+            .iter_mut()
+            .zip(0..u8::MAX)
+            .map(move |(run, position)| (index(position), write(run, frames)))
     }
 }
-
-impl<'s, 'b, F: Float> IntoIterator for &'s mut Outputs<'_, 'b, F> {
-    type Item = (AudioOutput, PlanesMut<'s, F>);
-    type IntoIter = OutputsIter<'s, 'b, F>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
-}
-
-/// The audio outputs of one call in port order, as [`Outputs::iter_mut`] gives them.
-#[derive(Debug)]
-pub struct OutputsIter<'s, 'b, F: Float> {
-    runs: core::iter::Zip<core::slice::IterMut<'s, PlanesMut<'b, F>>, core::ops::Range<u8>>,
-    frames: Samples,
-}
-
-impl<'s, F: Float> Iterator for OutputsIter<'s, '_, F> {
-    type Item = (AudioOutput, PlanesMut<'s, F>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (run, position) = self.runs.next()?;
-        Some((index(position), write(run, self.frames)))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.runs.size_hint()
-    }
-}
-
-impl<F: Float> ExactSizeIterator for OutputsIter<'_, '_, F> {}
 
 #[cfg(test)]
 mod tests {

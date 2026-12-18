@@ -123,3 +123,12 @@ fn the_public_traits_are_node_processor_and_the_index_bound() {
     let expected: BTreeSet<&str> = ["Node", "Processor", "PortIndex"].into();
     assert_eq!(traits, expected);
 }
+
+#[test]
+fn the_port_iterators_are_returned_as_impl_traits_and_no_type_names_them() {
+    for source in SOURCES {
+        for needle in ["IntoIterator for", "Iter<'", "Iter {"] {
+            assert!(!source.contains(needle), "{needle}");
+        }
+    }
+}
