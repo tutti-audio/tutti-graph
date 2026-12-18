@@ -85,8 +85,11 @@ pub mod testing;
 
 pub use declaration::{
     Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS, PortCountError, PortKind, Ports,
-    TooManyPorts,
+    PortsIter, TooManyPorts,
 };
-pub use io::{Alignment, Arrival, EmptyBlock, Inputs, Io, OutputFrame, Outputs, Views};
+pub use io::{
+    Alignment, Arrival, EmptyBlock, Inputs, InputsIter, Io, OutputFrame, Outputs, OutputsIter,
+    Views,
+};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};

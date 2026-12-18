@@ -212,3 +212,76 @@ fn event_capacity_keeps_its_range() {
         invalid: &[0, 1_048_577, usize::MAX],
     });
 }
+
+#[test]
+fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_input(ChannelMap::STEREO)
+        .audio_input(ChannelMap::MONO)
+        .event_output(capacity())
+        .build()
+        .unwrap();
+    let [a, b, c] = declaration.audio_inputs().indices().unwrap();
+    let mut seen = Vec::new();
+    for (port, map) in declaration.audio_inputs() {
+        seen.push((port, *map));
+    }
+    assert_eq!(
+        seen,
+        [
+            (a, ChannelMap::MONO),
+            (b, ChannelMap::STEREO),
+            (c, ChannelMap::MONO)
+        ]
+    );
+    // The loop and `iter` are one iterator, and it knows its length at every step.
+    let mut iter = declaration.audio_inputs().iter();
+    assert_eq!(iter.len(), 3);
+    iter.next();
+    assert_eq!(iter.len(), 2);
+    assert_eq!(
+        iter.collect::<Vec<_>>(),
+        [(b, &ChannelMap::STEREO), (c, &ChannelMap::MONO)]
+    );
+    // An empty list yields nothing, and a list of events yields its capacities.
+    assert_eq!(declaration.event_inputs().into_iter().count(), 0);
+    let [only] = declaration.event_outputs().indices().unwrap();
+    assert_eq!(
+        declaration.event_outputs().into_iter().collect::<Vec<_>>(),
+        [(only, &capacity())]
+    );
+}
+
+#[test]
+fn the_indices_of_a_full_list_are_its_positions_up_to_the_last() {
+    let full = with_ports(PortKind::AudioInput, MAX_PORTS).build().unwrap();
+    let positions: Vec<usize> = full
+        .audio_inputs()
+        .into_iter()
+        .map(|(port, _)| port.position())
+        .collect();
+    assert_eq!(positions, (0..MAX_PORTS).collect::<Vec<_>>());
+    let all = full.audio_inputs().indices::<MAX_PORTS>().unwrap();
+    assert_eq!(all[MAX_PORTS - 1].position(), MAX_PORTS - 1);
+}
+
+#[test]
+fn a_port_index_prints_its_kind_and_position() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .event_input()
+        .event_output(capacity())
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let [_, output] = declaration.audio_outputs().indices().unwrap();
+    let [event_input] = declaration.event_inputs().indices().unwrap();
+    let [event_output] = declaration.event_outputs().indices().unwrap();
+    assert_eq!(input.to_string(), "audio input 0");
+    assert_eq!(output.to_string(), "audio output 1");
+    assert_eq!(event_input.to_string(), "event input 0");
+    assert_eq!(event_output.to_string(), "event output 0");
+}

@@ -630,3 +630,28 @@ fn removing_a_node_drops_every_parallel_wire_to_it_at_once() {
     ))
     .unwrap();
 }
+
+#[test]
+fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
+    let (mut spec, input, output) = nodes(2);
+    let forward = wire(0, output, 1, input);
+    assert_eq!(forward.from.to_string(), "audio output 0 of node 0");
+    assert_eq!(forward.to.to_string(), "audio input 0 of node 1");
+    assert_eq!(
+        forward.to_string(),
+        "audio output 0 of node 0 -> audio input 0 of node 1"
+    );
+    assert_eq!(
+        AnyWire::from(forward).to_string(),
+        "audio output 0 of node 0 -> audio input 0 of node 1"
+    );
+    spec.connect(forward).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(forward)).to_string(),
+        "the wire audio output 0 of node 0 -> audio input 0 of node 1 is already in the graph"
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(wire(1, output, 0, input))).to_string(),
+        "the wire audio output 0 of node 1 -> audio input 0 of node 0 would close a cycle"
+    );
+}

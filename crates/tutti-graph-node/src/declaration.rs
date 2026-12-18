@@ -95,14 +95,14 @@ pub struct PortCountError {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ports<P, V> {
-    states: ArrayVec<V, MAX_PORTS>,
+    values: ArrayVec<V, MAX_PORTS>,
     kind: PhantomData<fn() -> P>,
 }
 
 impl<P, V> Ports<P, V> {
     fn new() -> Self {
         Self {
-            states: ArrayVec::new(),
+            values: ArrayVec::new(),
             kind: PhantomData,
         }
     }
@@ -110,13 +110,13 @@ impl<P, V> Ports<P, V> {
     /// The number of ports.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.states.len()
+        self.values.len()
     }
 
     /// Whether the list has no port.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.values.is_empty()
     }
 }
 
@@ -124,15 +124,16 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// What the port `port` states, or `None` if the list has no port at that position.
     #[must_use]
     pub fn get(&self, port: P) -> Option<&V> {
-        self.states.get(port.position())
+        self.values.get(port.position())
     }
 
     /// Every port in order, with what it states.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (P, &V)> {
-        self.states
-            .iter()
-            .zip(0..u8::MAX)
-            .map(|(v, i)| (index::<P>(i), v))
+    #[must_use]
+    pub fn iter(&self) -> PortsIter<'_, P, V> {
+        PortsIter {
+            ports: self.values.iter().zip(0..u8::MAX),
+            kind: PhantomData,
+        }
     }
 
     /// The indices of exactly `N` ports, in order.
@@ -141,10 +142,10 @@ impl<P: PortIndex, V> Ports<P, V> {
     ///
     /// [`PortCountError`] when the list does not hold `N` ports.
     pub fn indices<const N: usize>(&self) -> Result<[P; N], PortCountError> {
-        if self.states.len() != N {
+        if self.values.len() != N {
             return Err(PortCountError {
                 expected: N,
-                found: self.states.len(),
+                found: self.values.len(),
             });
         }
         let mut position = 0u8;
@@ -155,6 +156,56 @@ impl<P: PortIndex, V> Ports<P, V> {
         }))
     }
 }
+
+impl<'a, P: PortIndex, V> IntoIterator for &'a Ports<P, V> {
+    type Item = (P, &'a V);
+    type IntoIter = PortsIter<'a, P, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The ports of a [`Ports`] list in order, each with its index and what it states, as
+/// [`Ports::iter`] gives them.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::Declaration;
+/// use tutti_units::Latency;
+///
+/// let declaration = Declaration::new(Latency::ZERO)
+///     .audio_output(ChannelMap::MONO)
+///     .audio_output(ChannelMap::STEREO)
+///     .build()?;
+/// let mut widths = Vec::new();
+/// for (port, map) in declaration.audio_outputs() {
+///     widths.push((port, map.channels().count()));
+/// }
+/// let [first, second] = declaration.audio_outputs().indices()?;
+/// assert_eq!(widths, [(first, 1), (second, 2)]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct PortsIter<'a, P, V> {
+    ports: core::iter::Zip<core::slice::Iter<'a, V>, core::ops::Range<u8>>,
+    kind: PhantomData<fn() -> P>,
+}
+
+impl<'a, P: PortIndex, V> Iterator for PortsIter<'a, P, V> {
+    type Item = (P, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (value, position) = self.ports.next()?;
+        Some((index::<P>(position), value))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.ports.size_hint()
+    }
+}
+
+impl<P: PortIndex, V> ExactSizeIterator for PortsIter<'_, P, V> {}
 
 /// A node's shape: its ports and its latency.
 ///
@@ -264,28 +315,28 @@ impl DeclarationBuilder {
     /// Adds an audio input port of `map`.
     pub fn audio_input(mut self, map: ChannelMap) -> Self {
         self.asked[0] = self.asked[0].saturating_add(1);
-        let _ = self.audio_inputs.states.try_push(map);
+        let _ = self.audio_inputs.values.try_push(map);
         self
     }
 
     /// Adds an audio output port of `map`.
     pub fn audio_output(mut self, map: ChannelMap) -> Self {
         self.asked[1] = self.asked[1].saturating_add(1);
-        let _ = self.audio_outputs.states.try_push(map);
+        let _ = self.audio_outputs.values.try_push(map);
         self
     }
 
     /// Adds an event input port.
     pub fn event_input(mut self) -> Self {
         self.asked[2] = self.asked[2].saturating_add(1);
-        let _ = self.event_inputs.states.try_push(());
+        let _ = self.event_inputs.values.try_push(());
         self
     }
 
     /// Adds an event output port that holds at most `capacity` events in one block.
     pub fn event_output(mut self, capacity: EventCapacity) -> Self {
         self.asked[3] = self.asked[3].saturating_add(1);
-        let _ = self.event_outputs.states.try_push(capacity);
+        let _ = self.event_outputs.values.try_push(capacity);
         self
     }
 

@@ -3,6 +3,7 @@
 use crate::config;
 use std::sync::{Arc, Mutex};
 use tutti_buffers::{ChannelCount, ChannelMap, Float};
+use tutti_graph_node::PortIndex;
 use tutti_graph_node::testing::Rig;
 use tutti_graph_node::{
     Alignment, Arrival, Declaration, Io, Node, OutputFrame, PrepareError, Processor, RenderConfig,
@@ -276,4 +277,45 @@ fn a_nodes_own_reason_is_kept_as_the_cause() {
         PrepareError::Panicked.to_string(),
         "the node panicked while it was prepared"
     );
+}
+
+/// Fills every output with its port's number through the `&mut Outputs` loop, and records the
+/// frames of every input through the `&Inputs` loop.
+struct Loops(Seen);
+
+impl<F: Float> Processor<F> for Loops {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        let (inputs, mut outputs) = io.audio();
+        let mut seen = self.0.lock().unwrap();
+        seen.clear();
+        for (port, input) in &inputs {
+            seen.push((port.position(), input.frames().get()));
+        }
+        for (port, mut output) in &mut outputs {
+            let marker = F::from_design(port_number(port));
+            output.iter_mut().for_each(|plane| plane.fill(marker));
+        }
+    }
+}
+
+#[test]
+fn the_audio_views_loop_by_reference_in_port_order() {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let seen = Seen::default();
+    let mut rig = Rig::<f32>::new(
+        declaration,
+        Box::new(Loops(seen.clone())),
+        config(RenderMode::Offline),
+    );
+    rig.run(Samples::new(5), at_zero()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, 5), (1, 5)]);
+    let [first, second] = rig.declaration().audio_outputs().indices().unwrap();
+    assert_eq!(rig.audio_output(first).plane(0), &[1.0; 5]);
+    assert_eq!(rig.audio_output(second).plane(0), &[2.0; 5]);
 }
