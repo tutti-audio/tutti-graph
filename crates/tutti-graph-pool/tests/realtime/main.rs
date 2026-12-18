@@ -41,25 +41,25 @@ struct Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record();
-        // SAFETY: the caller's contract for `alloc` is `System`'s.
+        // SAFETY: the caller's obligations for `alloc` are `System`'s.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         record();
-        // SAFETY: the caller's contract for `dealloc` is `System`'s.
+        // SAFETY: the caller's obligations for `dealloc` are `System`'s.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         record();
-        // SAFETY: the caller's contract for `alloc_zeroed` is `System`'s.
+        // SAFETY: the caller's obligations for `alloc_zeroed` are `System`'s.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         record();
-        // SAFETY: the caller's contract for `realloc` is `System`'s.
+        // SAFETY: the caller's obligations for `realloc` are `System`'s.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
