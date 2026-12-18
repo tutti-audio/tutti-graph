@@ -11,6 +11,10 @@ keywords = ["audio", "graph", "node", "dsp", "realtime"]
 categories = ["multimedia::audio"]
 exclude.workspace = true
 
+[package.metadata.tutti]
+# `PrepareError::Failed` boxes a `std::error::Error`, so the crate needs std.
+std-only = true
+
 [lints]
 workspace = true
 
