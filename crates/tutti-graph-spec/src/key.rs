@@ -106,6 +106,16 @@ pub enum AnyWire {
     Event(EventWire),
 }
 
+impl AnyWire {
+    /// The keys of the node the wire leaves and the node it enters.
+    pub(crate) const fn keys(self) -> (NodeKey, NodeKey) {
+        match self {
+            Self::Audio(w) => (w.from.key, w.to.key),
+            Self::Event(w) => (w.from.key, w.to.key),
+        }
+    }
+}
+
 impl fmt::Display for AnyWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

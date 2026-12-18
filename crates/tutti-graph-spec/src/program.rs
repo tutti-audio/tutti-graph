@@ -5,7 +5,9 @@ use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
+use tutti_graph_node::{
+    Arrival, AudioInput, AudioOutput, EventCapacity, EventInput, EventOutput, PortIndex,
+};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
@@ -37,7 +39,7 @@ impl fmt::Display for ValueKind {
 
 /// The two kinds of value as types: [`Audio`] and [`Event`].
 ///
-/// A kind fixes what the size of a value and the key of a delay are. The trait is sealed: only
+/// A kind fixes what the size of a value, the key of a delay and the indexes of its ports are. The trait is sealed: only
 /// those two types implement it.
 ///
 /// ```compile_fail
@@ -50,6 +52,8 @@ impl fmt::Display for ValueKind {
 ///     const KIND: tutti_graph_spec::ValueKind = tutti_graph_spec::ValueKind::Audio;
 ///     type Size = usize;
 ///     type DelayKey = usize;
+///     type Out = tutti_graph_node::AudioOutput;
+///     type In = tutti_graph_node::AudioInput;
 /// }
 /// ```
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
@@ -60,6 +64,10 @@ pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
     type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
+    /// The index of an output port of the kind.
+    type Out: PortIndex;
+    /// The index of an input port of the kind.
+    type In: PortIndex;
 }
 
 /// The kind of an audio value: a block of channels. It has no value; it only names the kind.
@@ -78,12 +86,16 @@ impl Kind for Audio {
     const KIND: ValueKind = ValueKind::Audio;
     type Size = ChannelCount;
     type DelayKey = AudioDelayKey;
+    type Out = AudioOutput;
+    type In = AudioInput;
 }
 
 impl Kind for Event {
     const KIND: ValueKind = ValueKind::Event;
     type Size = Option<EventCapacity>;
     type DelayKey = EventWire;
+    type Out = EventOutput;
+    type In = EventInput;
 }
 
 /// Defines an index newtype over `u32`, generic over a [`Kind`]. A derive cannot do it: it would

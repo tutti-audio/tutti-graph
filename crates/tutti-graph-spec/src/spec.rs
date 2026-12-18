@@ -1,11 +1,11 @@
 //! The `Spec`: the structure of a graph, valid by construction.
 
-use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port};
+use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port, Wire};
+use crate::program::{Audio, Event, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
-    Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput,
-    PortIndex, PortKind,
+    Arrival, AudioInput, Declaration, EventCapacity, EventInput, PortIndex, PortKind,
 };
 use tutti_units::{Latency, Samples};
 
@@ -152,57 +152,79 @@ pub struct Spec {
     nodes: BTreeMap<NodeKey, Declaration>,
     /// The declaration of an output: one audio input of its map.
     outputs: BTreeMap<NodeKey, Declaration>,
-    wires: Wires,
-    /// What is derived from `wires`: updated with it, in one place.
+    audio: Wires<Audio>,
+    events: Wires<Event>,
+    /// What is derived from the wires: updated with them, in `put` and `take`.
     adjacency: Adjacency,
-}
-
-/// The wires of a `Spec`, one set for each kind.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Wires {
-    audio: BTreeSet<AudioWire>,
-    event: BTreeSet<EventWire>,
-}
-
-impl Wires {
-    fn contains(&self, wire: AnyWire) -> bool {
-        match wire {
-            AnyWire::Audio(wire) => self.audio.contains(&wire),
-            AnyWire::Event(wire) => self.event.contains(&wire),
-        }
-    }
-
-    /// Adds `wire` and reports whether it was new.
-    fn insert(&mut self, wire: AnyWire) -> bool {
-        match wire {
-            AnyWire::Audio(wire) => self.audio.insert(wire),
-            AnyWire::Event(wire) => self.event.insert(wire),
-        }
-    }
-
-    /// Drops `wire` and reports whether it was there.
-    fn remove(&mut self, wire: AnyWire) -> bool {
-        match wire {
-            AnyWire::Audio(wire) => self.audio.remove(&wire),
-            AnyWire::Event(wire) => self.event.remove(&wire),
-        }
-    }
 }
 
 /// For each node, the nodes at the other end of its wires, with the number of wires to each.
 type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
-/// What is derived from the wires of a `Spec`, so that a search does not scan them: the wires
-/// grouped by the port they lead into, and the graph of nodes the cycle and latency searches walk.
+/// The wires of one kind, with the index of the sources of each input port they lead into.
 ///
-/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so the indexes are a
+/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so `into` is a
+/// function of `set`.
+#[derive(Clone, Debug, PartialEq)]
+struct Wires<K: Kind> {
+    set: BTreeSet<Wire<K::Out, K::In>>,
+    /// For each input port, the output ports wired to it.
+    into: BTreeMap<Port<K::In>, BTreeSet<Port<K::Out>>>,
+}
+
+impl<K: Kind> Default for Wires<K> {
+    fn default() -> Self {
+        Self {
+            set: BTreeSet::new(),
+            into: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Kind> Wires<K> {
+    /// Adds `wire` and reports whether it was new.
+    fn insert(&mut self, wire: Wire<K::Out, K::In>) -> bool {
+        let new = self.set.insert(wire);
+        if new {
+            self.into.entry(wire.to).or_default().insert(wire.from);
+        }
+        new
+    }
+
+    /// Drops `wire` and reports whether it was there.
+    fn remove(&mut self, wire: Wire<K::Out, K::In>) -> bool {
+        let there = self.set.remove(&wire);
+        if there && let Some(sources) = self.into.get_mut(&wire.to) {
+            sources.remove(&wire.from);
+            if sources.is_empty() {
+                self.into.remove(&wire.to);
+            }
+        }
+        there
+    }
+
+    /// The wires into the input `port`, in the order of their sources.
+    fn wires_into(&self, port: Port<K::In>) -> impl Iterator<Item = Wire<K::Out, K::In>> {
+        let sources = self.into.get(&port).into_iter().flatten().copied();
+        sources.map(move |from| Wire::new(from, port))
+    }
+
+    /// The wires that leave or enter the node `key`.
+    fn touching(&self, key: NodeKey) -> Vec<Wire<K::Out, K::In>> {
+        self.set
+            .iter()
+            .copied()
+            .filter(|w| w.from.key == key || w.to.key == key)
+            .collect()
+    }
+}
+
+/// The graph of nodes the cycle and latency searches walk, derived from the wires of a `Spec`.
+///
+/// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so the maps are a
 /// function of the wires they were given.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Adjacency {
-    /// For each audio input port, the output ports wired to it, grouped by target.
-    audio_into: BTreeMap<Port<AudioInput>, BTreeSet<Port<AudioOutput>>>,
-    /// The same for the event wires.
-    event_into: BTreeMap<Port<EventInput>, BTreeSet<Port<EventOutput>>>,
     /// For each node, the nodes its wires lead to, with the number of wires to each.
     successors: Links,
     /// The same wires from the other end: for each node, the nodes with a wire to it, and how many.
@@ -210,18 +232,9 @@ struct Adjacency {
 }
 
 impl Adjacency {
-    /// Records the new wire `wire` in every index.
+    /// Records the new wire `wire` in both maps.
     fn insert(&mut self, wire: AnyWire) {
-        let (from, to) = match wire {
-            AnyWire::Audio(w) => {
-                self.audio_into.entry(w.to).or_default().insert(w.from);
-                (w.from.key, w.to.key)
-            }
-            AnyWire::Event(w) => {
-                self.event_into.entry(w.to).or_default().insert(w.from);
-                (w.from.key, w.to.key)
-            }
-        };
+        let (from, to) = wire.keys();
         *self
             .successors
             .entry(from)
@@ -236,40 +249,11 @@ impl Adjacency {
             .or_default() += 1;
     }
 
-    /// Drops the wire `wire`, which was recorded, from every index.
+    /// Drops the wire `wire`, which was recorded, from both maps.
     fn remove(&mut self, wire: AnyWire) {
-        let (from, to) = match wire {
-            AnyWire::Audio(w) => {
-                if let Some(sources) = self.audio_into.get_mut(&w.to) {
-                    sources.remove(&w.from);
-                    if sources.is_empty() {
-                        self.audio_into.remove(&w.to);
-                    }
-                }
-                (w.from.key, w.to.key)
-            }
-            AnyWire::Event(w) => {
-                if let Some(sources) = self.event_into.get_mut(&w.to) {
-                    sources.remove(&w.from);
-                    if sources.is_empty() {
-                        self.event_into.remove(&w.to);
-                    }
-                }
-                (w.from.key, w.to.key)
-            }
-        };
+        let (from, to) = wire.keys();
         drop_link(&mut self.successors, from, to);
         drop_link(&mut self.predecessors, to, from);
-    }
-
-    /// The output ports wired to the audio input `port`, in order.
-    fn audio_into(&self, port: Port<AudioInput>) -> impl Iterator<Item = Port<AudioOutput>> {
-        self.audio_into.get(&port).into_iter().flatten().copied()
-    }
-
-    /// The output ports wired to the event input `port`, in order.
-    fn event_into(&self, port: Port<EventInput>) -> impl Iterator<Item = Port<EventOutput>> {
-        self.event_into.get(&port).into_iter().flatten().copied()
     }
 }
 
@@ -277,12 +261,7 @@ impl Spec {
     /// An empty `Spec`.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            nodes: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-            wires: Wires::default(),
-            adjacency: Adjacency::default(),
-        }
+        Self::default()
     }
 
     /// The nodes with their declarations, in key order. Outputs are not among them.
@@ -314,28 +293,24 @@ impl Spec {
 
     /// The audio wires, ordered by `(from, to)`.
     pub fn audio_wires(&self) -> impl Iterator<Item = AudioWire> {
-        self.wires.audio.iter().copied()
+        self.audio.set.iter().copied()
     }
 
     /// The event wires, ordered by `(from, to)`.
     pub fn event_wires(&self) -> impl Iterator<Item = EventWire> {
-        self.wires.event.iter().copied()
+        self.events.set.iter().copied()
     }
 
     /// The audio wires into the input port `port`, in the order a join sums them: by source port,
     /// that is by key and then by index. A port that does not exist or has no wire gives none.
     pub fn audio_wires_into(&self, port: Port<AudioInput>) -> impl Iterator<Item = AudioWire> {
-        self.adjacency
-            .audio_into(port)
-            .map(move |from| AudioWire::new(from, port))
+        self.audio.wires_into(port)
     }
 
     /// The event wires into the input port `port`, in the order a join merges them: by source port,
     /// that is by key and then by index. A port that does not exist or has no wire gives none.
     pub fn event_wires_into(&self, port: Port<EventInput>) -> impl Iterator<Item = EventWire> {
-        self.adjacency
-            .event_into(port)
-            .map(move |from| EventWire::new(from, port))
+        self.events.wires_into(port)
     }
 
     /// The keys of the nodes and of the outputs together, in key order: the order of the node
@@ -350,7 +325,10 @@ impl Spec {
     /// Whether the `Spec` holds `wire`.
     #[must_use]
     pub fn contains_wire(&self, wire: impl Into<AnyWire>) -> bool {
-        self.wires.contains(wire.into())
+        match wire.into() {
+            AnyWire::Audio(wire) => self.audio.set.contains(&wire),
+            AnyWire::Event(wire) => self.events.set.contains(&wire),
+        }
     }
 
     /// Adds the node `key` with the declaration its `prepare` returned.
@@ -400,26 +378,13 @@ impl Spec {
         if self.nodes.remove(&key).is_none() && self.outputs.remove(&key).is_none() {
             return Err(EditError::NoSuchNode(key));
         }
-        let touches = |from: NodeKey, to: NodeKey| from == key || to == key;
-        let audio: Vec<AudioWire> = self
-            .wires
-            .audio
-            .iter()
-            .copied()
-            .filter(|w| touches(w.from.key, w.to.key))
-            .collect();
-        let event: Vec<EventWire> = self
-            .wires
-            .event
-            .iter()
-            .copied()
-            .filter(|w| touches(w.from.key, w.to.key))
-            .collect();
-        for wire in audio {
-            self.take(wire.into());
+        let audio = self.audio.touching(key);
+        let events = self.events.touching(key);
+        for wire in audio.into_iter().map(AnyWire::from) {
+            self.take(wire);
         }
-        for wire in event {
-            self.take(wire.into());
+        for wire in events.into_iter().map(AnyWire::from) {
+            self.take(wire);
         }
         Ok(())
     }
@@ -458,10 +423,7 @@ impl Spec {
         if self.contains_wire(wire) {
             return Err(EditError::DuplicateWire(wire));
         }
-        let (from, to) = match wire {
-            AnyWire::Audio(w) => (w.from.key, w.to.key),
-            AnyWire::Event(w) => (w.from.key, w.to.key),
-        };
+        let (from, to) = wire.keys();
         if self.reaches(to, from) {
             return Err(EditError::Cycle(wire));
         }
@@ -491,10 +453,7 @@ impl Spec {
     /// The channel maps of the ports `wire` names, for an audio wire, or `None` for an event wire:
     /// both nodes exist and both ports exist, the output port checked first.
     fn ports_of(&self, wire: AnyWire) -> Result<Option<(&ChannelMap, &ChannelMap)>, EditError> {
-        let (from, to) = match wire {
-            AnyWire::Audio(w) => (w.from.key, w.to.key),
-            AnyWire::Event(w) => (w.from.key, w.to.key),
-        };
+        let (from, to) = wire.keys();
         let from_declaration = self.declaration(from).ok_or(EditError::NoSuchNode(from))?;
         let to_declaration = self.declaration(to).ok_or(EditError::NoSuchNode(to))?;
         match wire {
@@ -542,8 +501,8 @@ impl Spec {
                 .map_or(0, |c| c.get())
         };
         let events = self
-            .wires
-            .event
+            .events
+            .set
             .iter()
             .filter(|w| w.to == wire.to)
             .map(capacity)
@@ -650,13 +609,19 @@ impl Spec {
 
     /// Stores the new wire `wire`.
     fn put(&mut self, wire: AnyWire) {
-        self.wires.insert(wire);
         self.adjacency.insert(wire);
+        match wire {
+            AnyWire::Audio(w) => self.audio.insert(w),
+            AnyWire::Event(w) => self.events.insert(w),
+        };
     }
 
     /// Drops `wire`, and reports whether it was there.
     fn take(&mut self, wire: AnyWire) -> bool {
-        let removed = self.wires.remove(wire);
+        let removed = match wire {
+            AnyWire::Audio(w) => self.audio.remove(w),
+            AnyWire::Event(w) => self.events.remove(w),
+        };
         if removed {
             self.adjacency.remove(wire);
         }
