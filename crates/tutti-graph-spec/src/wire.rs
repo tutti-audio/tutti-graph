@@ -39,12 +39,12 @@ impl fmt::Display for NodeKey {
 
 /// A port of a node: the node's key and a port index into that node's declaration.
 ///
-/// Ports are ordered by key, then by index. A `Graph` checks that the index names a port of the
+/// Ports are ordered by node, then by index. A `Graph` checks that the index names a port of the
 /// node's declaration when a wire that holds the port is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Port<P> {
     /// The node that has the port.
-    pub key: NodeKey,
+    pub node: NodeKey,
     /// The position of the port in the node's declaration.
     pub index: P,
 }
@@ -52,15 +52,15 @@ pub struct Port<P> {
 impl<P: PortIndex> fmt::Display for Port<P> {
     /// Prints the port as `audio output 0 of node 3`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} of node {}", self.index, self.key)
+        write!(f, "{} of node {}", self.index, self.node)
     }
 }
 
 impl<P> Port<P> {
-    /// The port `index` of the node `key`.
+    /// The port `index` of the node `node`.
     #[must_use]
-    pub const fn new(key: NodeKey, index: P) -> Self {
-        Self { key, index }
+    pub const fn new(node: NodeKey, index: P) -> Self {
+        Self { node, index }
     }
 }
 
@@ -88,12 +88,12 @@ pub enum Wire {
 }
 
 impl Wire {
-    /// The keys of the node the wire leaves and the node it enters.
+    /// The keys of the two nodes the wire joins: the node it leaves and the node it enters.
     #[must_use]
-    pub const fn keys(self) -> (NodeKey, NodeKey) {
+    pub const fn endpoints(self) -> (NodeKey, NodeKey) {
         match self {
-            Self::Audio { from, to } => (from.key, to.key),
-            Self::Event { from, to } => (from.key, to.key),
+            Self::Audio { from, to } => (from.node, to.node),
+            Self::Event { from, to } => (from.node, to.node),
         }
     }
 }

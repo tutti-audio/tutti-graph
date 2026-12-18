@@ -14,7 +14,7 @@ type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 /// [`insert`](Self::insert) and [`remove`](Self::remove) are the only updates, so every map is a
 /// function of the wires it was given.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Index {
+pub(super) struct GraphIndex {
     /// For each audio input port, the audio output ports wired to it.
     audio: BTreeMap<Port<AudioInput>, BTreeSet<Port<AudioOutput>>>,
     /// For each event input port, the event output ports wired to it.
@@ -25,14 +25,14 @@ pub(super) struct Index {
     predecessors: Links,
 }
 
-impl Index {
+impl GraphIndex {
     /// Records the new wire `wire`.
     pub(super) fn insert(&mut self, wire: Wire) {
         match wire {
             Wire::Audio { from, to } => self.audio.entry(to).or_default().insert(from),
             Wire::Event { from, to } => self.events.entry(to).or_default().insert(from),
         };
-        let (from, to) = wire.keys();
+        let (from, to) = wire.endpoints();
         *self
             .successors
             .entry(from)
@@ -53,7 +53,7 @@ impl Index {
             Wire::Audio { from, to } => drop_source(&mut self.audio, to, from),
             Wire::Event { from, to } => drop_source(&mut self.events, to, from),
         }
-        let (from, to) = wire.keys();
+        let (from, to) = wire.endpoints();
         drop_link(&mut self.successors, from, to);
         drop_link(&mut self.predecessors, to, from);
     }

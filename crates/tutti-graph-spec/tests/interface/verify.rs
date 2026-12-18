@@ -229,7 +229,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         .build()
         .unwrap();
     let mut graph = Graph::new();
-    graph.add(NodeKey::new(1), sink).unwrap();
+    graph.add_node(NodeKey::new(1), sink).unwrap();
     let process = || {
         Op::Process(Process::new(
             NodeKey::new(1),
@@ -647,7 +647,7 @@ fn a_delay_at_a_wire_the_graph_lacks_is_refused() {
         let DelaySite::Wire(Wire::Audio { from, mut to }) = mix_delay(draft).site else {
             unreachable!()
         };
-        to.key = NodeKey::new(99);
+        to.node = NodeKey::new(99);
         mix_delay(draft).site = DelaySite::Wire(Wire::Audio { from, to });
     });
     assert_eq!(error, VerifyError::UnknownDelaySite { at: at(3, 0) });
@@ -674,7 +674,7 @@ fn an_audio_delay_at_an_input_port_that_is_not_an_outputs_is_refused() {
     let wire = graph
         .wires()
         .find_map(|w| match w {
-            Wire::Audio { to, .. } if to.key == MIX => Some(to),
+            Wire::Audio { to, .. } if to.node == MIX => Some(to),
             _ => None,
         })
         .unwrap();
@@ -807,7 +807,7 @@ fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     let (graph, mut draft) = diamond();
     let wire = graph
         .wires()
-        .find(|w| matches!(w, Wire::Audio { from, to } if from.key == B && to.key == MIX))
+        .find(|w| matches!(w, Wire::Audio { from, to } if from.node == B && to.node == MIX))
         .unwrap();
     let delay = mix_delay(&mut draft);
     delay.site = DelaySite::Wire(wire);
@@ -897,7 +897,7 @@ fn a_needed_wire_delay_that_is_missing_is_refused() {
             site: DelaySite::Wire(
                 graph
                     .wires()
-                    .find(|w| matches!(w, Wire::Audio { from, .. } if from.key == NodeKey::new(2)))
+                    .find(|w| matches!(w, Wire::Audio { from, .. } if from.node == NodeKey::new(2)))
                     .unwrap()
             ),
             length: MAX_LATENCY.samples().get(),
@@ -915,7 +915,7 @@ fn a_needed_output_delay_that_is_missing_is_refused() {
     else {
         panic!("expected a missing output delay");
     };
-    assert_eq!(port.key, NodeKey::new(11));
+    assert_eq!(port.node, NodeKey::new(11));
 }
 
 #[test]
@@ -924,13 +924,13 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
     // wire is 100 frames early.
     let mut graph = Graph::new();
     let (slow, fast, sink) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
-    graph.add(slow, source(100)).unwrap();
+    graph.add_node(slow, source(100)).unwrap();
     let emitter = Declaration::new(Latency::ZERO)
         .event_output(EventCapacity::new(4).unwrap())
         .build()
         .unwrap();
     let [events_out] = emitter.event_outputs().indices().unwrap();
-    graph.add(fast, emitter).unwrap();
+    graph.add_node(fast, emitter).unwrap();
     let receiver = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
         .event_input()
@@ -938,7 +938,7 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
         .unwrap();
     let [audio_in] = receiver.audio_inputs().indices().unwrap();
     let [events_in] = receiver.event_inputs().indices().unwrap();
-    graph.add(sink, receiver).unwrap();
+    graph.add_node(sink, receiver).unwrap();
     graph
         .connect(wire_from(&graph, slow, Port::new(sink, audio_in)))
         .unwrap();
@@ -1063,8 +1063,8 @@ fn mono_draft(
 fn two_outputs(length: Option<usize>) -> (Graph, Draft) {
     let mut graph = Graph::new();
     let (slow, fast) = (NodeKey::new(1), NodeKey::new(2));
-    graph.add(slow, source(100)).unwrap();
-    graph.add(fast, source(0)).unwrap();
+    graph.add_node(slow, source(100)).unwrap();
+    graph.add_node(fast, source(0)).unwrap();
     let first = graph
         .add_output(NodeKey::new(10), ChannelMap::MONO)
         .unwrap();
@@ -1110,9 +1110,9 @@ fn budget_wide(length: Option<usize>) -> (Graph, Draft) {
     let mut graph = Graph::new();
     let (long, short) = (NodeKey::new(1), NodeKey::new(2));
     graph
-        .add(long, source(MAX_LATENCY.samples().get()))
+        .add_node(long, source(MAX_LATENCY.samples().get()))
         .unwrap();
-    graph.add(short, source(0)).unwrap();
+    graph.add_node(short, source(0)).unwrap();
     let out = graph
         .add_output(NodeKey::new(10), ChannelMap::MONO)
         .unwrap();

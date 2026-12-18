@@ -75,10 +75,10 @@ pub(crate) fn diamond() -> (Graph, Draft) {
     let [mix_in] = mix.audio_inputs().indices().unwrap();
 
     let mut graph = Graph::new();
-    graph.add(SRC, src).unwrap();
-    graph.add(A, a).unwrap();
-    graph.add(B, b).unwrap();
-    graph.add(MIX, mix).unwrap();
+    graph.add_node(SRC, src).unwrap();
+    graph.add_node(A, a).unwrap();
+    graph.add_node(B, b).unwrap();
+    graph.add_node(MIX, mix).unwrap();
     let out_in = graph.add_output(OUT, stereo).unwrap();
     let a_to_mix = Wire::Audio {
         from: Port::new(A, a_out),

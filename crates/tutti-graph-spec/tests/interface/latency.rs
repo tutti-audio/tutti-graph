@@ -1,4 +1,4 @@
-//! The latency budget `MAX_LATENCY`: a stated latency past it is refused at `add`, and a wire that
+//! The latency budget `MAX_LATENCY`: a stated latency past it is refused at `add_node`, and a wire that
 //! would make an arrival past it is refused at `connect`. Nothing is clamped.
 
 use tutti_buffers::ChannelMap;
@@ -58,7 +58,7 @@ fn link(graph: &mut Graph, from: u64, to: u64) -> Result<(), EditError> {
 fn nodes(latencies: &[usize]) -> Graph {
     let mut graph = Graph::new();
     for (i, &frames) in latencies.iter().enumerate() {
-        graph.add(key(i as u64 + 1), pass(frames)).unwrap();
+        graph.add_node(key(i as u64 + 1), pass(frames)).unwrap();
     }
     graph.add_output(key(100), ChannelMap::MONO).unwrap();
     graph
@@ -78,7 +78,7 @@ fn refuses(graph: &mut Graph, from: u64, to: u64, frames: usize) {
         })
     );
     assert_eq!(*graph, before);
-    assert!(!graph.contains(wire));
+    assert!(!graph.contains_wire(wire));
 }
 
 #[test]
@@ -89,35 +89,35 @@ fn the_budget_is_ten_seconds_at_192_khz() {
 #[test]
 fn a_latency_of_exactly_the_budget_is_added() {
     let mut graph = Graph::new();
-    graph.add(key(1), pass(MAX)).unwrap();
+    graph.add_node(key(1), pass(MAX)).unwrap();
     assert_eq!(graph.declaration(key(1)).unwrap().latency(), MAX_LATENCY);
 }
 
 #[test]
 fn one_frame_past_the_budget_is_refused_naming_the_node_and_changes_nothing() {
     let mut graph = Graph::new();
-    graph.add(key(9), pass(0)).unwrap();
+    graph.add_node(key(9), pass(0)).unwrap();
     let before = graph.clone();
     let over = latency(MAX + 1);
     assert_eq!(
-        graph.add(key(1), pass(MAX + 1)),
-        Err(EditError::Latency {
+        graph.add_node(key(1), pass(MAX + 1)),
+        Err(EditError::NodeLatency {
             node: key(1),
             latency: over
         })
     );
     assert_eq!(graph, before);
     // The key is free again: the refusal did not take it.
-    graph.add(key(1), pass(MAX)).unwrap();
+    graph.add_node(key(1), pass(MAX)).unwrap();
 }
 
 #[test]
-fn a_duplicate_key_is_reported_before_the_latency() {
+fn a_duplicate_node_is_reported_before_the_latency() {
     let mut graph = Graph::new();
-    graph.add(key(1), pass(0)).unwrap();
+    graph.add_node(key(1), pass(0)).unwrap();
     assert_eq!(
-        graph.add(key(1), pass(MAX + 1)),
-        Err(EditError::DuplicateKey(key(1)))
+        graph.add_node(key(1), pass(MAX + 1)),
+        Err(EditError::DuplicateNode(key(1)))
     );
 }
 
@@ -148,7 +148,7 @@ fn the_wire_that_crosses_is_the_last_one_made_whatever_the_order() {
     link(&mut graph, 2, 100).unwrap();
     refuses(&mut graph, 1, 2, MAX + 1);
     // Without the crossing wire the other edits still work.
-    graph.add(key(3), pass(5)).unwrap();
+    graph.add_node(key(3), pass(5)).unwrap();
     link(&mut graph, 3, 2).unwrap();
 }
 
@@ -237,7 +237,7 @@ fn the_arrival_follows_the_largest_of_many_paths_through_a_wide_sum() {
     link(&mut graph, 4, 5).unwrap();
     link(&mut graph, 5, 6).unwrap();
     // One more node of 1 frame ahead of 5 crosses.
-    graph.add(key(7), pass(1)).unwrap();
+    graph.add_node(key(7), pass(1)).unwrap();
     refuses(&mut graph, 7, 4, MAX + 1);
 }
 
@@ -271,8 +271,8 @@ fn an_event_wire_counts_in_the_arrival() {
     let [events_out] = events.event_outputs().indices().unwrap();
     let [events_in] = sink.event_inputs().indices().unwrap();
     let mut graph = Graph::new();
-    graph.add(key(1), events).unwrap();
-    graph.add(key(2), sink).unwrap();
+    graph.add_node(key(1), events).unwrap();
+    graph.add_node(key(2), sink).unwrap();
     let out = graph.add_output(key(100), ChannelMap::MONO).unwrap();
     let [sink_out] = graph
         .declaration(key(2))

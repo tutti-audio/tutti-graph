@@ -28,10 +28,10 @@ struct Relaxation {
 impl Relaxation {
     fn of(graph: &Graph, extra: Option<(NodeKey, NodeKey)>) -> Self {
         let latency = graph
-            .keys()
+            .node_keys()
             .map(|k| (k, graph.declaration(k).unwrap().latency().samples().get()))
             .collect();
-        let edges = graph.wires().map(Wire::keys).chain(extra).collect();
+        let edges = graph.wires().map(Wire::endpoints).chain(extra).collect();
         Self { latency, edges }
     }
 
@@ -83,7 +83,7 @@ fn compile(graph: &Graph) -> Draft {
     // The delays, in key order, with the delay of an output after the sum of its port.
     let mut delays: BTreeMap<DelaySite, usize> = BTreeMap::new();
     for w in graph.wires() {
-        let (s, n) = w.keys();
+        let (s, n) = w.endpoints();
         let d = a[&n] - a[&s] - relax.latency[&s];
         if d > 0 {
             delays.insert(DelaySite::Wire(w), d);
@@ -128,7 +128,7 @@ fn compile(graph: &Graph) -> Draft {
         let mut sources = Vec::new();
         for from in graph.audio_sources(port) {
             let w = Wire::Audio { from, to: port };
-            let mut v = value_of(from.key);
+            let mut v = value_of(from.node);
             if let Some(&length) = delays.get(&DelaySite::Wire(w)) {
                 let output = fresh();
                 ops.push(Op::DelayAudio(Delay {
@@ -240,7 +240,7 @@ fn run(seed: u64, steps: usize) -> Tally {
     let mut tally = Tally::default();
     let mut next = 1;
     for _ in 0..steps {
-        let keys: Vec<NodeKey> = graph.keys().collect();
+        let keys: Vec<NodeKey> = graph.node_keys().collect();
         let nodes: Vec<NodeKey> = graph.nodes().map(|(k, _)| k).collect();
         match rng.below(10) {
             0 | 1 if nodes.len() < 10 => {
@@ -250,7 +250,7 @@ fn run(seed: u64, steps: usize) -> Tally {
                     2 => 200_000 + rng.below(700_000),
                     _ => MAX - 500 + rng.below(1_000),
                 };
-                let result = graph.add(key(next), pass(frames));
+                let result = graph.add_node(key(next), pass(frames));
                 assert_eq!(result.is_err(), frames > MAX);
                 if result.is_err() {
                     tally.refused_node += 1;
@@ -341,9 +341,9 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
     // The reference compiler is only a witness if it can be refused: lengthen a delay past the
     // budget and `verify` says so.
     let mut graph = Graph::new();
-    graph.add(key(1), pass(MAX)).unwrap();
-    graph.add(key(2), pass(0)).unwrap();
-    graph.add(key(3), pass(0)).unwrap();
+    graph.add_node(key(1), pass(MAX)).unwrap();
+    graph.add_node(key(2), pass(0)).unwrap();
+    graph.add_node(key(3), pass(0)).unwrap();
     graph.add_output(key(100), ChannelMap::MONO).unwrap();
     graph.connect(wire(&graph, 1, 3)).unwrap();
     graph.connect(wire(&graph, 2, 3)).unwrap();

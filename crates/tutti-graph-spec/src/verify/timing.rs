@@ -29,8 +29,8 @@ struct Times {
 /// The node a wire leaves and the node it enters.
 const fn ends(wire: Wire) -> (NodeKey, NodeKey) {
     match wire {
-        Wire::Audio { from, to } => (from.key, to.key),
-        Wire::Event { from, to } => (from.key, to.key),
+        Wire::Audio { from, to } => (from.node, to.node),
+        Wire::Event { from, to } => (from.node, to.node),
     }
 }
 
@@ -82,7 +82,7 @@ impl Times {
         for wire in graph.wires() {
             let mut sites = vec![DelaySite::Wire(wire)];
             if let Wire::Audio { to, .. } = wire
-                && graph.is_output(to.key)
+                && graph.is_output(to.node)
             {
                 sites.push(DelaySite::Output(to));
             }
@@ -105,9 +105,10 @@ impl Times {
                 let reached = self.arrival.get(&from)? + self.latency.get(&from)?;
                 Some(self.arrival.get(&to)?.saturating_sub(reached))
             }
-            DelaySite::Output(port) => {
-                Some(self.alignment.saturating_sub(*self.arrival.get(&port.key)?))
-            }
+            DelaySite::Output(port) => Some(
+                self.alignment
+                    .saturating_sub(*self.arrival.get(&port.node)?),
+            ),
         }
     }
 }

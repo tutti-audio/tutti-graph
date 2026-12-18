@@ -30,11 +30,14 @@ impl Weights {
     /// The weight of a node that was never measured: more than every measured time.
     pub const UNMEASURED: Duration = Duration::MAX;
 
-    /// The weight of the node `key`: its measured time, or [`UNMEASURED`](Self::UNMEASURED) if
+    /// The weight of the node `node`: its measured time, or [`UNMEASURED`](Self::UNMEASURED) if
     /// it has none.
     #[must_use]
-    pub fn get(&self, key: NodeKey) -> Duration {
-        self.measured.get(&key).copied().unwrap_or(Self::UNMEASURED)
+    pub fn get(&self, node: NodeKey) -> Duration {
+        self.measured
+            .get(&node)
+            .copied()
+            .unwrap_or(Self::UNMEASURED)
     }
 
     /// The weight of `task`: the saturating sum of the weights of its ops. A `Process` op weighs

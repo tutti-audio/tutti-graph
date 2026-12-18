@@ -12,7 +12,7 @@ The crate has three objects, each a plain graph-theory structure:
 
 ## The graph
 
-A `Graph` is the structure of a graph: the nodes with their declarations, the outputs with their channel maps, and the audio and event wires. A `Wire` joins an output port to an input port of one signal, as the variant `Wire::Audio` or `Wire::Event`, so an audio output cannot be wired to an event input. Its fields are private and only its edits (`add`, `add_output`, `remove`, `connect`, `disconnect`) change it, so every `Graph` is valid: keys are unique, every wire joins two existing ports of equal channel maps, and the wires form no cycle. A refused edit changes nothing. One latency budget, `MAX_LATENCY` (10 s at 192 kHz), bounds the latency a node states (`add` refuses more with `EditError::Latency`) and every arrival, the largest latency summed over the paths into a node or output (`connect` refuses a wire that would pass it with `EditError::PathLatency`). `Graph::arrivals` gives the arrival of every node and output in one pass. So no delay in a plan is longer than the budget, and a graph built by accepted edits always compiles to a plan `verify` accepts. The events a sum of event wires holds are the sum of its sources' `EventCapacity`, and never more than `EventCapacity::MAX`: `connect` refuses the wire that would pass it (`EditError::SumCapacity`) and `verify` refuses a plan whose sum does (`VerifyError::EventSumCapacity`). A `Graph` holds no gain, range, fade, mode, mix or smoothing.
+A `Graph` is the structure of a graph: the nodes with their declarations, the outputs with their channel maps, and the audio and event wires. A `Wire` joins an output port to an input port of one signal, as the variant `Wire::Audio` or `Wire::Event`, so an audio output cannot be wired to an event input. Its fields are private and only its edits (`add`, `add_output`, `remove`, `connect`, `disconnect`) change it, so every `Graph` is valid: keys are unique, every wire joins two existing ports of equal channel maps, and the wires form no cycle. A refused edit changes nothing. One latency budget, `MAX_LATENCY` (10 s at 192 kHz), bounds the latency a node states (`add` refuses more with `EditError::NodeLatency`) and every arrival, the largest latency summed over the paths into a node or output (`connect` refuses a wire that would pass it with `EditError::PathLatency`). `Graph::arrivals` gives the arrival of every node and output in one pass. So no delay in a plan is longer than the budget, and a graph built by accepted edits always compiles to a plan `verify` accepts. The events a sum of event wires holds are the sum of its sources' `EventCapacity`, and never more than `EventCapacity::MAX`: `connect` refuses the wire that would pass it (`EditError::EventSumCapacity`) and `verify` refuses a plan whose sum does (`VerifyError::EventSumCapacity`). A `Graph` holds no gain, range, fade, mode, mix or smoothing.
 
 ## The program
 
@@ -38,7 +38,7 @@ use tutti_units::Latency;
 let mut graph = Graph::new();
 let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 let [from] = source.audio_outputs().indices()?;
-graph.add(NodeKey::new(1), source)?;
+graph.add_node(NodeKey::new(1), source)?;
 let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
 graph.connect(Wire::Audio { from: Port::new(NodeKey::new(1), from), to })?;
 # Ok::<(), Box<dyn std::error::Error>>(())

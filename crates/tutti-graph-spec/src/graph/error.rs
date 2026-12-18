@@ -12,21 +12,21 @@ use tutti_units::Latency;
 pub enum EditError {
     /// The key is already a node or an output of the `Graph`.
     #[error("the key {0} is already in the graph")]
-    DuplicateKey(NodeKey),
+    DuplicateNode(NodeKey),
     /// The call names a node or output that is not in the `Graph`.
     #[error("no node or output has the key {0}")]
     UnknownNode(NodeKey),
     /// The call names a port past the node's ports of that kind.
-    #[error("the node {key} has no {kind} port at position {position}: it has {count}")]
+    #[error("the node {node} has no {port_kind} port at position {position}: it has {port_count}")]
     UnknownPort {
         /// The node the call named.
-        key: NodeKey,
+        node: NodeKey,
         /// The kind of the port.
-        kind: PortKind,
+        port_kind: PortKind,
         /// The position the call named.
         position: usize,
         /// How many ports of that kind the node has.
-        count: usize,
+        port_count: usize,
     },
     /// The two ports of a wire have different channel maps. A channel map is large, so the
     /// variant boxes both.
@@ -46,23 +46,23 @@ pub enum EditError {
     /// The wire would make the sum at its event input port hold more events than an
     /// [`EventCapacity`] can.
     #[error(
-        "the wire {wire} would make the sum at {port} hold {events} events, at most {} fit",
+        "the wire {wire} would make the sum at {port} hold {total_events} events, at most {} fit",
         EventCapacity::MAX.get()
     )]
-    SumCapacity {
+    EventSumCapacity {
         /// The wire that was refused.
         wire: Wire,
         /// The event input port the wires sum at.
         port: Port<EventInput>,
         /// The events the sum would hold: the sum of the capacities of its sources.
-        events: usize,
+        total_events: usize,
     },
     /// The latency a node states is past [`MAX_LATENCY`].
     #[error(
         "the node {node} states a latency of {} frames, past the budget of {} frames",
         .latency.samples().get(), MAX_LATENCY.samples().get()
     )]
-    Latency {
+    NodeLatency {
         /// The node whose declaration was refused.
         node: NodeKey,
         /// The latency it states.

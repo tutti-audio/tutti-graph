@@ -269,10 +269,10 @@ fn check_buffers<K: SignalKind>(
 /// Whether `site` is an audio wire of the `Graph`, or an audio input port of one of its outputs.
 fn audio_site_exists(graph: &Graph, site: DelaySite) -> bool {
     match site {
-        DelaySite::Wire(wire) => matches!(wire, Wire::Audio { .. }) && graph.contains(wire),
+        DelaySite::Wire(wire) => matches!(wire, Wire::Audio { .. }) && graph.contains_wire(wire),
         DelaySite::Output(port) => graph
-            .declaration(port.key)
-            .filter(|_| graph.is_output(port.key))
+            .declaration(port.node)
+            .filter(|_| graph.is_output(port.node))
             .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     }
 }
@@ -280,7 +280,7 @@ fn audio_site_exists(graph: &Graph, site: DelaySite) -> bool {
 /// Whether `site` is an event wire of the `Graph`. An output has no event port.
 fn event_site_exists(graph: &Graph, site: DelaySite) -> bool {
     match site {
-        DelaySite::Wire(wire) => matches!(wire, Wire::Event { .. }) && graph.contains(wire),
+        DelaySite::Wire(wire) => matches!(wire, Wire::Event { .. }) && graph.contains_wire(wire),
         DelaySite::Output(_) => false,
     }
 }
