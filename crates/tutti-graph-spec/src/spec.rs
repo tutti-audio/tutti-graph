@@ -39,17 +39,6 @@ pub struct PortRef {
     pub position: usize,
 }
 
-/// The two channel maps of a wire that cannot join. A channel map is large, so
-/// [`EditError::ChannelMismatch`] boxes this.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
-pub struct MapMismatch {
-    /// The map of the output port.
-    pub from: ChannelMap,
-    /// The map of the input port.
-    pub to: ChannelMap,
-}
-
 /// Why an edit of a [`Spec`] was refused. A refused edit leaves the `Spec` unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -71,9 +60,15 @@ pub enum EditError {
         /// How many ports of that kind the node has.
         count: usize,
     },
-    /// The two ports of a wire have different channel maps.
-    #[error(transparent)]
-    ChannelMismatch(Box<MapMismatch>),
+    /// The two ports of a wire have different channel maps. A channel map is large, so the
+    /// variant boxes both.
+    #[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
+    ChannelMismatch {
+        /// The map of the output port.
+        from: Box<ChannelMap>,
+        /// The map of the input port.
+        to: Box<ChannelMap>,
+    },
     /// The wire is already in the `Spec`.
     #[error("the wire {0} is already in the graph")]
     DuplicateWire(AnyWire),
@@ -415,10 +410,10 @@ impl Spec {
         if let Some((from, to)) = self.ports_of(wire)?
             && from != to
         {
-            return Err(EditError::ChannelMismatch(Box::new(MapMismatch {
-                from: *from,
-                to: *to,
-            })));
+            return Err(EditError::ChannelMismatch {
+                from: Box::new(*from),
+                to: Box::new(*to),
+            });
         }
         if self.contains_wire(wire) {
             return Err(EditError::DuplicateWire(wire));

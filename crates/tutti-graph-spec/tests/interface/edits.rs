@@ -5,9 +5,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, PortKind,
 };
-use tutti_graph_spec::{
-    AnyWire, AudioWire, EditError, EventWire, MapMismatch, NodeKey, Port, PortRef, Spec,
-};
+use tutti_graph_spec::{AnyWire, AudioWire, EditError, EventWire, NodeKey, Port, PortRef, Spec};
 use tutti_units::Latency;
 
 fn key(n: u64) -> NodeKey {
@@ -203,10 +201,10 @@ fn only_equal_channel_maps_join() {
             } else {
                 assert_eq!(
                     refused(&mut spec, |s| s.connect(w)),
-                    EditError::ChannelMismatch(Box::new(MapMismatch {
-                        from: *from,
-                        to: *to
-                    })),
+                    EditError::ChannelMismatch {
+                        from: Box::new(*from),
+                        to: Box::new(*to),
+                    },
                     "{from:?} into {to:?}"
                 );
             }
