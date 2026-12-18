@@ -1,8 +1,8 @@
 //! The plan: a compiled `Spec`, as plain data.
 
 use crate::program::Program;
-use crate::schedule::Schedule;
 use crate::slots::Slots;
+use tutti_graph_pool::Schedule;
 use tutti_units::Samples;
 
 /// The compiled form of a [`Spec`](crate::Spec): what a block runs, where its values live and in

@@ -1,12 +1,12 @@
 //! The program: the ops one block runs and the values they read and write.
 
 use crate::key::{AudioWire, EventWire, NodeKey, Port};
-use crate::schedule::TaskId;
 use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::AudioInput;
+use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
 /// The two kinds of value: [`Audio`] and [`Event`].

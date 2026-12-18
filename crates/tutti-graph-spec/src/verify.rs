@@ -9,11 +9,11 @@ use crate::plan::Plan;
 use crate::program::{
     Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, Values,
 };
-use crate::schedule::TaskId;
 use crate::slots::Arena;
 use crate::spec::{PortRef, Spec};
 use core::fmt;
 use tutti_graph_node::PortKind;
+use tutti_graph_pool::TaskId;
 
 /// The two streams of values a plan carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -21,6 +21,8 @@ workspace = true
 [dependencies]
 # `Declaration`, `RenderConfig`, the port indices and `PortKind`: what a node states and a wire names.
 tutti-graph-node.workspace = true
+# `Schedule`, `TaskId` and `ScheduleError`: the order and stages of a plan's tasks, re-exported.
+tutti-graph-pool.workspace = true
 # `Samples` and `Latency`: the lengths of delays, the arrival of a node and `MAX_NODE_LATENCY`.
 tutti-units.workspace = true
 # `ChannelMap` and `ChannelCount`: the widths of ports, values and runs.
