@@ -105,12 +105,12 @@ fn run_without_allocating<F: Float>(mode: RenderMode) {
     for _ in 0..4 {
         assert_no_alloc(|| rig.run(frames, output).unwrap());
     }
-    assert_eq!(rig.faults(), 0);
+    assert!(rig.panic_message().is_none());
     // A short block and a full one allocate nothing either; the event at offset 2 is past a block of one.
     rig.event_input_mut(event_inputs).clear();
     assert_no_alloc(|| rig.run(Samples::new(1), output).unwrap());
     assert_no_alloc(|| rig.run(Samples::new(64), output).unwrap());
-    assert_eq!(rig.faults(), 0);
+    assert!(rig.panic_message().is_none());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
     );
     // The panic itself allocates its payload: that call is outside the gate.
     rig.run(Samples::new(8), output).unwrap();
-    assert_eq!(rig.faults(), 1);
+    assert!(rig.panic_message().is_some());
     assert_no_alloc(|| rig.run(Samples::new(8), output).unwrap());
-    assert_eq!(rig.faults(), 1);
+    assert!(rig.panic_message().is_some());
 }

@@ -54,7 +54,6 @@ pub struct Rig<F: Float> {
     event_inputs: Vec<EventBuf<Ump>>,
     event_outputs: Vec<EventBuf<Ump>>,
     fuse: Fuse,
-    faults: u64,
     payload: Option<Payload>,
     /// The frames of the last block: the part of each run a call wrote.
     last: Samples,
@@ -64,7 +63,7 @@ impl<F: Float> std::fmt::Debug for Rig<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Rig")
             .field("declaration", &self.declaration)
-            .field("faults", &self.faults)
+            .field("fused", &self.payload.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -117,7 +116,6 @@ impl<F: Float> Rig<F> {
             event_inputs,
             event_outputs,
             fuse: Fuse::new(),
-            faults: 0,
             payload: None,
             last: longest,
         }
@@ -254,7 +252,6 @@ impl<F: Float> Rig<F> {
         match ran {
             Fused::Ran(()) => {}
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
-                self.faults += 1;
                 self.payload = Some(payload);
                 self.silence();
             }
@@ -288,12 +285,6 @@ impl<F: Float> Rig<F> {
                     .iter()
                     .all(|plane| plane.iter().all(|x| Into::<f64>::into(*x).is_finite()))
         })
-    }
-
-    /// The number of calls that panicked: zero, or one, because the fuse refuses every later call.
-    #[must_use]
-    pub fn faults(&self) -> u64 {
-        self.faults
     }
 
     /// The message of the panic that fused the node, if one did.

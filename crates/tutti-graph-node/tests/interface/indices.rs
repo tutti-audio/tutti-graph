@@ -135,13 +135,13 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
         for block in 1..=3 {
             rig.run(Samples::new(8), at_zero()).unwrap();
             bystander.run(Samples::new(8), at_zero()).unwrap();
-            assert_eq!(rig.faults(), 1, "{call:?} block {block}");
+            assert!(rig.panic_message().is_some(), "{call:?} block {block}");
             assert_eq!(
                 rig.audio_output(out).plane(0),
                 &[0.0; 8],
                 "{call:?} block {block}"
             );
-            assert_eq!(bystander.faults(), 0);
+            assert!(bystander.panic_message().is_none());
             assert_eq!(bystander.audio_output(out).plane(0), &[0.25; 8]);
         }
         let message = rig.panic_message().unwrap();
@@ -179,7 +179,7 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
     b.run(Samples::new(8), at_zero()).unwrap();
     a.run(Samples::new(8), at_zero()).unwrap();
     let [a0, a1] = a.declaration().audio_outputs().indices().unwrap();
-    assert_eq!(a.faults(), 0);
+    assert!(a.panic_message().is_none());
     assert_eq!(a.audio_output(a0).plane(0), &[0.0; 8]);
     assert_eq!(a.audio_output(a1).plane(0), &[1.0; 8]);
     // No cell of the other node's runs changed.

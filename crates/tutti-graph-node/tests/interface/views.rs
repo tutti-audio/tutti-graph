@@ -235,7 +235,7 @@ fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
         let block = rig.audio_output(out);
         let expected = if call < 3 { 0.75 } else { 0.0 };
         assert_eq!(block.plane(0), &[expected; 8], "call {call}");
-        assert_eq!(rig.faults(), u64::from(call >= 3), "call {call}");
+        assert_eq!(rig.panic_message().is_some(), call >= 3, "call {call}");
     }
     assert_eq!(rig.panic_message(), Some("blown on call 3"));
 }
