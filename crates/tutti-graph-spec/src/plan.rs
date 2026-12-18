@@ -19,7 +19,7 @@ use tutti_graph_pool::Schedule;
 pub struct Plan {
     /// The ops, values and delays.
     pub program: Program,
-    /// The run of each value.
+    /// The buffer of each value.
     pub slots: Slots,
     /// Where each stage of the tasks ends.
     pub schedule: Schedule,

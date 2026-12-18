@@ -13,8 +13,8 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, Delay, DelayId, Event, EventWire,
-    Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots,
+    Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, BufferId, Delay, DelayId, Event,
+    EventWire, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots,
     Spec, Tables, Task, ValueId, Values,
 };
 use tutti_units::{Latency, Samples};
@@ -41,8 +41,8 @@ pub(crate) fn audio_value(id: u32) -> ValueId<Audio> {
     ValueId::new(id)
 }
 
-fn run(id: u32) -> RunId<Audio> {
-    RunId::new(id)
+fn buffer(id: u32) -> BufferId<Audio> {
+    BufferId::new(id)
 }
 
 /// The spec of the diamond and the plan that compiles it.
@@ -169,8 +169,8 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         [(OUT, Input::Value(v(5)))],
     );
     let slots = Slots::new(
-        Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(run), [ChannelCount::STEREO; 6]),
-        Arena::<Event>::new([RunId::new(1)], [None, EventCapacity::new(8)]),
+        Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(buffer), [ChannelCount::STEREO; 6]),
+        Arena::<Event>::new([BufferId::new(1)], [None, EventCapacity::new(8)]),
     );
     let schedule = Schedule::new([1, 2, 1]).unwrap();
     let plan = Plan::new(program, slots, schedule, Alignment::new(Samples::new(64)));

@@ -16,9 +16,9 @@ pub const MAX_PORTS: usize = 64;
 /// The capacity of an event output is fixed when the node is built and the output refuses a push
 /// past it. A value that joins event wires holds the sum of its sources' capacities, which may
 /// pass the capacity of any one output but never this ceiling: the graph refuses the wire that
-/// would make it. A run of that many events is `1_048_576 * 24` bytes, 24 MiB (an event is a
-/// 4-word message and its offset). A plan sizes an event run `Option<EventCapacity>`: `None` is the
-/// idle run, which holds no event.
+/// would make it. A buffer of that many events is `1_048_576 * 24` bytes, 24 MiB (an event is a
+/// 4-word message and its offset). A plan sizes an event buffer `Option<EventCapacity>`: `None` is the
+/// idle buffer, which holds no event.
 ///
 /// ```
 /// use tutti_graph_node::EventCapacity;

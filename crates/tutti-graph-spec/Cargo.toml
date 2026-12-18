@@ -25,7 +25,7 @@ tutti-graph-node.workspace = true
 tutti-graph-pool.workspace = true
 # `Samples` and `Latency`: the lengths of delays, the arrival of a node and `MAX_NODE_LATENCY`.
 tutti-units.workspace = true
-# `ChannelMap` and `ChannelCount`: the widths of ports, values and runs.
+# `ChannelMap` and `ChannelCount`: the widths of ports, values and buffers.
 tutti-buffers.workspace = true
 # The `Error` derive of the crate's errors.
 thiserror.workspace = true

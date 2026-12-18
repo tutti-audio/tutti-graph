@@ -147,9 +147,9 @@ impl OutputFrame {
 
 /// The ports of one call: the table every port index of the node is resolved through.
 ///
-/// The renderer builds one per call from the runs of the node's `Process` op, an input and an output
+/// The renderer builds one per call from the buffers of the node's `Process` op, an input and an output
 /// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
-/// A position in a list is a port index. The views are the whole runs; [`Io`] narrows each to the
+/// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
 /// block's frames when a node asks for it.
 #[derive(Debug)]
 pub struct Views<'b, F: Float> {
@@ -171,47 +171,47 @@ impl<'b, F: Float> Views<'b, F> {
         }
     }
 
-    /// Appends the next audio input port, whose run is `run`.
+    /// Appends the next audio input port, whose buffer is `buffer`.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio inputs.
-    pub fn push_audio_input(&mut self, run: Planes<'b, F>) -> Result<(), TooManyPorts> {
+    pub fn push_audio_input(&mut self, buffer: Planes<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_inputs
-            .try_push(run)
+            .try_push(buffer)
             .map_err(|_| too_many(PortKind::AudioInput))
     }
 
-    /// Appends the next audio output port, whose run is `run`.
+    /// Appends the next audio output port, whose buffer is `buffer`.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio outputs.
-    pub fn push_audio_output(&mut self, run: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
+    pub fn push_audio_output(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_outputs
-            .try_push(run)
+            .try_push(buffer)
             .map_err(|_| too_many(PortKind::AudioOutput))
     }
 
-    /// Appends the next event input port, whose run is `run`.
+    /// Appends the next event input port, whose buffer is `buffer`.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event inputs.
-    pub fn push_event_input(&mut self, run: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
+    pub fn push_event_input(&mut self, buffer: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
         self.event_inputs
-            .try_push(run)
+            .try_push(buffer)
             .map_err(|_| too_many(PortKind::EventInput))
     }
 
-    /// Appends the next event output port, whose run is `run`.
+    /// Appends the next event output port, whose buffer is `buffer`.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event outputs.
-    pub fn push_event_output(&mut self, run: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+    pub fn push_event_output(&mut self, buffer: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
         self.event_outputs
-            .try_push(run)
+            .try_push(buffer)
             .map_err(|_| too_many(PortKind::EventOutput))
     }
 }
@@ -292,7 +292,7 @@ pub struct Io<'a, 'b, F: Float> {
 impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// The `Io` of a call over `views`, for a block of `frames` frames whose output frame is `output`.
     ///
-    /// The renderer's constructor. `frames` is at most the length of every run in `views`.
+    /// The renderer's constructor. `frames` is at most the length of every buffer in `views`.
     ///
     /// # Errors
     ///
@@ -341,11 +341,11 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         } = &mut *self.views;
         (
             Inputs {
-                runs: audio_inputs,
+                buffers: audio_inputs,
                 frames,
             },
             Outputs {
-                runs: audio_outputs,
+                buffers: audio_outputs,
                 frames,
             },
         )
@@ -417,7 +417,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 /// The audio inputs of one call, as [`Io::audio`] gives them.
 #[derive(Debug)]
 pub struct Inputs<'a, 'b, F: Float> {
-    runs: &'a [Planes<'b, F>],
+    buffers: &'a [Planes<'b, F>],
     frames: Samples,
 }
 
@@ -425,13 +425,13 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
     /// The number of audio input ports.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.runs.len()
+        self.buffers.len()
     }
 
     /// Whether the node has no audio input port.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty()
+        self.buffers.is_empty()
     }
 
     /// The input at `port`, as many channels as its map and as many frames as the block.
@@ -443,7 +443,7 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
     #[track_caller]
     pub fn get(&self, port: AudioInput) -> Planes<'b, F> {
         read(
-            entry(self.runs, port.position(), PortKind::AudioInput),
+            entry(self.buffers, port.position(), PortKind::AudioInput),
             self.frames,
         )
     }
@@ -451,17 +451,17 @@ impl<'b, F: Float> Inputs<'_, 'b, F> {
     /// Every input in port order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)> + Clone {
         let frames = self.frames;
-        self.runs
+        self.buffers
             .iter()
             .zip(0..u8::MAX)
-            .map(move |(run, position)| (index(position), read(run, frames)))
+            .map(move |(buffer, position)| (index(position), read(buffer, frames)))
     }
 }
 
 /// The audio outputs of one call, as [`Io::audio`] gives them.
 #[derive(Debug)]
 pub struct Outputs<'a, 'b, F: Float> {
-    runs: &'a mut [PlanesMut<'b, F>],
+    buffers: &'a mut [PlanesMut<'b, F>],
     frames: Samples,
 }
 
@@ -469,13 +469,13 @@ impl<'b, F: Float> Outputs<'_, 'b, F> {
     /// The number of audio output ports.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.runs.len()
+        self.buffers.len()
     }
 
     /// Whether the node has no audio output port.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty()
+        self.buffers.is_empty()
     }
 
     /// The output at `port`, as many channels as its map and as many frames as the block. Its
@@ -487,7 +487,7 @@ impl<'b, F: Float> Outputs<'_, 'b, F> {
     #[track_caller]
     pub fn get_mut(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
         write(
-            entry_mut(self.runs, port.position(), PortKind::AudioOutput),
+            entry_mut(self.buffers, port.position(), PortKind::AudioOutput),
             self.frames,
         )
     }
@@ -495,10 +495,10 @@ impl<'b, F: Float> Outputs<'_, 'b, F> {
     /// Every output in port order.
     pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (AudioOutput, PlanesMut<'_, F>)> {
         let frames = self.frames;
-        self.runs
+        self.buffers
             .iter_mut()
             .zip(0..u8::MAX)
-            .map(move |(run, position)| (index(position), write(run, frames)))
+            .map(move |(buffer, position)| (index(position), write(buffer, frames)))
     }
 }
 
@@ -507,7 +507,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_table_of_four_runs_is_not_larger_than_the_stack_budget() {
+    fn a_table_of_four_buffers_is_not_larger_than_the_stack_budget() {
         let size = core::mem::size_of::<Views<'static, f64>>();
         assert!(size <= 8 * 1024, "{size}");
     }

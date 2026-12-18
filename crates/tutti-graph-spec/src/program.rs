@@ -59,8 +59,8 @@ impl fmt::Display for ValueKind {
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     /// This kind as a run-time value.
     const KIND: ValueKind;
-    /// The size of a value and of a run: a width in channels or a capacity in events, where `None`
-    /// is no event (the idle run).
+    /// The size of a value and of a buffer: a width in channels or a capacity in events, where `None`
+    /// is no event (the idle buffer).
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
     type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
@@ -128,8 +128,8 @@ kind_id! {
     ValueId
 }
 kind_id! {
-    /// The id of a run of kind `K`: its position in the arena of that kind. Run 0 is the idle run.
-    RunId
+    /// The id of a buffer of kind `K`: its position in the arena of that kind. Buffer 0 is the idle buffer.
+    BufferId
 }
 kind_id! {
     /// The id of a delay of kind `K`: its position in the program's list of delays of that kind.
@@ -192,10 +192,10 @@ impl<K: Kind> Values<K> {
     }
 }
 
-/// What an input port reads: the idle run, or the value of an op.
+/// What an input port reads: the idle buffer, or the value of an op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Input<K> {
-    /// The port has no wire and reads the arena's idle run: silence for audio, no events.
+    /// The port has no wire and reads the arena's idle buffer: silence for audio, no events.
     Idle,
     /// The port reads this value.
     Value(ValueId<K>),
@@ -257,8 +257,8 @@ impl<K: Kind> Tables<K> {
 
 /// A node's one op: call its processor.
 ///
-/// There is one value for each output port, and the run of each value comes from the arena's
-/// `of_value`. An input port reads a value or the idle run.
+/// There is one value for each output port, and the buffer of each value comes from the arena's
+/// `of_value`. An input port reads a value or the idle buffer.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,7 +294,7 @@ impl Process {
     }
 }
 
-/// What a node's ports of one kind are bound to: the input ports read a value or the idle run, and
+/// What a node's ports of one kind are bound to: the input ports read a value or the idle buffer, and
 /// each output port writes a value.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).

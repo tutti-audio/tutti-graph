@@ -4,8 +4,8 @@ use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, EventCapacity};
 use tutti_graph_spec::{
-    Arena, Audio, AudioDelayKey, Delay, Event, Input, Join, MAX_LATENCY, NodeIndex, NodeKey, Op,
-    OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
+    Arena, Audio, AudioDelayKey, BufferId, Delay, Event, Input, Join, MAX_LATENCY, NodeIndex,
+    NodeKey, Op, OpAt, Plan, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -113,61 +113,61 @@ fn an_op_that_reads_its_own_output_is_refused() {
     );
 }
 
-// Storage: values that share a run have disjoint stage intervals.
+// Storage: values that share a buffer have disjoint stage intervals.
 
 #[test]
-fn two_values_live_in_one_stage_in_one_run_are_refused() {
+fn two_values_live_in_one_stage_in_one_buffer_are_refused() {
     // v3 and v4 are both written in stage 2.
-    let error = refuse(|plan| plan.slots.audio.of_value[4] = RunId::new(1));
+    let error = refuse(|plan| plan.slots.audio.of_value[4] = BufferId::new(1));
     assert!(matches!(
         error,
-        VerifyError::SharedRun { kind: ValueKind::Audio, run: 1, first, second }
+        VerifyError::SharedBuffer { kind: ValueKind::Audio, buffer: 1, first, second }
             if first == audio(3) && second == audio(4)
     ));
 }
 
 #[test]
 fn a_value_is_live_until_its_last_read() {
-    // v1 is written in stage 1 and read in stage 2, so v3 (written in stage 2) cannot take its run.
-    let error = refuse(|plan| plan.slots.audio.of_value[3] = RunId::new(2));
+    // v1 is written in stage 1 and read in stage 2, so v3 (written in stage 2) cannot take its buffer.
+    let error = refuse(|plan| plan.slots.audio.of_value[3] = BufferId::new(2));
     assert!(matches!(
         error,
-        VerifyError::SharedRun { first, second, .. } if first == audio(1) && second == audio(3)
+        VerifyError::SharedBuffer { first, second, .. } if first == audio(1) && second == audio(3)
     ));
 }
 
 #[test]
 fn an_output_value_is_live_to_the_end() {
     // v5 is the output's value, so it is live past stage 2 and overlaps v3 in stage 2.
-    let error = refuse(|plan| plan.slots.audio.of_value[5] = RunId::new(1));
-    assert!(matches!(error, VerifyError::SharedRun { .. }), "{error}");
+    let error = refuse(|plan| plan.slots.audio.of_value[5] = BufferId::new(1));
+    assert!(matches!(error, VerifyError::SharedBuffer { .. }), "{error}");
 }
 
 #[test]
 fn an_output_value_stays_live_after_the_last_stage() {
-    // The output reads v0, which is read last in stage 1; v3 is written in stage 2 into its run.
+    // The output reads v0, which is read last in stage 1; v3 is written in stage 2 into its buffer.
     // The app reads an output after the render, so v0 is live to the end and the share is refused.
     let error = refuse(|plan| plan.program.outputs = [(OUT, Input::Value(audio_value(0)))].into());
     assert!(matches!(
         error,
-        VerifyError::SharedRun { first, second, .. } if first == audio(0) && second == audio(3)
+        VerifyError::SharedBuffer { first, second, .. } if first == audio(0) && second == audio(3)
     ));
 }
 
 #[test]
-fn a_value_in_the_idle_run_is_refused() {
+fn a_value_in_the_idle_buffer_is_refused() {
     let error = refuse(|plan| plan.slots.audio.of_value[0] = Arena::<Audio>::idle());
-    assert_eq!(error, VerifyError::IdleRunAssigned { value: audio(0) });
+    assert_eq!(error, VerifyError::ValueInIdleBuffer { value: audio(0) });
 }
 
 #[test]
-fn an_event_value_in_the_idle_run_is_refused() {
+fn an_event_value_in_the_idle_buffer_is_refused() {
     let error = refuse(|plan| {
         plan.slots.events.sizes[0] = EventCapacity::new(8);
         plan.slots.events.of_value[0] = Arena::<Event>::idle();
     });
     assert!(
-        matches!(error, VerifyError::IdleRunAssigned { value } if value.kind == ValueKind::Event)
+        matches!(error, VerifyError::ValueInIdleBuffer { value } if value.kind == ValueKind::Event)
     );
 }
 
@@ -178,25 +178,27 @@ const INTERVALS: [(usize, usize); 6] = [(0, 1), (1, 2), (1, 2), (2, 2), (2, 2), 
 #[test]
 fn every_single_reassignment_is_accepted_exactly_when_the_intervals_are_disjoint() {
     let (spec, plan) = diamond();
-    let runs = plan.slots.audio.sizes.len() as u32;
+    let buffers = plan.slots.audio.sizes.len() as u32;
     let overlap =
         |a: usize, b: usize| INTERVALS[a].0 <= INTERVALS[b].1 && INTERVALS[b].0 <= INTERVALS[a].1;
     let mut accepted = 0;
     for value in 0..6 {
-        for run in 0..runs {
+        for buffer in 0..buffers {
             let mut plan = plan.clone();
-            plan.slots.audio.of_value[value] = RunId::new(run);
+            plan.slots.audio.of_value[value] = BufferId::new(buffer);
             let others = plan.slots.audio.of_value.clone();
-            let safe = run != 0
+            let safe = buffer != 0
                 && (0..6).all(|other| {
-                    other == value || others[other] != RunId::new(run) || !overlap(value, other)
+                    other == value
+                        || others[other] != BufferId::new(buffer)
+                        || !overlap(value, other)
                 });
             let verdict = VerifiedPlan::verify(&spec, plan);
-            assert_eq!(verdict.is_ok(), safe, "value {value} into run {run}");
+            assert_eq!(verdict.is_ok(), safe, "value {value} into buffer {buffer}");
             accepted += usize::from(safe);
         }
     }
-    // Each value keeps its own run, and some move to a free or compatible run.
+    // Each value keeps its own buffer, and some move to a free or compatible buffer.
     assert!(accepted >= 6);
 }
 
@@ -306,7 +308,7 @@ fn a_value_nobody_writes_is_refused() {
         ]
         .concat()
         .into();
-        plan.slots.audio.of_value = [plan.slots.audio.of_value.to_vec(), vec![RunId::new(1)]]
+        plan.slots.audio.of_value = [plan.slots.audio.of_value.to_vec(), vec![BufferId::new(1)]]
             .concat()
             .into();
     });
@@ -353,29 +355,29 @@ fn an_id_out_of_range_is_refused() {
 }
 
 #[test]
-fn a_run_of_the_wrong_size_is_refused() {
+fn a_buffer_of_the_wrong_size_is_refused() {
     let error = refuse(|plan| plan.slots.audio.sizes[1] = ChannelCount::MONO);
     assert!(matches!(
         error,
-        VerifyError::RunSize { value, run: 1, expected: 2, found: 1 } if value == audio(0)
+        VerifyError::BufferSize { value, buffer: 1, expected: 2, found: 1 } if value == audio(0)
     ));
 }
 
 #[test]
-fn a_run_that_does_not_exist_is_refused() {
-    let error = refuse(|plan| plan.slots.audio.of_value[2] = RunId::new(40));
+fn a_buffer_that_does_not_exist_is_refused() {
+    let error = refuse(|plan| plan.slots.audio.of_value[2] = BufferId::new(40));
     assert_eq!(
         error,
-        VerifyError::UnknownRun {
+        VerifyError::UnknownBuffer {
             value: audio(2),
-            run: 40
+            buffer: 40
         }
     );
 }
 
 #[test]
 fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
-    // a's output port is stereo; make its value and the value's run mono.
+    // a's output port is stereo; make its value and the value's buffer mono.
     let error = refuse(|plan| {
         plan.program.audio.values.sizes[1] = ChannelCount::MONO;
         plan.slots.audio.sizes[2] = ChannelCount::MONO;
@@ -407,12 +409,12 @@ fn an_event_output_of_the_wrong_capacity_is_refused() {
 }
 
 #[test]
-fn an_idle_run_narrower_than_its_port_is_refused() {
-    // src's audio input is unwired, so it reads the idle run.
+fn an_idle_buffer_narrower_than_its_port_is_refused() {
+    // src's audio input is unwired, so it reads the idle buffer.
     let error = refuse(|plan| plan.slots.audio.sizes[0] = ChannelCount::MONO);
     assert!(matches!(
         error,
-        VerifyError::IdleRunTooNarrow {
+        VerifyError::IdleBufferTooNarrow {
             expected: 2,
             idle: 1,
             ..
@@ -497,7 +499,7 @@ fn with_event_join(out: usize) -> (tutti_graph_spec::Spec, Plan) {
     let e = tutti_graph_spec::ValueId::<Event>::new;
     plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
-    plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
+    plan.slots.events.of_value = [BufferId::new(1), BufferId::new(2)].into();
     let mut ops = ops_of(&mut plan, 3);
     ops.insert(
         0,
@@ -599,13 +601,13 @@ fn the_first_failing_check_is_the_error() {
     // A plan that breaks all three: the well-formed check names it.
     let error = refuse(|plan| {
         arrange(plan, &[0, 3, 1, 2], &[1, 1, 2]);
-        plan.slots.audio.of_value[4] = RunId::new(1);
+        plan.slots.audio.of_value[4] = BufferId::new(1);
         plan.program.nodes = [SRC, A, B].into();
     });
     assert_eq!(error, VerifyError::NodeTable);
     let error = refuse(|plan| {
         arrange(plan, &[0, 3, 1, 2], &[1, 1, 2]);
-        plan.slots.audio.of_value[4] = RunId::new(1);
+        plan.slots.audio.of_value[4] = BufferId::new(1);
     });
     assert!(
         matches!(error, VerifyError::ReadBeforeWrite { .. }),
@@ -616,15 +618,15 @@ fn the_first_failing_check_is_the_error() {
 // Delays: one align for each delay line, and a bounded length.
 
 /// The diamond with a second align, of the value `mix.out`, that names delay `delay` and writes a
-/// new value in a run of its own.
+/// new value in a buffer of its own.
 fn with_second_align(delay: u32) -> (tutti_graph_spec::Spec, Plan) {
     let (spec, mut plan) = diamond();
     let v = audio_value;
     plan.program.audio.values = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
     plan.slots.audio.sizes = [ChannelCount::STEREO; 7].into();
-    let mut runs = plan.slots.audio.of_value.to_vec();
-    runs.push(RunId::new(6));
-    plan.slots.audio.of_value = runs.into();
+    let mut buffers = plan.slots.audio.of_value.to_vec();
+    buffers.push(BufferId::new(6));
+    plan.slots.audio.of_value = buffers.into();
     let mut ops = ops_of(&mut plan, 3);
     ops.push(Op::AlignAudio(tutti_graph_spec::Align {
         source: v(5),
@@ -694,7 +696,7 @@ fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Spec, 
     let e = tutti_graph_spec::ValueId::<Event>::new;
     plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
-    plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
+    plan.slots.events.of_value = [BufferId::new(1), BufferId::new(2)].into();
     let mut ops = ops_of(&mut plan, 3);
     ops.insert(
         0,

@@ -1,14 +1,14 @@
 //! T7: whatever `verify` accepts, a schedule simulator gets the serial result from.
 //!
-//! The simulator treats a run as a cell of one number. `Process` is a deterministic function of its
+//! The simulator treats a buffer as a cell of one number. `Process` is a deterministic function of its
 //! input values, `Join` wraps-adds, `Align` is a function of its source and its delay. It runs the
-//! tasks of each stage in every order (or seeded shuffles for a wide stage) over shared runs whose
+//! tasks of each stage in every order (or seeded shuffles for a wide stage) over shared buffers whose
 //! cells start as garbage, and compares what every op read and what the outputs hold with the
 //! serial run, which gives every value a cell of its own.
 
 use crate::fixture::diamond;
 use std::collections::BTreeMap;
-use tutti_graph_spec::{Input, Op, Plan, RunId, Schedule, TaskId, VerifiedPlan};
+use tutti_graph_spec::{BufferId, Input, Op, Plan, Schedule, TaskId, VerifiedPlan};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -139,12 +139,12 @@ fn serial(plan: &Plan) -> Result {
     }
 }
 
-/// Values in the plan's runs, garbage in every cell but the idle one, the tasks of each stage in
+/// Values in the plan's buffers, garbage in every cell but the idle one, the tasks of each stage in
 /// the order `order` gives.
 fn shared(plan: &Plan, order: &[Vec<TaskId>]) -> Result {
-    let runs = plan.slots.audio.sizes.len();
+    let buffers = plan.slots.audio.sizes.len();
     let mut memory = Memory {
-        cells: (0..runs as u64)
+        cells: (0..buffers as u64)
             .map(|i| if i == 0 { 0 } else { mix(0xDEAD, i) })
             .collect(),
         slot: plan
@@ -210,7 +210,7 @@ fn orders(stage: &[TaskId], rng: &mut Rng) -> Vec<Vec<TaskId>> {
         .collect()
 }
 
-/// Whether the shared-run simulation gives the serial result under every order of every stage,
+/// Whether the shared-buffer simulation gives the serial result under every order of every stage,
 /// trying each stage's orders with the others in schedule order, and all stages shuffled at once.
 fn agrees(plan: &Plan, rng: &mut Rng) -> bool {
     let expected = serial(plan);
@@ -236,7 +236,7 @@ fn mutate(plan: &mut Plan, rng: &mut Rng) {
         0 => {
             let value = rng.below(plan.slots.audio.of_value.len());
             plan.slots.audio.of_value[value] =
-                RunId::new(rng.below(plan.slots.audio.sizes.len()) as u32);
+                BufferId::new(rng.below(plan.slots.audio.sizes.len()) as u32);
         }
         1 => {
             // Move a task to another place in the run order, across a stage boundary or not.

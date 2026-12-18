@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, Bindings, Delay, DelayId, EditError, Event, Input, Join,
-    NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Tables,
-    Task, ValueId, Values, VerifiedPlan,
+    Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, EditError, Event,
+    Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots, Spec,
+    Tables, Task, ValueId, Values, VerifiedPlan,
 };
 use tutti_units::Samples;
 
@@ -207,7 +207,7 @@ fn compile(spec: &Spec) -> Plan {
     );
     let slots = Slots::new(
         Arena::<Audio>::new(
-            (0..values).map(|v| RunId::new(v as u32 + 1)),
+            (0..values).map(|v| BufferId::new(v as u32 + 1)),
             vec![ChannelCount::MONO; values + 1],
         ),
         Arena::<Event>::new([], [None]),

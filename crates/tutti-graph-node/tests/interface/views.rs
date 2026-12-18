@@ -161,7 +161,7 @@ fn the_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first_is_c
     for frames in [64, 1] {
         let mut rig = fill_rig(Mode::Writes);
         rig.run(Samples::new(frames), at_zero()).unwrap();
-        // The run is as long as the block only up to `frames`: scan the block's frames.
+        // The buffer is as long as the block only up to `frames`: scan the block's frames.
         let [out] = rig.declaration().audio_outputs().indices().unwrap();
         let block = rig.audio_output(out).slice(..frames);
         assert!(

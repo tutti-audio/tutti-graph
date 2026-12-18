@@ -1,29 +1,29 @@
-//! The slots: which run holds each value.
+//! The slots: which buffer holds each value.
 
-use crate::program::{Audio, Event, Kind, RunId, ValueId};
+use crate::program::{Audio, BufferId, Event, Kind, ValueId};
 
-/// The runs of one kind and the run of each value.
+/// The buffers of one kind and the buffer of each value.
 ///
-/// A run is one buffer of the instance, of one size. Run 0 is the idle run: it is never written, an
-/// audio idle run holds silence and the event idle run is empty, and an input port with no wire
-/// reads it. The audio idle run is as wide as the widest input port that reads it.
+/// A buffer is one buffer of the instance, of one size. Buffer 0 is the idle buffer: it is never written, an
+/// audio idle buffer holds silence and the event idle buffer is empty, and an input port with no wire
+/// reads it. The audio idle buffer is as wide as the widest input port that reads it.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Arena<K: Kind> {
-    /// The run of each value, by [`ValueId`]. A value's run has exactly the value's size.
-    pub of_value: Box<[RunId<K>]>,
-    /// The size of each run, by [`RunId`]. The first is the idle run's.
+    /// The buffer of each value, by [`ValueId`]. A value's buffer has exactly the value's size.
+    pub of_value: Box<[BufferId<K>]>,
+    /// The size of each buffer, by [`BufferId`]. The first is the idle buffer's.
     pub sizes: Box<[K::Size]>,
 }
 
 impl<K: Kind> Arena<K> {
-    /// An arena of the runs of sizes `sizes`, the first the idle run's, in which value `i` lives in
-    /// the run `of_value[i]`.
+    /// An arena of the buffers of sizes `sizes`, the first the idle buffer's, in which value `i` lives in
+    /// the buffer `of_value[i]`.
     #[must_use]
     pub fn new(
-        of_value: impl IntoIterator<Item = RunId<K>>,
+        of_value: impl IntoIterator<Item = BufferId<K>>,
         sizes: impl IntoIterator<Item = K::Size>,
     ) -> Self {
         Self {
@@ -32,22 +32,22 @@ impl<K: Kind> Arena<K> {
         }
     }
 
-    /// The idle run: the first run.
+    /// The idle buffer: the first buffer.
     #[must_use]
-    pub const fn idle() -> RunId<K> {
-        RunId::new(0)
+    pub const fn idle() -> BufferId<K> {
+        BufferId::new(0)
     }
 
-    /// The run of `value`, or `None` past the last value.
+    /// The buffer of `value`, or `None` past the last value.
     #[must_use]
-    pub fn run_of(&self, value: ValueId<K>) -> Option<RunId<K>> {
+    pub fn buffer_of(&self, value: ValueId<K>) -> Option<BufferId<K>> {
         self.of_value.get(value.get() as usize).copied()
     }
 
-    /// The size of `run`, or `None` past the last run.
+    /// The size of `buffer`, or `None` past the last buffer.
     #[must_use]
-    pub fn size_of(&self, run: RunId<K>) -> Option<K::Size> {
-        self.sizes.get(run.get() as usize).copied()
+    pub fn size_of(&self, buffer: BufferId<K>) -> Option<K::Size> {
+        self.sizes.get(buffer.get() as usize).copied()
     }
 }
 
@@ -57,9 +57,9 @@ impl<K: Kind> Arena<K> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Slots {
-    /// The audio runs.
+    /// The audio buffers.
     pub audio: Arena<Audio>,
-    /// The event runs.
+    /// The event buffers.
     pub events: Arena<Event>,
 }
 

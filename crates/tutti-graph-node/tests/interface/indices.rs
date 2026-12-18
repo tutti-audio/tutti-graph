@@ -182,7 +182,7 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
     assert!(a.panic_message().is_none());
     assert_eq!(a.audio_output(a0).plane(0), &[0.0; 8]);
     assert_eq!(a.audio_output(a1).plane(0), &[1.0; 8]);
-    // No cell of the other node's runs changed.
+    // No cell of the other node's buffers changed.
     let [b0, b1] = b.declaration().audio_outputs().indices().unwrap();
     assert_eq!(b.audio_output(b0).plane(0), &[7.0; 8]);
     assert_eq!(b.audio_output(b1).plane(0), &[7.0; 8]);

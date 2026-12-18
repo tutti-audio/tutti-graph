@@ -64,13 +64,13 @@ pub enum VerifyError {
     /// The program's outputs are not the `Spec`'s outputs in key order.
     #[error("the program's outputs are not the Spec's outputs in key order")]
     OutputTable,
-    /// An arena has no run, so no idle run.
-    #[error("the {kind} arena has no idle run")]
-    NoIdleRun {
+    /// An arena has no buffer, so no idle buffer.
+    #[error("the {kind} arena has no idle buffer")]
+    NoIdleBuffer {
         /// The kind of the arena.
         kind: ValueKind,
     },
-    /// An arena does not map every value to a run.
+    /// An arena does not map every value to a buffer.
     #[error("the {kind} arena maps {mapped} values, and the program has {values}")]
     ArenaLength {
         /// The kind of the arena.
@@ -80,24 +80,24 @@ pub enum VerifyError {
         /// How many values the arena maps.
         mapped: usize,
     },
-    /// A value is assigned a run that does not exist.
-    #[error("{value} is in run {run}, which does not exist")]
-    UnknownRun {
+    /// A value is in a buffer that does not exist.
+    #[error("{value} is in buffer {buffer}, which does not exist")]
+    UnknownBuffer {
         /// The value.
         value: ValueRef,
-        /// The run.
-        run: u32,
+        /// The buffer.
+        buffer: u32,
     },
-    /// A value's run is not of the value's size.
-    #[error("{value} has size {expected} and its run {run} has size {found}")]
-    RunSize {
+    /// A value's buffer is not of the value's size.
+    #[error("{value} has size {expected} and its buffer {buffer} has size {found}")]
+    BufferSize {
         /// The value.
         value: ValueRef,
-        /// The run.
-        run: u32,
+        /// The buffer.
+        buffer: u32,
         /// The size of the value.
         expected: usize,
-        /// The size of the run.
+        /// The size of the buffer.
         found: usize,
     },
     /// A delay table is not sorted by key with no repeat.
@@ -212,21 +212,21 @@ pub enum VerifyError {
         /// The size of the value.
         found: usize,
     },
-    /// An input port with no wire reads an idle run narrower than the port.
-    #[error("{at}: the idle audio run has width {idle} and the input port {} of node {} needs {expected}", .port.position, .port.key)]
-    IdleRunTooNarrow {
+    /// An input port with no wire reads an idle buffer narrower than the port.
+    #[error("{at}: the idle audio buffer has width {idle} and the input port {} of node {} needs {expected}", .port.position, .port.key)]
+    IdleBufferTooNarrow {
         /// The op.
         at: OpAt,
         /// The port.
         port: PortRef,
         /// The width of the port.
         expected: usize,
-        /// The width of the idle run.
+        /// The width of the idle buffer.
         idle: usize,
     },
-    /// An output reads a value or the idle run of the wrong width.
+    /// An output reads a value or the idle buffer of the wrong width.
     #[error(
-        "the output {output} has width {expected} and reads a value or the idle run of width {found}"
+        "the output {output} has width {expected} and reads a value or the idle buffer of width {found}"
     )]
     OutputSize {
         /// The output.
@@ -282,19 +282,19 @@ pub enum VerifyError {
         /// The op that reads it.
         reader: OpAt,
     },
-    /// A value is assigned the idle run.
-    #[error("{value} is assigned the idle run")]
-    IdleRunAssigned {
+    /// A value is in the idle buffer.
+    #[error("{value} is in the idle buffer")]
+    ValueInIdleBuffer {
         /// The value.
         value: ValueRef,
     },
-    /// Two values live in one stage share a run.
-    #[error("{first} and {second} are live in one stage and share run {run}")]
-    SharedRun {
-        /// The kind of the run.
+    /// Two values live in one stage share a buffer.
+    #[error("{first} and {second} are live in one stage and share buffer {buffer}")]
+    SharedBuffer {
+        /// The kind of the buffer.
         kind: ValueKind,
-        /// The run.
-        run: u32,
+        /// The buffer.
+        buffer: u32,
         /// The value that starts first.
         first: ValueRef,
         /// The value whose interval overlaps it.
@@ -309,9 +309,9 @@ pub enum VerifyError {
 /// three checks, whichever code built the plan.
 ///
 /// When it is accepted, every id is in range; every value has one writer; the program has one
-/// `Process` for each node of the `Spec`; every port's size, and every run's, agrees with the
+/// `Process` for each node of the `Spec`; every port's size, and every buffer's, agrees with the
 /// declarations; every read follows its write by the schedule's own order; and values that share a
-/// run have disjoint stage intervals.
+/// buffer have disjoint stage intervals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedPlan(Plan);
 
@@ -385,7 +385,7 @@ fn value_ref<K: Kind>(id: ValueId<K>) -> ValueRef {
     }
 }
 
-/// How a size of a kind counts: channels for audio, events for events (none for the idle run).
+/// How a size of a kind counts: channels for audio, events for events (none for the idle buffer).
 trait Count: Kind {
     fn count(size: Self::Size) -> usize;
 }
@@ -635,12 +635,12 @@ fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
     Ok(stage_of)
 }
 
-/// Checks that an arena maps each value to a run of the value's size, and returns the idle run's
+/// Checks that an arena maps each value to a buffer of the value's size, and returns the idle buffer's
 /// size as a number.
 fn check_arena<K: Count>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, VerifyError> {
     let kind = K::KIND;
     let Some(idle) = arena.sizes.first() else {
-        return Err(VerifyError::NoIdleRun { kind });
+        return Err(VerifyError::NoIdleBuffer { kind });
     };
     if arena.of_value.len() != values.len() {
         return Err(VerifyError::ArenaLength {
@@ -649,21 +649,21 @@ fn check_arena<K: Count>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, 
             mapped: arena.of_value.len(),
         });
     }
-    for (id, (run, size)) in arena.of_value.iter().zip(&values.sizes).enumerate() {
+    for (id, (buffer, size)) in arena.of_value.iter().zip(&values.sizes).enumerate() {
         let value = ValueRef {
             kind,
             id: u32::try_from(id).unwrap_or(u32::MAX),
         };
-        let Some(found) = arena.size_of(*run) else {
-            return Err(VerifyError::UnknownRun {
+        let Some(found) = arena.size_of(*buffer) else {
+            return Err(VerifyError::UnknownBuffer {
                 value,
-                run: run.get(),
+                buffer: buffer.get(),
             });
         };
         if found != *size {
-            return Err(VerifyError::RunSize {
+            return Err(VerifyError::BufferSize {
                 value,
-                run: run.get(),
+                buffer: buffer.get(),
                 expected: K::count(*size),
                 found: K::count(found),
             });
@@ -754,7 +754,7 @@ fn check_process(
         let port = port(PortKind::AudioInput, position);
         match input {
             Input::Idle if idle_audio < expected => {
-                return Err(VerifyError::IdleRunTooNarrow {
+                return Err(VerifyError::IdleBufferTooNarrow {
                     at,
                     port,
                     expected,
@@ -918,7 +918,7 @@ fn ordered(facts: &Facts) -> Result<(), VerifyError> {
     Ok(())
 }
 
-/// Check 3: values in one run have disjoint stage intervals, and none is in the idle run.
+/// Check 3: values in one buffer have disjoint stage intervals, and none is in the idle buffer.
 fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
     // The stage interval of each value: from its writer's stage to its last reader's, or to one
     // past the last stage for the value of an output.
@@ -935,52 +935,52 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         end[value] = facts.stages;
     }
 
-    let runs: Vec<(ValueKind, u32, usize)> = plan
+    let buffers: Vec<(ValueKind, u32, usize)> = plan
         .slots
         .audio
         .of_value
         .iter()
         .enumerate()
-        .map(|(id, run)| (ValueKind::Audio, run.get(), id))
+        .map(|(id, buffer)| (ValueKind::Audio, buffer.get(), id))
         .chain(
             plan.slots
                 .events
                 .of_value
                 .iter()
                 .enumerate()
-                .map(|(id, run)| (ValueKind::Event, run.get(), facts.audio_values + id)),
+                .map(|(id, buffer)| (ValueKind::Event, buffer.get(), facts.audio_values + id)),
         )
         .collect();
 
-    if let Some(&(_, _, value)) = runs.iter().find(|&&(_, run, _)| run == 0) {
-        return Err(VerifyError::IdleRunAssigned {
+    if let Some(&(_, _, value)) = buffers.iter().find(|&&(_, buffer, _)| buffer == 0) {
+        return Err(VerifyError::ValueInIdleBuffer {
             value: facts.value(value),
         });
     }
 
-    let mut order: Vec<(ValueKind, u32, usize, usize)> = runs
+    let mut order: Vec<(ValueKind, u32, usize, usize)> = buffers
         .into_iter()
-        .map(|(kind, run, value)| (kind, run, start[value], value))
+        .map(|(kind, buffer, value)| (kind, buffer, start[value], value))
         .collect();
     order.sort_unstable();
     let mut live: Option<(ValueKind, u32, usize)> = None;
-    for &(kind, run, s, value) in &order {
-        if let Some((live_kind, live_run, holder)) = live
-            && (live_kind, live_run) == (kind, run)
+    for &(kind, buffer, s, value) in &order {
+        if let Some((live_kind, live_buffer, holder)) = live
+            && (live_kind, live_buffer) == (kind, buffer)
             && s <= end[holder]
         {
-            return Err(VerifyError::SharedRun {
+            return Err(VerifyError::SharedBuffer {
                 kind,
-                run,
+                buffer,
                 first: facts.value(holder),
                 second: facts.value(value),
             });
         }
-        // The value that ends last in the run so far is the one a later value must clear.
+        // The value that ends last in the buffer so far is the one a later value must clear.
         let keeps =
-            matches!(live, Some((ls, lr, h)) if (ls, lr) == (kind, run) && end[h] >= end[value]);
+            matches!(live, Some((ls, lr, h)) if (ls, lr) == (kind, buffer) && end[h] >= end[value]);
         if !keeps {
-            live = Some((kind, run, value));
+            live = Some((kind, buffer, value));
         }
     }
     Ok(())

@@ -55,7 +55,7 @@ pub struct Rig<F: Float> {
     event_outputs: Vec<EventBuf<Ump>>,
     fuse: Fuse,
     payload: Option<Payload>,
-    /// The frames of the last block: the part of each run a call wrote.
+    /// The frames of the last block: the part of each buffer a call wrote.
     last: Samples,
 }
 
@@ -68,8 +68,8 @@ impl<F: Float> std::fmt::Debug for Rig<F> {
     }
 }
 
-/// A run of `channels` channels and `frames` frames of silence; a run with no channel holds no frame.
-fn run_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
+/// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
+fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
         PlanesBuf::new(channels)
     } else {
@@ -90,12 +90,12 @@ impl<F: Float> Rig<F> {
         let audio_inputs = declaration
             .audio_inputs()
             .iter()
-            .map(|(_, map)| run_of(map.channels(), longest))
+            .map(|(_, map)| buffer_of(map.channels(), longest))
             .collect();
         let audio_outputs = declaration
             .audio_outputs()
             .iter()
-            .map(|(_, map)| run_of(map.channels(), longest))
+            .map(|(_, map)| buffer_of(map.channels(), longest))
             .collect();
         let event_inputs = declaration
             .event_inputs()
@@ -143,7 +143,7 @@ impl<F: Float> Rig<F> {
         &self.config
     }
 
-    /// The whole run of audio input `port`, to fill before a [`run`](Self::run).
+    /// The whole buffer of audio input `port`, to fill before a [`run`](Self::run).
     ///
     /// # Panics
     ///
@@ -169,11 +169,11 @@ impl<F: Float> Rig<F> {
     /// If `port` is not a port of this rig's declaration.
     #[must_use]
     pub fn audio_output(&self, port: AudioOutput) -> Planes<'_, F> {
-        let run = self.audio_outputs[port.position()].as_planes();
-        if run.channels() == ChannelCount::EMPTY {
-            return run;
+        let buffer = self.audio_outputs[port.position()].as_planes();
+        if buffer.channels() == ChannelCount::EMPTY {
+            return buffer;
         }
-        run.slice(..self.last.get())
+        buffer.slice(..self.last.get())
     }
 
     /// The events at event output `port`, as the last call left them.
@@ -277,10 +277,10 @@ impl<F: Float> Rig<F> {
     /// outputs were NaN on entry.
     #[must_use]
     pub fn outputs_finite(&self) -> bool {
-        self.audio_outputs.iter().all(|run| {
-            let run = run.as_planes();
-            run.channels() == ChannelCount::EMPTY
-                || run
+        self.audio_outputs.iter().all(|buffer| {
+            let buffer = buffer.as_planes();
+            buffer.channels() == ChannelCount::EMPTY
+                || buffer
                     .slice(..self.last.get())
                     .iter()
                     .all(|plane| plane.iter().all(|x| Into::<f64>::into(*x).is_finite()))
