@@ -2,13 +2,11 @@
 
 use super::{Facts, OpAt, ValueRef, VerifyError};
 use crate::graph::{MAX_LATENCY, PortRef, Spec};
-use crate::key::NodeKey;
+use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::Plan;
-use crate::program::{
-    Align, Audio, Delay, Event, Input, Join, Kind, Op, ValueId, ValueKind, Values,
-};
+use crate::program::{Align, Delay, Input, Join, Op, ValueId, Values};
 use crate::slots::Arena;
-use tutti_buffers::ChannelCount;
+use crate::wire::NodeKey;
 use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
@@ -16,23 +14,6 @@ fn value_ref<K: Kind>(id: ValueId<K>) -> ValueRef {
     ValueRef {
         kind: K::KIND,
         id: id.get(),
-    }
-}
-
-/// How a size of a kind counts: channels for audio, events for events (none for the idle buffer).
-trait Count: Kind {
-    fn count(size: Self::Size) -> usize;
-}
-
-impl Count for Audio {
-    fn count(size: ChannelCount) -> usize {
-        size.count()
-    }
-}
-
-impl Count for Event {
-    fn count(size: Option<EventCapacity>) -> usize {
-        size.map_or(0, EventCapacity::get)
     }
 }
 
@@ -271,7 +252,7 @@ fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
 
 /// Checks that an arena maps each value to a buffer of the value's size, and returns the idle buffer's
 /// size as a number.
-fn check_arena<K: Count>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, VerifyError> {
+fn check_arena<K: Kind>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, VerifyError> {
     let kind = K::KIND;
     let Some(idle) = arena.sizes.first() else {
         return Err(VerifyError::NoIdleBuffer { kind });
@@ -497,7 +478,7 @@ fn check_join_events(
 }
 
 /// Checks that an align names a delay and moves a value into one of its own size.
-fn check_align<K: Count>(
+fn check_align<K: Kind>(
     values: &Values<K>,
     delays: &[Delay<K>],
     align: &Align<K>,

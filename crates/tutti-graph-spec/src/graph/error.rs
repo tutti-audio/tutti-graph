@@ -1,7 +1,7 @@
 //! Why an edit of a [`Spec`](crate::Spec) was refused.
 
 use super::MAX_LATENCY;
-use crate::key::{AnyWire, NodeKey};
+use crate::wire::{AnyWire, NodeKey};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Arrival, EventCapacity, PortKind};
 use tutti_units::Latency;

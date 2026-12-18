@@ -1,8 +1,8 @@
 //! Check 3: values in one buffer have disjoint stage intervals.
 
 use super::{Facts, VerifyError};
+use crate::kind::ValueKind;
 use crate::plan::Plan;
-use crate::program::ValueKind;
 
 /// Check 3: values in one buffer have disjoint stage intervals, and none is in the idle buffer.
 pub(super) fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {

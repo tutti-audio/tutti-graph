@@ -1,8 +1,9 @@
 //! The verifier's error and the names it uses for the values and ops it refuses.
 
 use crate::graph::{MAX_LATENCY, PortRef};
-use crate::key::NodeKey;
-use crate::program::{NodeIndex, ValueKind};
+use crate::kind::ValueKind;
+use crate::program::NodeIndex;
+use crate::wire::NodeKey;
 use core::fmt;
 use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;

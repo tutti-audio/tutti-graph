@@ -1,6 +1,7 @@
 //! The slots: which buffer holds each value.
 
-use crate::program::{Audio, BufferId, Event, Kind, ValueId};
+use crate::kind::{Audio, Event, Kind};
+use crate::program::{BufferId, ValueId};
 
 /// The buffers of one kind and the buffer of each value.
 ///

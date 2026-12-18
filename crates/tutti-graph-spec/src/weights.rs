@@ -1,7 +1,7 @@
 //! The weights that order the tasks of a stage.
 
-use crate::key::NodeKey;
 use crate::program::{Op, Program, Task};
+use crate::wire::NodeKey;
 use core::time::Duration;
 use std::collections::BTreeMap;
 

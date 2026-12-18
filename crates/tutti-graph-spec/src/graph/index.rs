@@ -1,8 +1,8 @@
 //! What a [`Spec`](crate::Spec) derives from its wires: the index of the sources into each input
 //! port and the node-to-node adjacency its cycle and latency searches walk.
 
-use crate::key::{AnyWire, NodeKey, Port, Wire};
-use crate::program::Kind;
+use crate::kind::Kind;
+use crate::wire::{AnyWire, NodeKey, Port, Wire};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// For each node, the nodes at the other end of its wires, with the number of wires to each.

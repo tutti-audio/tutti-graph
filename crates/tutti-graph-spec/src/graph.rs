@@ -3,8 +3,8 @@
 mod error;
 mod index;
 
-use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port};
-use crate::program::{Audio, Event};
+use crate::kind::{Audio, Event};
+use crate::wire::{AnyWire, AudioWire, EventWire, NodeKey, Port};
 use index::{Adjacency, Wires};
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelMap;

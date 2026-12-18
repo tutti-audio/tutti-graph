@@ -10,8 +10,8 @@ mod order;
 mod storage;
 
 use crate::graph::Spec;
+use crate::kind::ValueKind;
 use crate::plan::Plan;
-use crate::program::ValueKind;
 
 pub use error::{OpAt, ValueRef, VerifyError};
 
