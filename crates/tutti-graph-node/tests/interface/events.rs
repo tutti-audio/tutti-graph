@@ -41,7 +41,7 @@ struct Pusher {
 
 impl<F: Float> Processor<F> for Pusher {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-        let mut out = io.events_out(self.port);
+        let mut out = io.event_output(self.port);
         *self.entry_len.lock().unwrap() = out.len();
         for &offset in &self.offsets {
             let answer = match out.push(at(offset)) {
@@ -90,7 +90,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
         ["ok", "ok", "ok", "ok", "past block", "out of order", "full"]
     );
     assert_eq!(*remaining.lock().unwrap(), 0);
-    assert_eq!(rig.events_out(port).len(), 4);
+    assert_eq!(rig.event_output(port).len(), 4);
     // The port is empty on entry to each call.
     assert_eq!(*entry_len.lock().unwrap(), 0);
     rig.run(Samples::new(8), at_zero()).unwrap();
@@ -127,7 +127,7 @@ struct Relay {
 impl<F: Float> Processor<F> for Relay {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
         let offsets: Vec<Timed<Ump>> = io
-            .events_in(self.from)
+            .event_input(self.from)
             .iter()
             .map(|e| Timed {
                 offset: e.offset,
@@ -135,7 +135,7 @@ impl<F: Float> Processor<F> for Relay {
             })
             .collect();
         *self.read.lock().unwrap() = offsets.iter().map(|e| e.offset.get()).collect();
-        let mut out = io.events_out(self.to);
+        let mut out = io.event_output(self.to);
         for event in offsets {
             out.push(event).unwrap();
         }
@@ -163,7 +163,7 @@ fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
     );
     let frames = Samples::new(16);
     {
-        let mut inbox = rig.events_in_mut(from).events_mut(frames);
+        let mut inbox = rig.event_input_mut(from).events_mut(frames);
         for offset in [0, 3, 3, 15] {
             inbox.push(at(offset)).unwrap();
         }
@@ -171,7 +171,7 @@ fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
     rig.run(frames, at_zero()).unwrap();
     assert_eq!(*read.lock().unwrap(), [0, 3, 3, 15]);
     let relayed: Vec<usize> = rig
-        .events_out(to)
+        .event_output(to)
         .events(frames)
         .iter()
         .map(|e| e.offset.get())
@@ -185,7 +185,7 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
     struct Counts(Arc<Mutex<u64>>, EventOutput);
     impl<F: Float> Processor<F> for Counts {
         fn process(&mut self, io: &mut Io<'_, '_, F>) {
-            let mut out = io.events_out(self.1);
+            let mut out = io.event_output(self.1);
             for _ in 0..5 {
                 if matches!(out.push(at(0)), Err(PushError::Full(_))) {
                     *self.0.lock().unwrap() += 1;

@@ -82,14 +82,14 @@ fn run_task(
         match op {
             Op::Process(p) => {
                 let inputs: Vec<u64> = p
-                    .audio_in
+                    .audio_inputs
                     .iter()
                     .map(|&input| memory.input(input))
                     .collect();
                 let seed = inputs
                     .iter()
                     .fold(u64::from(p.node.get()), |acc, &x| mix(acc, x));
-                for (k, out) in p.audio_out.iter().enumerate() {
+                for (k, out) in p.audio_outputs.iter().enumerate() {
                     memory.set(out.get(), mix(seed, k as u64 + 1));
                 }
                 reads.insert(key, inputs);

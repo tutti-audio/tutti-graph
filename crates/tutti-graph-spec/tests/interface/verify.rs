@@ -230,10 +230,10 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         Op::Process(Process {
             node: NodeIndex::new(0),
             arrival: Arrival::ZERO,
-            audio_in: [Input::Idle].into(),
-            audio_out: [].into(),
-            events_in: [].into(),
-            events_out: [].into(),
+            audio_inputs: [Input::Idle].into(),
+            audio_outputs: [].into(),
+            event_inputs: [].into(),
+            event_outputs: [].into(),
         })
     };
     let plan = |ops: Vec<Op>| Plan {
@@ -424,7 +424,7 @@ fn a_process_with_the_wrong_number_of_ports_is_refused() {
         let Op::Process(process) = &mut ops[0] else {
             unreachable!()
         };
-        process.audio_in = [].into();
+        process.audio_inputs = [].into();
         plan.program.tasks[1].ops = ops.into();
     });
     assert!(matches!(

@@ -117,17 +117,17 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     let v = audio_value;
     let process = |node,
                    arrival,
-                   audio_in: Vec<Input<Audio>>,
-                   audio_out: Vec<u32>,
-                   events_in: Vec<Input<Event>>,
-                   events_out: Vec<u32>| {
+                   audio_inputs: Vec<Input<Audio>>,
+                   audio_outputs: Vec<u32>,
+                   event_inputs: Vec<Input<Event>>,
+                   event_outputs: Vec<u32>| {
         Op::Process(Process {
             node: NodeIndex::new(node),
             arrival: Arrival::new(Samples::new(arrival)),
-            audio_in: audio_in.into(),
-            audio_out: audio_out.into_iter().map(v).collect(),
-            events_in: events_in.into(),
-            events_out: events_out.into_iter().map(ValueId::new).collect(),
+            audio_inputs: audio_inputs.into(),
+            audio_outputs: audio_outputs.into_iter().map(v).collect(),
+            event_inputs: event_inputs.into(),
+            event_outputs: event_outputs.into_iter().map(ValueId::new).collect(),
         })
     };
     let tasks: Vec<Task> = vec![

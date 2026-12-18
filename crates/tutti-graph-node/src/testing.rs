@@ -34,7 +34,7 @@
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = Rig::<f32>::new(declaration, Box::new(Ones), config);
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
-//! assert_eq!(rig.output(out).plane(0), &[1.0; 8]);
+//! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -53,10 +53,10 @@ pub struct Rig<F: Float> {
     declaration: Declaration,
     config: RenderConfig,
     processor: Box<dyn Processor<F>>,
-    audio_in: Vec<PlanesBuf<F>>,
-    audio_out: Vec<PlanesBuf<F>>,
-    events_in: Vec<EventBuf<Ump>>,
-    events_out: Vec<EventBuf<Ump>>,
+    audio_inputs: Vec<PlanesBuf<F>>,
+    audio_outputs: Vec<PlanesBuf<F>>,
+    event_inputs: Vec<EventBuf<Ump>>,
+    event_outputs: Vec<EventBuf<Ump>>,
     fuse: Fuse,
     faults: u64,
     payload: Option<Payload>,
@@ -92,22 +92,22 @@ impl<F: Float> Rig<F> {
         config: RenderConfig,
     ) -> Self {
         let longest = config.max_block.samples();
-        let audio_in = declaration
+        let audio_inputs = declaration
             .audio_inputs()
             .iter()
             .map(|(_, map)| run_of(map.channels(), longest))
             .collect();
-        let audio_out = declaration
+        let audio_outputs = declaration
             .audio_outputs()
             .iter()
             .map(|(_, map)| run_of(map.channels(), longest))
             .collect();
-        let events_in = declaration
+        let event_inputs = declaration
             .event_inputs()
             .iter()
             .map(|_| EventBuf::with_capacity(longest.get().max(1)))
             .collect();
-        let events_out = declaration
+        let event_outputs = declaration
             .event_outputs()
             .iter()
             .map(|(_, capacity)| EventBuf::with_capacity(capacity.get()))
@@ -116,10 +116,10 @@ impl<F: Float> Rig<F> {
             declaration,
             config,
             processor,
-            audio_in,
-            audio_out,
-            events_in,
-            events_out,
+            audio_inputs,
+            audio_outputs,
+            event_inputs,
+            event_outputs,
             fuse: Fuse::new(),
             faults: 0,
             payload: None,
@@ -154,8 +154,8 @@ impl<F: Float> Rig<F> {
     /// # Panics
     ///
     /// If `port` is not a port of this rig's declaration.
-    pub fn input_mut(&mut self, port: AudioInput) -> PlanesMut<'_, F> {
-        self.audio_in[port.position()].as_planes_mut()
+    pub fn audio_input_mut(&mut self, port: AudioInput) -> PlanesMut<'_, F> {
+        self.audio_inputs[port.position()].as_planes_mut()
     }
 
     /// The events at event input `port`, to fill before a [`run`](Self::run) through
@@ -164,8 +164,8 @@ impl<F: Float> Rig<F> {
     /// # Panics
     ///
     /// If `port` is not a port of this rig's declaration.
-    pub fn events_in_mut(&mut self, port: EventInput) -> &mut EventBuf<Ump> {
-        &mut self.events_in[port.position()]
+    pub fn event_input_mut(&mut self, port: EventInput) -> &mut EventBuf<Ump> {
+        &mut self.event_inputs[port.position()]
     }
 
     /// Audio output `port` over the frames of the last block, as the call left it.
@@ -174,8 +174,8 @@ impl<F: Float> Rig<F> {
     ///
     /// If `port` is not a port of this rig's declaration.
     #[must_use]
-    pub fn output(&self, port: AudioOutput) -> Planes<'_, F> {
-        let run = self.audio_out[port.position()].as_planes();
+    pub fn audio_output(&self, port: AudioOutput) -> Planes<'_, F> {
+        let run = self.audio_outputs[port.position()].as_planes();
         if run.channels() == ChannelCount::EMPTY {
             return run;
         }
@@ -188,8 +188,8 @@ impl<F: Float> Rig<F> {
     ///
     /// If `port` is not a port of this rig's declaration.
     #[must_use]
-    pub fn events_out(&self, port: EventOutput) -> &EventBuf<Ump> {
-        &self.events_out[port.position()]
+    pub fn event_output(&self, port: EventOutput) -> &EventBuf<Ump> {
+        &self.event_outputs[port.position()]
     }
 
     /// Calls the node once for a block of `frames` frames output as `output` says.
@@ -211,41 +211,41 @@ impl<F: Float> Rig<F> {
             "the block is longer than the render's largest"
         );
         self.last = frames;
-        for out in &mut self.audio_out {
+        for out in &mut self.audio_outputs {
             let nan = F::from_design(f64::NAN);
             out.as_planes_mut()
                 .iter_mut()
                 .for_each(|plane| plane.fill(nan));
         }
-        self.events_out.iter_mut().for_each(EventBuf::clear);
+        self.event_outputs.iter_mut().for_each(EventBuf::clear);
         let Self {
             processor,
-            audio_in,
-            audio_out,
-            events_in,
-            events_out,
+            audio_inputs,
+            audio_outputs,
+            event_inputs,
+            event_outputs,
             fuse,
             ..
         } = self;
         let mut views = Views::new();
-        for buf in audio_in.iter() {
+        for buf in audio_inputs.iter() {
             views
-                .push_audio_in(buf.as_planes())
+                .push_audio_input(buf.as_planes())
                 .expect("the declaration bounds the ports");
         }
-        for buf in audio_out.iter_mut() {
+        for buf in audio_outputs.iter_mut() {
             views
-                .push_audio_out(buf.as_planes_mut())
+                .push_audio_output(buf.as_planes_mut())
                 .expect("the declaration bounds the ports");
         }
-        for buf in events_in.iter() {
+        for buf in event_inputs.iter() {
             views
-                .push_events_in(buf)
+                .push_event_input(buf)
                 .expect("the declaration bounds the ports");
         }
-        for buf in events_out.iter_mut() {
+        for buf in event_outputs.iter_mut() {
             views
-                .push_events_out(buf)
+                .push_event_output(buf)
                 .expect("the declaration bounds the ports");
         }
         let mut io = Io::new(&mut views, frames, output)?;
@@ -266,12 +266,12 @@ impl<F: Float> Rig<F> {
     /// Writes silence to every audio output and empties every event output, as the renderer does for
     /// a fused node.
     fn silence(&mut self) {
-        for out in &mut self.audio_out {
+        for out in &mut self.audio_outputs {
             if out.channels() != ChannelCount::EMPTY {
                 out.as_planes_mut().silence();
             }
         }
-        self.events_out.iter_mut().for_each(EventBuf::clear);
+        self.event_outputs.iter_mut().for_each(EventBuf::clear);
     }
 
     /// Whether every sample of every audio output over the last block is finite.
@@ -280,7 +280,7 @@ impl<F: Float> Rig<F> {
     /// outputs were NaN on entry.
     #[must_use]
     pub fn outputs_finite(&self) -> bool {
-        self.audio_out.iter().all(|run| {
+        self.audio_outputs.iter().all(|run| {
             let run = run.as_planes();
             run.channels() == ChannelCount::EMPTY
                 || run

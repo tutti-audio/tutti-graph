@@ -107,8 +107,8 @@ fn each_output_is_as_long_as_the_block_and_carries_its_ports_number() {
     );
     rig.run(Samples::new(5), at_zero()).unwrap();
     // Each output is the block's five frames long and carries its port's number.
-    assert_eq!(rig.output(first).plane(0), &[1.0; 5]);
-    assert_eq!(rig.output(second).plane(0), &[2.0; 5]);
+    assert_eq!(rig.audio_output(first).plane(0), &[1.0; 5]);
+    assert_eq!(rig.audio_output(second).plane(0), &[2.0; 5]);
 }
 
 /// A node that writes every output sample, with a mutation: it skips one sample or reads before it
@@ -162,7 +162,7 @@ fn the_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first_is_c
         rig.run(Samples::new(frames), at_zero()).unwrap();
         // The run is as long as the block only up to `frames`: scan the block's frames.
         let [out] = rig.declaration().audio_outputs().indices().unwrap();
-        let block = rig.output(out).slice(..frames);
+        let block = rig.audio_output(out).slice(..frames);
         assert!(
             block.iter().all(|p| p.iter().all(|x| x.is_finite())),
             "{frames}"
@@ -221,7 +221,7 @@ fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
     );
     for call in 1..=6 {
         rig.run(Samples::new(8), at_zero()).unwrap();
-        let block = rig.output(out);
+        let block = rig.audio_output(out);
         let expected = if call < 3 { 0.75 } else { 0.0 };
         assert_eq!(block.plane(0), &[expected; 8], "call {call}");
         assert_eq!(rig.faults(), u64::from(call >= 3), "call {call}");

@@ -38,8 +38,8 @@ fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
         "frame",
         "audio",
         "block",
-        "events_in",
-        "events_out",
+        "event_input",
+        "event_output",
     ]
     .into();
     assert_eq!(io, expected);

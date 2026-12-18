@@ -422,16 +422,16 @@ fn task_id(index: usize) -> TaskId {
 fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
     match op {
         Op::Process(p) => {
-            reads.extend(p.audio_in.iter().filter_map(|i| match i {
+            reads.extend(p.audio_inputs.iter().filter_map(|i| match i {
                 Input::Value(v) => Some(audio(*v)),
                 Input::Idle => None,
             }));
-            reads.extend(p.events_in.iter().filter_map(|i| match i {
+            reads.extend(p.event_inputs.iter().filter_map(|i| match i {
                 Input::Value(v) => Some(events(*v)),
                 Input::Idle => None,
             }));
-            writes.extend(p.audio_out.iter().map(|v| audio(*v)));
-            writes.extend(p.events_out.iter().map(|v| events(*v)));
+            writes.extend(p.audio_outputs.iter().map(|v| audio(*v)));
+            writes.extend(p.event_outputs.iter().map(|v| events(*v)));
         }
         Op::JoinAudio(j) => {
             reads.extend(j.sources.iter().map(|v| audio(*v)));
@@ -735,22 +735,22 @@ fn check_process(
         (
             PortKind::AudioInput,
             declaration.audio_inputs().len(),
-            p.audio_in.len(),
+            p.audio_inputs.len(),
         ),
         (
             PortKind::AudioOutput,
             declaration.audio_outputs().len(),
-            p.audio_out.len(),
+            p.audio_outputs.len(),
         ),
         (
             PortKind::EventInput,
             declaration.event_inputs().len(),
-            p.events_in.len(),
+            p.event_inputs.len(),
         ),
         (
             PortKind::EventOutput,
             declaration.event_outputs().len(),
-            p.events_out.len(),
+            p.event_outputs.len(),
         ),
     ];
     for (kind, expected, found) in counts {
@@ -772,7 +772,7 @@ fn check_process(
     for (position, ((_, map), input)) in declaration
         .audio_inputs()
         .iter()
-        .zip(&p.audio_in)
+        .zip(&p.audio_inputs)
         .enumerate()
     {
         let expected = map.channels().count();
@@ -803,7 +803,7 @@ fn check_process(
     for (position, ((_, map), value)) in declaration
         .audio_outputs()
         .iter()
-        .zip(&p.audio_out)
+        .zip(&p.audio_outputs)
         .enumerate()
     {
         let expected = map.channels().count();
@@ -820,7 +820,7 @@ fn check_process(
     for (position, ((_, capacity), value)) in declaration
         .event_outputs()
         .iter()
-        .zip(&p.events_out)
+        .zip(&p.event_outputs)
         .enumerate()
     {
         let expected = capacity.get();

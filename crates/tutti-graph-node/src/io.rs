@@ -140,10 +140,10 @@ impl OutputFrame {
 /// block's frames when a node asks for it.
 #[derive(Debug)]
 pub struct Views<'b, F: Float> {
-    audio_in: ArrayVec<Planes<'b, F>, MAX_PORTS>,
-    audio_out: ArrayVec<PlanesMut<'b, F>, MAX_PORTS>,
-    events_in: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS>,
-    events_out: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS>,
+    audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS>,
+    audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS>,
+    event_inputs: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS>,
+    event_outputs: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS>,
 }
 
 impl<'b, F: Float> Views<'b, F> {
@@ -151,10 +151,10 @@ impl<'b, F: Float> Views<'b, F> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            audio_in: ArrayVec::new(),
-            audio_out: ArrayVec::new(),
-            events_in: ArrayVec::new(),
-            events_out: ArrayVec::new(),
+            audio_inputs: ArrayVec::new(),
+            audio_outputs: ArrayVec::new(),
+            event_inputs: ArrayVec::new(),
+            event_outputs: ArrayVec::new(),
         }
     }
 
@@ -163,8 +163,8 @@ impl<'b, F: Float> Views<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio inputs.
-    pub fn push_audio_in(&mut self, run: Planes<'b, F>) -> Result<(), TooManyPorts> {
-        self.audio_in
+    pub fn push_audio_input(&mut self, run: Planes<'b, F>) -> Result<(), TooManyPorts> {
+        self.audio_inputs
             .try_push(run)
             .map_err(|_| too_many(PortKind::AudioInput))
     }
@@ -174,8 +174,8 @@ impl<'b, F: Float> Views<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] audio outputs.
-    pub fn push_audio_out(&mut self, run: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
-        self.audio_out
+    pub fn push_audio_output(&mut self, run: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
+        self.audio_outputs
             .try_push(run)
             .map_err(|_| too_many(PortKind::AudioOutput))
     }
@@ -185,8 +185,8 @@ impl<'b, F: Float> Views<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event inputs.
-    pub fn push_events_in(&mut self, run: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
-        self.events_in
+    pub fn push_event_input(&mut self, run: &'b EventBuf<Ump>) -> Result<(), TooManyPorts> {
+        self.event_inputs
             .try_push(run)
             .map_err(|_| too_many(PortKind::EventInput))
     }
@@ -196,8 +196,8 @@ impl<'b, F: Float> Views<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS`] event outputs.
-    pub fn push_events_out(&mut self, run: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
-        self.events_out
+    pub fn push_event_output(&mut self, run: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+        self.event_outputs
             .try_push(run)
             .map_err(|_| too_many(PortKind::EventOutput))
     }
@@ -322,17 +322,17 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     pub fn audio(&mut self) -> (Inputs<'_, 'b, F>, Outputs<'_, 'b, F>) {
         let frames = self.frames;
         let Views {
-            audio_in,
-            audio_out,
+            audio_inputs,
+            audio_outputs,
             ..
         } = &mut *self.views;
         (
             Inputs {
-                runs: audio_in,
+                runs: audio_inputs,
                 frames,
             },
             Outputs {
-                runs: audio_out,
+                runs: audio_outputs,
                 frames,
             },
         )
@@ -347,12 +347,16 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     pub fn block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
         let frames = self.frames;
         let input = read(
-            entry(&self.views.audio_in, input.position(), PortKind::AudioInput),
+            entry(
+                &self.views.audio_inputs,
+                input.position(),
+                PortKind::AudioInput,
+            ),
             frames,
         );
         let output = write(
             entry_mut(
-                &mut self.views.audio_out,
+                &mut self.views.audio_outputs,
                 output.position(),
                 PortKind::AudioOutput,
             ),
@@ -368,8 +372,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// If `port` is out of range for this node.
     #[must_use]
     #[track_caller]
-    pub fn events_in(&self, port: EventInput) -> Events<'_, Ump> {
-        entry(&self.views.events_in, port.position(), PortKind::EventInput).events(self.frames)
+    pub fn event_input(&self, port: EventInput) -> Events<'_, Ump> {
+        entry(
+            &self.views.event_inputs,
+            port.position(),
+            PortKind::EventInput,
+        )
+        .events(self.frames)
     }
 
     /// The write view of an event output port.
@@ -381,10 +390,10 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     ///
     /// If `port` is out of range for this node.
     #[track_caller]
-    pub fn events_out(&mut self, port: EventOutput) -> EventsMut<'_, Ump> {
+    pub fn event_output(&mut self, port: EventOutput) -> EventsMut<'_, Ump> {
         let frames = self.frames;
         entry_mut(
-            &mut self.views.events_out,
+            &mut self.views.event_outputs,
             port.position(),
             PortKind::EventOutput,
         )

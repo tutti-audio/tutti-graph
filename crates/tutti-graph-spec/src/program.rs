@@ -201,13 +201,13 @@ pub struct Process {
     /// node's output frame is derived from it and the plan's alignment.
     pub arrival: Arrival,
     /// What each audio input port reads, in port order.
-    pub audio_in: Box<[Input<Audio>]>,
+    pub audio_inputs: Box<[Input<Audio>]>,
     /// The value of each audio output port, in port order.
-    pub audio_out: Box<[ValueId<Audio>]>,
+    pub audio_outputs: Box<[ValueId<Audio>]>,
     /// What each event input port reads, in port order.
-    pub events_in: Box<[Input<Event>]>,
+    pub event_inputs: Box<[Input<Event>]>,
     /// The value of each event output port, in port order.
-    pub events_out: Box<[ValueId<Event>]>,
+    pub event_outputs: Box<[ValueId<Event>]>,
 }
 
 /// The sum of several values of one kind into one: audio is added, events are merged.

@@ -15,8 +15,8 @@ use tutti_units::{Frame, Latency, SampleRate, Samples};
 struct Everything {
     input: AudioInput,
     output: AudioOutput,
-    events_in: EventInput,
-    events_out: EventOutput,
+    event_inputs: EventInput,
+    event_outputs: EventOutput,
 }
 
 impl<F: Float> Processor<F> for Everything {
@@ -47,13 +47,13 @@ impl<F: Float> Processor<F> for Everything {
             let _ = outputs.get_mut(self.output);
         }
         let events: [Option<Timed<Ump>>; 2] = {
-            let mut iter = io.events_in(self.events_in).iter().map(|e| Timed {
+            let mut iter = io.event_input(self.event_inputs).iter().map(|e| Timed {
                 offset: e.offset,
                 value: *e.value,
             });
             [iter.next(), iter.next()]
         };
-        let mut out = io.events_out(self.events_out);
+        let mut out = io.event_output(self.event_outputs);
         for event in events.into_iter().flatten() {
             let _ = out.push(event);
         }
@@ -80,21 +80,21 @@ fn rig<F: Float>(mode: RenderMode) -> (Rig<F>, EventInput) {
         .unwrap();
     let [input] = declaration.audio_inputs().indices().unwrap();
     let [output] = declaration.audio_outputs().indices().unwrap();
-    let [events_in] = declaration.event_inputs().indices().unwrap();
-    let [events_out] = declaration.event_outputs().indices().unwrap();
+    let [event_inputs] = declaration.event_inputs().indices().unwrap();
+    let [event_outputs] = declaration.event_outputs().indices().unwrap();
     let node = Everything {
         input,
         output,
-        events_in,
-        events_out,
+        event_inputs,
+        event_outputs,
     };
-    (Rig::new(declaration, Box::new(node), config), events_in)
+    (Rig::new(declaration, Box::new(node), config), event_inputs)
 }
 
 fn run_without_allocating<F: Float>(mode: RenderMode) {
-    let (mut rig, events_in) = rig::<F>(mode);
+    let (mut rig, event_inputs) = rig::<F>(mode);
     let frames = Samples::new(16);
-    rig.events_in_mut(events_in)
+    rig.event_input_mut(event_inputs)
         .events_mut(frames)
         .push(Timed {
             offset: Samples::new(2),
@@ -111,7 +111,7 @@ fn run_without_allocating<F: Float>(mode: RenderMode) {
     }
     assert_eq!(rig.faults(), 0);
     // A short block and a full one allocate nothing either; the event at offset 2 is past a block of one.
-    rig.events_in_mut(events_in).clear();
+    rig.event_input_mut(event_inputs).clear();
     assert_no_alloc(|| rig.run(Samples::new(1), output).unwrap());
     assert_no_alloc(|| rig.run(Samples::new(64), output).unwrap());
     assert_eq!(rig.faults(), 0);
