@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, EventSignal,
-    Graph, NodeKey, Op, Plan, Port, Process, Program, Stages, Sum, Task, ValueId, VerifyError,
-    Wire,
+    AudioSignal, BufferId, Buffers, Delay, DelaySite, Draft, EditError, EventSignal, Graph,
+    NodeKey, Operation, Plan, Port, PortValues, Process, Program, Stages, Sum, Task, ValueId,
+    VerifyError, Wire,
 };
 use tutti_units::Samples;
 
@@ -131,7 +131,7 @@ fn compile(graph: &Graph) -> Draft {
             let mut v = value_of(from.node);
             if let Some(&length) = delays.get(&DelaySite::Wire(w)) {
                 let output = fresh();
-                ops.push(Op::DelayAudio(Delay {
+                ops.push(Operation::DelayAudio(Delay {
                     input: v,
                     output,
                     site: DelaySite::Wire(w),
@@ -146,7 +146,7 @@ fn compile(graph: &Graph) -> Draft {
             1 => Some(sources[0]),
             _ => {
                 let output = fresh();
-                ops.push(Op::SumAudio(Sum {
+                ops.push(Operation::SumAudio(Sum {
                     inputs: sources.into(),
                     output,
                 }));
@@ -158,7 +158,7 @@ fn compile(graph: &Graph) -> Draft {
                 let (Some(source), output) = (input, fresh()) else {
                     unreachable!("an output with a delay has a wire")
                 };
-                ops.push(Op::DelayAudio(Delay {
+                ops.push(Operation::DelayAudio(Delay {
                     input: source,
                     output,
                     site: DelaySite::Output(port),
@@ -168,11 +168,11 @@ fn compile(graph: &Graph) -> Draft {
             }
             output_input.insert(k, input);
         } else {
-            ops.push(Op::Process(Process::new(
+            ops.push(Operation::Process(Process::new(
                 k,
                 Arrival::new(Samples::new(a[&k])),
-                Bindings::new([input], [value_of(k)]),
-                Bindings::new([], []),
+                PortValues::new([input], [value_of(k)]),
+                PortValues::new([], []),
             )));
         }
         tasks.push(Task::new(ops));
@@ -354,9 +354,9 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
         .program
         .tasks
         .iter_mut()
-        .flat_map(|task| task.ops.iter_mut())
+        .flat_map(|task| task.operations.iter_mut())
         .find_map(|op| match op {
-            Op::DelayAudio(delay) => Some(delay),
+            Operation::DelayAudio(delay) => Some(delay),
             _ => None,
         })
         .unwrap();

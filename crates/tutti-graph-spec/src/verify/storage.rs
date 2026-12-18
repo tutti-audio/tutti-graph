@@ -1,39 +1,39 @@
 //! Check 3: values in one buffer have disjoint stage intervals.
 
-use super::{Facts, VerifyError};
+use super::{DraftIndex, VerifyError};
 use crate::plan::Draft;
 use crate::signal::Signal;
 
 /// Check 3: values in one buffer have disjoint stage intervals.
-pub(super) fn stored(draft: &Draft, facts: &Facts) -> Result<(), VerifyError> {
+pub(super) fn check_storage(draft: &Draft, draft_index: &DraftIndex) -> Result<(), VerifyError> {
     // The stage interval of each value: from its writer's stage to its last reader's, or to one
     // past the last stage for the value of an output.
-    let mut end: Vec<usize> = facts
+    let mut end: Vec<usize> = draft_index
         .writer
         .iter()
-        .map(|w| facts.stage_of[w.task.get() as usize])
+        .map(|w| draft_index.stage_of[w.task.get() as usize])
         .collect();
     let start = end.clone();
-    for &(value, reader) in &facts.reads {
-        end[value] = end[value].max(facts.stage_of[reader.task.get() as usize]);
+    for &(value, reader) in &draft_index.reads {
+        end[value] = end[value].max(draft_index.stage_of[reader.task.get() as usize]);
     }
-    for &value in &facts.output_values {
-        end[value] = facts.stages;
+    for &value in &draft_index.output_values {
+        end[value] = draft_index.stages;
     }
 
     let buffers: Vec<(Signal, u32, usize)> = draft
         .audio
-        .of_value
+        .buffer_of_value
         .iter()
         .enumerate()
         .map(|(id, buffer)| (Signal::Audio, buffer.get(), id))
         .chain(
             draft
                 .events
-                .of_value
+                .buffer_of_value
                 .iter()
                 .enumerate()
-                .map(|(id, buffer)| (Signal::Event, buffer.get(), facts.audio_values + id)),
+                .map(|(id, buffer)| (Signal::Event, buffer.get(), draft_index.audio_values + id)),
         )
         .collect();
 
@@ -48,11 +48,11 @@ pub(super) fn stored(draft: &Draft, facts: &Facts) -> Result<(), VerifyError> {
             && (live_signal, live_buffer) == (signal, buffer)
             && s <= end[holder]
         {
-            return Err(VerifyError::Overlap {
+            return Err(VerifyError::BufferOverlap {
                 signal,
                 buffer,
-                first: facts.value(holder).1,
-                second: facts.value(value).1,
+                first: draft_index.value(holder).1,
+                second: draft_index.value(value).1,
             });
         }
         // The value that ends last in the buffer so far is the one a later value must clear.

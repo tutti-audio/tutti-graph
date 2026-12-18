@@ -4,7 +4,7 @@ use super::VerifyError;
 use crate::graph::Graph;
 use crate::plan::Draft;
 use crate::program::TaskId;
-use crate::program::{DelaySite, Op, OpId};
+use crate::program::{DelaySite, Operation, OperationId};
 use crate::wire::{NodeKey, Wire};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -123,13 +123,13 @@ pub(super) fn check_timing(graph: &Graph, draft: &Draft) -> Result<(), VerifyErr
     let times = Times::of(graph);
     let mut present = BTreeSet::new();
     for (t, task) in draft.program.tasks.iter().enumerate() {
-        for (index, op) in task.ops.iter().enumerate() {
-            let at = OpId {
+        for (index, op) in task.operations.iter().enumerate() {
+            let at = OperationId {
                 task: TaskId::new(u32::try_from(t).unwrap_or(u32::MAX)),
                 index,
             };
             match op {
-                Op::Process(p) => {
+                Operation::Process(p) => {
                     let found = p.arrival.get().get();
                     if let Some(&expected) = times.arrival.get(&p.node)
                         && found != expected
@@ -142,15 +142,15 @@ pub(super) fn check_timing(graph: &Graph, draft: &Draft) -> Result<(), VerifyErr
                         });
                     }
                 }
-                Op::DelayAudio(d) => {
+                Operation::DelayAudio(d) => {
                     check_length(&times, d.site, d.length.get(), at)?;
                     present.insert(d.site);
                 }
-                Op::DelayEvents(d) => {
+                Operation::DelayEvents(d) => {
                     check_length(&times, d.site, d.length.get(), at)?;
                     present.insert(d.site);
                 }
-                Op::SumAudio(_) | Op::SumEvents(_) => {}
+                Operation::SumAudio(_) | Operation::SumEvents(_) => {}
             }
         }
     }
@@ -172,7 +172,12 @@ pub(super) fn check_timing(graph: &Graph, draft: &Draft) -> Result<(), VerifyErr
 }
 
 /// Checks that the delay op `at` has the length its `site` needs.
-fn check_length(times: &Times, site: DelaySite, found: usize, at: OpId) -> Result<(), VerifyError> {
+fn check_length(
+    times: &Times,
+    site: DelaySite,
+    found: usize,
+    at: OperationId,
+) -> Result<(), VerifyError> {
     match times.delay(site) {
         Some(expected) if expected != found => Err(VerifyError::DelayLength {
             at,

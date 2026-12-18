@@ -10,51 +10,51 @@ use tutti_graph_node::Alignment;
 
 kind_id! {
     /// The id of a buffer of signal `K`: its position among the numbered buffers of that signal. The
-    /// idle buffer is not among them and has no `BufferId`.
+    /// silence buffer is not among them and has no `BufferId`.
     BufferId
 }
 
 /// The buffers of one signal and the buffer of each value.
 ///
 /// A buffer is one buffer of the instance, of one size. The buffers numbered here are the ones a
-/// value lives in; the idle buffer, which an input port with no wire reads, is not one of them. It
-/// is [`Draft::idle`], so no value can be mapped to it: a [`BufferId`] names a numbered buffer
-/// only. The idle buffer is never written: audio idle is silence and event idle holds no events.
+/// value lives in; the silence buffer, which an input port with no wire reads, is not one of them. It
+/// is [`Draft::silence_width`], so no value can be mapped to it: a [`BufferId`] names a numbered buffer
+/// only. The silence buffer is never written: it reads as silence for audio and holds no events for events.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Buffers<K: SignalKind> {
     /// The buffer of each value, by [`ValueId`]. A value's buffer has exactly the value's size.
-    pub of_value: Box<[BufferId<K>]>,
+    pub buffer_of_value: Box<[BufferId<K>]>,
     /// The size of each buffer, by [`BufferId`].
-    pub sizes: Box<[K::BufferSize]>,
+    pub buffer_sizes: Box<[K::BufferSize]>,
 }
 
 impl<K: SignalKind> Buffers<K> {
-    /// Buffers of sizes `sizes`, in which value `i` lives in the buffer `of_value[i]`.
+    /// Buffers of sizes `buffer_sizes`, in which value `i` lives in the buffer `buffer_of_value[i]`.
     #[must_use]
     pub fn new(
-        of_value: impl IntoIterator<Item = BufferId<K>>,
-        sizes: impl IntoIterator<Item = K::BufferSize>,
+        buffer_of_value: impl IntoIterator<Item = BufferId<K>>,
+        buffer_sizes: impl IntoIterator<Item = K::BufferSize>,
     ) -> Self {
         Self {
-            of_value: of_value.into_iter().collect(),
-            sizes: sizes.into_iter().collect(),
+            buffer_of_value: buffer_of_value.into_iter().collect(),
+            buffer_sizes: buffer_sizes.into_iter().collect(),
         }
     }
 
     /// The slot of what a port reads, in the instance's array of buffers of this signal: slot 0 is
-    /// the idle buffer, which `None` (a port with no wire) reads, and the buffer of a value is its
+    /// the silence buffer, which `None` (a port with no wire) reads, and the buffer of a value is its
     /// [`BufferId`] plus one. `None` past the last value.
     ///
     /// This is the one place the numbering is written.
     #[must_use]
-    pub fn slot(&self, value: Option<ValueId<K>>) -> Option<usize> {
+    pub fn instance_slot(&self, value: Option<ValueId<K>>) -> Option<usize> {
         match value {
             None => Some(0),
             Some(value) => {
-                let buffer = self.of_value.get(value.get() as usize)?;
+                let buffer = self.buffer_of_value.get(value.get() as usize)?;
                 (buffer.get() as usize).checked_add(1)
             }
         }
@@ -81,16 +81,16 @@ pub struct Draft {
     pub audio: Buffers<AudioSignal>,
     /// The event buffers.
     pub events: Buffers<EventSignal>,
-    /// The width of the idle audio buffer: silence, as wide as the widest input port or output
-    /// that reads it. The idle event buffer is empty and has no size.
-    pub idle: ChannelCount,
+    /// The width of the silence buffer for audio, as wide as the widest input port or output that
+    /// reads it. The silence buffer for events is empty and has no size.
+    pub silence_width: ChannelCount,
     /// The output alignment `A`: the largest arrival over the outputs, the one latency of the
     /// graph. Every output is delayed to it.
     pub alignment: Alignment,
 }
 
 impl Draft {
-    /// The draft of `program` with its `audio` and `events` buffers and the width `idle` of the idle
+    /// The draft of `program` with its `audio` and `events` buffers and the width `silence_width` of the silence
     /// audio buffer, ordered by `stages`, for the output alignment `alignment`.
     #[must_use]
     pub const fn new(
@@ -98,7 +98,7 @@ impl Draft {
         stages: Stages,
         audio: Buffers<AudioSignal>,
         events: Buffers<EventSignal>,
-        idle: ChannelCount,
+        silence_width: ChannelCount,
         alignment: Alignment,
     ) -> Self {
         Self {
@@ -106,7 +106,7 @@ impl Draft {
             stages,
             audio,
             events,
-            idle,
+            silence_width,
             alignment,
         }
     }
@@ -132,7 +132,7 @@ impl Plan {
     ///
     /// The checks run in order and the first to fail is the error: well-formedness, then order, then
     /// storage, then timing. Ordering and storage are decided from the stages alone: a task's stage is the
-    /// position of its group in the schedule, and a value is live from the stage of its writer to
+    /// position of its group in the stages, and a value is live from the stage of its writer to
     /// the last stage of a reader, or to one past the last stage if it is an output's value. Time is
     /// linear in the size of the draft.
     ///

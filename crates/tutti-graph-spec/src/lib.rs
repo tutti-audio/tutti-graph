@@ -14,7 +14,8 @@ mod wire;
 pub use graph::{EditError, Graph, MAX_LATENCY};
 pub use plan::{BufferId, Buffers, Draft, Plan};
 pub use program::{
-    Bindings, Delay, DelaySite, Op, OpId, Process, Program, Sum, Task, TaskId, ValueId,
+    Delay, DelaySite, Operation, OperationId, PortValues, Process, Program, Sum, Task, TaskId,
+    ValueId,
 };
 pub use signal::{AudioSignal, EventSignal, Signal, SignalKind};
 pub use stages::{Stages, StagesError};

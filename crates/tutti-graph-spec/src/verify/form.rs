@@ -1,10 +1,10 @@
 //! Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count.
 
-use super::{Facts, VerifyError};
+use super::{DraftIndex, VerifyError};
 use crate::graph::Graph;
 use crate::plan::{Buffers, Draft};
 use crate::program::TaskId;
-use crate::program::{Delay, DelaySite, Op, OpId, Sum, ValueId};
+use crate::program::{Delay, DelaySite, Operation, OperationId, Sum, ValueId};
 use crate::signal::{AudioSignal, EventSignal, Signal, SignalKind};
 use crate::wire::{NodeKey, Wire};
 use std::collections::BTreeMap;
@@ -23,27 +23,27 @@ fn task_id(index: usize) -> TaskId {
 }
 
 /// Pushes the values `op` reads and writes.
-fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
+fn accesses(op: &Operation, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
     match op {
-        Op::Process(p) => {
+        Operation::Process(p) => {
             reads.extend(p.audio.inputs.iter().flatten().map(|v| access(*v)));
             reads.extend(p.events.inputs.iter().flatten().map(|v| access(*v)));
             writes.extend(p.audio.outputs.iter().map(|v| access(*v)));
             writes.extend(p.events.outputs.iter().map(|v| access(*v)));
         }
-        Op::SumAudio(s) => {
+        Operation::SumAudio(s) => {
             reads.extend(s.inputs.iter().map(|v| access(*v)));
             writes.push(access(s.output));
         }
-        Op::SumEvents(s) => {
+        Operation::SumEvents(s) => {
             reads.extend(s.inputs.iter().map(|v| access(*v)));
             writes.push(access(s.output));
         }
-        Op::DelayAudio(d) => {
+        Operation::DelayAudio(d) => {
             reads.push(access(d.input));
             writes.push(access(d.output));
         }
-        Op::DelayEvents(d) => {
+        Operation::DelayEvents(d) => {
             reads.push(access(d.input));
             writes.push(access(d.output));
         }
@@ -52,26 +52,26 @@ fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
 
 /// Check 1: ids, writers, the processes, the output list, sizes, delay sites and the task count of
 /// the stages.
-pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyError> {
+pub(super) fn check_form(graph: &Graph, draft: &Draft) -> Result<DraftIndex, VerifyError> {
     let program = &draft.program;
     let stage_of = stage_of_tasks(draft)?;
 
     if !program
-        .outputs
+        .output_values
         .iter()
         .map(|o| o.0)
         .eq(graph.outputs().map(|(key, _)| key))
     {
-        return Err(VerifyError::OutputKeys);
+        return Err(VerifyError::OutputKeyMismatch);
     }
 
-    let idle_audio = draft.idle.count();
-    check_buffers(&program.audio, &draft.audio)?;
-    check_buffers(&program.events, &draft.events)?;
+    let silence_width = draft.silence_width.count();
+    check_buffers(&program.audio_widths, &draft.audio)?;
+    check_buffers(&program.event_capacities, &draft.events)?;
 
-    let audio_values = program.audio.len();
-    let total = audio_values + program.events.len();
-    let mut facts = Facts {
+    let audio_values = program.audio_widths.len();
+    let total = audio_values + program.event_capacities.len();
+    let mut draft_index = DraftIndex {
         stage_of,
         stages: draft.stages.num_stages(),
         audio_values,
@@ -79,19 +79,19 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         reads: Vec::new(),
         output_values: Vec::new(),
     };
-    let mut writer: Vec<Option<OpId>> = vec![None; total];
+    let mut writer: Vec<Option<OperationId>> = vec![None; total];
     // Each node of the graph, with its declaration and the op that processes it so far.
-    let mut processed: BTreeMap<NodeKey, (&Declaration, Option<OpId>)> = graph
+    let mut processed: BTreeMap<NodeKey, (&Declaration, Option<OperationId>)> = graph
         .nodes()
         .map(|(key, declaration)| (key, (declaration, None)))
         .collect();
     // The delay op at each site so far.
-    let mut sites: BTreeMap<DelaySite, OpId> = BTreeMap::new();
+    let mut sites: BTreeMap<DelaySite, OperationId> = BTreeMap::new();
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
 
     for (t, task) in program.tasks.iter().enumerate() {
-        for (i, op) in task.ops.iter().enumerate() {
-            let at = OpId {
+        for (i, op) in task.operations.iter().enumerate() {
+            let at = OperationId {
                 task: task_id(t),
                 index: i,
             };
@@ -100,18 +100,20 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
             accesses(op, &mut reads, &mut writes);
             for &(signal, value) in reads.iter().chain(&writes) {
                 let len = match signal {
-                    Signal::Audio => program.audio.len(),
-                    Signal::Event => program.events.len(),
+                    Signal::Audio => program.audio_widths.len(),
+                    Signal::Event => program.event_capacities.len(),
                 };
                 if value as usize >= len {
                     return Err(VerifyError::UnknownValue { at, signal, value });
                 }
             }
             for &(signal, value) in &reads {
-                facts.reads.push((facts.index(signal, value), at));
+                draft_index
+                    .reads
+                    .push((draft_index.index(signal, value), at));
             }
             for &(signal, value) in &writes {
-                let slot = &mut writer[facts.index(signal, value)];
+                let slot = &mut writer[draft_index.index(signal, value)];
                 if let Some(first) = *slot {
                     return Err(VerifyError::DuplicateWriter {
                         signal,
@@ -123,7 +125,7 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
                 *slot = Some(at);
             }
             match op {
-                Op::Process(p) => {
+                Operation::Process(p) => {
                     let node = p.node;
                     let Some((declaration, seen)) = processed.get_mut(&node) else {
                         return Err(VerifyError::UnknownNode { at, node });
@@ -136,17 +138,17 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
                             second: at,
                         });
                     }
-                    check_process(program, declaration, p, node, at, idle_audio)?;
+                    check_process(program, declaration, p, node, at, silence_width)?;
                 }
-                Op::SumAudio(s) => check_sum(&program.audio, s, at)?,
-                Op::SumEvents(s) => check_sum_events(&program.events, s, at)?,
-                Op::DelayAudio(d) => {
+                Operation::SumAudio(s) => check_sum(&program.audio_widths, s, at)?,
+                Operation::SumEvents(s) => check_sum_events(&program.event_capacities, s, at)?,
+                Operation::DelayAudio(d) => {
                     let known = audio_site_exists(graph, d.site);
-                    check_delay(&program.audio, d, at, known, &mut sites)?;
+                    check_delay(&program.audio_widths, d, at, known, &mut sites)?;
                 }
-                Op::DelayEvents(d) => {
+                Operation::DelayEvents(d) => {
                     let known = event_site_exists(graph, d.site);
-                    check_delay(&program.events, d, at, known, &mut sites)?;
+                    check_delay(&program.event_capacities, d, at, known, &mut sites)?;
                 }
             }
         }
@@ -156,7 +158,7 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         return Err(VerifyError::MissingProcess { node });
     }
 
-    for ((key, input), (_, declaration)) in program.outputs.iter().zip(graph.outputs()) {
+    for ((key, input), (_, declaration)) in program.output_values.iter().zip(graph.outputs()) {
         let expected = declaration
             .audio_inputs()
             .iter()
@@ -164,31 +166,31 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
             .map_or(0, |(_, map)| map.channels().count());
         match input {
             None => {
-                if idle_audio < expected {
-                    return Err(VerifyError::OutputSize {
+                if silence_width < expected {
+                    return Err(VerifyError::OutputBufferSize {
                         output: *key,
                         expected,
-                        found: idle_audio,
+                        found: silence_width,
                     });
                 }
             }
             Some(v) => {
-                let Some(found) = program.audio.get(v.get() as usize) else {
-                    return Err(VerifyError::OutputValue {
+                let Some(found) = program.audio_widths.get(v.get() as usize) else {
+                    return Err(VerifyError::UnknownOutputValue {
                         output: *key,
                         value: v.get(),
                     });
                 };
                 if found.count() != expected {
-                    return Err(VerifyError::OutputSize {
+                    return Err(VerifyError::OutputBufferSize {
                         output: *key,
                         expected,
                         found: found.count(),
                     });
                 }
-                facts
+                draft_index
                     .output_values
-                    .push(facts.index(Signal::Audio, v.get()));
+                    .push(draft_index.index(Signal::Audio, v.get()));
             }
         }
     }
@@ -198,13 +200,13 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         match slot {
             Some(at) => resolved.push(*at),
             None => {
-                let (signal, value) = facts.value(index);
+                let (signal, value) = draft_index.value(index);
                 return Err(VerifyError::MissingWriter { signal, value });
             }
         }
     }
-    facts.writer = resolved;
-    Ok(facts)
+    draft_index.writer = resolved;
+    Ok(draft_index)
 }
 
 /// The stage of each task, or the error if the stages count a different number of tasks than the
@@ -237,16 +239,16 @@ fn check_buffers<K: SignalKind>(
     buffers: &Buffers<K>,
 ) -> Result<(), VerifyError> {
     let signal = K::SIGNAL;
-    if buffers.of_value.len() != sizes.len() {
-        return Err(VerifyError::ValueCount {
+    if buffers.buffer_of_value.len() != sizes.len() {
+        return Err(VerifyError::ValueBufferCount {
             signal,
             values: sizes.len(),
-            mapped: buffers.of_value.len(),
+            buffer_entries: buffers.buffer_of_value.len(),
         });
     }
-    for (id, (buffer, size)) in buffers.of_value.iter().zip(sizes).enumerate() {
+    for (id, (buffer, size)) in buffers.buffer_of_value.iter().zip(sizes).enumerate() {
         let value = u32::try_from(id).unwrap_or(u32::MAX);
-        let Some(found) = buffers.sizes.get(buffer.get() as usize) else {
+        let Some(found) = buffers.buffer_sizes.get(buffer.get() as usize) else {
             return Err(VerifyError::UnknownBuffer {
                 signal,
                 value,
@@ -291,8 +293,8 @@ fn check_process(
     declaration: &Declaration,
     p: &crate::program::Process,
     node: NodeKey,
-    at: OpId,
-    idle_audio: usize,
+    at: OperationId,
+    silence_width: usize,
 ) -> Result<(), VerifyError> {
     let counts = [
         (
@@ -318,10 +320,10 @@ fn check_process(
     ];
     for (kind, expected, found) in counts {
         if expected != found {
-            return Err(VerifyError::PortCount {
+            return Err(VerifyError::ProcessPortCount {
                 at,
                 node,
-                kind,
+                port_kind: kind,
                 expected,
                 found,
             });
@@ -335,22 +337,22 @@ fn check_process(
     {
         let expected = map.channels().count();
         match input {
-            None if idle_audio < expected => {
-                return Err(VerifyError::IdleWidth {
+            None if silence_width < expected => {
+                return Err(VerifyError::SilenceWidth {
                     at,
                     node,
                     position,
                     expected,
-                    idle: idle_audio,
+                    silence_width,
                 });
             }
             Some(v) => {
-                let found = count_of::<AudioSignal>(&program.audio, *v);
+                let found = count_of::<AudioSignal>(&program.audio_widths, *v);
                 if found != expected {
-                    return Err(VerifyError::PortSize {
+                    return Err(VerifyError::ProcessPortBufferSize {
                         at,
                         node,
-                        kind: PortKind::AudioInput,
+                        port_kind: PortKind::AudioInput,
                         position,
                         expected,
                         found,
@@ -367,12 +369,12 @@ fn check_process(
         .enumerate()
     {
         let expected = map.channels().count();
-        let found = count_of::<AudioSignal>(&program.audio, *value);
+        let found = count_of::<AudioSignal>(&program.audio_widths, *value);
         if found != expected {
-            return Err(VerifyError::PortSize {
+            return Err(VerifyError::ProcessPortBufferSize {
                 at,
                 node,
-                kind: PortKind::AudioOutput,
+                port_kind: PortKind::AudioOutput,
                 position,
                 expected,
                 found,
@@ -386,12 +388,12 @@ fn check_process(
         .enumerate()
     {
         let expected = capacity.get();
-        let found = count_of::<EventSignal>(&program.events, *value);
+        let found = count_of::<EventSignal>(&program.event_capacities, *value);
         if found != expected {
-            return Err(VerifyError::PortSize {
+            return Err(VerifyError::ProcessPortBufferSize {
                 at,
                 node,
-                kind: PortKind::EventOutput,
+                port_kind: PortKind::EventOutput,
                 position,
                 expected,
                 found,
@@ -402,12 +404,16 @@ fn check_process(
 }
 
 /// Checks that an audio sum's inputs and result have one width.
-fn check_sum(sizes: &[ChannelCount], sum: &Sum<AudioSignal>, at: OpId) -> Result<(), VerifyError> {
+fn check_sum(
+    sizes: &[ChannelCount],
+    sum: &Sum<AudioSignal>,
+    at: OperationId,
+) -> Result<(), VerifyError> {
     let expected = count_of::<AudioSignal>(sizes, sum.output);
     for input in &sum.inputs {
         let found = count_of::<AudioSignal>(sizes, *input);
         if found != expected {
-            return Err(VerifyError::OpSize {
+            return Err(VerifyError::OperationBufferSize {
                 at,
                 signal: Signal::Audio,
                 expected,
@@ -423,7 +429,7 @@ fn check_sum(sizes: &[ChannelCount], sum: &Sum<AudioSignal>, at: OpId) -> Result
 fn check_sum_events(
     sizes: &[EventCapacity],
     sum: &Sum<EventSignal>,
-    at: OpId,
+    at: OperationId,
 ) -> Result<(), VerifyError> {
     let total = sum.inputs.iter().try_fold(0usize, |total, input| {
         total.checked_add(count_of::<EventSignal>(sizes, *input))
@@ -442,7 +448,7 @@ fn check_sum_events(
     if found == expected {
         Ok(())
     } else {
-        Err(VerifyError::OpSize {
+        Err(VerifyError::OperationBufferSize {
             at,
             signal: Signal::Event,
             expected,
@@ -457,9 +463,9 @@ fn check_sum_events(
 fn check_delay<K: SignalKind>(
     sizes: &[K::BufferSize],
     delay: &Delay<K>,
-    at: OpId,
+    at: OperationId,
     known: bool,
-    sites: &mut BTreeMap<DelaySite, OpId>,
+    sites: &mut BTreeMap<DelaySite, OperationId>,
 ) -> Result<(), VerifyError> {
     if !known {
         return Err(VerifyError::UnknownDelaySite { at });
@@ -476,7 +482,7 @@ fn check_delay<K: SignalKind>(
     if found == expected {
         Ok(())
     } else {
-        Err(VerifyError::OpSize {
+        Err(VerifyError::OperationBufferSize {
             at,
             signal: K::SIGNAL,
             expected,

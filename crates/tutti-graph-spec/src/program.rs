@@ -38,14 +38,14 @@ impl fmt::Display for TaskId {
 
 /// An op of a program, named by its task and its place in the task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OpId {
+pub struct OperationId {
     /// The task that has the op.
     pub task: TaskId,
     /// The op's position in the task.
     pub index: usize,
 }
 
-impl fmt::Display for OpId {
+impl fmt::Display for OperationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "op {} of task {}", self.index, self.task)
     }
@@ -76,7 +76,7 @@ impl fmt::Display for DelaySite {
 /// A node's one op: call its processor.
 ///
 /// There is one value for each output port, and the buffer of each value comes from the
-/// buffers' `of_value`. An input port reads a value, or the idle buffer if it has no wire.
+/// buffers' `buffer_of_value`. An input port reads a value, or the silence buffer if it has no wire.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,20 +88,20 @@ pub struct Process {
     /// node's output frame is derived from it and the plan's alignment.
     pub arrival: Arrival,
     /// What the audio input ports read and the values the audio output ports write.
-    pub audio: Bindings<AudioSignal>,
+    pub audio: PortValues<AudioSignal>,
     /// What the event input ports read and the values the event output ports write.
-    pub events: Bindings<EventSignal>,
+    pub events: PortValues<EventSignal>,
 }
 
 impl Process {
     /// The call of the node `node`, whose arrival is `arrival`, with the `audio` and `events`
-    /// bindings of its ports.
+    /// values of its ports.
     #[must_use]
     pub const fn new(
         node: NodeKey,
         arrival: Arrival,
-        audio: Bindings<AudioSignal>,
-        events: Bindings<EventSignal>,
+        audio: PortValues<AudioSignal>,
+        events: PortValues<EventSignal>,
     ) -> Self {
         Self {
             node,
@@ -112,22 +112,22 @@ impl Process {
     }
 }
 
-/// What a node's ports of one kind are bound to: each input port reads a value, or the idle buffer
+/// What a node's ports of one kind are bound to: each input port reads a value, or the silence buffer
 /// if it has no wire, and each output port writes a value.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Bindings<K> {
+pub struct PortValues<K> {
     /// What each input port reads, in port order: a value, or `None` for a port with no wire, which
-    /// reads the idle buffer (silence for audio, no events for events).
+    /// reads the silence buffer (silence for audio, no events for events).
     pub inputs: Box<[Option<ValueId<K>>]>,
     /// The value of each output port, in port order.
     pub outputs: Box<[ValueId<K>]>,
 }
 
-impl<K> Bindings<K> {
-    /// The bindings of `inputs` and `outputs`, each list in port order.
+impl<K> PortValues<K> {
+    /// The values of `inputs` and `outputs`, each list in port order.
     #[must_use]
     pub fn new(
         inputs: impl IntoIterator<Item = Option<ValueId<K>>>,
@@ -171,7 +171,7 @@ pub struct Delay<K> {
 
 /// One step of a task. An op reads all its inputs, then writes all its outputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Op {
+pub enum Operation {
     /// Call a node's processor.
     Process(Process),
     /// Add audio values.
@@ -191,16 +191,16 @@ pub enum Op {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Task {
-    /// The ops in the order they run.
-    pub ops: Box<[Op]>,
+    /// The operations in the order they run.
+    pub operations: Box<[Operation]>,
 }
 
 impl Task {
-    /// A task of the ops `ops`, in the order they run.
+    /// A task of the `operations`, in the order they run.
     #[must_use]
-    pub fn new(ops: impl IntoIterator<Item = Op>) -> Self {
+    pub fn new(operations: impl IntoIterator<Item = Operation>) -> Self {
         Self {
-            ops: ops.into_iter().collect(),
+            operations: operations.into_iter().collect(),
         }
     }
 }
@@ -220,29 +220,29 @@ pub struct Program {
     /// The tasks in the order they run: the position of a task is its [`TaskId`].
     pub tasks: Box<[Task]>,
     /// The width of each audio value, by [`ValueId`].
-    pub audio: Box<[ChannelCount]>,
+    pub audio_widths: Box<[ChannelCount]>,
     /// The capacity of each event value, by [`ValueId`].
-    pub events: Box<[EventCapacity]>,
-    /// What each output reads after the render, in key order: a value, or `None` for the idle
+    pub event_capacities: Box<[EventCapacity]>,
+    /// What each output reads after the render, in key order: a value, or `None` for the silence
     /// buffer.
-    pub outputs: Box<[(NodeKey, Option<ValueId<AudioSignal>>)]>,
+    pub output_values: Box<[(NodeKey, Option<ValueId<AudioSignal>>)]>,
 }
 
 impl Program {
-    /// A program of the `tasks`, the sizes of its `audio` and `events` values, and what each output
-    /// reads.
+    /// A program of the `tasks`, the widths of its audio values and the capacities of its event
+    /// values, and what each output reads.
     #[must_use]
     pub fn new(
         tasks: impl IntoIterator<Item = Task>,
-        audio: impl IntoIterator<Item = ChannelCount>,
-        events: impl IntoIterator<Item = EventCapacity>,
-        outputs: impl IntoIterator<Item = (NodeKey, Option<ValueId<AudioSignal>>)>,
+        audio_widths: impl IntoIterator<Item = ChannelCount>,
+        event_capacities: impl IntoIterator<Item = EventCapacity>,
+        output_values: impl IntoIterator<Item = (NodeKey, Option<ValueId<AudioSignal>>)>,
     ) -> Self {
         Self {
             tasks: tasks.into_iter().collect(),
-            audio: audio.into_iter().collect(),
-            events: events.into_iter().collect(),
-            outputs: outputs.into_iter().collect(),
+            audio_widths: audio_widths.into_iter().collect(),
+            event_capacities: event_capacities.into_iter().collect(),
+            output_values: output_values.into_iter().collect(),
         }
     }
 

@@ -1,6 +1,6 @@
 //! The weights that order the tasks of a stage.
 
-use crate::program::{Op, Task};
+use crate::program::{Operation, Task};
 use crate::wire::NodeKey;
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -45,10 +45,10 @@ impl Weights {
     /// op weighs zero.
     #[must_use]
     pub fn of_task(&self, task: &Task) -> Duration {
-        task.ops
+        task.operations
             .iter()
             .map(|op| match op {
-                Op::Process(process) => self.get(process.node),
+                Operation::Process(process) => self.get(process.node),
                 _ => Duration::ZERO,
             })
             .fold(Duration::ZERO, Duration::saturating_add)

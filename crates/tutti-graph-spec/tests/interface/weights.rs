@@ -2,7 +2,7 @@
 
 use crate::fixture::{A, B, MIX, SRC, diamond};
 use core::time::Duration;
-use tutti_graph_spec::{NodeKey, Op, Task, TaskId, Weights};
+use tutti_graph_spec::{NodeKey, Operation, Task, TaskId, Weights};
 
 fn micros(n: u64) -> Duration {
     Duration::from_micros(n)
@@ -27,16 +27,19 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
     let weights = Weights::from_iter([(SRC, micros(10)), (A, micros(20)), (MIX, micros(40))]);
     // Task 3 is `mix`: a delay, a sum, then its Process.
     let task = program.task(TaskId::new(3)).unwrap();
-    assert!(matches!(task.ops[0], Op::DelayAudio(_)));
-    assert!(matches!(task.ops[1], Op::SumAudio(_)));
-    assert!(matches!(task.ops[2], Op::Process(_)));
+    assert!(matches!(task.operations[0], Operation::DelayAudio(_)));
+    assert!(matches!(task.operations[1], Operation::SumAudio(_)));
+    assert!(matches!(task.operations[2], Operation::Process(_)));
     // The delay and the sum add nothing to the Process op's weight.
     assert_eq!(
-        weights.of_task(&Task::new([task.ops[0].clone(), task.ops[1].clone()])),
+        weights.of_task(&Task::new([
+            task.operations[0].clone(),
+            task.operations[1].clone()
+        ])),
         Duration::ZERO
     );
     assert_eq!(
-        weights.of_task(&Task::new([task.ops[2].clone()])),
+        weights.of_task(&Task::new([task.operations[2].clone()])),
         micros(40)
     );
     assert_eq!(weights.of_task(task), micros(40));
@@ -65,8 +68,8 @@ fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
     // A task of two nodes weighs their sum; a sum past `Duration::MAX` saturates to the
     // unmeasured weight and never wraps or panics.
     let chain = Task::new([
-        program.tasks[0].ops[0].clone(),
-        program.tasks[1].ops[0].clone(),
+        program.tasks[0].operations[0].clone(),
+        program.tasks[1].operations[0].clone(),
     ]);
     let weights = Weights::from_iter([(SRC, micros(10)), (A, micros(20))]);
     assert_eq!(weights.of_task(&chain), micros(30));

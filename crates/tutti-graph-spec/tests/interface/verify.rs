@@ -4,14 +4,14 @@ use crate::fixture::{B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph,
-    MAX_LATENCY, NodeKey, Op, OpId, Plan, Port, Process, Program, Signal, Stages, Sum, Task,
-    TaskId, VerifyError, Wire,
+    AudioSignal, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph, MAX_LATENCY,
+    NodeKey, Operation, OperationId, Plan, Port, PortValues, Process, Program, Signal, Stages, Sum,
+    Task, TaskId, VerifyError, Wire,
 };
 use tutti_units::{Latency, Samples};
 
-fn at(task: u32, index: usize) -> OpId {
-    OpId {
+fn at(task: u32, index: usize) -> OperationId {
+    OperationId {
         task: TaskId::new(task),
         index,
     }
@@ -35,8 +35,8 @@ fn arrange(draft: &mut Draft, order: &[usize], lens: &[usize]) {
     draft.stages = Stages::new(lens.iter().copied()).unwrap();
 }
 
-fn ops_of(draft: &mut Draft, task: usize) -> Vec<Op> {
-    draft.program.tasks[task].ops.to_vec()
+fn ops_of(draft: &mut Draft, task: usize) -> Vec<Operation> {
+    draft.program.tasks[task].operations.to_vec()
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
     let error = refuse(|draft| arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]));
     assert!(matches!(
         error,
-        VerifyError::ReadOrder { signal: Signal::Audio, value: 1, writer, reader }
+        VerifyError::ReadBeforeWrite { signal: Signal::Audio, value: 1, writer, reader }
             if writer == at(2, 0) && reader == at(1, 0)
     ));
 }
@@ -70,7 +70,10 @@ fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
 #[test]
 fn a_read_in_the_same_stage_as_its_write_is_refused() {
     let error = refuse(|draft| arrange(draft, &[0, 1, 2, 3], &[1, 3]));
-    assert!(matches!(error, VerifyError::ReadOrder { .. }), "{error}");
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
 }
 
 #[test]
@@ -78,12 +81,12 @@ fn a_read_before_its_write_in_one_task_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.swap(0, 1);
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     // The sum (now first) reads v3, which the delay (now second) writes.
     assert!(matches!(
         error,
-        VerifyError::ReadOrder { signal: Signal::Audio, value: 3, writer, reader }
+        VerifyError::ReadBeforeWrite { signal: Signal::Audio, value: 3, writer, reader }
             if writer == at(3, 1) && reader == at(3, 0)
     ));
 }
@@ -92,13 +95,16 @@ fn a_read_before_its_write_in_one_task_is_refused() {
 fn an_op_that_reads_its_own_output_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
-        ops[1] = Op::SumAudio(Sum {
+        ops[1] = Operation::SumAudio(Sum {
             inputs: [audio_value(4), audio_value(2)].into(),
             output: audio_value(4),
         });
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
-    assert!(matches!(error, VerifyError::ReadOrder { .. }), "{error}");
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
 }
 
 // Storage: values that share a buffer have disjoint stage intervals.
@@ -106,10 +112,10 @@ fn an_op_that_reads_its_own_output_is_refused() {
 #[test]
 fn two_values_live_in_one_stage_in_one_buffer_are_refused() {
     // v3 and v4 are both written in stage 2.
-    let error = refuse(|draft| draft.audio.of_value[4] = BufferId::new(0));
+    let error = refuse(|draft| draft.audio.buffer_of_value[4] = BufferId::new(0));
     assert_eq!(
         error,
-        VerifyError::Overlap {
+        VerifyError::BufferOverlap {
             signal: Signal::Audio,
             buffer: 0,
             first: 3,
@@ -121,10 +127,10 @@ fn two_values_live_in_one_stage_in_one_buffer_are_refused() {
 #[test]
 fn a_value_is_live_until_its_last_read() {
     // v1 is written in stage 1 and read in stage 2, so v3 (written in stage 2) cannot take its buffer.
-    let error = refuse(|draft| draft.audio.of_value[3] = BufferId::new(1));
+    let error = refuse(|draft| draft.audio.buffer_of_value[3] = BufferId::new(1));
     assert!(matches!(
         error,
-        VerifyError::Overlap {
+        VerifyError::BufferOverlap {
             first: 1,
             second: 3,
             ..
@@ -135,18 +141,21 @@ fn a_value_is_live_until_its_last_read() {
 #[test]
 fn an_output_value_is_live_to_the_end() {
     // v5 is the output's value, so it is live past stage 2 and overlaps v3 in stage 2.
-    let error = refuse(|draft| draft.audio.of_value[5] = BufferId::new(0));
-    assert!(matches!(error, VerifyError::Overlap { .. }), "{error}");
+    let error = refuse(|draft| draft.audio.buffer_of_value[5] = BufferId::new(0));
+    assert!(
+        matches!(error, VerifyError::BufferOverlap { .. }),
+        "{error}"
+    );
 }
 
 #[test]
 fn an_output_value_stays_live_after_the_last_stage() {
     // The output reads v0, which is read last in stage 1; v3 is written in stage 2 into its buffer.
     // The app reads an output after the render, so v0 is live to the end and the share is refused.
-    let error = refuse(|draft| draft.program.outputs = [(OUT, Some(audio_value(0)))].into());
+    let error = refuse(|draft| draft.program.output_values = [(OUT, Some(audio_value(0)))].into());
     assert!(matches!(
         error,
-        VerifyError::Overlap {
+        VerifyError::BufferOverlap {
             first: 0,
             second: 3,
             ..
@@ -155,17 +164,17 @@ fn an_output_value_stays_live_after_the_last_stage() {
 }
 
 #[test]
-fn the_slot_of_a_port_is_zero_for_idle_and_the_buffer_plus_one_for_a_value() {
+fn the_instance_slot_of_a_port_is_zero_for_silence_and_the_buffer_plus_one_for_a_value() {
     // The diamond's v3 is in buffer 0 and v4 in buffer 3; its one event value is in buffer 0.
     let (_, draft) = diamond();
-    assert_eq!(draft.audio.slot(None), Some(0));
-    assert_eq!(draft.audio.slot(Some(audio_value(3))), Some(1));
-    assert_eq!(draft.audio.slot(Some(audio_value(4))), Some(4));
-    assert_eq!(draft.audio.slot(Some(audio_value(6))), None);
+    assert_eq!(draft.audio.instance_slot(None), Some(0));
+    assert_eq!(draft.audio.instance_slot(Some(audio_value(3))), Some(1));
+    assert_eq!(draft.audio.instance_slot(Some(audio_value(4))), Some(4));
+    assert_eq!(draft.audio.instance_slot(Some(audio_value(6))), None);
     let event = tutti_graph_spec::ValueId::<EventSignal>::new;
-    assert_eq!(draft.events.slot(None), Some(0));
-    assert_eq!(draft.events.slot(Some(event(0))), Some(1));
-    assert_eq!(draft.events.slot(Some(event(1))), None);
+    assert_eq!(draft.events.instance_slot(None), Some(0));
+    assert_eq!(draft.events.instance_slot(Some(event(0))), Some(1));
+    assert_eq!(draft.events.instance_slot(Some(event(1))), None);
 }
 
 /// The stage interval of each audio value of the diamond, by hand: written in the stage of its
@@ -175,15 +184,15 @@ const INTERVALS: [(usize, usize); 6] = [(0, 1), (1, 2), (1, 2), (2, 2), (2, 2), 
 #[test]
 fn every_single_reassignment_is_accepted_exactly_when_the_intervals_are_disjoint() {
     let (graph, draft) = diamond();
-    let buffers = draft.audio.sizes.len() as u32;
+    let buffers = draft.audio.buffer_sizes.len() as u32;
     let overlap =
         |a: usize, b: usize| INTERVALS[a].0 <= INTERVALS[b].1 && INTERVALS[b].0 <= INTERVALS[a].1;
     let mut accepted = 0;
     for value in 0..6 {
         for buffer in 0..buffers {
             let mut draft = draft.clone();
-            draft.audio.of_value[value] = BufferId::new(buffer);
-            let others = draft.audio.of_value.clone();
+            draft.audio.buffer_of_value[value] = BufferId::new(buffer);
+            let others = draft.audio.buffer_of_value.clone();
             let safe = (0..6).all(|other| {
                 other == value || others[other] != BufferId::new(buffer) || !overlap(value, other)
             });
@@ -203,7 +212,7 @@ fn a_node_with_no_process_op_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.pop();
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     assert_eq!(error, VerifyError::MissingProcess { node: MIX });
 }
@@ -213,7 +222,7 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 2);
         ops.extend(ops_of(draft, 2));
-        draft.program.tasks[2].ops = ops.into();
+        draft.program.tasks[2].operations = ops.into();
     });
     assert!(
         matches!(error, VerifyError::DuplicateWriter { signal: Signal::Audio, value: 2, first, second }
@@ -231,14 +240,14 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     let mut graph = Graph::new();
     graph.add_node(NodeKey::new(1), sink).unwrap();
     let process = || {
-        Op::Process(Process::new(
+        Operation::Process(Process::new(
             NodeKey::new(1),
             Arrival::ZERO,
-            Bindings::new([None], []),
-            Bindings::new([], []),
+            PortValues::new([None], []),
+            PortValues::new([], []),
         ))
     };
-    let draft = |ops: Vec<Op>| {
+    let draft = |ops: Vec<Operation>| {
         Draft::new(
             Program::new([Task::new(ops)], [], [], []),
             Stages::new([1]).unwrap(),
@@ -268,7 +277,7 @@ fn a_missing_delay_leaves_its_value_without_a_writer() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.remove(0);
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     assert_eq!(
         error,
@@ -284,7 +293,7 @@ fn a_missing_sum_leaves_its_value_without_a_writer() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.remove(1);
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     assert_eq!(
         error,
@@ -298,12 +307,16 @@ fn a_missing_sum_leaves_its_value_without_a_writer() {
 #[test]
 fn a_value_nobody_writes_is_refused() {
     let error = refuse(|draft| {
-        draft.program.audio = [draft.program.audio.to_vec(), vec![ChannelCount::STEREO]]
-            .concat()
-            .into();
-        draft.audio.of_value = [draft.audio.of_value.to_vec(), vec![BufferId::new(0)]]
-            .concat()
-            .into();
+        draft.program.audio_widths = [
+            draft.program.audio_widths.to_vec(),
+            vec![ChannelCount::STEREO],
+        ]
+        .concat()
+        .into();
+        draft.audio.buffer_of_value =
+            [draft.audio.buffer_of_value.to_vec(), vec![BufferId::new(0)]]
+                .concat()
+                .into();
     });
     assert_eq!(
         error,
@@ -320,12 +333,12 @@ fn a_value_with_two_writers_is_refused() {
         let mut ops = ops_of(draft, 3);
         ops.insert(
             1,
-            Op::SumAudio(Sum {
+            Operation::SumAudio(Sum {
                 inputs: [audio_value(1)].into(),
                 output: audio_value(3),
             }),
         );
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     assert!(matches!(
         error,
@@ -338,11 +351,11 @@ fn a_value_with_two_writers_is_refused() {
 fn an_id_out_of_range_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
-        ops[1] = Op::SumAudio(Sum {
+        ops[1] = Operation::SumAudio(Sum {
             inputs: [audio_value(3), audio_value(99)].into(),
             output: audio_value(4),
         });
-        draft.program.tasks[3].ops = ops.into();
+        draft.program.tasks[3].operations = ops.into();
     });
     assert_eq!(
         error,
@@ -356,7 +369,7 @@ fn an_id_out_of_range_is_refused() {
 
 #[test]
 fn a_buffer_of_the_wrong_size_is_refused() {
-    let error = refuse(|draft| draft.audio.sizes[0] = ChannelCount::MONO);
+    let error = refuse(|draft| draft.audio.buffer_sizes[0] = ChannelCount::MONO);
     assert!(matches!(
         error,
         VerifyError::BufferSize {
@@ -371,7 +384,7 @@ fn a_buffer_of_the_wrong_size_is_refused() {
 
 #[test]
 fn a_buffer_that_does_not_exist_is_refused() {
-    let error = refuse(|draft| draft.audio.of_value[2] = BufferId::new(40));
+    let error = refuse(|draft| draft.audio.buffer_of_value[2] = BufferId::new(40));
     assert_eq!(
         error,
         VerifyError::UnknownBuffer {
@@ -386,12 +399,12 @@ fn a_buffer_that_does_not_exist_is_refused() {
 fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
     // a's output port is stereo; make its value and the value's buffer mono.
     let error = refuse(|draft| {
-        draft.program.audio[1] = ChannelCount::MONO;
-        draft.audio.sizes[1] = ChannelCount::MONO;
+        draft.program.audio_widths[1] = ChannelCount::MONO;
+        draft.audio.buffer_sizes[1] = ChannelCount::MONO;
     });
     assert!(matches!(
         error,
-        VerifyError::PortSize {
+        VerifyError::ProcessPortBufferSize {
             expected: 2,
             found: 1,
             ..
@@ -402,12 +415,12 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
 #[test]
 fn an_event_output_of_the_wrong_capacity_is_refused() {
     let error = refuse(|draft| {
-        draft.program.events[0] = EventCapacity::new(4).unwrap();
-        draft.events.sizes[0] = EventCapacity::new(4).unwrap();
+        draft.program.event_capacities[0] = EventCapacity::new(4).unwrap();
+        draft.events.buffer_sizes[0] = EventCapacity::new(4).unwrap();
     });
     assert!(matches!(
         error,
-        VerifyError::PortSize {
+        VerifyError::ProcessPortBufferSize {
             expected: 8,
             found: 4,
             ..
@@ -416,14 +429,14 @@ fn an_event_output_of_the_wrong_capacity_is_refused() {
 }
 
 #[test]
-fn an_idle_buffer_narrower_than_its_port_is_refused() {
-    // src's audio input is unwired, so it reads the idle buffer.
-    let error = refuse(|draft| draft.idle = ChannelCount::MONO);
+fn a_silence_buffer_narrower_than_its_port_is_refused() {
+    // src's audio input is unwired, so it reads the silence buffer.
+    let error = refuse(|draft| draft.silence_width = ChannelCount::MONO);
     assert!(matches!(
         error,
-        VerifyError::IdleWidth {
+        VerifyError::SilenceWidth {
             expected: 2,
-            idle: 1,
+            silence_width: 1,
             ..
         }
     ));
@@ -433,15 +446,15 @@ fn an_idle_buffer_narrower_than_its_port_is_refused() {
 fn a_process_with_the_wrong_number_of_ports_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 1);
-        let Op::Process(process) = &mut ops[0] else {
+        let Operation::Process(process) = &mut ops[0] else {
             unreachable!()
         };
         process.audio.inputs = [].into();
-        draft.program.tasks[1].ops = ops.into();
+        draft.program.tasks[1].operations = ops.into();
     });
     assert!(matches!(
         error,
-        VerifyError::PortCount {
+        VerifyError::ProcessPortCount {
             expected: 1,
             found: 0,
             ..
@@ -455,11 +468,11 @@ fn a_process_for_an_output_or_an_absent_key_is_refused() {
     for key in [OUT, NodeKey::new(9)] {
         let error = refuse(|draft| {
             let mut ops = ops_of(draft, 1);
-            let Op::Process(process) = &mut ops[0] else {
+            let Operation::Process(process) = &mut ops[0] else {
                 unreachable!()
             };
             process.node = key;
-            draft.program.tasks[1].ops = ops.into();
+            draft.program.tasks[1].operations = ops.into();
         });
         assert_eq!(
             error,
@@ -473,10 +486,10 @@ fn a_process_for_an_output_or_an_absent_key_is_refused() {
 
 #[test]
 fn the_outputs_must_be_the_specs_outputs() {
-    let error = refuse(|draft| draft.program.outputs = [(NodeKey::new(6), None)].into());
-    assert_eq!(error, VerifyError::OutputKeys);
-    let error = refuse(|draft| draft.program.outputs = [].into());
-    assert_eq!(error, VerifyError::OutputKeys);
+    let error = refuse(|draft| draft.program.output_values = [(NodeKey::new(6), None)].into());
+    assert_eq!(error, VerifyError::OutputKeyMismatch);
+    let error = refuse(|draft| draft.program.output_values = [].into());
+    assert_eq!(error, VerifyError::OutputKeyMismatch);
 }
 
 #[test]
@@ -487,7 +500,7 @@ fn an_output_of_the_wrong_width_is_refused() {
     let error = Plan::verify(&graph, draft).unwrap_err();
     assert_eq!(
         error,
-        VerifyError::OutputSize {
+        VerifyError::OutputBufferSize {
             output: OUT,
             expected: 1,
             found: 2
@@ -497,8 +510,8 @@ fn an_output_of_the_wrong_width_is_refused() {
 
 #[test]
 fn an_output_that_reads_a_missing_value_is_refused() {
-    let error = refuse(|draft| draft.program.outputs = [(OUT, Some(audio_value(77)))].into());
-    assert!(matches!(error, VerifyError::OutputValue { output, .. } if output == OUT));
+    let error = refuse(|draft| draft.program.output_values = [(OUT, Some(audio_value(77)))].into());
+    assert!(matches!(error, VerifyError::UnknownOutputValue { output, .. } if output == OUT));
 }
 
 /// The diamond with an event sum of `e0` twice, writing a value of capacity `out`.
@@ -506,18 +519,18 @@ fn with_event_sum(out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
-    draft.program.events = [capacity(8), capacity(out)].into();
-    draft.events.sizes = [capacity(8), capacity(out)].into();
-    draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
+    draft.program.event_capacities = [capacity(8), capacity(out)].into();
+    draft.events.buffer_sizes = [capacity(8), capacity(out)].into();
+    draft.events.buffer_of_value = [BufferId::new(0), BufferId::new(1)].into();
     let mut ops = ops_of(&mut draft, 3);
     ops.insert(
         0,
-        Op::SumEvents(Sum {
+        Operation::SumEvents(Sum {
             inputs: [e(0), e(0)].into(),
             output: e(1),
         }),
     );
-    draft.program.tasks[3].ops = ops.into();
+    draft.program.tasks[3].operations = ops.into();
     (graph, draft)
 }
 
@@ -529,7 +542,7 @@ fn a_sum_of_events_holds_the_sum_of_its_inputs() {
     let error = Plan::verify(&graph, draft).unwrap_err();
     assert!(matches!(
         error,
-        VerifyError::OpSize {
+        VerifyError::OperationBufferSize {
             signal: Signal::Event,
             expected: 16,
             found: 8,
@@ -539,7 +552,7 @@ fn a_sum_of_events_holds_the_sum_of_its_inputs() {
 }
 
 #[test]
-fn the_schedule_must_count_the_tasks_of_the_program() {
+fn the_stages_must_count_the_tasks_of_the_program() {
     let error = refuse(|draft| arrange(draft, &[0, 1, 2, 3], &[1, 2]));
     assert_eq!(
         error,
@@ -563,29 +576,35 @@ fn the_first_failing_check_is_the_error() {
     // A draft that breaks all three: the well-formed check names it.
     let error = refuse(|draft| {
         arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]);
-        draft.audio.of_value[4] = BufferId::new(0);
-        draft.program.outputs = [].into();
+        draft.audio.buffer_of_value[4] = BufferId::new(0);
+        draft.program.output_values = [].into();
     });
-    assert_eq!(error, VerifyError::OutputKeys);
+    assert_eq!(error, VerifyError::OutputKeyMismatch);
     let error = refuse(|draft| {
         arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]);
-        draft.audio.of_value[4] = BufferId::new(0);
+        draft.audio.buffer_of_value[4] = BufferId::new(0);
     });
-    assert!(matches!(error, VerifyError::ReadOrder { .. }), "{error}");
+    assert!(
+        matches!(error, VerifyError::ReadBeforeWrite { .. }),
+        "{error}"
+    );
     // Timing is checked last: a draft with a wrong alignment and a shared buffer is refused for the
     // buffer.
     let error = refuse(|draft| {
         draft.alignment = Alignment::ZERO;
-        draft.audio.of_value[4] = BufferId::new(0);
+        draft.audio.buffer_of_value[4] = BufferId::new(0);
     });
-    assert!(matches!(error, VerifyError::Overlap { .. }), "{error}");
+    assert!(
+        matches!(error, VerifyError::BufferOverlap { .. }),
+        "{error}"
+    );
 }
 
 // Delays: one op for each site, at a site of the graph, of one size and a bounded length.
 
 /// The delay op of the diamond: the first op of the mix's task, the delay of the wire from `a`.
 fn mix_delay(draft: &mut Draft) -> &mut Delay<AudioSignal> {
-    let Op::DelayAudio(delay) = &mut draft.program.tasks[3].ops[0] else {
+    let Operation::DelayAudio(delay) = &mut draft.program.tasks[3].operations[0] else {
         unreachable!()
     };
     delay
@@ -594,9 +613,13 @@ fn mix_delay(draft: &mut Draft) -> &mut Delay<AudioSignal> {
 /// The diamond with a seventh audio value, `v6`, of the width `size` in a buffer of its own.
 fn with_extra_value(size: ChannelCount) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
-    draft.program.audio = [draft.program.audio.to_vec(), vec![size]].concat().into();
-    draft.audio.sizes = [draft.audio.sizes.to_vec(), vec![size]].concat().into();
-    draft.audio.of_value = [draft.audio.of_value.to_vec(), vec![BufferId::new(5)]]
+    draft.program.audio_widths = [draft.program.audio_widths.to_vec(), vec![size]]
+        .concat()
+        .into();
+    draft.audio.buffer_sizes = [draft.audio.buffer_sizes.to_vec(), vec![size]]
+        .concat()
+        .into();
+    draft.audio.buffer_of_value = [draft.audio.buffer_of_value.to_vec(), vec![BufferId::new(5)]]
         .concat()
         .into();
     (graph, draft)
@@ -609,7 +632,7 @@ fn a_delay_moves_a_value_into_one_of_its_own_size() {
     mix_delay(&mut draft).output = audio_value(6);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::OpSize {
+        VerifyError::OperationBufferSize {
             at: at(3, 0),
             signal: Signal::Audio,
             expected: 2,
@@ -624,13 +647,13 @@ fn two_delay_ops_at_one_site_are_refused() {
     let (graph, mut draft) = with_extra_value(ChannelCount::STEREO);
     let site = mix_delay(&mut draft).site;
     let mut ops = ops_of(&mut draft, 3);
-    ops.push(Op::DelayAudio(Delay {
+    ops.push(Operation::DelayAudio(Delay {
         input: audio_value(5),
         output: audio_value(6),
         site,
         length: Samples::new(1),
     }));
-    draft.program.tasks[3].ops = ops.into();
+    draft.program.tasks[3].operations = ops.into();
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::DuplicateDelaySite {
@@ -690,20 +713,20 @@ fn with_event_delay(site: DelaySite, length: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = EventCapacity::new(8).unwrap();
-    draft.program.events = [capacity, capacity].into();
-    draft.events.sizes = [capacity, capacity].into();
-    draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
+    draft.program.event_capacities = [capacity, capacity].into();
+    draft.events.buffer_sizes = [capacity, capacity].into();
+    draft.events.buffer_of_value = [BufferId::new(0), BufferId::new(1)].into();
     let mut ops = ops_of(&mut draft, 3);
     ops.insert(
         0,
-        Op::DelayEvents(Delay {
+        Operation::DelayEvents(Delay {
             input: e(0),
             output: e(1),
             site,
             length: Samples::new(length),
         }),
     );
-    draft.program.tasks[3].ops = ops.into();
+    draft.program.tasks[3].operations = ops.into();
     (graph, draft)
 }
 
@@ -765,13 +788,13 @@ fn a_process_with_the_wrong_arrival_is_refused() {
     // The mix arrives at 64, after the delayed wire from `a`; `src` arrives at 0.
     for (task, node, wrong) in [(3, MIX, 63), (3, MIX, 65), (3, MIX, 0), (0, SRC, 1)] {
         let error = refuse(|draft| {
-            let index = draft.program.tasks[task].ops.len() - 1;
+            let index = draft.program.tasks[task].operations.len() - 1;
             let mut ops = ops_of(draft, task);
-            let Op::Process(process) = &mut ops[index] else {
+            let Operation::Process(process) = &mut ops[index] else {
                 unreachable!()
             };
             process.arrival = Arrival::new(Samples::new(wrong));
-            draft.program.tasks[task].ops = ops.into();
+            draft.program.tasks[task].operations = ops.into();
         });
         assert_eq!(
             error,
@@ -953,7 +976,7 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
         let mut ops = Vec::new();
         let mut read = e(0);
         if with_delay {
-            ops.push(Op::DelayEvents(Delay {
+            ops.push(Operation::DelayEvents(Delay {
                 input: e(0),
                 output: e(1),
                 site: DelaySite::Wire(event_wire),
@@ -961,22 +984,22 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
             }));
             read = e(1);
         }
-        ops.push(Op::Process(Process::new(
+        ops.push(Operation::Process(Process::new(
             sink,
             Arrival::new(Samples::new(100)),
-            Bindings::new([Some(audio_value(0))], []),
-            Bindings::new([Some(read)], []),
+            PortValues::new([Some(audio_value(0))], []),
+            PortValues::new([Some(read)], []),
         )));
         let events = if with_delay { 2 } else { 1 };
         Draft::new(
             Program::new(
                 [
                     Task::new([source_process(slow, 0, 0)]),
-                    Task::new([Op::Process(Process::new(
+                    Task::new([Operation::Process(Process::new(
                         fast,
                         Arrival::ZERO,
-                        Bindings::new([], []),
-                        Bindings::new([], [e(0)]),
+                        PortValues::new([], []),
+                        PortValues::new([], [e(0)]),
                     ))]),
                     Task::new(ops),
                 ],
@@ -1013,12 +1036,12 @@ fn source(frames: usize) -> Declaration {
 }
 
 /// The process of the source `node`, which writes `value`.
-fn source_process(node: NodeKey, arrival: usize, value: u32) -> Op {
-    Op::Process(Process::new(
+fn source_process(node: NodeKey, arrival: usize, value: u32) -> Operation {
+    Operation::Process(Process::new(
         node,
         Arrival::new(Samples::new(arrival)),
-        Bindings::new([], [audio_value(value)]),
-        Bindings::new([], []),
+        PortValues::new([], [audio_value(value)]),
+        PortValues::new([], []),
     ))
 }
 
@@ -1082,7 +1105,7 @@ fn two_outputs(length: Option<usize>) -> (Graph, Draft) {
     let mut stages = vec![2];
     let mut read = audio_value(1);
     if let Some(length) = length {
-        tasks.push(Task::new([Op::DelayAudio(Delay {
+        tasks.push(Task::new([Operation::DelayAudio(Delay {
             input: audio_value(1),
             output: audio_value(2),
             site: DelaySite::Output(second),
@@ -1122,7 +1145,7 @@ fn budget_wide(length: Option<usize>) -> (Graph, Draft) {
     let mut ops = Vec::new();
     let mut read = audio_value(1);
     if let Some(length) = length {
-        ops.push(Op::DelayAudio(Delay {
+        ops.push(Operation::DelayAudio(Delay {
             input: audio_value(1),
             output: audio_value(2),
             site: DelaySite::Wire(short_wire),
@@ -1131,7 +1154,7 @@ fn budget_wide(length: Option<usize>) -> (Graph, Draft) {
         read = audio_value(2);
     }
     let sum = audio_value(ops.len() as u32 + 2);
-    ops.push(Op::SumAudio(Sum {
+    ops.push(Operation::SumAudio(Sum {
         inputs: [audio_value(0), read].into(),
         output: sum,
     }));
@@ -1156,18 +1179,18 @@ fn with_wide_event_sum(sources: usize, out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
-    draft.program.events = [capacity(8), capacity(out)].into();
-    draft.events.sizes = [capacity(8), capacity(out)].into();
-    draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
+    draft.program.event_capacities = [capacity(8), capacity(out)].into();
+    draft.events.buffer_sizes = [capacity(8), capacity(out)].into();
+    draft.events.buffer_of_value = [BufferId::new(0), BufferId::new(1)].into();
     let mut ops = ops_of(&mut draft, 3);
     ops.insert(
         0,
-        Op::SumEvents(Sum {
+        Operation::SumEvents(Sum {
             inputs: vec![e(0); sources].into(),
             output: e(1),
         }),
     );
-    draft.program.tasks[3].ops = ops.into();
+    draft.program.tasks[3].operations = ops.into();
     (graph, draft)
 }
 

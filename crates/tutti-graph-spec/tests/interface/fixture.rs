@@ -13,8 +13,8 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph, NodeKey,
-    Op, Port, Process, Program, Stages, Sum, Task, ValueId, Wire,
+    AudioSignal, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph, NodeKey,
+    Operation, Port, PortValues, Process, Program, Stages, Sum, Task, ValueId, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -129,11 +129,11 @@ pub(crate) fn diamond() -> (Graph, Draft) {
                    audio_outputs: Vec<u32>,
                    event_inputs: Vec<Option<ValueId<EventSignal>>>,
                    event_outputs: Vec<u32>| {
-        Op::Process(Process::new(
+        Operation::Process(Process::new(
             node,
             Arrival::new(Samples::new(arrival)),
-            Bindings::new(audio_inputs, audio_outputs.into_iter().map(v)),
-            Bindings::new(event_inputs, event_outputs.into_iter().map(ValueId::new)),
+            PortValues::new(audio_inputs, audio_outputs.into_iter().map(v)),
+            PortValues::new(event_inputs, event_outputs.into_iter().map(ValueId::new)),
         ))
     };
     let tasks: Vec<Task> = vec![
@@ -148,13 +148,13 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         )]),
         Task::new([process(B, 0, vec![Some(v(0))], vec![2], vec![None], vec![])]),
         Task::new([
-            Op::DelayAudio(Delay {
+            Operation::DelayAudio(Delay {
                 input: v(1),
                 output: v(3),
                 site: DelaySite::Wire(a_to_mix),
                 length: Samples::new(64),
             }),
-            Op::SumAudio(Sum {
+            Operation::SumAudio(Sum {
                 inputs: [v(3), v(2)].into(),
                 output: v(4),
             }),
