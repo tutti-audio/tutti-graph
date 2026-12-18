@@ -12,30 +12,29 @@
 //! worker parked on a stale state is always woken); and shutdown.
 #![cfg(loom)]
 
-use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
 
-use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use loom::sync::{Arc, Mutex};
 use loom::thread::{JoinHandle, ThreadId};
-use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
+use tutti_graph_pool::{CountedBudget, Schedule, TaskId, ThreadPool, ThreadPoolBuilder};
 
 /// The budget of SPEC 8.3 (c): the caller yields every second empty wait, a worker leaves on its
 /// third.
-const COUNTS: SpinBudget = SpinBudget::counted(2, 3);
+const COUNTS: CountedBudget = CountedBudget::new(2, 3);
 
-type Workers = Rc<RefCell<Vec<JoinHandle<()>>>>;
+type Workers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 fn pool(workers: usize) -> (ThreadPool, Workers) {
-    let handles: Workers = Rc::default();
-    let kept = Rc::clone(&handles);
+    let handles: Workers = Arc::default();
+    let kept = Arc::clone(&handles);
     let pool = ThreadPoolBuilder::new()
         .num_threads(workers)
         .spin(COUNTS)
         .spawn_handler(move |worker| {
-            kept.borrow_mut()
+            kept.lock()
+                .unwrap()
                 .push(loom::thread::spawn(move || worker.run()));
             Ok(())
         })
@@ -47,7 +46,7 @@ fn pool(workers: usize) -> (ThreadPool, Workers) {
 /// Drops the pool, then joins every worker: loom reports a deadlock if a `run` does not return.
 fn shut_down(pool: ThreadPool, handles: &Workers) {
     drop(pool);
-    for handle in handles.borrow_mut().drain(..) {
+    for handle in handles.lock().unwrap().drain(..) {
         handle.join().unwrap();
     }
 }
@@ -169,7 +168,7 @@ fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
 fn with_no_worker_the_caller_runs_the_tasks_in_schedule_order() {
     loom::model(|| {
         let (mut pool, handles) = pool(0);
-        let order = Arc::new(loom::sync::Mutex::new(Vec::new()));
+        let order = Arc::new(Mutex::new(Vec::new()));
         pool.for_each(&schedule(&[2, 2, 1]), |task| {
             order.lock().unwrap().push(task.get());
         });

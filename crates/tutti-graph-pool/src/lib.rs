@@ -54,6 +54,6 @@ mod schedule;
 mod state;
 mod sync;
 
-pub use idle::SpinBudget;
+pub use idle::{Clock, CountedBudget, SpinBudget, TimedBudget};
 pub use pool::{BuildError, ThreadBuilder, ThreadPool, ThreadPoolBuilder};
 pub use schedule::{Schedule, ScheduleError, TaskId};

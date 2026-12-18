@@ -55,3 +55,33 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
 fn no_worker_needs_no_handler() {
     assert_eq!(ThreadPoolBuilder::new().build().unwrap().num_threads(), 0);
 }
+
+#[test]
+fn the_participants_are_the_workers_and_the_caller() {
+    for workers in [0, 1, 3, 9] {
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&handed);
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .spawn_handler(move |worker| {
+                sink.lock().unwrap().push(worker);
+                Ok(())
+            })
+            .build()
+            .unwrap();
+        assert_eq!(pool.num_threads(), workers);
+        assert_eq!(pool.participants(), workers + 1);
+    }
+}
+
+#[test]
+fn a_builder_with_its_handler_moves_to_another_thread() {
+    let builder = ThreadPoolBuilder::new()
+        .num_threads(2)
+        .spawn_handler(|_| Ok(()));
+    let pool = std::thread::spawn(move || builder.build())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool.num_threads(), 2);
+}

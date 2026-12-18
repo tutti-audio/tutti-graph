@@ -39,7 +39,7 @@ pub enum BuildError {
     },
 }
 
-type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()>>;
+type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 
 /// Builds a [`ThreadPool`].
 ///
@@ -82,23 +82,32 @@ impl ThreadPoolBuilder {
     }
 
     /// The number of workers, 0 or more. The calling thread of `for_each` works in addition.
+    /// The count is fixed when the pool is built: to change it, drop the pool, whose workers
+    /// return, and build another.
     pub fn num_threads(mut self, workers: usize) -> Self {
         self.workers = workers;
         self
     }
 
-    /// The idle budget of the caller and of the workers.
-    pub fn spin(mut self, budget: SpinBudget) -> Self {
-        self.spin = budget;
+    /// The idle budget of the caller and of the workers: a [`TimedBudget`](crate::TimedBudget), which reads the
+    /// session's [`Clock`](crate::Clock), or a [`CountedBudget`](crate::CountedBudget), which needs none.
+    pub fn spin(mut self, budget: impl Into<SpinBudget>) -> Self {
+        self.spin = budget.into();
         self
     }
 
     /// The function that starts a worker: it receives the worker's [`ThreadBuilder`] and arranges
     /// for [`ThreadBuilder::run`] to run on a thread of its own, which returns when the pool is
-    /// dropped. Called once per worker, in [`build`](Self::build).
+    /// dropped. Called once per worker, in [`build`](Self::build). The handler is `Send`, so the
+    /// builder can move to the thread that builds the pool.
+    ///
+    /// The pool sets no thread priority or affinity: the handler does, on the thread it starts,
+    /// before it calls `run`. The wait of the caller at the end of a block is bounded by the
+    /// longest task in flight on a worker, which holds only while the workers run at a priority
+    /// that the system does not preempt below the caller's.
     pub fn spawn_handler<H>(mut self, spawn: H) -> Self
     where
-        H: FnMut(ThreadBuilder) -> io::Result<()> + 'static,
+        H: FnMut(ThreadBuilder) -> io::Result<()> + Send + 'static,
     {
         self.spawn = Some(Box::new(spawn));
         self
@@ -322,6 +331,9 @@ impl Drop for Latch<'_> {
 
 /// Runs a schedule's tasks on the calling thread and on the workers that join.
 ///
+/// The number of workers is fixed at build ([`ThreadPoolBuilder::num_threads`]); changing it
+/// means building a new pool. Worker priority is set by the spawn handler.
+///
 /// The pool starts no thread; its workers are started by the executor that owns the threads (see
 /// [`ThreadPoolBuilder::spawn_handler`]). Dropping the pool stops it: every worker is woken and
 /// its [`ThreadBuilder::run`] returns. The pool joins no thread.
@@ -336,6 +348,12 @@ impl ThreadPool {
     #[must_use]
     pub fn num_threads(&self) -> usize {
         self.registry.threads.len()
+    }
+
+    /// The most threads that run one block: the workers and the calling thread of `for_each`.
+    #[must_use]
+    pub fn participants(&self) -> usize {
+        self.num_threads() + 1
     }
 
     /// Runs `op` once for every task of `schedule`, on the calling thread and on every worker
@@ -419,3 +437,13 @@ impl Drop for ThreadPool {
         registry.wake_all();
     }
 }
+
+// The pool moves to the thread that renders and is shared with the workers, and its builder moves
+// to the thread that owns the executor.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    const fn send<T: Send>() {}
+    send_sync::<ThreadPool>();
+    send::<ThreadPoolBuilder>();
+    send::<ThreadBuilder>();
+};

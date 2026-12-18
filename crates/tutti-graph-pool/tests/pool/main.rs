@@ -13,3 +13,4 @@ mod rig;
 mod shutdown;
 mod stages;
 mod tasks;
+mod timed;
