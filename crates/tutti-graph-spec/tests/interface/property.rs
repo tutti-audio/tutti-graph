@@ -8,7 +8,7 @@
 
 use crate::fixture::diamond;
 use std::collections::BTreeMap;
-use tutti_graph_spec::{Audio, BufferId, Draft, Op, Plan, Stages, TaskId, ValueId};
+use tutti_graph_spec::{AudioSignal, BufferId, Draft, Op, Plan, Stages, TaskId, ValueId};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -50,7 +50,7 @@ struct Memory {
 }
 
 impl Memory {
-    fn input(&self, input: Option<ValueId<Audio>>) -> u64 {
+    fn input(&self, input: Option<ValueId<AudioSignal>>) -> u64 {
         match input {
             None => self.idle.map_or(0, |cell| self.cells[cell]),
             Some(v) => self.get(v.get()),
@@ -148,7 +148,12 @@ fn shared(draft: &Draft, order: &[Vec<TaskId>]) -> Result {
             .map(|i| if i == 0 { 0 } else { mix(0xDEAD, i) })
             .collect(),
         slot: (0..draft.audio.of_value.len() as u32)
-            .map(|v| draft.audio.slot(Some(ValueId::<Audio>::new(v))).unwrap())
+            .map(|v| {
+                draft
+                    .audio
+                    .slot(Some(ValueId::<AudioSignal>::new(v)))
+                    .unwrap()
+            })
             .collect(),
         idle: Some(0),
     };

@@ -1,6 +1,6 @@
 //! The program: the ops of one block and the values they read and write.
 
-use crate::kind::{Audio, Event, kind_id};
+use crate::signal::{AudioSignal, EventSignal, kind_id};
 use crate::wire::{NodeKey, Port, Wire};
 use core::fmt;
 use tutti_buffers::ChannelCount;
@@ -8,7 +8,7 @@ use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
 use tutti_units::Samples;
 
 kind_id! {
-    /// The id of a value of kind `K`: its position in the program's list of values of that kind.
+    /// The id of a value of signal `K`: its position in the program's list of values of that signal.
     ValueId
 }
 
@@ -88,9 +88,9 @@ pub struct Process {
     /// node's output frame is derived from it and the plan's alignment.
     pub arrival: Arrival,
     /// What the audio input ports read and the values the audio output ports write.
-    pub audio: Bindings<Audio>,
+    pub audio: Bindings<AudioSignal>,
     /// What the event input ports read and the values the event output ports write.
-    pub events: Bindings<Event>,
+    pub events: Bindings<EventSignal>,
 }
 
 impl Process {
@@ -100,8 +100,8 @@ impl Process {
     pub const fn new(
         node: NodeKey,
         arrival: Arrival,
-        audio: Bindings<Audio>,
-        events: Bindings<Event>,
+        audio: Bindings<AudioSignal>,
+        events: Bindings<EventSignal>,
     ) -> Self {
         Self {
             node,
@@ -140,7 +140,7 @@ impl<K> Bindings<K> {
     }
 }
 
-/// The sum of several values of one kind into one: audio is added, events are merged.
+/// The sum of several values of one signal into one: audio is added, events are merged.
 ///
 /// The inputs are in the order the sum is taken: by the output port that feeds each, `(key, index)`
 /// ascending.
@@ -175,13 +175,13 @@ pub enum Op {
     /// Call a node's processor.
     Process(Process),
     /// Add audio values.
-    SumAudio(Sum<Audio>),
+    SumAudio(Sum<AudioSignal>),
     /// Merge event values.
-    SumEvents(Sum<Event>),
+    SumEvents(Sum<EventSignal>),
     /// Delay an audio value.
-    DelayAudio(Delay<Audio>),
+    DelayAudio(Delay<AudioSignal>),
     /// Delay an event value.
-    DelayEvents(Delay<Event>),
+    DelayEvents(Delay<EventSignal>),
 }
 
 /// A task: a chain of nodes as a list of ops, run in order on one thread. For each node of the
@@ -225,7 +225,7 @@ pub struct Program {
     pub events: Box<[EventCapacity]>,
     /// What each output reads after the render, in key order: a value, or `None` for the idle
     /// buffer.
-    pub outputs: Box<[(NodeKey, Option<ValueId<Audio>>)]>,
+    pub outputs: Box<[(NodeKey, Option<ValueId<AudioSignal>>)]>,
 }
 
 impl Program {
@@ -236,7 +236,7 @@ impl Program {
         tasks: impl IntoIterator<Item = Task>,
         audio: impl IntoIterator<Item = ChannelCount>,
         events: impl IntoIterator<Item = EventCapacity>,
-        outputs: impl IntoIterator<Item = (NodeKey, Option<ValueId<Audio>>)>,
+        outputs: impl IntoIterator<Item = (NodeKey, Option<ValueId<AudioSignal>>)>,
     ) -> Self {
         Self {
             tasks: tasks.into_iter().collect(),

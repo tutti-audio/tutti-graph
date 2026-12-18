@@ -11,9 +11,9 @@ mod storage;
 mod timing;
 
 use crate::graph::Graph;
-use crate::kind::ValueKind;
 use crate::plan::Draft;
 use crate::program::OpId;
+use crate::signal::Signal;
 
 pub use error::VerifyError;
 
@@ -42,21 +42,21 @@ struct Facts {
 }
 
 impl Facts {
-    /// The position of the value `id` of `kind` in the one list of values.
-    fn index(&self, kind: ValueKind, id: u32) -> usize {
-        match kind {
-            ValueKind::Audio => id as usize,
-            ValueKind::Event => self.audio_values + id as usize,
+    /// The position of the value `id` of `signal` in the one list of values.
+    fn index(&self, signal: Signal, id: u32) -> usize {
+        match signal {
+            Signal::Audio => id as usize,
+            Signal::Event => self.audio_values + id as usize,
         }
     }
 
-    /// The kind and the id of the value at `index` in the one list of values.
-    fn value(&self, index: usize) -> (ValueKind, u32) {
-        let (kind, base) = if index < self.audio_values {
-            (ValueKind::Audio, 0)
+    /// The signal and the id of the value at `index` in the one list of values.
+    fn value(&self, index: usize) -> (Signal, u32) {
+        let (signal, base) = if index < self.audio_values {
+            (Signal::Audio, 0)
         } else {
-            (ValueKind::Event, self.audio_values)
+            (Signal::Event, self.audio_values)
         };
-        (kind, u32::try_from(index - base).unwrap_or(u32::MAX))
+        (signal, u32::try_from(index - base).unwrap_or(u32::MAX))
     }
 }

@@ -1,7 +1,7 @@
 //! The verifier's error and the names it uses for the values and ops it refuses.
 
-use crate::kind::ValueKind;
 use crate::program::{DelaySite, OpId};
+use crate::signal::Signal;
 use crate::wire::NodeKey;
 use tutti_graph_node::{EventCapacity, PortKind};
 
@@ -21,30 +21,30 @@ pub enum VerifyError {
     #[error("the program's outputs are not the Graph's outputs in key order")]
     OutputKeys,
     /// The buffers do not map every value to a buffer.
-    #[error("the {kind} buffers map {mapped} values, and the program has {values}")]
+    #[error("the {signal} buffers map {mapped} values, and the program has {values}")]
     ValueCount {
-        /// The kind of the values.
-        kind: ValueKind,
+        /// The signal of the values.
+        signal: Signal,
         /// How many values the program has.
         values: usize,
         /// How many values the buffers map.
         mapped: usize,
     },
     /// A value is in a buffer that does not exist.
-    #[error("{kind} value {value} is in buffer {buffer}, which does not exist")]
+    #[error("{signal} value {value} is in buffer {buffer}, which does not exist")]
     UnknownBuffer {
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
         /// The buffer.
         buffer: u32,
     },
     /// A value's buffer is not of the value's size.
-    #[error("{kind} value {value} has size {expected} and its buffer {buffer} has size {found}")]
+    #[error("{signal} value {value} has size {expected} and its buffer {buffer} has size {found}")]
     BufferSize {
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
         /// The buffer.
@@ -55,12 +55,12 @@ pub enum VerifyError {
         found: usize,
     },
     /// An op names a value the program does not have.
-    #[error("{at} names {kind} value {value}, which does not exist")]
+    #[error("{at} names {signal} value {value}, which does not exist")]
     UnknownValue {
         /// The op.
         at: OpId,
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
     },
@@ -72,7 +72,7 @@ pub enum VerifyError {
         /// The audio value.
         value: u32,
     },
-    /// A delay op is at a site the `Graph` does not have for its kind: a wire of the other kind or
+    /// A delay op is at a site the `Graph` does not have for its signal: a wire of the other signal or
     /// that is absent, or an input port that is not an output's.
     #[error("{at} delays at a site the Graph does not have for its kind")]
     UnknownDelaySite {
@@ -182,30 +182,30 @@ pub enum VerifyError {
         total_events: usize,
     },
     /// A sum or a delay has values of sizes that do not fit.
-    #[error("{at}: a {kind} op needs size {expected} and finds {found}")]
+    #[error("{at}: a {signal} op needs size {expected} and finds {found}")]
     OpSize {
         /// The op.
         at: OpId,
-        /// The kind of the op.
-        kind: ValueKind,
+        /// The signal of the op.
+        signal: Signal,
         /// The size the op needs.
         expected: usize,
         /// The size it finds.
         found: usize,
     },
     /// A value that some op or output reads has no writer.
-    #[error("{kind} value {value} has no writer")]
+    #[error("{signal} value {value} has no writer")]
     MissingWriter {
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
     },
     /// A value has two writers.
-    #[error("{kind} value {value} is written by {first} and by {second}")]
+    #[error("{signal} value {value} is written by {first} and by {second}")]
     DuplicateWriter {
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
         /// The first writer.
@@ -215,11 +215,11 @@ pub enum VerifyError {
     },
     /// A read is not after its write.
     #[error(
-        "{reader} reads {kind} value {value} written by {writer}, which does not run before it"
+        "{reader} reads {signal} value {value} written by {writer}, which does not run before it"
     )]
     ReadOrder {
-        /// The kind of the value.
-        kind: ValueKind,
+        /// The signal of the value.
+        signal: Signal,
         /// The value.
         value: u32,
         /// The op that writes it.
@@ -228,10 +228,10 @@ pub enum VerifyError {
         reader: OpId,
     },
     /// Two values live in one stage share a buffer.
-    #[error("{kind} values {first} and {second} are live in one stage and share buffer {buffer}")]
+    #[error("{signal} values {first} and {second} are live in one stage and share buffer {buffer}")]
     Overlap {
-        /// The kind of the buffer.
-        kind: ValueKind,
+        /// The signal of the buffer.
+        signal: Signal,
         /// The buffer.
         buffer: u32,
         /// The value that starts first.

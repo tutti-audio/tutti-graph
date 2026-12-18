@@ -4,9 +4,9 @@ use crate::fixture::{B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, MAX_LATENCY,
-    NodeKey, Op, OpId, Plan, Port, Process, Program, Stages, Sum, Task, TaskId, ValueKind,
-    VerifyError, Wire,
+    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph,
+    MAX_LATENCY, NodeKey, Op, OpId, Plan, Port, Process, Program, Signal, Stages, Sum, Task,
+    TaskId, VerifyError, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -62,7 +62,7 @@ fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
     let error = refuse(|draft| arrange(draft, &[0, 3, 1, 2], &[1, 1, 2]));
     assert!(matches!(
         error,
-        VerifyError::ReadOrder { kind: ValueKind::Audio, value: 1, writer, reader }
+        VerifyError::ReadOrder { signal: Signal::Audio, value: 1, writer, reader }
             if writer == at(2, 0) && reader == at(1, 0)
     ));
 }
@@ -83,7 +83,7 @@ fn a_read_before_its_write_in_one_task_is_refused() {
     // The sum (now first) reads v3, which the delay (now second) writes.
     assert!(matches!(
         error,
-        VerifyError::ReadOrder { kind: ValueKind::Audio, value: 3, writer, reader }
+        VerifyError::ReadOrder { signal: Signal::Audio, value: 3, writer, reader }
             if writer == at(3, 1) && reader == at(3, 0)
     ));
 }
@@ -110,7 +110,7 @@ fn two_values_live_in_one_stage_in_one_buffer_are_refused() {
     assert_eq!(
         error,
         VerifyError::Overlap {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             buffer: 0,
             first: 3,
             second: 4
@@ -162,7 +162,7 @@ fn the_slot_of_a_port_is_zero_for_idle_and_the_buffer_plus_one_for_a_value() {
     assert_eq!(draft.audio.slot(Some(audio_value(3))), Some(1));
     assert_eq!(draft.audio.slot(Some(audio_value(4))), Some(4));
     assert_eq!(draft.audio.slot(Some(audio_value(6))), None);
-    let event = tutti_graph_spec::ValueId::<Event>::new;
+    let event = tutti_graph_spec::ValueId::<EventSignal>::new;
     assert_eq!(draft.events.slot(None), Some(0));
     assert_eq!(draft.events.slot(Some(event(0))), Some(1));
     assert_eq!(draft.events.slot(Some(event(1))), None);
@@ -216,7 +216,7 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
         draft.program.tasks[2].ops = ops.into();
     });
     assert!(
-        matches!(error, VerifyError::DuplicateWriter { kind: ValueKind::Audio, value: 2, first, second }
+        matches!(error, VerifyError::DuplicateWriter { signal: Signal::Audio, value: 2, first, second }
         if first == at(2, 0) && second == at(2, 1))
     );
 }
@@ -273,7 +273,7 @@ fn a_missing_delay_leaves_its_value_without_a_writer() {
     assert_eq!(
         error,
         VerifyError::MissingWriter {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 3
         }
     );
@@ -289,7 +289,7 @@ fn a_missing_sum_leaves_its_value_without_a_writer() {
     assert_eq!(
         error,
         VerifyError::MissingWriter {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 4
         }
     );
@@ -308,7 +308,7 @@ fn a_value_nobody_writes_is_refused() {
     assert_eq!(
         error,
         VerifyError::MissingWriter {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 6
         }
     );
@@ -329,7 +329,7 @@ fn a_value_with_two_writers_is_refused() {
     });
     assert!(matches!(
         error,
-        VerifyError::DuplicateWriter { kind: ValueKind::Audio, value: 3, first, second }
+        VerifyError::DuplicateWriter { signal: Signal::Audio, value: 3, first, second }
             if first == at(3, 0) && second == at(3, 1)
     ));
 }
@@ -348,7 +348,7 @@ fn an_id_out_of_range_is_refused() {
         error,
         VerifyError::UnknownValue {
             at: at(3, 1),
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 99
         }
     );
@@ -360,7 +360,7 @@ fn a_buffer_of_the_wrong_size_is_refused() {
     assert!(matches!(
         error,
         VerifyError::BufferSize {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 0,
             buffer: 0,
             expected: 2,
@@ -375,7 +375,7 @@ fn a_buffer_that_does_not_exist_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownBuffer {
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             value: 2,
             buffer: 40
         }
@@ -504,7 +504,7 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 /// The diamond with an event sum of `e0` twice, writing a value of capacity `out`.
 fn with_event_sum(out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
-    let e = tutti_graph_spec::ValueId::<Event>::new;
+    let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
     draft.program.events = [capacity(8), capacity(out)].into();
     draft.events.sizes = [capacity(8), capacity(out)].into();
@@ -530,7 +530,7 @@ fn a_sum_of_events_holds_the_sum_of_its_inputs() {
     assert!(matches!(
         error,
         VerifyError::OpSize {
-            kind: ValueKind::Event,
+            signal: Signal::Event,
             expected: 16,
             found: 8,
             ..
@@ -584,7 +584,7 @@ fn the_first_failing_check_is_the_error() {
 // Delays: one op for each site, at a site of the graph, of one size and a bounded length.
 
 /// The delay op of the diamond: the first op of the mix's task, the delay of the wire from `a`.
-fn mix_delay(draft: &mut Draft) -> &mut Delay<Audio> {
+fn mix_delay(draft: &mut Draft) -> &mut Delay<AudioSignal> {
     let Op::DelayAudio(delay) = &mut draft.program.tasks[3].ops[0] else {
         unreachable!()
     };
@@ -611,7 +611,7 @@ fn a_delay_moves_a_value_into_one_of_its_own_size() {
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::OpSize {
             at: at(3, 0),
-            kind: ValueKind::Audio,
+            signal: Signal::Audio,
             expected: 2,
             found: 1
         }
@@ -688,7 +688,7 @@ fn an_audio_delay_at_an_input_port_that_is_not_an_outputs_is_refused() {
 /// The diamond with a delay of `e0` into a second event value, at `site`, of `length` frames.
 fn with_event_delay(site: DelaySite, length: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
-    let e = tutti_graph_spec::ValueId::<Event>::new;
+    let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = EventCapacity::new(8).unwrap();
     draft.program.events = [capacity, capacity].into();
     draft.events.sizes = [capacity, capacity].into();
@@ -948,7 +948,7 @@ fn a_needed_event_delay_that_is_missing_is_refused() {
     };
     graph.connect(event_wire).unwrap();
     let draft = |with_delay: bool| {
-        let e = tutti_graph_spec::ValueId::<Event>::new;
+        let e = tutti_graph_spec::ValueId::<EventSignal>::new;
         let capacity = EventCapacity::new(4).unwrap();
         let mut ops = Vec::new();
         let mut read = e(0);
@@ -1042,7 +1042,7 @@ fn mono_draft(
     values: usize,
     tasks: Vec<Task>,
     lens: &[usize],
-    outputs: Vec<(NodeKey, Option<tutti_graph_spec::ValueId<Audio>>)>,
+    outputs: Vec<(NodeKey, Option<tutti_graph_spec::ValueId<AudioSignal>>)>,
     alignment: usize,
 ) -> Draft {
     Draft::new(
@@ -1154,7 +1154,7 @@ fn budget_wide(length: Option<usize>) -> (Graph, Draft) {
 /// The diamond with an event sum of `sources` copies of `e0` that writes a value of capacity `out`.
 fn with_wide_event_sum(sources: usize, out: usize) -> (Graph, Draft) {
     let (graph, mut draft) = diamond();
-    let e = tutti_graph_spec::ValueId::<Event>::new;
+    let e = tutti_graph_spec::ValueId::<EventSignal>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
     draft.program.events = [capacity(8), capacity(out)].into();
     draft.events.sizes = [capacity(8), capacity(out)].into();

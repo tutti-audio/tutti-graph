@@ -64,11 +64,11 @@ impl<P> Port<P> {
     }
 }
 
-/// A wire joins an output port to an input port of one kind.
+/// A wire joins an output port to an input port of one signal.
 ///
 /// A wire is its two ports and nothing else: it has no gain, range, fade, delay or mode. The
 /// variants are the only constructors and name the port types, so an audio output cannot be wired
-/// to an event input. Wires are ordered by kind, then by `from`, then by `to`.
+/// to an event input. Wires are ordered by signal, then by `from`, then by `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Wire {
     /// A wire from an audio output port to an audio input port.

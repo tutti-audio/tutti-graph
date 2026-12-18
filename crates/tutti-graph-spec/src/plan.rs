@@ -1,20 +1,20 @@
 //! The draft a compiler makes, the buffers it assigns and the plan the verifier accepts.
 
 use crate::graph::Graph;
-use crate::kind::{Audio, Event, Kind, kind_id};
 use crate::program::{Program, ValueId};
+use crate::signal::{AudioSignal, EventSignal, SignalKind, kind_id};
 use crate::stages::Stages;
 use crate::verify::{self, VerifyError};
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::Alignment;
 
 kind_id! {
-    /// The id of a buffer of kind `K`: its position among the numbered buffers of that kind. The
+    /// The id of a buffer of signal `K`: its position among the numbered buffers of that signal. The
     /// idle buffer is not among them and has no `BufferId`.
     BufferId
 }
 
-/// The buffers of one kind and the buffer of each value.
+/// The buffers of one signal and the buffer of each value.
 ///
 /// A buffer is one buffer of the instance, of one size. The buffers numbered here are the ones a
 /// value lives in; the idle buffer, which an input port with no wire reads, is not one of them. It
@@ -24,19 +24,19 @@ kind_id! {
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Buffers<K: Kind> {
+pub struct Buffers<K: SignalKind> {
     /// The buffer of each value, by [`ValueId`]. A value's buffer has exactly the value's size.
     pub of_value: Box<[BufferId<K>]>,
     /// The size of each buffer, by [`BufferId`].
-    pub sizes: Box<[K::Size]>,
+    pub sizes: Box<[K::BufferSize]>,
 }
 
-impl<K: Kind> Buffers<K> {
+impl<K: SignalKind> Buffers<K> {
     /// Buffers of sizes `sizes`, in which value `i` lives in the buffer `of_value[i]`.
     #[must_use]
     pub fn new(
         of_value: impl IntoIterator<Item = BufferId<K>>,
-        sizes: impl IntoIterator<Item = K::Size>,
+        sizes: impl IntoIterator<Item = K::BufferSize>,
     ) -> Self {
         Self {
             of_value: of_value.into_iter().collect(),
@@ -44,7 +44,7 @@ impl<K: Kind> Buffers<K> {
         }
     }
 
-    /// The slot of what a port reads, in the instance's array of buffers of this kind: slot 0 is
+    /// The slot of what a port reads, in the instance's array of buffers of this signal: slot 0 is
     /// the idle buffer, which `None` (a port with no wire) reads, and the buffer of a value is its
     /// [`BufferId`] plus one. `None` past the last value.
     ///
@@ -78,9 +78,9 @@ pub struct Draft {
     /// Where each stage of the tasks ends.
     pub stages: Stages,
     /// The audio buffers, by interval colouring over the stages.
-    pub audio: Buffers<Audio>,
+    pub audio: Buffers<AudioSignal>,
     /// The event buffers.
-    pub events: Buffers<Event>,
+    pub events: Buffers<EventSignal>,
     /// The width of the idle audio buffer: silence, as wide as the widest input port or output
     /// that reads it. The idle event buffer is empty and has no size.
     pub idle: ChannelCount,
@@ -96,8 +96,8 @@ impl Draft {
     pub const fn new(
         program: Program,
         stages: Stages,
-        audio: Buffers<Audio>,
-        events: Buffers<Event>,
+        audio: Buffers<AudioSignal>,
+        events: Buffers<EventSignal>,
         idle: ChannelCount,
         alignment: Alignment,
     ) -> Self {

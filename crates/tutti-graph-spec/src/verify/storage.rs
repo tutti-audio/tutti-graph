@@ -1,8 +1,8 @@
 //! Check 3: values in one buffer have disjoint stage intervals.
 
 use super::{Facts, VerifyError};
-use crate::kind::ValueKind;
 use crate::plan::Draft;
+use crate::signal::Signal;
 
 /// Check 3: values in one buffer have disjoint stage intervals.
 pub(super) fn stored(draft: &Draft, facts: &Facts) -> Result<(), VerifyError> {
@@ -21,45 +21,44 @@ pub(super) fn stored(draft: &Draft, facts: &Facts) -> Result<(), VerifyError> {
         end[value] = facts.stages;
     }
 
-    let buffers: Vec<(ValueKind, u32, usize)> = draft
+    let buffers: Vec<(Signal, u32, usize)> = draft
         .audio
         .of_value
         .iter()
         .enumerate()
-        .map(|(id, buffer)| (ValueKind::Audio, buffer.get(), id))
+        .map(|(id, buffer)| (Signal::Audio, buffer.get(), id))
         .chain(
             draft
                 .events
                 .of_value
                 .iter()
                 .enumerate()
-                .map(|(id, buffer)| (ValueKind::Event, buffer.get(), facts.audio_values + id)),
+                .map(|(id, buffer)| (Signal::Event, buffer.get(), facts.audio_values + id)),
         )
         .collect();
 
-    let mut order: Vec<(ValueKind, u32, usize, usize)> = buffers
+    let mut order: Vec<(Signal, u32, usize, usize)> = buffers
         .into_iter()
-        .map(|(kind, buffer, value)| (kind, buffer, start[value], value))
+        .map(|(signal, buffer, value)| (signal, buffer, start[value], value))
         .collect();
     order.sort_unstable();
-    let mut live: Option<(ValueKind, u32, usize)> = None;
-    for &(kind, buffer, s, value) in &order {
-        if let Some((live_kind, live_buffer, holder)) = live
-            && (live_kind, live_buffer) == (kind, buffer)
+    let mut live: Option<(Signal, u32, usize)> = None;
+    for &(signal, buffer, s, value) in &order {
+        if let Some((live_signal, live_buffer, holder)) = live
+            && (live_signal, live_buffer) == (signal, buffer)
             && s <= end[holder]
         {
             return Err(VerifyError::Overlap {
-                kind,
+                signal,
                 buffer,
                 first: facts.value(holder).1,
                 second: facts.value(value).1,
             });
         }
         // The value that ends last in the buffer so far is the one a later value must clear.
-        let keeps =
-            matches!(live, Some((ls, lr, h)) if (ls, lr) == (kind, buffer) && end[h] >= end[value]);
+        let keeps = matches!(live, Some((ls, lr, h)) if (ls, lr) == (signal, buffer) && end[h] >= end[value]);
         if !keeps {
-            live = Some((kind, buffer, value));
+            live = Some((signal, buffer, value));
         }
     }
     Ok(())

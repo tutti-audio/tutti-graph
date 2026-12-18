@@ -10,9 +10,9 @@ pub(super) fn ordered(facts: &Facts) -> Result<(), VerifyError> {
             < facts.stage_of[reader.task.get() as usize]
             || (writer.task == reader.task && writer.index < reader.index);
         if !before {
-            let (kind, value) = facts.value(value);
+            let (signal, value) = facts.value(value);
             return Err(VerifyError::ReadOrder {
-                kind,
+                signal,
                 value,
                 writer,
                 reader,

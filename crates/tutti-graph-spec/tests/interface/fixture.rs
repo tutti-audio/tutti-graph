@@ -13,8 +13,8 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, NodeKey, Op, Port,
-    Process, Program, Stages, Sum, Task, ValueId, Wire,
+    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EventSignal, Graph, NodeKey,
+    Op, Port, Process, Program, Stages, Sum, Task, ValueId, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -36,11 +36,11 @@ pub(crate) fn pass(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
     (declaration, input, output)
 }
 
-pub(crate) fn audio_value(id: u32) -> ValueId<Audio> {
+pub(crate) fn audio_value(id: u32) -> ValueId<AudioSignal> {
     ValueId::new(id)
 }
 
-fn buffer(id: u32) -> BufferId<Audio> {
+fn buffer(id: u32) -> BufferId<AudioSignal> {
     BufferId::new(id)
 }
 
@@ -121,13 +121,13 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         .unwrap();
 
     // Values: v0 src.out, v1 a.out, v2 b.out, v3 the delayed v1, v4 the sum of v3 and v2, v5
-    // mix.out. Event value e0 is src's event output.
+    // mix.out. EventSignal value e0 is src's event output.
     let v = audio_value;
     let process = |node,
                    arrival,
-                   audio_inputs: Vec<Option<ValueId<Audio>>>,
+                   audio_inputs: Vec<Option<ValueId<AudioSignal>>>,
                    audio_outputs: Vec<u32>,
-                   event_inputs: Vec<Option<ValueId<Event>>>,
+                   event_inputs: Vec<Option<ValueId<EventSignal>>>,
                    event_outputs: Vec<u32>| {
         Op::Process(Process::new(
             node,
@@ -167,8 +167,9 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         [EventCapacity::new(8).unwrap()],
         [(OUT, Some(v(5)))],
     );
-    let audio = Buffers::<Audio>::new([0, 1, 2, 0, 3, 4].map(buffer), [ChannelCount::STEREO; 5]);
-    let events = Buffers::<Event>::new([BufferId::new(0)], [EventCapacity::new(8).unwrap()]);
+    let audio =
+        Buffers::<AudioSignal>::new([0, 1, 2, 0, 3, 4].map(buffer), [ChannelCount::STEREO; 5]);
+    let events = Buffers::<EventSignal>::new([BufferId::new(0)], [EventCapacity::new(8).unwrap()]);
     let stages = Stages::new([1, 2, 1]).unwrap();
     let draft = Draft::new(
         program,

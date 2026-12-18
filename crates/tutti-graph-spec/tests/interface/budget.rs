@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, Event, Graph, NodeKey,
-    Op, Plan, Port, Process, Program, Stages, Sum, Task, ValueId, VerifyError, Wire,
+    AudioSignal, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, EventSignal,
+    Graph, NodeKey, Op, Plan, Port, Process, Program, Stages, Sum, Task, ValueId, VerifyError,
+    Wire,
 };
 use tutti_units::Samples;
 
@@ -100,10 +101,11 @@ fn compile(graph: &Graph) -> Draft {
     let mut values = nodes.len();
     let mut fresh = || {
         values += 1;
-        ValueId::<Audio>::new((values - 1) as u32)
+        ValueId::<AudioSignal>::new((values - 1) as u32)
     };
-    let value_of =
-        |k: NodeKey| ValueId::<Audio>::new(nodes.iter().position(|&n| n == k).unwrap() as u32);
+    let value_of = |k: NodeKey| {
+        ValueId::<AudioSignal>::new(nodes.iter().position(|&n| n == k).unwrap() as u32)
+    };
 
     // Tasks in order of depth: a node's task, then an output's task if it has wires.
     let mut order: Vec<NodeKey> = nodes
@@ -119,7 +121,7 @@ fn compile(graph: &Graph) -> Draft {
     order.sort_by_key(|k| (depth[k], *k));
     let mut tasks = Vec::new();
     let mut task_depth = Vec::new();
-    let mut output_input: BTreeMap<NodeKey, Option<ValueId<Audio>>> = BTreeMap::new();
+    let mut output_input: BTreeMap<NodeKey, Option<ValueId<AudioSignal>>> = BTreeMap::new();
     for k in order {
         let port = Port::new(k, input_of(k));
         let mut ops = Vec::new();
@@ -196,7 +198,7 @@ fn compile(graph: &Graph) -> Draft {
             .iter()
             .map(|&k| (k, output_input.get(&k).copied().flatten())),
     );
-    let audio = Buffers::<Audio>::new(
+    let audio = Buffers::<AudioSignal>::new(
         (0..values).map(|v| BufferId::new(v as u32)),
         vec![ChannelCount::MONO; values],
     );
@@ -205,7 +207,7 @@ fn compile(graph: &Graph) -> Draft {
         program,
         stages,
         audio,
-        Buffers::<Event>::new([], []),
+        Buffers::<EventSignal>::new([], []),
         ChannelCount::MONO,
         Alignment::new(Samples::new(alignment)),
     )
