@@ -196,12 +196,16 @@ impl<F: Float> Rig<F> {
     ///
     /// # Errors
     ///
-    /// [`EmptyBlock`] when `frames` is zero.
+    /// [`EmptyBlock`] when `frames` is zero. A refused call changes nothing: the outputs, the events
+    /// and the last block's length are as the call before left them.
     ///
     /// # Panics
     ///
     /// If `frames` is longer than the config's largest block.
     pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), EmptyBlock> {
+        if frames.is_zero() {
+            return Err(EmptyBlock);
+        }
         assert!(
             frames <= self.config.max_block.samples(),
             "the block is longer than the render's largest"
