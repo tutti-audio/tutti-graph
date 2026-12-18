@@ -2,12 +2,14 @@
 //! mutex and threads are loom's under `--cfg loom`, and the workers are started through the
 //! builder's spawn handler as an executor would start them.
 //!
-//! Run with `cargo --config 'build.rustflags=["--cfg=loom"]' nextest run -p tutti-graph-pool
-//! --release`. The models cover: one caller with two workers; a worker that arrives in
+//! Run with `cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-pool --release
+//! --tests` (nextest does not take the cfg from a `--config` before its subcommand). The models
+//! cover: one caller with two workers; a worker that arrives in
 //! `Finishing` or `Idle` (loom runs the worker thread at every point of the caller's call and
 //! after it); a panic on the caller and on a worker; the dispatcher with two stages of two tasks;
 //! a worker that leaves at a stage boundary (the count budgets: a caller yields every second
-//! empty wait, a worker leaves on its third); and shutdown.
+//! empty wait, a worker leaves on its third); the wake-up pairing of a block and of shutdown (a
+//! worker parked on a stale state is always woken); and shutdown.
 #![cfg(loom)]
 
 use std::cell::RefCell;
@@ -108,6 +110,40 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
     // The model reached both a worker that joined and one that did not (it never waits for one).
     assert!(RAN_ON_WORKER.load(StdOrdering::Relaxed));
     assert!(RAN_ON_CALLER_ONLY.load(StdOrdering::Relaxed));
+}
+
+/// Two tasks that each wait for the other: the block ends only if a worker joins the caller.
+fn rendezvous(arrived: &[AtomicU32], task: TaskId) {
+    let me = task.get() as usize;
+    arrived[me].store(1, Ordering::Release);
+    while arrived[1 - me].load(Ordering::Acquire) == 0 {
+        loom::thread::yield_now();
+    }
+}
+
+/// The wake-up pairing of `ThreadBuilder::run` and `for_each`: the worker publishes its thread,
+/// fences and reads the state; the caller stores `Running`, fences and reads the worker's thread.
+/// One of them sees the other, so a worker that has parked on a stale `Idle` is always unparked.
+/// Without either `SeqCst` fence both can read the old value: the worker parks for good, the
+/// caller's task waits for it, and the model does not finish.
+#[test]
+fn a_worker_that_registered_before_the_block_joins_it() {
+    loom::model(|| {
+        let (mut pool, handles) = pool(1);
+        let arrived = counters(2);
+        pool.for_each(&schedule(&[2]), |task| rendezvous(&arrived, task));
+        shut_down(pool, &handles);
+    });
+}
+
+/// The same pairing in `Drop`: a worker that has parked on a stale state is unparked, or sees
+/// `Stopped`. Without the caller's fence a worker can park for good and the join deadlocks.
+#[test]
+fn a_worker_that_registered_before_the_drop_returns() {
+    loom::model(|| {
+        let (pool, handles) = pool(1);
+        shut_down(pool, &handles);
+    });
 }
 
 #[test]

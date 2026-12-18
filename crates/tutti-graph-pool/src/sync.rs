@@ -54,12 +54,17 @@ pub(crate) struct Padded<T>(pub(crate) T);
 
 /// The handle of the thread that runs one worker, published once by the worker and read by the
 /// thread that wakes it. Reading it never blocks off loom.
+///
+/// Reading it is an `Acquire` load of whether it was published, and publishing ends with the
+/// `Release` store of that fact; no other synchronization joins the two threads. Under loom the
+/// handle sits in a mutex (loom has no `OnceLock`) that only the thread that saw the flag takes,
+/// so the model sees the same bare store and load as `OnceLock` gives.
 #[derive(Debug, Default)]
 pub(crate) struct ThreadSlot {
     #[cfg(not(loom))]
     thread: std::sync::OnceLock<Thread>,
-    // Loom has no `OnceLock`; its mutex gives the same publication, and the model never blocks
-    // on it because the holder does no more than a clone.
+    #[cfg(loom)]
+    published: AtomicBool,
     #[cfg(loom)]
     thread: Mutex<Option<Thread>>,
 }
@@ -75,6 +80,8 @@ impl ThreadSlot {
             if slot.is_none() {
                 *slot = Some(current());
             }
+            drop(slot);
+            self.published.store(true, Ordering::Release);
         }
     }
 
@@ -85,7 +92,7 @@ impl ThreadSlot {
             thread.unpark();
         }
         #[cfg(loom)]
-        {
+        if self.published.load(Ordering::Acquire) {
             let thread = lock(&self.thread).clone();
             if let Some(thread) = thread {
                 thread.unpark();

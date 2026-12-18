@@ -192,7 +192,10 @@ impl ThreadBuilder {
         registry.threads[self.index].publish();
         // The caller stores its state and then reads the slot; this thread stores the slot and
         // then reads the state. With a fence between each pair one of them sees the other, so a
-        // wake-up sent before this thread was known is never missed.
+        // wake-up sent before this thread was known is never missed. Two store-then-load pairs
+        // on different words need `SeqCst` fences: acquire and release order neither. The loom
+        // models `a_worker_that_registered_before_the_block_joins_it` and
+        // `a_worker_that_registered_before_the_drop_returns` fail without this fence.
         fence(Ordering::SeqCst);
         let mut seen = None;
         loop {
@@ -380,7 +383,8 @@ impl ThreadPool {
         let running = BroadcastState::new(Phase::Running, epoch, 0);
         registry.state.0.store(running.pack(), Ordering::Release);
         // The workers store their slot and then read the state; this stores the state and then
-        // reads the slots (see `ThreadBuilder::run`).
+        // reads the slots (see `ThreadBuilder::run`). The loom model
+        // `a_worker_that_registered_before_the_block_joins_it` fails without this fence.
         fence(Ordering::SeqCst);
         registry.wake_all();
         let latch = Latch { registry, epoch };
@@ -403,6 +407,8 @@ impl Drop for ThreadPool {
         let epoch = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire)).epoch;
         let stopped = BroadcastState::new(Phase::Stopped, epoch, 0);
         registry.state.0.store(stopped.pack(), Ordering::Release);
+        // The same pairing as in `for_each`; the loom model
+        // `a_worker_that_registered_before_the_drop_returns` fails without this fence.
         fence(Ordering::SeqCst);
         registry.wake_all();
     }
