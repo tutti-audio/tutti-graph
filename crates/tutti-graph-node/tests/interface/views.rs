@@ -5,12 +5,17 @@ use std::sync::{Arc, Mutex};
 use tutti_buffers::{ChannelCount, ChannelMap, Float};
 use tutti_graph_node::testing::Rig;
 use tutti_graph_node::{
-    Declaration, Heard, Io, Node, PrepareError, Processor, RenderConfig, RenderMode,
+    Alignment, Arrival, Declaration, Io, Node, OutputFrame, PrepareError, Processor, RenderConfig,
+    RenderMode,
 };
 use tutti_units::{Frame, Latency, Samples};
 
-fn at_zero() -> Heard {
-    Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO)
+fn at_zero() -> OutputFrame {
+    OutputFrame::new(
+        Frame::ZERO,
+        Alignment::new(Samples::ZERO),
+        Arrival::new(Samples::ZERO),
+    )
 }
 
 fn six() -> ChannelMap {

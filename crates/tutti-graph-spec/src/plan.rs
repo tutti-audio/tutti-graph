@@ -2,8 +2,8 @@
 
 use crate::program::Program;
 use crate::slots::Slots;
+use tutti_graph_node::Alignment;
 use tutti_graph_pool::Schedule;
-use tutti_units::Samples;
 
 /// The compiled form of a [`Spec`](crate::Spec): what a block runs, where its values live and in
 /// which order its tasks run.
@@ -21,5 +21,5 @@ pub struct Plan {
     pub schedule: Schedule,
     /// The output alignment `A`: the largest arrival over the outputs, the one latency of the
     /// graph. Every output is delayed to it.
-    pub alignment: Samples,
+    pub alignment: Alignment,
 }

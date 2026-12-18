@@ -1,14 +1,14 @@
-//! R46, D48, R99, T6 (iii): the heard frame.
+//! R46, D48, R99, T6 (iii): the output frame.
 
 use crate::config;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::Rig;
-use tutti_graph_node::{Declaration, Heard, Io, Processor, RenderMode};
+use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderMode};
 use tutti_units::{Frame, Latency, Samples};
 
-/// Records the heard frame of every call.
+/// Records the output frame of every call.
 struct Recorder(Arc<AtomicU64>);
 
 impl<F: Float> Processor<F> for Recorder {
@@ -36,12 +36,12 @@ fn recorder(with_output: bool, latency: usize) -> (Rig<f32>, Arc<AtomicU64>) {
 
 /// The frame a node of arrival `arrival` records for block start `f` and alignment `alignment`.
 fn recorded(rig: &mut Rig<f32>, cell: &AtomicU64, f: u64, alignment: usize, arrival: usize) -> u64 {
-    let heard = Heard::new(
+    let output = OutputFrame::new(
         Frame::new(f),
-        Samples::new(alignment),
-        Samples::new(arrival),
+        Alignment::new(Samples::new(alignment)),
+        Arrival::new(Samples::new(arrival)),
     );
-    rig.run(Samples::new(8), heard).unwrap();
+    rig.run(Samples::new(8), output).unwrap();
     cell.load(Ordering::Relaxed)
 }
 
@@ -93,7 +93,7 @@ fn equal_arrivals_record_equal_frames_and_others_differ_by_the_difference() {
     // source, fast and slow arrive together.
     assert_eq!(frames[0], frames[1]);
     assert_eq!(frames[1], frames[2]);
-    // The join arrives 100 after them, so it is heard 100 earlier; the output 20 earlier still.
+    // The join arrives 100 after them, so it comes out 100 earlier; the output 20 earlier still.
     assert_eq!(frames[0] - frames[3], 100);
     assert_eq!(frames[3] - frames[4], 20);
 }
@@ -137,11 +137,15 @@ fn a_node_with_no_outputs_records_the_frame_of_its_input_whatever_its_latency() 
 }
 
 #[test]
-fn heard_frame_is_the_saturating_value_of_f_plus_a_less_arrival() {
+fn output_frame_is_the_saturating_value_of_f_plus_a_less_arrival() {
     let frame = |f: u64, a: usize, n: usize| {
-        Heard::new(Frame::new(f), Samples::new(a), Samples::new(n))
-            .frame()
-            .get()
+        OutputFrame::new(
+            Frame::new(f),
+            Alignment::new(Samples::new(a)),
+            Arrival::new(Samples::new(n)),
+        )
+        .frame()
+        .get()
     };
     assert_eq!(frame(0, 0, 0), 0);
     assert_eq!(frame(10, 20, 5), 25);
@@ -153,7 +157,7 @@ fn heard_frame_is_the_saturating_value_of_f_plus_a_less_arrival() {
 }
 
 #[test]
-fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_is_heard_at() {
+fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_out_at() {
     // The session's transport, as a pure function of the frame.
     fn transport(frame: Frame) -> u64 {
         frame.get() * 3 + 1
@@ -175,12 +179,12 @@ fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_is_hea
             Box::new(Reader(cell.clone())),
             config(RenderMode::Offline),
         );
-        let heard = Heard::new(
+        let output = OutputFrame::new(
             Frame::new(512),
-            Samples::new(ALIGNMENT),
-            Samples::new(arrival),
+            Alignment::new(Samples::new(ALIGNMENT)),
+            Arrival::new(Samples::new(arrival)),
         );
-        rig.run(Samples::new(8), heard).unwrap();
+        rig.run(Samples::new(8), output).unwrap();
         cell.load(Ordering::Relaxed)
     };
     // Two nodes of equal arrival read the same position; a later arrival reads an earlier one.

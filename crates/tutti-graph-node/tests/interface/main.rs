@@ -1,4 +1,4 @@
-//! The interface of the node crate: the declaration, the port indices, the heard frame and the
+//! The interface of the node crate: the declaration, the port indices, the output frame and the
 //! views, checked through the public API and the rig of the `testing` module.
 
 use tutti_buffers::MaxBlock;

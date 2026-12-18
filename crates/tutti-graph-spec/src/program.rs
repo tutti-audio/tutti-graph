@@ -5,7 +5,7 @@ use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::AudioInput;
+use tutti_graph_node::{Arrival, AudioInput};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
@@ -198,8 +198,8 @@ pub struct Process {
     /// The node, by its index in the program's node table.
     pub node: NodeIndex,
     /// The node's arrival `a(n)`: the largest accumulated latency over its direct input paths. The
-    /// node's heard frame is derived from it and the plan's alignment.
-    pub arrival: Samples,
+    /// node's output frame is derived from it and the plan's alignment.
+    pub arrival: Arrival,
     /// What each audio input port reads, in port order.
     pub audio_in: Box<[Input<Audio>]>,
     /// The value of each audio output port, in port order.

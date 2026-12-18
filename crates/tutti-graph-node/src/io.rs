@@ -13,52 +13,122 @@ use tutti_units::{Frame, Samples};
 #[error("a block holds at least one frame")]
 pub struct EmptyBlock;
 
-/// The three facts the renderer holds about a node's time, and the heard frame they give.
+/// The output alignment `A`: the arrival every output of the graph is delayed to.
 ///
-/// - `rendered` is the frames the renderer has rendered before this block (`f`);
+/// It is a count of frames, the largest arrival over the outputs, the one latency of the graph. It
+/// is a type of its own so that it cannot be passed where an [`Arrival`] is wanted.
+///
+/// ```
+/// use tutti_graph_node::Alignment;
+/// use tutti_units::Samples;
+///
+/// assert_eq!(Alignment::new(Samples::new(256)).get(), Samples::new(256));
+/// assert_eq!(Alignment::ZERO.get(), Samples::ZERO);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Alignment(Samples);
+
+impl Alignment {
+    /// No alignment: the graph has no latency.
+    pub const ZERO: Self = Self(Samples::ZERO);
+
+    /// The alignment of `frames` frames.
+    #[must_use]
+    pub const fn new(frames: Samples) -> Self {
+        Self(frames)
+    }
+
+    /// The alignment in frames.
+    #[must_use]
+    pub const fn get(self) -> Samples {
+        self.0
+    }
+}
+
+/// The arrival `a(n)` of a node: the largest accumulated latency over its direct input paths.
+///
+/// It is a count of frames. It is a type of its own so that it cannot be passed where an
+/// [`Alignment`] is wanted.
+///
+/// ```
+/// use tutti_graph_node::Arrival;
+/// use tutti_units::Samples;
+///
+/// assert_eq!(Arrival::new(Samples::new(192)).get(), Samples::new(192));
+/// assert_eq!(Arrival::ZERO.get(), Samples::ZERO);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Arrival(Samples);
+
+impl Arrival {
+    /// No arrival: a node with no direct input wire.
+    pub const ZERO: Self = Self(Samples::ZERO);
+
+    /// The arrival of `frames` frames.
+    #[must_use]
+    pub const fn new(frames: Samples) -> Self {
+        Self(frames)
+    }
+
+    /// The arrival in frames.
+    #[must_use]
+    pub const fn get(self) -> Samples {
+        self.0
+    }
+}
+
+/// The three facts the renderer keeps about a node's time, and the output frame they give.
+///
+/// - `block_start` is the frames the renderer has rendered before this block (`f`);
 /// - `alignment` is the output alignment, the arrival every output is delayed to (`A`);
 /// - `arrival` is the arrival of the node, the largest accumulated latency over its direct input
 ///   paths (`a(n)`).
 ///
+/// The three are three types, so a swap of two does not compile.
+///
 /// ```
-/// use tutti_graph_node::Heard;
+/// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
 /// use tutti_units::{Frame, Samples};
 ///
-/// // A node that arrives 64 frames before the outputs are aligned is heard 64 frames later.
-/// let heard = Heard::new(Frame::new(1_000), Samples::new(256), Samples::new(192));
-/// assert_eq!(heard.frame(), Frame::new(1_064));
+/// // A node that arrives 64 frames before the outputs are aligned comes out 64 frames later.
+/// let output = OutputFrame::new(
+///     Frame::new(1_000),
+///     Alignment::new(Samples::new(256)),
+///     Arrival::new(Samples::new(192)),
+/// );
+/// assert_eq!(output.frame(), Frame::new(1_064));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Heard {
-    rendered: Frame,
-    alignment: Samples,
-    arrival: Samples,
+pub struct OutputFrame {
+    block_start: Frame,
+    alignment: Alignment,
+    arrival: Arrival,
 }
 
-impl Heard {
-    /// The facts `rendered` (`f`), `alignment` (`A`) and `arrival` (`a(n)`).
+impl OutputFrame {
+    /// The facts `block_start` (`f`), `alignment` (`A`) and `arrival` (`a(n)`).
     #[must_use]
-    pub const fn new(rendered: Frame, alignment: Samples, arrival: Samples) -> Self {
+    pub const fn new(block_start: Frame, alignment: Alignment, arrival: Arrival) -> Self {
         Self {
-            rendered,
+            block_start,
             alignment,
             arrival,
         }
     }
 
-    /// The heard frame: `(f + A)` less `a(n)`, saturating at frame 0.
+    /// The output frame: `(f + A)` less `a(n)`, saturating at frame 0.
     ///
     /// It is `f + (A - a(n))` while `a(n)` is no more than `f + A`. An output has `a(n) = A`, so its
     /// frame is `f`; a node with no input wire has `a(n) = 0`, so its frame is `f + A`. A node that
-    /// arrives after the alignment is heard at `f - (a(n) - A)`, and at frame 0 until the render is
+    /// arrives after the alignment comes out at `f - (a(n) - A)`, and at frame 0 until the render is
     /// that far in.
     #[must_use]
     pub const fn frame(self) -> Frame {
         let ahead = self
-            .rendered
+            .block_start
             .get()
-            .saturating_add(self.alignment.get() as u64);
-        Frame::new(ahead.saturating_sub(self.arrival.get() as u64))
+            .saturating_add(self.alignment.get().get() as u64);
+        Frame::new(ahead.saturating_sub(self.arrival.get().get() as u64))
     }
 }
 
@@ -207,7 +277,7 @@ pub struct Io<'a, 'b, F: Float> {
 }
 
 impl<'a, 'b, F: Float> Io<'a, 'b, F> {
-    /// The `Io` of a call over `views`, for a block of `frames` frames heard as `heard` says.
+    /// The `Io` of a call over `views`, for a block of `frames` frames whose output frame is `output`.
     ///
     /// The renderer's constructor. `frames` is at most the length of every run in `views`.
     ///
@@ -217,7 +287,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     pub fn new(
         views: &'a mut Views<'b, F>,
         frames: Samples,
-        heard: Heard,
+        output: OutputFrame,
     ) -> Result<Self, EmptyBlock> {
         if frames.is_zero() {
             return Err(EmptyBlock);
@@ -225,7 +295,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         Ok(Self {
             views,
             frames,
-            frame: heard.frame(),
+            frame: output.frame(),
         })
     }
 
@@ -235,13 +305,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.frames
     }
 
-    /// The heard frame: the frame of the graph's outputs at which this block's first input frame is
-    /// heard. It is the one fact of time `Io` gives.
+    /// The output frame: the frame of the graph's outputs at which this block's first input frame
+    /// comes out. It is the one fact of time `Io` gives.
     ///
     /// A node reads the session's published transport at this frame, stamps a meter or recorder
     /// reading with it, and places a scheduled event by it. It is the same for every node whose audio
-    /// is heard together. For a node with no outputs of its own it is the frame at which its input
-    /// is heard, whatever the node's own latency. The rate and render mode are in
+    /// reaches the outputs together. For a node with no outputs of its own it is the frame at which its input
+    /// comes out, whatever the node's own latency. The rate and render mode are in
     /// [`RenderConfig`](crate::RenderConfig); the block is never split for transport, loop or tempo.
     #[must_use]
     pub const fn frame(&self) -> Frame {

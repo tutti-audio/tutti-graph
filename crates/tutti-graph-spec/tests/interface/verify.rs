@@ -2,6 +2,7 @@
 
 use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
+use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
     Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, NodeIndex, NodeKey,
     Op, OpAt, Plan, RunId, Schedule, Stream, TaskId, ValueRef, VerifiedPlan, VerifyError,
@@ -228,7 +229,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     let process = || {
         Op::Process(Process {
             node: NodeIndex::new(0),
-            arrival: Samples::ZERO,
+            arrival: Arrival::ZERO,
             audio_in: [Input::Idle].into(),
             audio_out: [].into(),
             events_in: [].into(),
@@ -256,7 +257,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
             },
         },
         schedule: stages(&[&[0]]),
-        alignment: Samples::ZERO,
+        alignment: Alignment::ZERO,
     };
     VerifiedPlan::verify(&spec, plan(vec![process()])).unwrap();
     let error = VerifiedPlan::verify(&spec, plan(vec![process(), process()])).unwrap_err();

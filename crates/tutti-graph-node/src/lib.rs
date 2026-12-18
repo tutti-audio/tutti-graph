@@ -9,8 +9,8 @@
 //!   ([`AudioInput`], [`AudioOutput`], [`EventInput`], [`EventOutput`]).
 //! - A *block* is the frames a processor renders in one call, from one to
 //!   [`RenderConfig::max_block`].
-//! - The *heard frame* of a call is the frame of the graph's outputs at which the block's first
-//!   input frame is heard ([`Io::frame`]).
+//! - The *output frame* of a call is the frame of the graph's outputs at which the block's first
+//!   input frame comes out ([`Io::frame`]).
 //!
 //! # Writing a node
 //!
@@ -87,6 +87,6 @@ pub use declaration::{
     Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS, PortCountError, PortKind, Ports,
     TooManyPorts,
 };
-pub use io::{EmptyBlock, Heard, Inputs, Io, Outputs, Views};
+pub use io::{Alignment, Arrival, EmptyBlock, Inputs, Io, OutputFrame, Outputs, Views};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, Position};

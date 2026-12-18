@@ -4,13 +4,17 @@ use crate::config;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::Rig;
 use tutti_graph_node::{
-    AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, Heard, Io,
-    Processor, RenderMode,
+    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
+    EventOutput, Io, OutputFrame, Processor, RenderMode,
 };
 use tutti_units::{Frame, Latency, Samples};
 
-fn at_zero() -> Heard {
-    Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO)
+fn at_zero() -> OutputFrame {
+    OutputFrame::new(
+        Frame::ZERO,
+        Alignment::new(Samples::ZERO),
+        Arrival::new(Samples::ZERO),
+    )
 }
 
 /// A node with one port of each kind.

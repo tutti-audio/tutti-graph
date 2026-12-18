@@ -5,8 +5,8 @@ use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_events::Timed;
 use tutti_graph_node::testing::Rig;
 use tutti_graph_node::{
-    AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, Heard, Io,
-    Processor, RenderConfig, RenderMode,
+    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
+    EventOutput, Io, OutputFrame, Processor, RenderConfig, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Latency, SampleRate, Samples};
@@ -22,7 +22,7 @@ struct Everything {
 impl<F: Float> Processor<F> for Everything {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
         let frames = io.frames();
-        let heard = io.frame();
+        let output = io.frame();
         {
             let mut block = io.block(self.input, self.output);
             let (input, mut output) = block.split();
@@ -61,7 +61,7 @@ impl<F: Float> Processor<F> for Everything {
             offset: Samples::new(frames.get().saturating_sub(1)),
             value: Ump::default(),
         });
-        let _ = heard.get();
+        let _ = output.get();
     }
 }
 
@@ -101,15 +101,19 @@ fn run_without_allocating<F: Float>(mode: RenderMode) {
             value: Ump::default(),
         })
         .unwrap();
-    let heard = Heard::new(Frame::new(4_096), Samples::new(120), Samples::new(20));
+    let output = OutputFrame::new(
+        Frame::new(4_096),
+        Alignment::new(Samples::new(120)),
+        Arrival::new(Samples::new(20)),
+    );
     for _ in 0..4 {
-        assert_no_alloc(|| rig.run(frames, heard).unwrap());
+        assert_no_alloc(|| rig.run(frames, output).unwrap());
     }
     assert_eq!(rig.faults(), 0);
     // A short block and a full one allocate nothing either; the event at offset 2 is past a block of one.
     rig.events_in_mut(events_in).clear();
-    assert_no_alloc(|| rig.run(Samples::new(1), heard).unwrap());
-    assert_no_alloc(|| rig.run(Samples::new(64), heard).unwrap());
+    assert_no_alloc(|| rig.run(Samples::new(1), output).unwrap());
+    assert_no_alloc(|| rig.run(Samples::new(64), output).unwrap());
     assert_eq!(rig.faults(), 0);
 }
 
@@ -124,9 +128,13 @@ fn every_entry_point_of_io_runs_without_allocating_at_f64() {
 }
 
 #[test]
-fn the_heard_frame_is_computed_without_allocating() {
-    let heard = Heard::new(Frame::new(9), Samples::new(5), Samples::new(40));
-    assert_no_alloc(|| assert_eq!(heard.frame(), Frame::ZERO));
+fn the_output_frame_is_computed_without_allocating() {
+    let output = OutputFrame::new(
+        Frame::new(9),
+        Alignment::new(Samples::new(5)),
+        Arrival::new(Samples::new(40)),
+    );
+    assert_no_alloc(|| assert_eq!(output.frame(), Frame::ZERO));
 }
 
 #[test]
@@ -147,10 +155,14 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
         .build()
         .unwrap();
     let mut rig = Rig::<f32>::new(declaration, Box::new(Panics), config);
-    let heard = Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO);
+    let output = OutputFrame::new(
+        Frame::ZERO,
+        Alignment::new(Samples::ZERO),
+        Arrival::new(Samples::ZERO),
+    );
     // The panic itself allocates its payload: that call is outside the gate.
-    rig.run(Samples::new(8), heard).unwrap();
+    rig.run(Samples::new(8), output).unwrap();
     assert_eq!(rig.faults(), 1);
-    assert_no_alloc(|| rig.run(Samples::new(8), heard).unwrap());
+    assert_no_alloc(|| rig.run(Samples::new(8), output).unwrap());
     assert_eq!(rig.faults(), 1);
 }

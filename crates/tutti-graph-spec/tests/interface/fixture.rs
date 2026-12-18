@@ -12,7 +12,8 @@
 
 use tutti_buffers::{ChannelCount, ChannelMap, MaxBlock};
 use tutti_graph_node::{
-    AudioInput, AudioOutput, Declaration, EventCapacity, RenderConfig, RenderMode,
+    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, RenderConfig,
+    RenderMode,
 };
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, AudioWire, Capacity, Delay, DelayId, Event, EventWire,
@@ -122,7 +123,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
                    events_out: Vec<u32>| {
         Op::Process(Process {
             node: NodeIndex::new(node),
-            arrival: Samples::new(arrival),
+            arrival: Arrival::new(Samples::new(arrival)),
             audio_in: audio_in.into(),
             audio_out: audio_out.into_iter().map(v).collect(),
             events_in: events_in.into(),
@@ -211,7 +212,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         program,
         slots,
         schedule,
-        alignment: Samples::new(64),
+        alignment: Alignment::new(Samples::new(64)),
     };
     (spec, plan)
 }

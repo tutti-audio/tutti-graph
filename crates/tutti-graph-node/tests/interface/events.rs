@@ -6,7 +6,8 @@ use tutti_buffers::Float;
 use tutti_events::{PushError, Timed};
 use tutti_graph_node::testing::Rig;
 use tutti_graph_node::{
-    Declaration, EventCapacity, EventInput, EventOutput, Heard, Io, Processor, RenderMode,
+    Alignment, Arrival, Declaration, EventCapacity, EventInput, EventOutput, Io, OutputFrame,
+    Processor, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Latency, Samples};
@@ -18,8 +19,12 @@ fn at(offset: usize) -> Timed<Ump> {
     }
 }
 
-fn at_zero() -> Heard {
-    Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO)
+fn at_zero() -> OutputFrame {
+    OutputFrame::new(
+        Frame::ZERO,
+        Alignment::new(Samples::ZERO),
+        Arrival::new(Samples::ZERO),
+    )
 }
 
 /// What each push of the table returned: `Ok`, or the error's name.

@@ -11,7 +11,7 @@
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
 //! use tutti_graph_node::testing::Rig;
-//! use tutti_graph_node::{Declaration, Heard, Io, Processor, RenderConfig, RenderMode};
+//! use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderConfig, RenderMode};
 //! use tutti_buffers::MaxBlock;
 //! use tutti_units::{Frame, Latency, SampleRate, Samples};
 //!
@@ -33,14 +33,14 @@
 //! let declaration = Declaration::new(Latency::ZERO).audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = Rig::<f32>::new(declaration, Box::new(Ones), config);
-//! rig.run(Samples::new(8), Heard::new(Frame::ZERO, Samples::ZERO, Samples::ZERO))?;
+//! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
 //! assert_eq!(rig.output(out).plane(0), &[1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::{
-    AudioInput, AudioOutput, Declaration, EmptyBlock, EventInput, EventOutput, Heard, Io, Node,
-    PortIndex, PrepareError, Processor, RenderConfig, Views,
+    AudioInput, AudioOutput, Declaration, EmptyBlock, EventInput, EventOutput, Io, Node,
+    OutputFrame, PortIndex, PrepareError, Processor, RenderConfig, Views,
 };
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::EventBuf;
@@ -192,7 +192,7 @@ impl<F: Float> Rig<F> {
         &self.events_out[port.position()]
     }
 
-    /// Calls the node once for a block of `frames` frames heard as `heard` says.
+    /// Calls the node once for a block of `frames` frames output as `output` says.
     ///
     /// Before the call every audio output holds NaN and every event output is empty. A panic in the
     /// node blows the fuse, silences every output of this call and counts one fault; a node that is
@@ -205,7 +205,7 @@ impl<F: Float> Rig<F> {
     /// # Panics
     ///
     /// If `frames` is longer than the config's largest block.
-    pub fn run(&mut self, frames: Samples, heard: Heard) -> Result<(), EmptyBlock> {
+    pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), EmptyBlock> {
         assert!(
             frames <= self.config.max_block.samples(),
             "the block is longer than the render's largest"
@@ -248,7 +248,7 @@ impl<F: Float> Rig<F> {
                 .push_events_out(buf)
                 .expect("the declaration bounds the ports");
         }
-        let mut io = Io::new(&mut views, frames, heard)?;
+        let mut io = Io::new(&mut views, frames, output)?;
         let ran = fuse.run(|| processor.process(&mut io));
         drop(views);
         match ran {

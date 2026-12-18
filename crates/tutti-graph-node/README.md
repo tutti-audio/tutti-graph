@@ -2,7 +2,7 @@
 
 The node interface of the tutti audio graph: what a node implements, what it states and what it is given to render one block.
 
-A node is a `Node<F>` on the control side. Its `prepare` builds the node's DSP for a `RenderConfig` (sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the capacity of each event output and the processing latency. It is built by a chain, and the port indices (`AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`) come only from the finished declaration. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the heard frame.
+A node is a `Node<F>` on the control side. Its `prepare` builds the node's DSP for a `RenderConfig` (sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the capacity of each event output and the processing latency. It is built by a chain, and the port indices (`AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`) come only from the finished declaration. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the output frame.
 
 ```rust
 use tutti_buffers::ChannelMap;
