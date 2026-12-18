@@ -271,4 +271,20 @@ pub enum VerifyError {
         /// The alignment in frames the draft holds.
         found: usize,
     },
+    /// A site that needs a delay has no delay op.
+    #[error("no delay op at {site}, which needs {length} frames")]
+    MissingDelay {
+        /// The site.
+        site: DelaySite,
+        /// The length in frames the site needs.
+        length: usize,
+    },
+    /// A delay op is at a site that needs no delay.
+    #[error("{at}: a delay op at {site}, which needs none")]
+    UnneededDelay {
+        /// The op.
+        at: OpId,
+        /// The site.
+        site: DelaySite,
+    },
 }

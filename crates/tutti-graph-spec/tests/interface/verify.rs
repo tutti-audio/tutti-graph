@@ -728,9 +728,15 @@ fn an_event_delay_is_checked_at_an_event_wire_and_refused_at_an_output_port() {
         .wires()
         .find(|w| matches!(w, Wire::Event { .. }))
         .unwrap();
-    // The wire joins two nodes that arrive together, so its delay is no frames.
+    // The wire joins two nodes that arrive together, so it needs no delay.
     let (graph, draft) = with_event_delay(DelaySite::Wire(event), 0);
-    Plan::verify(&graph, draft).unwrap();
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnneededDelay {
+            at: at(3, 0),
+            site: DelaySite::Wire(event)
+        }
+    );
     let (graph, draft) = with_event_delay(DelaySite::Wire(event), 1);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
@@ -806,7 +812,14 @@ fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     let delay = mix_delay(&mut draft);
     delay.site = DelaySite::Wire(wire);
     delay.length = Samples::ZERO;
-    Plan::verify(&graph, draft.clone()).unwrap();
+    // Nothing needs a delay on this wire: even a zero-length one is refused.
+    assert_eq!(
+        Plan::verify(&graph, draft.clone()).unwrap_err(),
+        VerifyError::UnneededDelay {
+            at: at(3, 0),
+            site: DelaySite::Wire(wire)
+        }
+    );
     mix_delay(&mut draft).length = Samples::new(64);
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
@@ -838,7 +851,7 @@ fn a_delay_at_an_output_is_the_alignment_less_the_arrival_of_the_output() {
     // `slow` (latency 100) feeds one output and `fast` (latency 0) the other: the outputs align to
     // 100, so the one `fast` feeds is delayed by 100.
     for found in [99, 100, 101] {
-        let (graph, draft) = two_outputs(found);
+        let (graph, draft) = two_outputs(Some(found));
         let verdict = Plan::verify(&graph, draft);
         if found == 100 {
             verdict.unwrap();
@@ -860,10 +873,10 @@ fn a_delay_as_long_as_the_budget_is_accepted_and_one_frame_more_is_refused() {
     // A node of the longest latency and one of none feed one output: the wire from the second is
     // delayed by exactly the budget.
     let longest = MAX_LATENCY.samples().get();
-    let (graph, draft) = budget_wide(longest);
+    let (graph, draft) = budget_wide(Some(longest));
     Plan::verify(&graph, draft).unwrap();
     for found in [longest + 1, usize::MAX] {
-        let (graph, draft) = budget_wide(found);
+        let (graph, draft) = budget_wide(Some(found));
         assert_eq!(
             Plan::verify(&graph, draft).unwrap_err(),
             VerifyError::DelayLength {
@@ -873,6 +886,122 @@ fn a_delay_as_long_as_the_budget_is_accepted_and_one_frame_more_is_refused() {
             }
         );
     }
+}
+
+#[test]
+fn a_needed_wire_delay_that_is_missing_is_refused() {
+    let (graph, draft) = budget_wide(None);
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::MissingDelay {
+            site: DelaySite::Wire(
+                graph
+                    .wires()
+                    .find(|w| matches!(w, Wire::Audio { from, .. } if from.key == NodeKey::new(2)))
+                    .unwrap()
+            ),
+            length: MAX_LATENCY.samples().get(),
+        }
+    );
+}
+
+#[test]
+fn a_needed_output_delay_that_is_missing_is_refused() {
+    let (graph, draft) = two_outputs(None);
+    let VerifyError::MissingDelay {
+        site: DelaySite::Output(port),
+        length: 100,
+    } = Plan::verify(&graph, draft).unwrap_err()
+    else {
+        panic!("expected a missing output delay");
+    };
+    assert_eq!(port.key, NodeKey::new(11));
+}
+
+#[test]
+fn a_needed_event_delay_that_is_missing_is_refused() {
+    // `slow` (latency 100) feeds `sink` audio and `fast` (latency 0) feeds it events, so the event
+    // wire is 100 frames early.
+    let mut graph = Graph::new();
+    let (slow, fast, sink) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
+    graph.add(slow, source(100)).unwrap();
+    let emitter = Declaration::new(Latency::ZERO)
+        .event_output(EventCapacity::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [events_out] = emitter.event_outputs().indices().unwrap();
+    graph.add(fast, emitter).unwrap();
+    let receiver = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .event_input()
+        .build()
+        .unwrap();
+    let [audio_in] = receiver.audio_inputs().indices().unwrap();
+    let [events_in] = receiver.event_inputs().indices().unwrap();
+    graph.add(sink, receiver).unwrap();
+    graph
+        .connect(wire_from(&graph, slow, Port::new(sink, audio_in)))
+        .unwrap();
+    let event_wire = Wire::Event {
+        from: Port::new(fast, events_out),
+        to: Port::new(sink, events_in),
+    };
+    graph.connect(event_wire).unwrap();
+    let draft = |with_delay: bool| {
+        let e = tutti_graph_spec::ValueId::<Event>::new;
+        let capacity = EventCapacity::new(4).unwrap();
+        let mut ops = Vec::new();
+        let mut read = e(0);
+        if with_delay {
+            ops.push(Op::DelayEvents(Delay {
+                input: e(0),
+                output: e(1),
+                site: DelaySite::Wire(event_wire),
+                length: Samples::new(100),
+            }));
+            read = e(1);
+        }
+        ops.push(Op::Process(Process::new(
+            sink,
+            Arrival::new(Samples::new(100)),
+            Bindings::new([Some(audio_value(0))], []),
+            Bindings::new([Some(read)], []),
+        )));
+        let events = if with_delay { 2 } else { 1 };
+        Draft::new(
+            Program::new(
+                [
+                    Task::new([source_process(slow, 0, 0)]),
+                    Task::new([Op::Process(Process::new(
+                        fast,
+                        Arrival::ZERO,
+                        Bindings::new([], []),
+                        Bindings::new([], [e(0)]),
+                    ))]),
+                    Task::new(ops),
+                ],
+                [ChannelCount::MONO],
+                vec![capacity; events],
+                [],
+            ),
+            Schedule::new([2, 1]).unwrap(),
+            Buffers::new([BufferId::new(0)], [ChannelCount::MONO]),
+            Buffers::new(
+                (0..events).map(|v| BufferId::new(u32::try_from(v).unwrap())),
+                vec![capacity; events],
+            ),
+            ChannelCount::MONO,
+            Alignment::ZERO,
+        )
+    };
+    Plan::verify(&graph, draft(true)).unwrap();
+    assert_eq!(
+        Plan::verify(&graph, draft(false)).unwrap_err(),
+        VerifyError::MissingDelay {
+            site: DelaySite::Wire(event_wire),
+            length: 100
+        }
+    );
 }
 
 /// A node with one mono output and the latency `frames`.
@@ -930,8 +1059,8 @@ fn mono_draft(
 }
 
 /// `slow` (key 1, latency 100) feeds the output 10 and `fast` (key 2, latency 0) the output 11.
-/// The delay of the output 11 has `length` frames.
-fn two_outputs(length: usize) -> (Graph, Draft) {
+/// The delay of the output 11 has `length` frames, or is left out for `None`.
+fn two_outputs(length: Option<usize>) -> (Graph, Draft) {
     let mut graph = Graph::new();
     let (slow, fast) = (NodeKey::new(1), NodeKey::new(2));
     graph.add(slow, source(100)).unwrap();
@@ -944,25 +1073,31 @@ fn two_outputs(length: usize) -> (Graph, Draft) {
         .unwrap();
     graph.connect(wire_from(&graph, slow, first)).unwrap();
     graph.connect(wire_from(&graph, fast, second)).unwrap();
-    let delay = Op::DelayAudio(Delay {
-        input: audio_value(1),
-        output: audio_value(2),
-        site: DelaySite::Output(second),
-        length: Samples::new(length),
-    });
     // The wire from `slow` arrives at 100 and the wire from `fast` at 0, and neither wire needs a
     // delay of its own: the outputs' arrivals are 100 and 0.
+    let mut tasks = vec![
+        Task::new([source_process(slow, 0, 0)]),
+        Task::new([source_process(fast, 0, 1)]),
+    ];
+    let mut stages = vec![2];
+    let mut read = audio_value(1);
+    if let Some(length) = length {
+        tasks.push(Task::new([Op::DelayAudio(Delay {
+            input: audio_value(1),
+            output: audio_value(2),
+            site: DelaySite::Output(second),
+            length: Samples::new(length),
+        })]));
+        stages.push(1);
+        read = audio_value(2);
+    }
     let draft = mono_draft(
-        3,
-        vec![
-            Task::new([source_process(slow, 0, 0)]),
-            Task::new([source_process(fast, 0, 1)]),
-            Task::new([delay]),
-        ],
-        &[2, 1],
+        read.get() as usize + 1,
+        tasks,
+        &stages,
         vec![
             (NodeKey::new(10), Some(audio_value(0))),
-            (NodeKey::new(11), Some(audio_value(2))),
+            (NodeKey::new(11), Some(read)),
         ],
         100,
     );
@@ -970,8 +1105,8 @@ fn two_outputs(length: usize) -> (Graph, Draft) {
 }
 
 /// `long` (latency: the budget) and `short` (latency 0) feed the output 10; the wire from `short`
-/// is delayed by `length` frames.
-fn budget_wide(length: usize) -> (Graph, Draft) {
+/// is delayed by `length` frames, or left undelayed for `None`.
+fn budget_wide(length: Option<usize>) -> (Graph, Draft) {
     let mut graph = Graph::new();
     let (long, short) = (NodeKey::new(1), NodeKey::new(2));
     graph
@@ -984,26 +1119,31 @@ fn budget_wide(length: usize) -> (Graph, Draft) {
     graph.connect(wire_from(&graph, long, out)).unwrap();
     let short_wire = wire_from(&graph, short, out);
     graph.connect(short_wire).unwrap();
+    let mut ops = Vec::new();
+    let mut read = audio_value(1);
+    if let Some(length) = length {
+        ops.push(Op::DelayAudio(Delay {
+            input: audio_value(1),
+            output: audio_value(2),
+            site: DelaySite::Wire(short_wire),
+            length: Samples::new(length),
+        }));
+        read = audio_value(2);
+    }
+    let sum = audio_value(ops.len() as u32 + 2);
+    ops.push(Op::SumAudio(Sum {
+        inputs: [audio_value(0), read].into(),
+        output: sum,
+    }));
     let draft = mono_draft(
-        4,
+        sum.get() as usize + 1,
         vec![
             Task::new([source_process(long, 0, 0)]),
             Task::new([source_process(short, 0, 1)]),
-            Task::new([
-                Op::DelayAudio(Delay {
-                    input: audio_value(1),
-                    output: audio_value(2),
-                    site: DelaySite::Wire(short_wire),
-                    length: Samples::new(length),
-                }),
-                Op::SumAudio(Sum {
-                    inputs: [audio_value(0), audio_value(2)].into(),
-                    output: audio_value(3),
-                }),
-            ]),
+            Task::new(ops),
         ],
         &[2, 1],
-        vec![(NodeKey::new(10), Some(audio_value(3)))],
+        vec![(NodeKey::new(10), Some(sum))],
         MAX_LATENCY.samples().get(),
     );
     (graph, draft)

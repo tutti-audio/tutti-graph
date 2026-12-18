@@ -5,7 +5,7 @@ use crate::graph::Graph;
 use crate::plan::Draft;
 use crate::program::{DelaySite, Op, OpId};
 use crate::wire::{NodeKey, Wire};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tutti_graph_pool::TaskId;
 
 /// The time the `Graph`'s declarations and wires give, by the verifier's own longest path.
@@ -20,6 +20,10 @@ struct Times {
     arrival: BTreeMap<NodeKey, usize>,
     /// The alignment `A`: the largest arrival over the outputs.
     alignment: usize,
+    /// The delays the graph needs: each site with a positive slack, and the length of the slack. A
+    /// wire needs one when `a(to) - (a(from) + latency(from))` is positive; an output with a wire
+    /// into it needs one when `A - a(output)` is positive.
+    needed: BTreeMap<DelaySite, usize>,
 }
 
 /// The node a wire leaves and the node it enters.
@@ -69,11 +73,26 @@ impl Times {
             .map(|(key, _)| arrival[&key])
             .max()
             .unwrap_or(0);
-        Self {
+        let mut times = Self {
             latency,
             arrival,
             alignment,
+            needed: BTreeMap::new(),
+        };
+        for wire in graph.wires() {
+            let mut sites = vec![DelaySite::Wire(wire)];
+            if let Wire::Audio { to, .. } = wire
+                && graph.is_output(to.key)
+            {
+                sites.push(DelaySite::Output(to));
+            }
+            for site in sites {
+                if let Some(slack) = times.delay(site).filter(|&slack| slack > 0) {
+                    times.needed.insert(site, slack);
+                }
+            }
         }
+        times
     }
 
     /// The length a delay at `site` has: the frames that bring the wire's source to its sink's
@@ -97,10 +116,11 @@ impl Times {
 /// needs, and the draft's alignment is the largest arrival over the outputs. The delay bound
 /// follows: no length passes `MAX_LATENCY`, since no arrival of a `Graph` does.
 ///
-/// This does not prove that every wire that needs a delay has a delay op, or that each port reads
-/// the value its wires name.
+/// A site with a positive slack has exactly one delay op (check 1 refuses two) and a site with no
+/// slack has none. This does not prove that each port reads the value its wires name.
 pub(super) fn check_timing(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
     let times = Times::of(graph);
+    let mut present = BTreeSet::new();
     for (t, task) in draft.program.tasks.iter().enumerate() {
         for (index, op) in task.ops.iter().enumerate() {
             let at = OpId {
@@ -121,20 +141,32 @@ pub(super) fn check_timing(graph: &Graph, draft: &Draft) -> Result<(), VerifyErr
                         });
                     }
                 }
-                Op::DelayAudio(d) => check_length(&times, d.site, d.length.get(), at)?,
-                Op::DelayEvents(d) => check_length(&times, d.site, d.length.get(), at)?,
+                Op::DelayAudio(d) => {
+                    check_length(&times, d.site, d.length.get(), at)?;
+                    present.insert(d.site);
+                }
+                Op::DelayEvents(d) => {
+                    check_length(&times, d.site, d.length.get(), at)?;
+                    present.insert(d.site);
+                }
                 Op::SumAudio(_) | Op::SumEvents(_) => {}
             }
         }
     }
     let found = draft.alignment.get().get();
-    if found == times.alignment {
-        Ok(())
-    } else {
-        Err(VerifyError::OutputAlignment {
+    if found != times.alignment {
+        return Err(VerifyError::OutputAlignment {
             expected: times.alignment,
             found,
-        })
+        });
+    }
+    match times
+        .needed
+        .iter()
+        .find(|(site, _)| !present.contains(*site))
+    {
+        Some((&site, &length)) => Err(VerifyError::MissingDelay { site, length }),
+        None => Ok(()),
     }
 }
 
@@ -146,6 +178,7 @@ fn check_length(times: &Times, site: DelaySite, found: usize, at: OpId) -> Resul
             expected,
             found,
         }),
+        Some(0) => Err(VerifyError::UnneededDelay { at, site }),
         _ => Ok(()),
     }
 }
