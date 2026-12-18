@@ -225,7 +225,7 @@ fn the_same_two_halves_are_refused_at_whichever_wire_closes_them() {
 }
 
 #[test]
-fn the_arrival_follows_the_largest_of_many_paths_through_a_wide_join() {
+fn the_arrival_follows_the_largest_of_many_paths_through_a_wide_sum() {
     // Paths of every length into one node: the longest alone decides.
     let mut graph = nodes(&[10, 20, 30, 40, MAX - 40, 0]);
     for source in 1..=4 {

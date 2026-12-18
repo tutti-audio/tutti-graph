@@ -466,7 +466,7 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     assert_eq!(graph, reference);
 }
 
-// The join at an event input port holds at most `EventCapacity::MAX` events.
+// The sum at an event input port holds at most `EventCapacity::MAX` events.
 
 /// A node with one event output of `capacity` events.
 fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput) {
@@ -479,7 +479,7 @@ fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput)
 }
 
 #[test]
-fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
+fn a_sum_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
     let mut graph = Graph::new();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
@@ -532,7 +532,7 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
 }
 
 #[test]
-fn the_join_ceiling_counts_each_input_port_on_its_own() {
+fn the_sum_ceiling_counts_each_input_port_on_its_own() {
     let mut graph = Graph::new();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
@@ -681,7 +681,7 @@ fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
     );
 }
 
-// R12: the wires into one port come in the order a join sums them.
+// R12: the wires into one port come in the order a sum takes them.
 
 #[test]
 fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_order_of_connects() {

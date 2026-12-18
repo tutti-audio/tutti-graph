@@ -79,7 +79,7 @@ fn compile(graph: &Graph) -> Draft {
             .unwrap()[0]
     };
 
-    // The delays, in key order, with the delay of an output after the join of its port.
+    // The delays, in key order, with the delay of an output after the sum of its port.
     let mut delays: BTreeMap<DelaySite, usize> = BTreeMap::new();
     for w in graph.wires() {
         let (s, n) = w.keys();
