@@ -96,10 +96,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
       - run: |
+          set -o pipefail
           crates=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(any(.dependencies[]; .name == "loom")) | "-p " + .name')
           if [ -z "$crates" ]; then
             echo "no crate has loom tests yet"
@@ -107,7 +105,18 @@ jobs:
           fi
           cfg='build.rustflags=["--cfg=loom", "-Dwarnings"]'
           cargo --config "$cfg" clippy $crates --all-targets --locked
-          cargo --config "$cfg" nextest run $crates --release --locked --no-tests=pass
+          # `cargo test`, not nextest: nextest builds through its own cargo and a `--config`
+          # placed before the subcommand never reaches that build, so the models would not run.
+          # `--tests` skips the doctests, which use the pool outside a model.
+          cargo --config "$cfg" test $crates --release --locked --tests 2>&1 | tee "${RUNNER_TEMP:-/tmp}/loom.log"
+          # Canary: the step fails when no loom model ran.
+          # Only the tests of a `tests/loom.rs` count: the unit tests also run under the cfg.
+          ran=$(awk '/^ *Running /{in_loom = ($0 ~ /Running tests\/loom/)} in_loom && /^test .* \.\.\. ok$/{n++} END{print n+0}' "${RUNNER_TEMP:-/tmp}/loom.log")
+          echo "$ran loom tests ran"
+          if [ "$ran" -eq 0 ]; then
+            echo "no loom test ran: the --cfg=loom build did not reach the test run"
+            exit 1
+          fi
 
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
