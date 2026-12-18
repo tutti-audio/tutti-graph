@@ -1,4 +1,4 @@
-//! The latency budget as a property: whatever edits a `Graph` accepts, a plan compiled from it
+//! The latency budget as a property: whatever edits a `Graph` accepts, a draft compiled from it
 //! passes `verify`, and an edit is refused exactly when it would make an arrival pass the budget.
 //!
 //! The test holds a small reference compiler for graphs of mono nodes: it computes the arrivals
@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, EditError, Event,
-    Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots,
-    Tables, Task, ValueId, Values, VerifiedPlan, Wire,
+    Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, EditError,
+    Event, Graph, Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule,
+    Tables, Task, ValueId, Values, Wire,
 };
 use tutti_units::Samples;
 
@@ -60,9 +60,9 @@ impl Relaxation {
     }
 }
 
-/// A plan for `graph`, a graph of mono nodes and mono outputs joined by audio wires, that follows
+/// A draft for `graph`, a graph of mono nodes and mono outputs joined by audio wires, that follows
 /// 7.2: a wire is delayed by `a(n) − a(s) − λ(s)`, and an output by `A − a(k)`.
-fn compile(graph: &Graph) -> Plan {
+fn compile(graph: &Graph) -> Draft {
     let relax = Relaxation::of(graph, None);
     let a = relax.arrivals();
     let depth = relax.depths();
@@ -204,18 +204,17 @@ fn compile(graph: &Graph) -> Plan {
             .iter()
             .map(|&k| (k, output_input.get(&k).copied().unwrap_or(Input::Idle))),
     );
-    let slots = Slots::new(
-        Arena::<Audio>::new(
-            (0..values).map(|v| BufferId::new(v as u32 + 1)),
-            vec![ChannelCount::MONO; values + 1],
-        ),
-        Arena::<Event>::new([], [None]),
+    let audio = Buffers::<Audio>::new(
+        (0..values).map(|v| BufferId::new(v as u32)),
+        vec![ChannelCount::MONO; values],
     );
-    let schedule = Schedule::new(stage_lens).unwrap();
-    Plan::new(
+    let stages = Schedule::new(stage_lens).unwrap();
+    Draft::new(
         program,
-        slots,
-        schedule,
+        stages,
+        audio,
+        Buffers::<Event>::new([], []),
+        ChannelCount::MONO,
         Alignment::new(Samples::new(alignment)),
     )
 }
@@ -226,9 +225,9 @@ fn verifies(graph: &Graph) {
     if graph.nodes().len() == 0 {
         return;
     }
-    let plan = compile(graph);
-    if let Err(error) = VerifiedPlan::verify(graph, plan) {
-        panic!("verify refused the plan of an accepted graph: {error}");
+    let draft = compile(graph);
+    if let Err(error) = Plan::verify(graph, draft) {
+        panic!("verify refused the draft of an accepted graph: {error}");
     }
 }
 
@@ -356,7 +355,7 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
     graph.connect(wire(&graph, 2, 3)).unwrap();
     graph.connect(wire(&graph, 3, 100)).unwrap();
     verifies(&graph);
-    let mut plan = compile(&graph);
-    plan.program.audio.delays[0].len = Samples::new(MAX + 1);
-    assert!(VerifiedPlan::verify(&graph, plan).is_err());
+    let mut draft = compile(&graph);
+    draft.program.audio.delays[0].len = Samples::new(MAX + 1);
+    assert!(Plan::verify(&graph, draft).is_err());
 }

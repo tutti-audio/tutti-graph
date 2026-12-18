@@ -8,7 +8,7 @@
 
 use crate::fixture::diamond;
 use std::collections::BTreeMap;
-use tutti_graph_spec::{BufferId, Input, Op, Plan, Schedule, TaskId, VerifiedPlan};
+use tutti_graph_spec::{Audio, BufferId, Draft, Input, Op, Plan, Schedule, TaskId, ValueId};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -68,12 +68,12 @@ impl Memory {
 }
 
 fn run_task(
-    plan: &Plan,
+    draft: &Draft,
     task: TaskId,
     memory: &mut Memory,
     reads: &mut BTreeMap<(u32, usize), Vec<u64>>,
 ) {
-    for (i, op) in plan.program.tasks[task.get() as usize]
+    for (i, op) in draft.program.tasks[task.get() as usize]
         .ops
         .iter()
         .enumerate()
@@ -113,8 +113,9 @@ fn run_task(
     }
 }
 
-fn outputs(plan: &Plan, memory: &Memory) -> Vec<u64> {
-    plan.program
+fn outputs(draft: &Draft, memory: &Memory) -> Vec<u64> {
+    draft
+        .program
         .outputs
         .iter()
         .map(|(_, input)| memory.input(*input))
@@ -122,48 +123,45 @@ fn outputs(plan: &Plan, memory: &Memory) -> Vec<u64> {
 }
 
 /// Every value in a cell of its own, the tasks in schedule order.
-fn serial(plan: &Plan) -> Result {
-    let values = plan.program.audio.values.len();
+fn serial(draft: &Draft) -> Result {
+    let values = draft.program.audio.values.len();
     let mut memory = Memory {
         cells: vec![0; values],
         slot: (0..values).collect(),
         idle: None,
     };
     let mut reads = BTreeMap::new();
-    for position in 0..plan.schedule.len() {
-        run_task(plan, task_at(position), &mut memory, &mut reads);
+    for position in 0..draft.stages.len() {
+        run_task(draft, task_at(position), &mut memory, &mut reads);
     }
     Result {
-        outputs: outputs(plan, &memory),
+        outputs: outputs(draft, &memory),
         reads,
     }
 }
 
-/// Values in the plan's buffers, garbage in every cell but the idle one, the tasks of each stage in
+/// Values in the draft's buffers, garbage in every cell but the idle one, the tasks of each stage in
 /// the order `order` gives.
-fn shared(plan: &Plan, order: &[Vec<TaskId>]) -> Result {
-    let buffers = plan.slots.audio.sizes.len();
+fn shared(draft: &Draft, order: &[Vec<TaskId>]) -> Result {
+    // Cell 0 is the idle buffer; the numbered buffers follow it.
+    let cells = draft.audio.sizes.len() + 1;
     let mut memory = Memory {
-        cells: (0..buffers as u64)
+        cells: (0..cells as u64)
             .map(|i| if i == 0 { 0 } else { mix(0xDEAD, i) })
             .collect(),
-        slot: plan
-            .slots
-            .audio
-            .of_value
-            .iter()
-            .map(|r| r.get() as usize)
+        slot: (0..draft.audio.of_value.len() as u32)
+            .map(|v| draft.audio.slot(Some(ValueId::<Audio>::new(v))).unwrap())
             .collect(),
         idle: Some(0),
     };
     let mut reads = BTreeMap::new();
     for stage in order {
         for &task in stage {
-            run_task(plan, task, &mut memory, &mut reads);
+            run_task(draft, task, &mut memory, &mut reads);
         }
     }
     Result {
-        outputs: outputs(plan, &memory),
+        outputs: outputs(draft, &memory),
         reads,
     }
 }
@@ -172,9 +170,9 @@ fn task_at(position: usize) -> TaskId {
     TaskId::new(u32::try_from(position).unwrap())
 }
 
-fn stages_of(plan: &Plan) -> Vec<Vec<TaskId>> {
-    (0..plan.schedule.num_stages())
-        .map(|s| plan.schedule.stage(s).unwrap().map(task_at).collect())
+fn stages_of(draft: &Draft) -> Vec<Vec<TaskId>> {
+    (0..draft.stages.num_stages())
+        .map(|s| draft.stages.stage(s).unwrap().map(task_at).collect())
         .collect()
 }
 
@@ -212,14 +210,14 @@ fn orders(stage: &[TaskId], rng: &mut Rng) -> Vec<Vec<TaskId>> {
 
 /// Whether the shared-buffer simulation gives the serial result under every order of every stage,
 /// trying each stage's orders with the others in schedule order, and all stages shuffled at once.
-fn agrees(plan: &Plan, rng: &mut Rng) -> bool {
-    let expected = serial(plan);
-    let stages = stages_of(plan);
+fn agrees(draft: &Draft, rng: &mut Rng) -> bool {
+    let expected = serial(draft);
+    let stages = stages_of(draft);
     for (s, stage) in stages.iter().enumerate() {
         for order in orders(stage, rng) {
             let mut run = stages.clone();
             run[s] = order;
-            if shared(plan, &run) != expected {
+            if shared(draft, &run) != expected {
                 return false;
             }
         }
@@ -228,41 +226,40 @@ fn agrees(plan: &Plan, rng: &mut Rng) -> bool {
         .iter()
         .map(|stage| orders(stage, rng).pop().unwrap_or_default())
         .collect();
-    shared(plan, &all) == expected
+    shared(draft, &all) == expected
 }
 
-fn mutate(plan: &mut Plan, rng: &mut Rng) {
+fn mutate(draft: &mut Draft, rng: &mut Rng) {
     match rng.below(4) {
         0 => {
-            let value = rng.below(plan.slots.audio.of_value.len());
-            plan.slots.audio.of_value[value] =
-                BufferId::new(rng.below(plan.slots.audio.sizes.len()) as u32);
+            let value = rng.below(draft.audio.of_value.len());
+            draft.audio.of_value[value] = BufferId::new(rng.below(draft.audio.sizes.len()) as u32);
         }
         1 => {
             // Move a task to another place in the run order, across a stage boundary or not.
-            let mut tasks = plan.program.tasks.to_vec();
+            let mut tasks = draft.program.tasks.to_vec();
             let from = rng.below(tasks.len());
             let task = tasks.remove(from);
             tasks.insert(rng.below(tasks.len() + 1), task);
-            plan.program.tasks = tasks.into();
+            draft.program.tasks = tasks.into();
         }
         2 => {
-            let t = rng.below(plan.program.tasks.len());
-            let mut ops = plan.program.tasks[t].ops.to_vec();
+            let t = rng.below(draft.program.tasks.len());
+            let mut ops = draft.program.tasks[t].ops.to_vec();
             let (a, b) = (rng.below(ops.len()), rng.below(ops.len()));
             ops.swap(a, b);
-            plan.program.tasks[t].ops = ops.into();
+            draft.program.tasks[t].ops = ops.into();
         }
         _ => {
             // Cut the tasks into other stages: random stage lengths with the same total.
-            let mut left = plan.program.tasks.len();
+            let mut left = draft.program.tasks.len();
             let mut lens = Vec::new();
             while left > 0 {
                 let len = 1 + rng.below(left);
                 lens.push(len);
                 left -= len;
             }
-            plan.schedule = Schedule::new(lens).unwrap();
+            draft.stages = Schedule::new(lens).unwrap();
         }
     }
 }
@@ -273,17 +270,17 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
     let mut rng = Rng(0x7_7357);
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..4000 {
-        let mut plan = base.clone();
+        let mut draft = base.clone();
         for _ in 0..=rng.below(3) {
-            mutate(&mut plan, &mut rng);
+            mutate(&mut draft, &mut rng);
         }
-        let verdict = VerifiedPlan::verify(&graph, plan.clone());
+        let verdict = Plan::verify(&graph, draft.clone());
         match verdict {
             Ok(_) => {
                 accepted += 1;
                 assert!(
-                    agrees(&plan, &mut rng),
-                    "verify accepted a plan the simulator disagrees with: {plan:#?}"
+                    agrees(&draft, &mut rng),
+                    "verify accepted a draft the simulator disagrees with: {draft:#?}"
                 );
             }
             Err(_) => refused += 1,
@@ -297,8 +294,8 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
 #[test]
 fn the_simulator_sees_a_clobber() {
     // v1 and v2 are written by two tasks of one stage; in one run, whichever writes second wins.
-    let (graph, mut plan) = diamond();
-    plan.slots.audio.of_value[2] = plan.slots.audio.of_value[1];
-    assert!(VerifiedPlan::verify(&graph, plan.clone()).is_err());
-    assert!(!agrees(&plan, &mut Rng(1)));
+    let (graph, mut draft) = diamond();
+    draft.audio.of_value[2] = draft.audio.of_value[1];
+    assert!(Plan::verify(&graph, draft.clone()).is_err());
+    assert!(!agrees(&draft, &mut Rng(1)));
 }

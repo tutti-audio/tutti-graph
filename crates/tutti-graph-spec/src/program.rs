@@ -2,6 +2,7 @@
 
 use crate::kind::{Audio, Event, Kind, kind_id};
 use crate::wire::{NodeKey, Port, Wire};
+use core::fmt;
 use tutti_graph_node::{Arrival, AudioInput};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
@@ -11,12 +12,23 @@ kind_id! {
     ValueId
 }
 kind_id! {
-    /// The id of a buffer of kind `K`: its position in the arena of that kind. Buffer 0 is the idle buffer.
-    BufferId
-}
-kind_id! {
     /// The id of a delay of kind `K`: its position in the program's list of delays of that kind.
     DelayId
+}
+
+/// An op of a program, named by its task and its place in the task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpId {
+    /// The task that has the op.
+    pub task: TaskId,
+    /// The op's position in the task.
+    pub index: usize,
+}
+
+impl fmt::Display for OpId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "op {} of task {}", self.index, self.task)
+    }
 }
 
 /// The index of a node among the `Graph`'s nodes in key order: the rank of its key. Outputs have no
@@ -78,7 +90,7 @@ impl<K: Kind> Values<K> {
 /// What an input port reads: the idle buffer, or the value of an op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Input<K> {
-    /// The port has no wire and reads the arena's idle buffer: silence for audio, no events.
+    /// The port has no wire and reads the idle buffer: silence for audio, no events.
     Idle,
     /// The port reads this value.
     Value(ValueId<K>),
@@ -140,8 +152,8 @@ impl<K: Kind> Tables<K> {
 
 /// A node's one op: call its processor.
 ///
-/// There is one value for each output port, and the buffer of each value comes from the arena's
-/// `of_value`. An input port reads a value or the idle buffer.
+/// There is one value for each output port, and the buffer of each value comes from the
+/// buffers' `of_value`. An input port reads a value or the idle buffer.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]

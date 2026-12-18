@@ -1,4 +1,4 @@
-//! A diamond graph and its plan, built by hand.
+//! A diamond graph and its draft, built by hand.
 //!
 //! ```text
 //!            +--> a (latency 0)  --+
@@ -13,9 +13,9 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, Bindings, BufferId, Delay, DelayId, Event, Graph, Input,
-    Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, Schedule, Slots, Tables, Task,
-    ValueId, Values, Wire,
+    Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, Event, Graph,
+    Input, Join, NodeIndex, NodeKey, Op, Port, Process, Program, Schedule, Tables, Task, ValueId,
+    Values, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -45,8 +45,8 @@ fn buffer(id: u32) -> BufferId<Audio> {
     BufferId::new(id)
 }
 
-/// The graph of the diamond and the plan that compiles it.
-pub(crate) fn diamond() -> (Graph, Plan) {
+/// The graph of the diamond and the draft that compiles it.
+pub(crate) fn diamond() -> (Graph, Draft) {
     let stereo = ChannelMap::STEREO;
     let events = EventCapacity::new(8).unwrap();
     let src = Declaration::new(Latency::ZERO)
@@ -185,14 +185,19 @@ pub(crate) fn diamond() -> (Graph, Plan) {
                 len: Samples::new(64),
             }],
         ),
-        Tables::new(Values::<Event>::new([EventCapacity::new(8)]), []),
+        Tables::new(Values::<Event>::new([EventCapacity::new(8).unwrap()]), []),
         [(OUT, Input::Value(v(5)))],
     );
-    let slots = Slots::new(
-        Arena::<Audio>::new([1, 2, 3, 1, 4, 5].map(buffer), [ChannelCount::STEREO; 6]),
-        Arena::<Event>::new([BufferId::new(1)], [None, EventCapacity::new(8)]),
+    let audio = Buffers::<Audio>::new([0, 1, 2, 0, 3, 4].map(buffer), [ChannelCount::STEREO; 5]);
+    let events = Buffers::<Event>::new([BufferId::new(0)], [EventCapacity::new(8).unwrap()]);
+    let stages = Schedule::new([1, 2, 1]).unwrap();
+    let draft = Draft::new(
+        program,
+        stages,
+        audio,
+        events,
+        ChannelCount::STEREO,
+        Alignment::new(Samples::new(64)),
     );
-    let schedule = Schedule::new([1, 2, 1]).unwrap();
-    let plan = Plan::new(program, slots, schedule, Alignment::new(Samples::new(64)));
-    (graph, plan)
+    (graph, draft)
 }

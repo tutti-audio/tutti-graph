@@ -14,8 +14,7 @@ mod sealed {
 
 /// The two kinds of value as a run-time value: audio and event.
 ///
-/// [`Kind::KIND`] gives the one of a kind type; a [`ValueRef`](crate::ValueRef) and the errors of
-/// the verifier name a kind by it.
+/// [`Kind::KIND`] gives the one of a kind type; the errors of the verifier name a kind by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueKind {
     /// Audio values.
@@ -53,13 +52,12 @@ impl fmt::Display for ValueKind {
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     /// This kind as a run-time value.
     const KIND: ValueKind;
-    /// The size of a value and of a buffer: a width in channels or a capacity in events, where `None`
-    /// is no event (the idle buffer).
+    /// The size of a value and of a buffer: a width in channels or a capacity in events.
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
     /// What names a delay of the kind.
     type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
 
-    /// The size as a number: channels for audio, events for events (none for the idle buffer).
+    /// The size as a number: channels for audio, events for events.
     fn count(size: Self::Size) -> usize;
 }
 
@@ -87,11 +85,11 @@ impl Kind for Audio {
 
 impl Kind for Event {
     const KIND: ValueKind = ValueKind::Event;
-    type Size = Option<EventCapacity>;
+    type Size = EventCapacity;
     type DelayKey = Wire;
 
-    fn count(size: Option<EventCapacity>) -> usize {
-        size.map_or(0, EventCapacity::get)
+    fn count(size: EventCapacity) -> usize {
+        size.get()
     }
 }
 

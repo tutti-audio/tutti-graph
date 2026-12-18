@@ -2,89 +2,55 @@
 
 use crate::graph::MAX_LATENCY;
 use crate::kind::ValueKind;
-use crate::program::NodeIndex;
+use crate::program::{NodeIndex, OpId};
 use crate::wire::NodeKey;
-use core::fmt;
 use tutti_graph_node::{EventCapacity, PortKind};
-use tutti_graph_pool::TaskId;
 
-/// A value of a plan, named by its kind and its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ValueRef {
-    /// The kind the value belongs to.
-    pub kind: ValueKind,
-    /// The value's id in that kind.
-    pub id: u32,
-}
-
-impl fmt::Display for ValueRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} value {}", self.kind, self.id)
-    }
-}
-
-/// An op of a plan, named by its task and its position in the task.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OpAt {
-    /// The task that holds the op.
-    pub task: TaskId,
-    /// The op's position in the task.
-    pub op: usize,
-}
-
-impl fmt::Display for OpAt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "op {} of task {}", self.op, self.task)
-    }
-}
-
-/// Why a plan was refused. A refusal from a compiler is a bug in the compiler.
+/// Why a draft was refused. A refusal from a compiler is a bug in the compiler.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
-    /// The schedule counts a different number of tasks than the program holds.
-    #[error("the program has {program} tasks and the schedule counts {schedule}")]
+    /// The stages count a different number of tasks than the program holds.
+    #[error("the program has {tasks} tasks and the stages count {stages}")]
     TaskCount {
         /// The tasks in the program.
-        program: usize,
-        /// The tasks the schedule counts.
-        schedule: usize,
+        tasks: usize,
+        /// The tasks the stages count.
+        stages: usize,
     },
     /// The program's node table is not the keys of the `Graph`'s nodes in order.
     #[error("the program's node table is not the Graph's nodes in key order")]
     NodeTable,
     /// The program's outputs are not the `Graph`'s outputs in key order.
     #[error("the program's outputs are not the Graph's outputs in key order")]
-    OutputTable,
-    /// An arena has no buffer, so no idle buffer.
-    #[error("the {kind} arena has no idle buffer")]
-    NoIdleBuffer {
-        /// The kind of the arena.
-        kind: ValueKind,
-    },
-    /// An arena does not map every value to a buffer.
-    #[error("the {kind} arena maps {mapped} values, and the program has {values}")]
-    ArenaLength {
-        /// The kind of the arena.
+    OutputKeys,
+    /// The buffers do not map every value to a buffer.
+    #[error("the {kind} buffers map {mapped} values, and the program has {values}")]
+    ValueCount {
+        /// The kind of the values.
         kind: ValueKind,
         /// How many values the program has.
         values: usize,
-        /// How many values the arena maps.
+        /// How many values the buffers map.
         mapped: usize,
     },
     /// A value is in a buffer that does not exist.
-    #[error("{value} is in buffer {buffer}, which does not exist")]
+    #[error("{kind} value {value} is in buffer {buffer}, which does not exist")]
     UnknownBuffer {
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
         /// The buffer.
         buffer: u32,
     },
     /// A value's buffer is not of the value's size.
-    #[error("{value} has size {expected} and its buffer {buffer} has size {found}")]
+    #[error("{kind} value {value} has size {expected} and its buffer {buffer} has size {found}")]
     BufferSize {
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
         /// The buffer.
         buffer: u32,
         /// The size of the value.
@@ -117,26 +83,28 @@ pub enum VerifyError {
         len: usize,
     },
     /// An op names a value the program does not have.
-    #[error("{at} names {value}, which does not exist")]
+    #[error("{at} names {kind} value {value}, which does not exist")]
     UnknownValue {
         /// The op.
-        at: OpAt,
+        at: OpId,
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
     },
     /// An output reads a value the program does not have.
-    #[error("the output {output} reads {value}, which does not exist")]
-    UnknownOutputValue {
+    #[error("the output {output} reads audio value {value}, which does not exist")]
+    OutputValue {
         /// The output.
         output: NodeKey,
-        /// The value.
-        value: ValueRef,
+        /// The audio value.
+        value: u32,
     },
     /// An align names a delay the program does not have.
     #[error("{at} names {kind} delay {delay}, which does not exist")]
     UnknownDelay {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The kind of the delay.
         kind: ValueKind,
         /// The delay.
@@ -150,15 +118,15 @@ pub enum VerifyError {
         /// The delay.
         delay: u32,
         /// The first align.
-        first: OpAt,
+        first: OpId,
         /// The second align.
-        second: OpAt,
+        second: OpId,
     },
     /// A `Process` names a node the program's table does not have.
     #[error("{at} processes {node:?}, which is not in the node table")]
     UnknownNode {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The node index.
         node: NodeIndex,
     },
@@ -168,9 +136,9 @@ pub enum VerifyError {
         /// The node.
         node: NodeKey,
         /// The first op.
-        first: OpAt,
+        first: OpId,
         /// The second op.
-        second: OpAt,
+        second: OpId,
     },
     /// A node has no `Process` op.
     #[error("the node {node} has no Process op")]
@@ -182,7 +150,7 @@ pub enum VerifyError {
     #[error("{at} has {found} {kind} ports for {node}, whose declaration has {expected}")]
     PortCount {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The node.
         node: NodeKey,
         /// The kind of port.
@@ -198,7 +166,7 @@ pub enum VerifyError {
     )]
     PortSize {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The node.
         node: NodeKey,
         /// The kind of the port.
@@ -216,7 +184,7 @@ pub enum VerifyError {
     )]
     IdleWidth {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The node.
         node: NodeKey,
         /// The position of the input port.
@@ -242,7 +210,7 @@ pub enum VerifyError {
     #[error("{at}: the sources of an event join hold {sum} events, at most {} fit", EventCapacity::MAX.get())]
     JoinCapacity {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The sum of the sources' capacities, `usize::MAX` if it overflows.
         sum: usize,
     },
@@ -250,7 +218,7 @@ pub enum VerifyError {
     #[error("{at}: a {kind} op needs size {expected} and finds {found}")]
     OpSize {
         /// The op.
-        at: OpAt,
+        at: OpId,
         /// The kind of the op.
         kind: ValueKind,
         /// The size the op needs.
@@ -259,47 +227,49 @@ pub enum VerifyError {
         found: usize,
     },
     /// A value that some op or output reads has no writer.
-    #[error("{value} has no writer")]
-    NoWriter {
+    #[error("{kind} value {value} has no writer")]
+    MissingWriter {
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
     },
     /// A value has two writers.
-    #[error("{value} is written by {first} and by {second}")]
-    TwoWriters {
+    #[error("{kind} value {value} is written by {first} and by {second}")]
+    DuplicateWriter {
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
         /// The first writer.
-        first: OpAt,
+        first: OpId,
         /// The second writer.
-        second: OpAt,
+        second: OpId,
     },
     /// A read is not after its write.
-    #[error("{reader} reads {value} written by {writer}, which does not run before it")]
-    ReadBeforeWrite {
+    #[error(
+        "{reader} reads {kind} value {value} written by {writer}, which does not run before it"
+    )]
+    ReadOrder {
+        /// The kind of the value.
+        kind: ValueKind,
         /// The value.
-        value: ValueRef,
+        value: u32,
         /// The op that writes it.
-        writer: OpAt,
+        writer: OpId,
         /// The op that reads it.
-        reader: OpAt,
-    },
-    /// A value is in the idle buffer.
-    #[error("{value} is in the idle buffer")]
-    ValueInIdleBuffer {
-        /// The value.
-        value: ValueRef,
+        reader: OpId,
     },
     /// Two values live in one stage share a buffer.
-    #[error("{first} and {second} are live in one stage and share buffer {buffer}")]
-    SharedBuffer {
+    #[error("{kind} values {first} and {second} are live in one stage and share buffer {buffer}")]
+    Overlap {
         /// The kind of the buffer.
         kind: ValueKind,
         /// The buffer.
         buffer: u32,
         /// The value that starts first.
-        first: ValueRef,
+        first: u32,
         /// The value whose interval overlaps it.
-        second: ValueRef,
+        second: u32,
     },
 }

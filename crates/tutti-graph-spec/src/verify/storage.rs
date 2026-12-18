@@ -2,10 +2,10 @@
 
 use super::{Facts, VerifyError};
 use crate::kind::ValueKind;
-use crate::plan::Plan;
+use crate::plan::Draft;
 
-/// Check 3: values in one buffer have disjoint stage intervals, and none is in the idle buffer.
-pub(super) fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
+/// Check 3: values in one buffer have disjoint stage intervals.
+pub(super) fn stored(draft: &Draft, facts: &Facts) -> Result<(), VerifyError> {
     // The stage interval of each value: from its writer's stage to its last reader's, or to one
     // past the last stage for the value of an output.
     let mut end: Vec<usize> = facts
@@ -21,15 +21,14 @@ pub(super) fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         end[value] = facts.stages;
     }
 
-    let buffers: Vec<(ValueKind, u32, usize)> = plan
-        .slots
+    let buffers: Vec<(ValueKind, u32, usize)> = draft
         .audio
         .of_value
         .iter()
         .enumerate()
         .map(|(id, buffer)| (ValueKind::Audio, buffer.get(), id))
         .chain(
-            plan.slots
+            draft
                 .events
                 .of_value
                 .iter()
@@ -37,12 +36,6 @@ pub(super) fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
                 .map(|(id, buffer)| (ValueKind::Event, buffer.get(), facts.audio_values + id)),
         )
         .collect();
-
-    if let Some(&(_, _, value)) = buffers.iter().find(|&&(_, buffer, _)| buffer == 0) {
-        return Err(VerifyError::ValueInIdleBuffer {
-            value: facts.value(value),
-        });
-    }
 
     let mut order: Vec<(ValueKind, u32, usize, usize)> = buffers
         .into_iter()
@@ -55,11 +48,11 @@ pub(super) fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
             && (live_kind, live_buffer) == (kind, buffer)
             && s <= end[holder]
         {
-            return Err(VerifyError::SharedBuffer {
+            return Err(VerifyError::Overlap {
                 kind,
                 buffer,
-                first: facts.value(holder),
-                second: facts.value(value),
+                first: facts.value(holder).1,
+                second: facts.value(value).1,
             });
         }
         // The value that ends last in the buffer so far is the one a later value must clear.

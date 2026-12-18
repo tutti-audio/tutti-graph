@@ -1,20 +1,19 @@
 //! Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
 
-use super::{Facts, OpAt, ValueRef, VerifyError};
+use super::{Facts, VerifyError};
 use crate::graph::{Graph, MAX_LATENCY};
 use crate::kind::{Audio, Event, Kind, ValueKind};
-use crate::plan::Plan;
-use crate::program::{Align, Delay, Input, Join, Op, ValueId, Values};
-use crate::slots::Arena;
+use crate::plan::{Buffers, Draft};
+use crate::program::{Align, Delay, Input, Join, Op, OpId, ValueId, Values};
 use crate::wire::{NodeKey, Wire};
 use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
-fn value_ref<K: Kind>(id: ValueId<K>) -> ValueRef {
-    ValueRef {
-        kind: K::KIND,
-        id: id.get(),
-    }
+/// The kind and the id of a value, as the lists of accesses hold them.
+type Access = (ValueKind, u32);
+
+fn access<K: Kind>(id: ValueId<K>) -> Access {
+    (K::KIND, id.get())
 }
 
 fn task_id(index: usize) -> TaskId {
@@ -22,43 +21,43 @@ fn task_id(index: usize) -> TaskId {
 }
 
 /// Pushes the values `op` reads and writes.
-fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
+fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
     match op {
         Op::Process(p) => {
             reads.extend(p.audio.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(value_ref(*v)),
+                Input::Value(v) => Some(access(*v)),
                 Input::Idle => None,
             }));
             reads.extend(p.events.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(value_ref(*v)),
+                Input::Value(v) => Some(access(*v)),
                 Input::Idle => None,
             }));
-            writes.extend(p.audio.outputs.iter().map(|v| value_ref(*v)));
-            writes.extend(p.events.outputs.iter().map(|v| value_ref(*v)));
+            writes.extend(p.audio.outputs.iter().map(|v| access(*v)));
+            writes.extend(p.events.outputs.iter().map(|v| access(*v)));
         }
         Op::JoinAudio(j) => {
-            reads.extend(j.sources.iter().map(|v| value_ref(*v)));
-            writes.push(value_ref(j.out));
+            reads.extend(j.sources.iter().map(|v| access(*v)));
+            writes.push(access(j.out));
         }
         Op::JoinEvents(j) => {
-            reads.extend(j.sources.iter().map(|v| value_ref(*v)));
-            writes.push(value_ref(j.out));
+            reads.extend(j.sources.iter().map(|v| access(*v)));
+            writes.push(access(j.out));
         }
         Op::AlignAudio(a) => {
-            reads.push(value_ref(a.source));
-            writes.push(value_ref(a.out));
+            reads.push(access(a.source));
+            writes.push(access(a.out));
         }
         Op::AlignEvents(a) => {
-            reads.push(value_ref(a.source));
-            writes.push(value_ref(a.out));
+            reads.push(access(a.source));
+            writes.push(access(a.out));
         }
     }
 }
 
 /// Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
-pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyError> {
-    let program = &plan.program;
-    let stage_of = schedule_stages(plan)?;
+pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyError> {
+    let program = &draft.program;
+    let stage_of = stage_of_tasks(draft)?;
 
     if !program
         .nodes
@@ -74,11 +73,12 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
         .map(|o| o.0)
         .eq(graph.outputs().map(|(key, _)| key))
     {
-        return Err(VerifyError::OutputTable);
+        return Err(VerifyError::OutputKeys);
     }
 
-    let idle_audio = check_arena(&program.audio.values, &plan.slots.audio)?;
-    check_arena(&program.events.values, &plan.slots.events)?;
+    let idle_audio = draft.idle.count();
+    check_buffers(&program.audio.values, &draft.audio)?;
+    check_buffers(&program.events.values, &draft.events)?;
     check_delays(&program.audio.delays, |key| match key {
         crate::program::AudioDelayKey::Wire(w) => {
             matches!(w, Wire::Audio { .. }) && graph.contains(*w)
@@ -96,43 +96,44 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
     let total = audio_values + program.events.values.len();
     let mut facts = Facts {
         stage_of,
-        stages: plan.schedule.num_stages(),
+        stages: draft.stages.num_stages(),
         audio_values,
         writer: Vec::new(),
         reads: Vec::new(),
         output_values: Vec::new(),
     };
-    let mut writer: Vec<Option<OpAt>> = vec![None; total];
-    let mut processed: Vec<Option<OpAt>> = vec![None; program.nodes.len()];
-    let mut audio_users: Vec<Option<OpAt>> = vec![None; program.audio.delays.len()];
-    let mut event_users: Vec<Option<OpAt>> = vec![None; program.events.delays.len()];
+    let mut writer: Vec<Option<OpId>> = vec![None; total];
+    let mut processed: Vec<Option<OpId>> = vec![None; program.nodes.len()];
+    let mut audio_users: Vec<Option<OpId>> = vec![None; program.audio.delays.len()];
+    let mut event_users: Vec<Option<OpId>> = vec![None; program.events.delays.len()];
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
 
     for (t, task) in program.tasks.iter().enumerate() {
         for (i, op) in task.ops.iter().enumerate() {
-            let at = OpAt {
+            let at = OpId {
                 task: task_id(t),
-                op: i,
+                index: i,
             };
             reads.clear();
             writes.clear();
             accesses(op, &mut reads, &mut writes);
-            for &value in reads.iter().chain(&writes) {
-                let len = match value.kind {
+            for &(kind, value) in reads.iter().chain(&writes) {
+                let len = match kind {
                     ValueKind::Audio => program.audio.values.len(),
                     ValueKind::Event => program.events.values.len(),
                 };
-                if value.id as usize >= len {
-                    return Err(VerifyError::UnknownValue { at, value });
+                if value as usize >= len {
+                    return Err(VerifyError::UnknownValue { at, kind, value });
                 }
             }
-            for &value in &reads {
-                facts.reads.push((facts.index(value), at));
+            for &(kind, value) in &reads {
+                facts.reads.push((facts.index(kind, value), at));
             }
-            for &value in &writes {
-                let slot = &mut writer[facts.index(value)];
+            for &(kind, value) in &writes {
+                let slot = &mut writer[facts.index(kind, value)];
                 if let Some(first) = *slot {
-                    return Err(VerifyError::TwoWriters {
+                    return Err(VerifyError::DuplicateWriter {
+                        kind,
                         value,
                         first,
                         second: at,
@@ -205,9 +206,9 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
             }
             Input::Value(v) => {
                 let Some(found) = program.audio.values.size(*v) else {
-                    return Err(VerifyError::UnknownOutputValue {
+                    return Err(VerifyError::OutputValue {
                         output: *key,
-                        value: value_ref(*v),
+                        value: v.get(),
                     });
                 };
                 if found.count() != expected {
@@ -217,7 +218,9 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
                         found: found.count(),
                     });
                 }
-                facts.output_values.push(facts.index(value_ref(*v)));
+                facts
+                    .output_values
+                    .push(facts.index(ValueKind::Audio, v.get()));
             }
         }
     }
@@ -227,9 +230,8 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
         match slot {
             Some(at) => resolved.push(*at),
             None => {
-                return Err(VerifyError::NoWriter {
-                    value: facts.value(index),
-                });
+                let (kind, value) = facts.value(index);
+                return Err(VerifyError::MissingWriter { kind, value });
             }
         }
     }
@@ -237,58 +239,53 @@ pub(super) fn well_formed(graph: &Graph, plan: &Plan) -> Result<Facts, VerifyErr
     Ok(facts)
 }
 
-/// The stage of each task, or the error if the schedule counts a different number of tasks than the
+/// The stage of each task, or the error if the stages count a different number of tasks than the
 /// program holds. The tasks are listed in the order they run, so the stage ends say which stage
 /// each belongs to.
-fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
-    let (program, schedule) = (plan.program.tasks.len(), plan.schedule.len());
-    if program != schedule {
-        return Err(VerifyError::TaskCount { program, schedule });
+fn stage_of_tasks(draft: &Draft) -> Result<Vec<usize>, VerifyError> {
+    let (tasks, stages) = (draft.program.tasks.len(), draft.stages.len());
+    if tasks != stages {
+        return Err(VerifyError::TaskCount { tasks, stages });
     }
-    let mut stage_of = vec![0; program];
-    for stage in 0..plan.schedule.num_stages() {
-        if let Some(tasks) = plan.schedule.stage(stage) {
-            stage_of[tasks].fill(stage);
+    let mut stage_of = vec![0; tasks];
+    for stage in 0..draft.stages.num_stages() {
+        if let Some(group) = draft.stages.stage(stage) {
+            stage_of[group].fill(stage);
         }
     }
     Ok(stage_of)
 }
 
-/// Checks that an arena maps each value to a buffer of the value's size, and returns the idle buffer's
-/// size as a number.
-fn check_arena<K: Kind>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, VerifyError> {
+/// Checks that the buffers map each value to a buffer of the value's size.
+fn check_buffers<K: Kind>(values: &Values<K>, buffers: &Buffers<K>) -> Result<(), VerifyError> {
     let kind = K::KIND;
-    let Some(idle) = arena.sizes.first() else {
-        return Err(VerifyError::NoIdleBuffer { kind });
-    };
-    if arena.of_value.len() != values.len() {
-        return Err(VerifyError::ArenaLength {
+    if buffers.of_value.len() != values.len() {
+        return Err(VerifyError::ValueCount {
             kind,
             values: values.len(),
-            mapped: arena.of_value.len(),
+            mapped: buffers.of_value.len(),
         });
     }
-    for (id, (buffer, size)) in arena.of_value.iter().zip(&values.sizes).enumerate() {
-        let value = ValueRef {
-            kind,
-            id: u32::try_from(id).unwrap_or(u32::MAX),
-        };
-        let Some(found) = arena.size_of(*buffer) else {
+    for (id, (buffer, size)) in buffers.of_value.iter().zip(&values.sizes).enumerate() {
+        let value = u32::try_from(id).unwrap_or(u32::MAX);
+        let Some(found) = buffers.sizes.get(buffer.get() as usize) else {
             return Err(VerifyError::UnknownBuffer {
+                kind,
                 value,
                 buffer: buffer.get(),
             });
         };
-        if found != *size {
+        if found != size {
             return Err(VerifyError::BufferSize {
+                kind,
                 value,
                 buffer: buffer.get(),
                 expected: K::count(*size),
-                found: K::count(found),
+                found: K::count(*found),
             });
         }
     }
-    Ok(K::count(*idle))
+    Ok(())
 }
 
 /// Checks that delays are sorted by key without repeat and that `known` accepts each key.
@@ -322,7 +319,7 @@ fn check_process(
     declaration: &tutti_graph_node::Declaration,
     p: &crate::program::Process,
     node: NodeKey,
-    at: OpAt,
+    at: OpId,
     idle_audio: usize,
 ) -> Result<(), VerifyError> {
     let counts = [
@@ -433,7 +430,7 @@ fn check_process(
 }
 
 /// Checks that an audio join's sources and result have one width.
-fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpAt) -> Result<(), VerifyError> {
+fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpId) -> Result<(), VerifyError> {
     let expected = values.size(join.out).map_or(0, Audio::count);
     for source in &join.sources {
         let found = values.size(*source).map_or(0, Audio::count);
@@ -454,7 +451,7 @@ fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpAt) -> Result<()
 fn check_join_events(
     values: &Values<Event>,
     join: &Join<Event>,
-    at: OpAt,
+    at: OpId,
 ) -> Result<(), VerifyError> {
     let sum = join.sources.iter().try_fold(0usize, |sum, source| {
         sum.checked_add(values.size(*source).map_or(0, Event::count))
@@ -487,8 +484,8 @@ fn check_align<K: Kind>(
     values: &Values<K>,
     delays: &[Delay<K>],
     align: &Align<K>,
-    at: OpAt,
-    users: &mut [Option<OpAt>],
+    at: OpId,
+    users: &mut [Option<OpId>],
 ) -> Result<(), VerifyError> {
     let kind = K::KIND;
     if align.delay.get() as usize >= delays.len() {

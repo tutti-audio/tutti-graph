@@ -8,10 +8,12 @@ pub(super) fn ordered(facts: &Facts) -> Result<(), VerifyError> {
         let writer = facts.writer[value];
         let before = facts.stage_of[writer.task.get() as usize]
             < facts.stage_of[reader.task.get() as usize]
-            || (writer.task == reader.task && writer.op < reader.op);
+            || (writer.task == reader.task && writer.index < reader.index);
         if !before {
-            return Err(VerifyError::ReadBeforeWrite {
-                value: facts.value(value),
+            let (kind, value) = facts.value(value);
+            return Err(VerifyError::ReadOrder {
+                kind,
+                value,
                 writer,
                 reader,
             });
