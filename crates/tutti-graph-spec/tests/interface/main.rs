@@ -6,3 +6,4 @@ mod fixture;
 mod latency;
 mod property;
 mod verify;
+mod weights;

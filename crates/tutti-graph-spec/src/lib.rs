@@ -8,6 +8,7 @@ mod program;
 mod slots;
 mod spec;
 mod verify;
+mod weights;
 
 pub use key::{AnyWire, AudioWire, EventWire, NodeKey, Port, Wire};
 pub use plan::Plan;
@@ -19,3 +20,4 @@ pub use slots::{Arena, Slots};
 pub use spec::{EditError, MAX_NODE_LATENCY, MapMismatch, PortRef, Spec};
 pub use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
 pub use verify::{Check, OpAt, ValueRef, VerifiedPlan, VerifyError};
+pub use weights::{Weight, Weights};
