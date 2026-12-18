@@ -1,19 +1,16 @@
 //! The program: the ops one block runs and the values they read and write.
 
-use crate::kind::{Audio, Event, Kind, kind_id};
+use crate::kind::{Audio, Event, kind_id};
 use crate::wire::{NodeKey, Port, Wire};
 use core::fmt;
-use tutti_graph_node::{Arrival, AudioInput};
+use tutti_buffers::ChannelCount;
+use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
 
 kind_id! {
     /// The id of a value of kind `K`: its position in the program's list of values of that kind.
     ValueId
-}
-kind_id! {
-    /// The id of a delay of kind `K`: its position in the program's list of delays of that kind.
-    DelayId
 }
 
 /// An op of a program, named by its task and its place in the task.
@@ -31,110 +28,32 @@ impl fmt::Display for OpId {
     }
 }
 
-/// The sizes of the values of one kind, indexed by [`ValueId`].
+/// Where a delay line sits in the `Graph`: on a wire, or after the sum at an output's input port.
 ///
-/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Values<K: Kind> {
-    /// The size of each value: a width for audio, a capacity for events.
-    pub sizes: Box<[K::Size]>,
-}
-
-impl<K: Kind> Values<K> {
-    /// Values of the given sizes, numbered in order.
-    pub fn new(sizes: impl IntoIterator<Item = K::Size>) -> Self {
-        Self {
-            sizes: sizes.into_iter().collect(),
-        }
-    }
-
-    /// The number of values.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.sizes.len()
-    }
-
-    /// Whether there is no value.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.sizes.is_empty()
-    }
-
-    /// The size of `value`, or `None` past the last value.
-    #[must_use]
-    pub fn size(&self, value: ValueId<K>) -> Option<K::Size> {
-        self.sizes.get(value.0 as usize).copied()
-    }
-}
-
-/// What an input port reads: the idle buffer, or the value of an op.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Input<K> {
-    /// The port has no wire and reads the idle buffer: silence for audio, no events.
-    Idle,
-    /// The port reads this value.
-    Value(ValueId<K>),
-}
-
-/// What names an audio delay: an audio wire, or the input port of an output.
-///
-/// The delay of an output sits after the join of the port's wires, so it has no single wire; it is
-/// keyed by the port.
+/// The delay of an output sits after the sum of the port's wires, so it has no single wire; it is
+/// keyed by the port. A delay line carries its contents to a later plan through its site, and no
+/// two [`Delay`] ops of a program name one site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AudioDelayKey {
+pub enum DelaySite {
     /// The delay on this wire.
     Wire(Wire),
-    /// The delay after the join at this input port of an output.
+    /// The delay after the sum at this audio input port of an output.
     Output(Port<AudioInput>),
 }
 
-/// A delay line: what names it and its length in frames, at most [`MAX_LATENCY`](crate::MAX_LATENCY).
-///
-/// The renderer knows no latency figure: the length is the compiler's. A delay carries its contents
-/// to a later plan through its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Delay<K: Kind> {
-    /// What the delay is keyed by.
-    pub key: K::DelayKey,
-    /// The delay in frames.
-    pub len: Samples,
-}
-
-/// The values and the delays of one kind in a program.
-///
-/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Tables<K: Kind> {
-    /// The sizes of the values.
-    pub values: Values<K>,
-    /// The delays, sorted by key.
-    pub delays: Box<[Delay<K>]>,
-}
-
-impl<K: Kind> Tables<K> {
-    /// Tables of `values` and the `delays`, which are sorted by key.
-    #[must_use]
-    pub fn new(values: Values<K>, delays: impl IntoIterator<Item = Delay<K>>) -> Self {
-        Self {
-            values,
-            delays: delays.into_iter().collect(),
+impl fmt::Display for DelaySite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wire(wire) => write!(f, "wire {wire}"),
+            Self::Output(port) => write!(f, "the sum into {port}"),
         }
-    }
-
-    /// The id of the delay keyed by `key`.
-    #[must_use]
-    pub fn delay_of(&self, key: &K::DelayKey) -> Option<DelayId<K>> {
-        let at = self.delays.binary_search_by(|d| d.key.cmp(key)).ok()?;
-        Some(DelayId::new(u32::try_from(at).ok()?))
     }
 }
 
 /// A node's one op: call its processor.
 ///
 /// There is one value for each output port, and the buffer of each value comes from the
-/// buffers' `of_value`. An input port reads a value or the idle buffer.
+/// buffers' `of_value`. An input port reads a value, or the idle buffer if it has no wire.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,15 +89,16 @@ impl Process {
     }
 }
 
-/// What a node's ports of one kind are bound to: the input ports read a value or the idle buffer, and
-/// each output port writes a value.
+/// What a node's ports of one kind are bound to: each input port reads a value, or the idle buffer
+/// if it has no wire, and each output port writes a value.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Bindings<K> {
-    /// What each input port reads, in port order.
-    pub inputs: Box<[Input<K>]>,
+    /// What each input port reads, in port order: a value, or `None` for a port with no wire, which
+    /// reads the idle buffer (silence for audio, no events for events).
+    pub inputs: Box<[Option<ValueId<K>>]>,
     /// The value of each output port, in port order.
     pub outputs: Box<[ValueId<K>]>,
 }
@@ -187,7 +107,7 @@ impl<K> Bindings<K> {
     /// The bindings of `inputs` and `outputs`, each list in port order.
     #[must_use]
     pub fn new(
-        inputs: impl IntoIterator<Item = Input<K>>,
+        inputs: impl IntoIterator<Item = Option<ValueId<K>>>,
         outputs: impl IntoIterator<Item = ValueId<K>>,
     ) -> Self {
         Self {
@@ -199,24 +119,31 @@ impl<K> Bindings<K> {
 
 /// The sum of several values of one kind into one: audio is added, events are merged.
 ///
-/// The sources are in the order the sum is taken: by source port `(key, index)` ascending.
+/// The inputs are in the order the sum is taken: by the output port that feeds each, `(key, index)`
+/// ascending.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Join<K> {
+pub struct Sum<K> {
     /// The values summed, in order.
-    pub sources: Box<[ValueId<K>]>,
+    pub inputs: Box<[ValueId<K>]>,
     /// The value written.
-    pub out: ValueId<K>,
+    pub output: ValueId<K>,
 }
 
-/// A delay of one value into another: `out` is `source` shifted by the delay's length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Align<K> {
+/// A delay of one value into another: `output` is `input` shifted by `length` frames.
+///
+/// The delay line is the op. Its contents carry to a later plan through its `site`, and no other op
+/// of the program names that site. The renderer knows no latency figure: the length is the
+/// compiler's, at most [`MAX_LATENCY`](crate::MAX_LATENCY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Delay<K> {
     /// The value read.
-    pub source: ValueId<K>,
+    pub input: ValueId<K>,
     /// The value written.
-    pub out: ValueId<K>,
-    /// The delay line that holds the frames in flight.
-    pub delay: DelayId<K>,
+    pub output: ValueId<K>,
+    /// Where the delay line sits in the `Graph`.
+    pub site: DelaySite,
+    /// The delay in frames.
+    pub length: Samples,
 }
 
 /// One step of a task. An op reads all its inputs, then writes all its outputs.
@@ -224,18 +151,18 @@ pub struct Align<K> {
 pub enum Op {
     /// Call a node's processor.
     Process(Process),
-    /// Sum audio values.
-    JoinAudio(Join<Audio>),
+    /// Add audio values.
+    SumAudio(Sum<Audio>),
     /// Merge event values.
-    JoinEvents(Join<Event>),
+    SumEvents(Sum<Event>),
     /// Delay an audio value.
-    AlignAudio(Align<Audio>),
+    DelayAudio(Delay<Audio>),
     /// Delay an event value.
-    AlignEvents(Align<Event>),
+    DelayEvents(Delay<Event>),
 }
 
 /// A task: a chain of nodes as a list of ops, run in order on one thread. For each node of the
-/// chain in path order it lists the node's aligns and joins, then its [`Process`].
+/// chain in path order it lists the node's delays and sums, then its [`Process`].
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +186,8 @@ impl Task {
 ///
 /// The tasks are listed in the order they run, so the position of a task is its [`TaskId`]; the
 /// schedule says where each stage ends.
-/// A program holds one [`Process`] for each node of its `Graph` and an entry for each output.
+/// A program holds one [`Process`] for each node of its `Graph` and an entry for each output. A value
+/// is written by one op and read by any number.
 ///
 /// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,27 +195,29 @@ impl Task {
 pub struct Program {
     /// The tasks in the order they run: the position of a task is its [`TaskId`].
     pub tasks: Box<[Task]>,
-    /// The audio values and delays.
-    pub audio: Tables<Audio>,
-    /// The event values and delays.
-    pub events: Tables<Event>,
-    /// What each output reads after the render, in key order.
-    pub outputs: Box<[(NodeKey, Input<Audio>)]>,
+    /// The width of each audio value, by [`ValueId`].
+    pub audio: Box<[ChannelCount]>,
+    /// The capacity of each event value, by [`ValueId`].
+    pub events: Box<[EventCapacity]>,
+    /// What each output reads after the render, in key order: a value, or `None` for the idle
+    /// buffer.
+    pub outputs: Box<[(NodeKey, Option<ValueId<Audio>>)]>,
 }
 
 impl Program {
-    /// A program of the `tasks`, the `audio` and `events` tables, and what each output reads.
+    /// A program of the `tasks`, the sizes of its `audio` and `events` values, and what each output
+    /// reads.
     #[must_use]
     pub fn new(
         tasks: impl IntoIterator<Item = Task>,
-        audio: Tables<Audio>,
-        events: Tables<Event>,
-        outputs: impl IntoIterator<Item = (NodeKey, Input<Audio>)>,
+        audio: impl IntoIterator<Item = ChannelCount>,
+        events: impl IntoIterator<Item = EventCapacity>,
+        outputs: impl IntoIterator<Item = (NodeKey, Option<ValueId<Audio>>)>,
     ) -> Self {
         Self {
             tasks: tasks.into_iter().collect(),
-            audio,
-            events,
+            audio: audio.into_iter().collect(),
+            events: events.into_iter().collect(),
             outputs: outputs.into_iter().collect(),
         }
     }

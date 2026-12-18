@@ -1,12 +1,13 @@
-//! Check 1: ids, writers, the node and output tables, sizes and the schedule's task count.
+//! Check 1: ids, writers, the processes, the output list, sizes, the delay sites and the schedule's task count.
 
 use super::{Facts, VerifyError};
 use crate::graph::{Graph, MAX_LATENCY};
 use crate::kind::{Audio, Event, Kind, ValueKind};
 use crate::plan::{Buffers, Draft};
-use crate::program::{Align, Delay, Input, Join, Op, OpId, ValueId, Values};
+use crate::program::{Delay, DelaySite, Op, OpId, Sum, ValueId};
 use crate::wire::{NodeKey, Wire};
 use std::collections::BTreeMap;
+use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Declaration, EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
@@ -25,32 +26,26 @@ fn task_id(index: usize) -> TaskId {
 fn accesses(op: &Op, reads: &mut Vec<Access>, writes: &mut Vec<Access>) {
     match op {
         Op::Process(p) => {
-            reads.extend(p.audio.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(access(*v)),
-                Input::Idle => None,
-            }));
-            reads.extend(p.events.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(access(*v)),
-                Input::Idle => None,
-            }));
+            reads.extend(p.audio.inputs.iter().flatten().map(|v| access(*v)));
+            reads.extend(p.events.inputs.iter().flatten().map(|v| access(*v)));
             writes.extend(p.audio.outputs.iter().map(|v| access(*v)));
             writes.extend(p.events.outputs.iter().map(|v| access(*v)));
         }
-        Op::JoinAudio(j) => {
-            reads.extend(j.sources.iter().map(|v| access(*v)));
-            writes.push(access(j.out));
+        Op::SumAudio(s) => {
+            reads.extend(s.inputs.iter().map(|v| access(*v)));
+            writes.push(access(s.output));
         }
-        Op::JoinEvents(j) => {
-            reads.extend(j.sources.iter().map(|v| access(*v)));
-            writes.push(access(j.out));
+        Op::SumEvents(s) => {
+            reads.extend(s.inputs.iter().map(|v| access(*v)));
+            writes.push(access(s.output));
         }
-        Op::AlignAudio(a) => {
-            reads.push(access(a.source));
-            writes.push(access(a.out));
+        Op::DelayAudio(d) => {
+            reads.push(access(d.input));
+            writes.push(access(d.output));
         }
-        Op::AlignEvents(a) => {
-            reads.push(access(a.source));
-            writes.push(access(a.out));
+        Op::DelayEvents(d) => {
+            reads.push(access(d.input));
+            writes.push(access(d.output));
         }
     }
 }
@@ -70,23 +65,11 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
     }
 
     let idle_audio = draft.idle.count();
-    check_buffers(&program.audio.values, &draft.audio)?;
-    check_buffers(&program.events.values, &draft.events)?;
-    check_delays(&program.audio.delays, |key| match key {
-        crate::program::AudioDelayKey::Wire(w) => {
-            matches!(w, Wire::Audio { .. }) && graph.contains(*w)
-        }
-        crate::program::AudioDelayKey::Output(port) => graph
-            .declaration(port.key)
-            .filter(|_| graph.is_output(port.key))
-            .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
-    })?;
-    check_delays(&program.events.delays, |wire| {
-        matches!(wire, Wire::Event { .. }) && graph.contains(*wire)
-    })?;
+    check_buffers(&program.audio, &draft.audio)?;
+    check_buffers(&program.events, &draft.events)?;
 
-    let audio_values = program.audio.values.len();
-    let total = audio_values + program.events.values.len();
+    let audio_values = program.audio.len();
+    let total = audio_values + program.events.len();
     let mut facts = Facts {
         stage_of,
         stages: draft.stages.num_stages(),
@@ -101,8 +84,8 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
         .nodes()
         .map(|(key, declaration)| (key, (declaration, None)))
         .collect();
-    let mut audio_users: Vec<Option<OpId>> = vec![None; program.audio.delays.len()];
-    let mut event_users: Vec<Option<OpId>> = vec![None; program.events.delays.len()];
+    // The delay op at each site so far.
+    let mut sites: BTreeMap<DelaySite, OpId> = BTreeMap::new();
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
 
     for (t, task) in program.tasks.iter().enumerate() {
@@ -116,8 +99,8 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
             accesses(op, &mut reads, &mut writes);
             for &(kind, value) in reads.iter().chain(&writes) {
                 let len = match kind {
-                    ValueKind::Audio => program.audio.values.len(),
-                    ValueKind::Event => program.events.values.len(),
+                    ValueKind::Audio => program.audio.len(),
+                    ValueKind::Event => program.events.len(),
                 };
                 if value as usize >= len {
                     return Err(VerifyError::UnknownValue { at, kind, value });
@@ -154,25 +137,15 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
                     }
                     check_process(program, declaration, p, node, at, idle_audio)?;
                 }
-                Op::JoinAudio(j) => check_join(&program.audio.values, j, at)?,
-                Op::JoinEvents(j) => check_join_events(&program.events.values, j, at)?,
-                Op::AlignAudio(a) => {
-                    check_align(
-                        &program.audio.values,
-                        &program.audio.delays,
-                        a,
-                        at,
-                        &mut audio_users,
-                    )?;
+                Op::SumAudio(s) => check_sum(&program.audio, s, at)?,
+                Op::SumEvents(s) => check_sum_events(&program.events, s, at)?,
+                Op::DelayAudio(d) => {
+                    let known = audio_site_exists(graph, d.site);
+                    check_delay(&program.audio, d, at, known, &mut sites)?;
                 }
-                Op::AlignEvents(a) => {
-                    check_align(
-                        &program.events.values,
-                        &program.events.delays,
-                        a,
-                        at,
-                        &mut event_users,
-                    )?;
+                Op::DelayEvents(d) => {
+                    let known = event_site_exists(graph, d.site);
+                    check_delay(&program.events, d, at, known, &mut sites)?;
                 }
             }
         }
@@ -189,7 +162,7 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
             .next()
             .map_or(0, |(_, map)| map.channels().count());
         match input {
-            Input::Idle => {
+            None => {
                 if idle_audio < expected {
                     return Err(VerifyError::OutputSize {
                         output: *key,
@@ -198,8 +171,8 @@ pub(super) fn well_formed(graph: &Graph, draft: &Draft) -> Result<Facts, VerifyE
                     });
                 }
             }
-            Input::Value(v) => {
-                let Some(found) = program.audio.values.size(*v) else {
+            Some(v) => {
+                let Some(found) = program.audio.get(v.get() as usize) else {
                     return Err(VerifyError::OutputValue {
                         output: *key,
                         value: v.get(),
@@ -250,17 +223,22 @@ fn stage_of_tasks(draft: &Draft) -> Result<Vec<usize>, VerifyError> {
     Ok(stage_of)
 }
 
+/// The size of `value` as a number, or zero past the last value.
+fn count_of<K: Kind>(sizes: &[K::Size], value: ValueId<K>) -> usize {
+    sizes.get(value.get() as usize).map_or(0, |s| K::count(*s))
+}
+
 /// Checks that the buffers map each value to a buffer of the value's size.
-fn check_buffers<K: Kind>(values: &Values<K>, buffers: &Buffers<K>) -> Result<(), VerifyError> {
+fn check_buffers<K: Kind>(sizes: &[K::Size], buffers: &Buffers<K>) -> Result<(), VerifyError> {
     let kind = K::KIND;
-    if buffers.of_value.len() != values.len() {
+    if buffers.of_value.len() != sizes.len() {
         return Err(VerifyError::ValueCount {
             kind,
-            values: values.len(),
+            values: sizes.len(),
             mapped: buffers.of_value.len(),
         });
     }
-    for (id, (buffer, size)) in buffers.of_value.iter().zip(&values.sizes).enumerate() {
+    for (id, (buffer, size)) in buffers.of_value.iter().zip(sizes).enumerate() {
         let value = u32::try_from(id).unwrap_or(u32::MAX);
         let Some(found) = buffers.sizes.get(buffer.get() as usize) else {
             return Err(VerifyError::UnknownBuffer {
@@ -282,28 +260,22 @@ fn check_buffers<K: Kind>(values: &Values<K>, buffers: &Buffers<K>) -> Result<()
     Ok(())
 }
 
-/// Checks that delays are sorted by key without repeat and that `known` accepts each key.
-fn check_delays<K: Kind>(
-    delays: &[Delay<K>],
-    known: impl Fn(&K::DelayKey) -> bool,
-) -> Result<(), VerifyError> {
-    let kind = K::KIND;
-    if !delays.windows(2).all(|pair| pair[0].key < pair[1].key) {
-        return Err(VerifyError::DelayTable { kind });
+/// Whether `site` is an audio wire of the `Graph`, or an audio input port of one of its outputs.
+fn audio_site_exists(graph: &Graph, site: DelaySite) -> bool {
+    match site {
+        DelaySite::Wire(wire) => matches!(wire, Wire::Audio { .. }) && graph.contains(wire),
+        DelaySite::Output(port) => graph
+            .declaration(port.key)
+            .filter(|_| graph.is_output(port.key))
+            .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     }
-    if let Some(delay) = delays.iter().position(|d| !known(&d.key)) {
-        return Err(VerifyError::UnknownDelayKey {
-            kind,
-            delay: u32::try_from(delay).unwrap_or(u32::MAX),
-        });
-    }
-    match delays.iter().position(|d| d.len > MAX_LATENCY.samples()) {
-        Some(delay) => Err(VerifyError::DelayTooLong {
-            kind,
-            delay: u32::try_from(delay).unwrap_or(u32::MAX),
-            len: delays[delay].len.get(),
-        }),
-        None => Ok(()),
+}
+
+/// Whether `site` is an event wire of the `Graph`. An output has no event port.
+fn event_site_exists(graph: &Graph, site: DelaySite) -> bool {
+    match site {
+        DelaySite::Wire(wire) => matches!(wire, Wire::Event { .. }) && graph.contains(wire),
+        DelaySite::Output(_) => false,
     }
 }
 
@@ -357,7 +329,7 @@ fn check_process(
     {
         let expected = map.channels().count();
         match input {
-            Input::Idle if idle_audio < expected => {
+            None if idle_audio < expected => {
                 return Err(VerifyError::IdleWidth {
                     at,
                     node,
@@ -366,8 +338,8 @@ fn check_process(
                     idle: idle_audio,
                 });
             }
-            Input::Value(v) => {
-                let found = program.audio.values.size(*v).map_or(0, |s| s.count());
+            Some(v) => {
+                let found = count_of::<Audio>(&program.audio, *v);
                 if found != expected {
                     return Err(VerifyError::PortSize {
                         at,
@@ -379,7 +351,7 @@ fn check_process(
                     });
                 }
             }
-            Input::Idle => {}
+            None => {}
         }
     }
     for (position, ((_, map), value)) in declaration
@@ -389,7 +361,7 @@ fn check_process(
         .enumerate()
     {
         let expected = map.channels().count();
-        let found = program.audio.values.size(*value).map_or(0, |s| s.count());
+        let found = count_of::<Audio>(&program.audio, *value);
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
@@ -408,7 +380,7 @@ fn check_process(
         .enumerate()
     {
         let expected = capacity.get();
-        let found = program.events.values.size(*value).map_or(0, Event::count);
+        let found = count_of::<Event>(&program.events, *value);
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
@@ -423,11 +395,11 @@ fn check_process(
     Ok(())
 }
 
-/// Checks that an audio join's sources and result have one width.
-fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpId) -> Result<(), VerifyError> {
-    let expected = values.size(join.out).map_or(0, Audio::count);
-    for source in &join.sources {
-        let found = values.size(*source).map_or(0, Audio::count);
+/// Checks that an audio sum's inputs and result have one width.
+fn check_sum(sizes: &[ChannelCount], sum: &Sum<Audio>, at: OpId) -> Result<(), VerifyError> {
+    let expected = count_of::<Audio>(sizes, sum.output);
+    for input in &sum.inputs {
+        let found = count_of::<Audio>(sizes, *input);
         if found != expected {
             return Err(VerifyError::OpSize {
                 at,
@@ -440,27 +412,27 @@ fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpId) -> Result<()
     Ok(())
 }
 
-/// Checks that an event join holds the sum of its sources' capacities, and that the sum is a
+/// Checks that an event sum holds the sum of its inputs' capacities, and that the sum is a
 /// capacity.
-fn check_join_events(
-    values: &Values<Event>,
-    join: &Join<Event>,
+fn check_sum_events(
+    sizes: &[EventCapacity],
+    sum: &Sum<Event>,
     at: OpId,
 ) -> Result<(), VerifyError> {
-    let sum = join.sources.iter().try_fold(0usize, |sum, source| {
-        sum.checked_add(values.size(*source).map_or(0, Event::count))
+    let total = sum.inputs.iter().try_fold(0usize, |total, input| {
+        total.checked_add(count_of::<Event>(sizes, *input))
     });
-    let expected = match sum {
-        Some(sum) if sum <= EventCapacity::MAX.get() => sum,
-        Some(sum) => return Err(VerifyError::JoinCapacity { at, sum }),
+    let expected = match total {
+        Some(total) if total <= EventCapacity::MAX.get() => total,
+        Some(total_events) => return Err(VerifyError::EventSumCapacity { at, total_events }),
         None => {
-            return Err(VerifyError::JoinCapacity {
+            return Err(VerifyError::EventSumCapacity {
                 at,
-                sum: usize::MAX,
+                total_events: usize::MAX,
             });
         }
     };
-    let found = values.size(join.out).map_or(0, Event::count);
+    let found = count_of::<Event>(sizes, sum.output);
     if found == expected {
         Ok(())
     } else {
@@ -473,38 +445,41 @@ fn check_join_events(
     }
 }
 
-/// Checks that an align names a delay and moves a value into one of its own size.
-fn check_align<K: Kind>(
-    values: &Values<K>,
-    delays: &[Delay<K>],
-    align: &Align<K>,
+/// Checks that a delay op is at a site of the `Graph` that no other delay op names, is no longer
+/// than the bound, and moves a value into one of its own size. `known` says whether the site is a
+/// site of the op's kind in the `Graph`.
+fn check_delay<K: Kind>(
+    sizes: &[K::Size],
+    delay: &Delay<K>,
     at: OpId,
-    users: &mut [Option<OpId>],
+    known: bool,
+    sites: &mut BTreeMap<DelaySite, OpId>,
 ) -> Result<(), VerifyError> {
-    let kind = K::KIND;
-    if align.delay.get() as usize >= delays.len() {
-        return Err(VerifyError::UnknownDelay {
-            at,
-            kind,
-            delay: align.delay.get(),
-        });
+    if !known {
+        return Err(VerifyError::UnknownDelaySite { at });
     }
-    if let Some(first) = users[align.delay.get() as usize].replace(at) {
-        return Err(VerifyError::DelayShared {
-            kind,
-            delay: align.delay.get(),
+    if let Some(first) = sites.insert(delay.site, at) {
+        return Err(VerifyError::DuplicateDelaySite {
+            site: delay.site,
             first,
             second: at,
         });
     }
-    let expected = values.size(align.source).map_or(0, K::count);
-    let found = values.size(align.out).map_or(0, K::count);
+    if delay.length > MAX_LATENCY.samples() {
+        return Err(VerifyError::DelayLength {
+            at,
+            expected: MAX_LATENCY.samples().get(),
+            found: delay.length.get(),
+        });
+    }
+    let expected = count_of(sizes, delay.input);
+    let found = count_of(sizes, delay.output);
     if found == expected {
         Ok(())
     } else {
         Err(VerifyError::OpSize {
             at,
-            kind,
+            kind: K::KIND,
             expected,
             found,
         })

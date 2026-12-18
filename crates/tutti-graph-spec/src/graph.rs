@@ -24,7 +24,7 @@ pub use error::EditError;
 /// over the paths into it, which does not include the node's own latency) is at most this, and
 /// [`Graph::connect`] refuses a wire that would break that with [`EditError::PathLatency`]. A delay
 /// is the difference of two arrivals or an arrival less one, so no delay in a plan is longer; the
-/// verifier checks that too ([`VerifyError::DelayTooLong`](crate::VerifyError::DelayTooLong)).
+/// verifier checks that too ([`VerifyError::DelayLength`](crate::VerifyError::DelayLength)).
 /// Nothing clamps.
 ///
 /// ```

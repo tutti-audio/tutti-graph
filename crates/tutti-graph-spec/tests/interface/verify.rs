@@ -4,8 +4,8 @@ use crate::fixture::{MIX, OUT, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, EventCapacity};
 use tutti_graph_spec::{
-    Audio, AudioDelayKey, BufferId, Delay, Draft, Event, Input, Join, MAX_LATENCY, NodeKey, Op,
-    OpId, Plan, Schedule, TaskId, ValueKind, VerifyError, Wire,
+    Audio, BufferId, Delay, DelaySite, Draft, Event, MAX_LATENCY, NodeKey, Op, OpId, Plan,
+    Schedule, Sum, TaskId, ValueKind, VerifyError, Wire,
 };
 use tutti_units::Samples;
 
@@ -79,7 +79,7 @@ fn a_read_before_its_write_in_one_task_is_refused() {
         ops.swap(0, 1);
         draft.program.tasks[3].ops = ops.into();
     });
-    // The join (now first) reads v3, which the align (now second) writes.
+    // The sum (now first) reads v3, which the delay (now second) writes.
     assert!(matches!(
         error,
         VerifyError::ReadOrder { kind: ValueKind::Audio, value: 3, writer, reader }
@@ -91,9 +91,9 @@ fn a_read_before_its_write_in_one_task_is_refused() {
 fn an_op_that_reads_its_own_output_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
-        ops[1] = Op::JoinAudio(Join {
-            sources: [audio_value(4), audio_value(2)].into(),
-            out: audio_value(4),
+        ops[1] = Op::SumAudio(Sum {
+            inputs: [audio_value(4), audio_value(2)].into(),
+            output: audio_value(4),
         });
         draft.program.tasks[3].ops = ops.into();
     });
@@ -142,8 +142,7 @@ fn an_output_value_is_live_to_the_end() {
 fn an_output_value_stays_live_after_the_last_stage() {
     // The output reads v0, which is read last in stage 1; v3 is written in stage 2 into its buffer.
     // The app reads an output after the render, so v0 is live to the end and the share is refused.
-    let error =
-        refuse(|draft| draft.program.outputs = [(OUT, Input::Value(audio_value(0)))].into());
+    let error = refuse(|draft| draft.program.outputs = [(OUT, Some(audio_value(0)))].into());
     assert!(matches!(
         error,
         VerifyError::Overlap {
@@ -225,7 +224,7 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
 #[test]
 fn a_node_with_no_outputs_has_exactly_one_process() {
     use tutti_graph_node::Declaration;
-    use tutti_graph_spec::{Bindings, Buffers, Graph, Process, Program, Tables, Values};
+    use tutti_graph_spec::{Bindings, Buffers, Graph, Process, Program};
     use tutti_units::Latency;
     let sink = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
@@ -237,18 +236,13 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         Op::Process(Process::new(
             NodeKey::new(1),
             Arrival::ZERO,
-            Bindings::new([Input::Idle], []),
+            Bindings::new([None], []),
             Bindings::new([], []),
         ))
     };
     let draft = |ops: Vec<Op>| {
         Draft::new(
-            Program::new(
-                [tutti_graph_spec::Task::new(ops)],
-                Tables::new(Values::new([]), []),
-                Tables::new(Values::new([]), []),
-                [],
-            ),
+            Program::new([tutti_graph_spec::Task::new(ops)], [], [], []),
             Schedule::new([1]).unwrap(),
             Buffers::new([], []),
             Buffers::new([], []),
@@ -272,7 +266,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
 }
 
 #[test]
-fn a_missing_align_leaves_its_value_without_a_writer() {
+fn a_missing_delay_leaves_its_value_without_a_writer() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.remove(0);
@@ -288,7 +282,7 @@ fn a_missing_align_leaves_its_value_without_a_writer() {
 }
 
 #[test]
-fn a_missing_join_leaves_its_value_without_a_writer() {
+fn a_missing_sum_leaves_its_value_without_a_writer() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
         ops.remove(1);
@@ -306,12 +300,9 @@ fn a_missing_join_leaves_its_value_without_a_writer() {
 #[test]
 fn a_value_nobody_writes_is_refused() {
     let error = refuse(|draft| {
-        draft.program.audio.values.sizes = [
-            draft.program.audio.values.sizes.to_vec(),
-            vec![ChannelCount::STEREO],
-        ]
-        .concat()
-        .into();
+        draft.program.audio = [draft.program.audio.to_vec(), vec![ChannelCount::STEREO]]
+            .concat()
+            .into();
         draft.audio.of_value = [draft.audio.of_value.to_vec(), vec![BufferId::new(0)]]
             .concat()
             .into();
@@ -331,9 +322,9 @@ fn a_value_with_two_writers_is_refused() {
         let mut ops = ops_of(draft, 3);
         ops.insert(
             1,
-            Op::JoinAudio(Join {
-                sources: [audio_value(1)].into(),
-                out: audio_value(3),
+            Op::SumAudio(Sum {
+                inputs: [audio_value(1)].into(),
+                output: audio_value(3),
             }),
         );
         draft.program.tasks[3].ops = ops.into();
@@ -349,9 +340,9 @@ fn a_value_with_two_writers_is_refused() {
 fn an_id_out_of_range_is_refused() {
     let error = refuse(|draft| {
         let mut ops = ops_of(draft, 3);
-        ops[1] = Op::JoinAudio(Join {
-            sources: [audio_value(3), audio_value(99)].into(),
-            out: audio_value(4),
+        ops[1] = Op::SumAudio(Sum {
+            inputs: [audio_value(3), audio_value(99)].into(),
+            output: audio_value(4),
         });
         draft.program.tasks[3].ops = ops.into();
     });
@@ -397,7 +388,7 @@ fn a_buffer_that_does_not_exist_is_refused() {
 fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
     // a's output port is stereo; make its value and the value's buffer mono.
     let error = refuse(|draft| {
-        draft.program.audio.values.sizes[1] = ChannelCount::MONO;
+        draft.program.audio[1] = ChannelCount::MONO;
         draft.audio.sizes[1] = ChannelCount::MONO;
     });
     assert!(matches!(
@@ -413,7 +404,7 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
 #[test]
 fn an_event_output_of_the_wrong_capacity_is_refused() {
     let error = refuse(|draft| {
-        draft.program.events.values.sizes[0] = EventCapacity::new(4).unwrap();
+        draft.program.events[0] = EventCapacity::new(4).unwrap();
         draft.events.sizes[0] = EventCapacity::new(4).unwrap();
     });
     assert!(matches!(
@@ -484,7 +475,7 @@ fn a_process_for_an_output_or_an_absent_key_is_refused() {
 
 #[test]
 fn the_outputs_must_be_the_specs_outputs() {
-    let error = refuse(|draft| draft.program.outputs = [(NodeKey::new(6), Input::Idle)].into());
+    let error = refuse(|draft| draft.program.outputs = [(NodeKey::new(6), None)].into());
     assert_eq!(error, VerifyError::OutputKeys);
     let error = refuse(|draft| draft.program.outputs = [].into());
     assert_eq!(error, VerifyError::OutputKeys);
@@ -508,25 +499,24 @@ fn an_output_of_the_wrong_width_is_refused() {
 
 #[test]
 fn an_output_that_reads_a_missing_value_is_refused() {
-    let error =
-        refuse(|draft| draft.program.outputs = [(OUT, Input::Value(audio_value(77)))].into());
+    let error = refuse(|draft| draft.program.outputs = [(OUT, Some(audio_value(77)))].into());
     assert!(matches!(error, VerifyError::OutputValue { output, .. } if output == OUT));
 }
 
-/// The diamond with an event join of `e0` twice, writing a value of capacity `out`.
-fn with_event_join(out: usize) -> (tutti_graph_spec::Graph, Draft) {
+/// The diamond with an event sum of `e0` twice, writing a value of capacity `out`.
+fn with_event_sum(out: usize) -> (tutti_graph_spec::Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
     let capacity = |events| EventCapacity::new(events).unwrap();
-    draft.program.events.values.sizes = [capacity(8), capacity(out)].into();
+    draft.program.events = [capacity(8), capacity(out)].into();
     draft.events.sizes = [capacity(8), capacity(out)].into();
     draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
     let mut ops = ops_of(&mut draft, 3);
     ops.insert(
         0,
-        Op::JoinEvents(Join {
-            sources: [e(0), e(0)].into(),
-            out: e(1),
+        Op::SumEvents(Sum {
+            inputs: [e(0), e(0)].into(),
+            output: e(1),
         }),
     );
     draft.program.tasks[3].ops = ops.into();
@@ -534,10 +524,10 @@ fn with_event_join(out: usize) -> (tutti_graph_spec::Graph, Draft) {
 }
 
 #[test]
-fn a_join_of_events_holds_the_sum_of_its_sources() {
-    let (graph, draft) = with_event_join(16);
+fn a_sum_of_events_holds_the_sum_of_its_inputs() {
+    let (graph, draft) = with_event_sum(16);
     Plan::verify(&graph, draft).unwrap();
-    let (graph, draft) = with_event_join(8);
+    let (graph, draft) = with_event_sum(8);
     let error = Plan::verify(&graph, draft).unwrap_err();
     assert!(matches!(
         error,
@@ -548,98 +538,6 @@ fn a_join_of_events_holds_the_sum_of_its_sources() {
             ..
         }
     ));
-}
-
-#[test]
-fn an_align_must_name_a_delay_and_keep_the_size() {
-    let error = refuse(|draft| {
-        let mut ops = ops_of(draft, 3);
-        let Op::AlignAudio(align) = &mut ops[0] else {
-            unreachable!()
-        };
-        align.delay = tutti_graph_spec::DelayId::new(3);
-        draft.program.tasks[3].ops = ops.into();
-    });
-    assert!(matches!(
-        error,
-        VerifyError::UnknownDelay {
-            kind: ValueKind::Audio,
-            delay: 3,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn a_delay_keyed_by_a_wire_the_graph_lacks_is_refused() {
-    let (graph, mut draft) = diamond();
-    let Delay {
-        key: AudioDelayKey::Wire(wire),
-        len,
-    } = draft.program.audio.delays[0]
-    else {
-        unreachable!()
-    };
-    let Wire::Audio { from, mut to } = wire else {
-        unreachable!()
-    };
-    to.key = NodeKey::new(99);
-    let other = Wire::Audio { from, to };
-    draft.program.audio.delays[0] = Delay {
-        key: AudioDelayKey::Wire(other),
-        len,
-    };
-    let error = Plan::verify(&graph, draft).unwrap_err();
-    assert_eq!(
-        error,
-        VerifyError::UnknownDelayKey {
-            kind: ValueKind::Audio,
-            delay: 0
-        }
-    );
-    let _ = Samples::ZERO;
-}
-
-#[test]
-fn an_audio_delay_keyed_by_an_event_wire_is_refused() {
-    let (graph, mut draft) = diamond();
-    let wire = graph
-        .wires()
-        .find(|w| matches!(w, Wire::Event { .. }))
-        .unwrap();
-    let len = draft.program.audio.delays[0].len;
-    draft.program.audio.delays[0] = Delay {
-        key: AudioDelayKey::Wire(wire),
-        len,
-    };
-    assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnknownDelayKey {
-            kind: ValueKind::Audio,
-            delay: 0
-        }
-    );
-}
-
-#[test]
-fn an_event_delay_keyed_by_an_audio_wire_is_refused() {
-    let (graph, mut draft) = diamond();
-    let wire = graph
-        .wires()
-        .find(|w| matches!(w, Wire::Audio { .. }))
-        .unwrap();
-    draft.program.events.delays = vec![Delay {
-        key: wire,
-        len: Samples::new(1),
-    }]
-    .into();
-    assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnknownDelayKey {
-            kind: ValueKind::Event,
-            delay: 0
-        }
-    );
 }
 
 #[test]
@@ -678,37 +576,60 @@ fn the_first_failing_check_is_the_error() {
     assert!(matches!(error, VerifyError::ReadOrder { .. }), "{error}");
 }
 
-// Delays: one align for each delay line, and a bounded length.
+// Delays: one op for each site, at a site of the graph, of one size and a bounded length.
 
-/// The diamond with a second align, of the value `mix.out`, that names delay `delay` and writes a
-/// new value in a buffer of its own.
-fn with_second_align(delay: u32) -> (tutti_graph_spec::Graph, Draft) {
+/// The delay op of the diamond: the first op of the mix's task, the delay of the wire from `a`.
+fn mix_delay(draft: &mut Draft) -> &mut Delay<Audio> {
+    let Op::DelayAudio(delay) = &mut draft.program.tasks[3].ops[0] else {
+        unreachable!()
+    };
+    delay
+}
+
+/// The diamond with a seventh audio value, `v6`, of the width `size` in a buffer of its own.
+fn with_extra_value(size: ChannelCount) -> (tutti_graph_spec::Graph, Draft) {
     let (graph, mut draft) = diamond();
-    let v = audio_value;
-    draft.program.audio.values = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
-    draft.audio.sizes = [ChannelCount::STEREO; 6].into();
-    let mut buffers = draft.audio.of_value.to_vec();
-    buffers.push(BufferId::new(5));
-    draft.audio.of_value = buffers.into();
-    let mut ops = ops_of(&mut draft, 3);
-    ops.push(Op::AlignAudio(tutti_graph_spec::Align {
-        source: v(5),
-        out: v(6),
-        delay: tutti_graph_spec::DelayId::new(delay),
-    }));
-    draft.program.tasks[3].ops = ops.into();
+    draft.program.audio = [draft.program.audio.to_vec(), vec![size]].concat().into();
+    draft.audio.sizes = [draft.audio.sizes.to_vec(), vec![size]].concat().into();
+    draft.audio.of_value = [draft.audio.of_value.to_vec(), vec![BufferId::new(5)]]
+        .concat()
+        .into();
     (graph, draft)
 }
 
 #[test]
-fn two_aligns_that_name_one_delay_are_refused() {
-    let (graph, draft) = with_second_align(0);
-    let error = Plan::verify(&graph, draft).unwrap_err();
+fn a_delay_moves_a_value_into_one_of_its_own_size() {
+    // The delay writes a mono v6 from the stereo v1.
+    let (graph, mut draft) = with_extra_value(ChannelCount::MONO);
+    mix_delay(&mut draft).output = audio_value(6);
     assert_eq!(
-        error,
-        VerifyError::DelayShared {
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::OpSize {
+            at: at(3, 0),
             kind: ValueKind::Audio,
-            delay: 0,
+            expected: 2,
+            found: 1
+        }
+    );
+}
+
+#[test]
+fn two_delay_ops_at_one_site_are_refused() {
+    // A second delay of `mix.out` into v6, at the site of the first.
+    let (graph, mut draft) = with_extra_value(ChannelCount::STEREO);
+    let site = mix_delay(&mut draft).site;
+    let mut ops = ops_of(&mut draft, 3);
+    ops.push(Op::DelayAudio(Delay {
+        input: audio_value(5),
+        output: audio_value(6),
+        site,
+        length: Samples::new(1),
+    }));
+    draft.program.tasks[3].ops = ops.into();
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::DuplicateDelaySite {
+            site,
             first: at(3, 0),
             second: at(3, 3),
         }
@@ -716,57 +637,65 @@ fn two_aligns_that_name_one_delay_are_refused() {
 }
 
 #[test]
-fn a_second_align_naming_a_missing_delay_is_the_unknown_delay_and_not_a_shared_one() {
-    // Delay 1 does not exist, so the refusal is the unknown delay and not a shared one.
-    let (graph, draft) = with_second_align(1);
-    assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnknownDelay { delay: 1, .. }
-    ));
+fn a_delay_at_a_wire_the_graph_lacks_is_refused() {
+    let error = refuse(|draft| {
+        let DelaySite::Wire(Wire::Audio { from, mut to }) = mix_delay(draft).site else {
+            unreachable!()
+        };
+        to.key = NodeKey::new(99);
+        mix_delay(draft).site = DelaySite::Wire(Wire::Audio { from, to });
+    });
+    assert_eq!(error, VerifyError::UnknownDelaySite { at: at(3, 0) });
 }
 
 #[test]
-fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
+fn an_audio_delay_at_an_event_wire_is_refused() {
     let (graph, mut draft) = diamond();
-    draft.program.audio.delays[0].len = MAX_LATENCY.samples();
-    Plan::verify(&graph, draft).unwrap();
-    let error = refuse(|draft| {
-        draft.program.audio.delays[0].len = Samples::new(MAX_LATENCY.samples().get() + 1);
-    });
+    let wire = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Event { .. }))
+        .unwrap();
+    mix_delay(&mut draft).site = DelaySite::Wire(wire);
     assert_eq!(
-        error,
-        VerifyError::DelayTooLong {
-            kind: ValueKind::Audio,
-            delay: 0,
-            len: MAX_LATENCY.samples().get() + 1,
-        }
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnknownDelaySite { at: at(3, 0) }
     );
-    let error = refuse(|draft| draft.program.audio.delays[0].len = Samples::new(usize::MAX));
-    assert!(matches!(
-        error,
-        VerifyError::DelayTooLong {
-            len: usize::MAX,
-            ..
-        }
-    ));
 }
 
-// EventCapacity: a join's sum is a capacity.
+#[test]
+fn an_audio_delay_at_an_input_port_that_is_not_an_outputs_is_refused() {
+    // The mix is a node, so its input port is no site of an output.
+    let (graph, mut draft) = diamond();
+    let wire = graph
+        .wires()
+        .find_map(|w| match w {
+            Wire::Audio { to, .. } if to.key == MIX => Some(to),
+            _ => None,
+        })
+        .unwrap();
+    mix_delay(&mut draft).site = DelaySite::Output(wire);
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnknownDelaySite { at: at(3, 0) }
+    );
+}
 
-/// The diamond with an event join of `sources` copies of `e0` that writes a value of capacity `out`.
-fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Graph, Draft) {
+/// The diamond with a delay of `e0` into a second event value, at `site`.
+fn with_event_delay(site: DelaySite) -> (tutti_graph_spec::Graph, Draft) {
     let (graph, mut draft) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
-    let capacity = |events| EventCapacity::new(events).unwrap();
-    draft.program.events.values.sizes = [capacity(8), capacity(out)].into();
-    draft.events.sizes = [capacity(8), capacity(out)].into();
+    let capacity = EventCapacity::new(8).unwrap();
+    draft.program.events = [capacity, capacity].into();
+    draft.events.sizes = [capacity, capacity].into();
     draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
     let mut ops = ops_of(&mut draft, 3);
     ops.insert(
         0,
-        Op::JoinEvents(Join {
-            sources: vec![e(0); sources].into(),
-            out: e(1),
+        Op::DelayEvents(Delay {
+            input: e(0),
+            output: e(1),
+            site,
+            length: Samples::new(1),
         }),
     );
     draft.program.tasks[3].ops = ops.into();
@@ -774,21 +703,104 @@ fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Graph,
 }
 
 #[test]
-fn a_join_of_events_that_sums_to_exactly_the_ceiling_is_accepted() {
+fn an_event_delay_at_an_audio_wire_is_refused() {
+    let (graph, _) = diamond();
+    let wire = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Audio { .. }))
+        .unwrap();
+    let (graph, draft) = with_event_delay(DelaySite::Wire(wire));
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnknownDelaySite { at: at(3, 0) }
+    );
+}
+
+#[test]
+fn an_event_delay_at_an_event_wire_is_accepted_and_at_an_output_port_is_refused() {
+    let (graph, _) = diamond();
+    let event = graph
+        .wires()
+        .find(|w| matches!(w, Wire::Event { .. }))
+        .unwrap();
+    let (graph, draft) = with_event_delay(DelaySite::Wire(event));
+    Plan::verify(&graph, draft).unwrap();
+    // An output has no event port: its audio port is no site of an event delay.
+    let port = graph.outputs().next().map(|(key, declaration)| {
+        let [index] = declaration.audio_inputs().indices().unwrap();
+        tutti_graph_spec::Port::new(key, index)
+    });
+    let (graph, draft) = with_event_delay(DelaySite::Output(port.unwrap()));
+    assert_eq!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnknownDelaySite { at: at(3, 0) }
+    );
+}
+
+#[test]
+fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
+    let (graph, mut draft) = diamond();
+    mix_delay(&mut draft).length = MAX_LATENCY.samples();
+    Plan::verify(&graph, draft).unwrap();
+    let error = refuse(|draft| {
+        mix_delay(draft).length = Samples::new(MAX_LATENCY.samples().get() + 1);
+    });
+    assert_eq!(
+        error,
+        VerifyError::DelayLength {
+            at: at(3, 0),
+            expected: MAX_LATENCY.samples().get(),
+            found: MAX_LATENCY.samples().get() + 1,
+        }
+    );
+    let error = refuse(|draft| mix_delay(draft).length = Samples::new(usize::MAX));
+    assert!(matches!(
+        error,
+        VerifyError::DelayLength {
+            found: usize::MAX,
+            ..
+        }
+    ));
+}
+
+// EventCapacity: a sum is a capacity.
+
+/// The diamond with an event sum of `sources` copies of `e0` that writes a value of capacity `out`.
+fn with_wide_event_sum(sources: usize, out: usize) -> (tutti_graph_spec::Graph, Draft) {
+    let (graph, mut draft) = diamond();
+    let e = tutti_graph_spec::ValueId::<Event>::new;
+    let capacity = |events| EventCapacity::new(events).unwrap();
+    draft.program.events = [capacity(8), capacity(out)].into();
+    draft.events.sizes = [capacity(8), capacity(out)].into();
+    draft.events.of_value = [BufferId::new(0), BufferId::new(1)].into();
+    let mut ops = ops_of(&mut draft, 3);
+    ops.insert(
+        0,
+        Op::SumEvents(Sum {
+            inputs: vec![e(0); sources].into(),
+            output: e(1),
+        }),
+    );
+    draft.program.tasks[3].ops = ops.into();
+    (graph, draft)
+}
+
+#[test]
+fn a_sum_of_events_that_totals_exactly_the_ceiling_is_accepted() {
     // 131 072 sources of capacity 8 sum to 1 048 576, which is EventCapacity::MAX.
-    let (graph, draft) = with_wide_event_join(131_072, EventCapacity::MAX.get());
+    let (graph, draft) = with_wide_event_sum(131_072, EventCapacity::MAX.get());
     Plan::verify(&graph, draft).unwrap();
 }
 
 #[test]
-fn a_join_of_events_that_sums_past_the_ceiling_is_refused_without_a_panic() {
-    let (graph, draft) = with_wide_event_join(131_073, EventCapacity::MAX.get());
+fn a_sum_of_events_that_totals_past_the_ceiling_is_refused_without_a_panic() {
+    let (graph, draft) = with_wide_event_sum(131_073, EventCapacity::MAX.get());
     let error = Plan::verify(&graph, draft).unwrap_err();
     assert_eq!(
         error,
-        VerifyError::JoinCapacity {
+        VerifyError::EventSumCapacity {
             at: at(3, 0),
-            sum: 1_048_584,
+            total_events: 1_048_584,
         }
     );
 }

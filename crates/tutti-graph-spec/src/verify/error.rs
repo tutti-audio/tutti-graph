@@ -1,8 +1,7 @@
 //! The verifier's error and the names it uses for the values and ops it refuses.
 
-use crate::graph::MAX_LATENCY;
 use crate::kind::ValueKind;
-use crate::program::OpId;
+use crate::program::{DelaySite, OpId};
 use crate::wire::NodeKey;
 use tutti_graph_node::{EventCapacity, PortKind};
 
@@ -55,30 +54,6 @@ pub enum VerifyError {
         /// The size of the buffer.
         found: usize,
     },
-    /// A delay table is not sorted by key with no repeat.
-    #[error("the {kind} delays are not sorted by key without repeats")]
-    DelayTable {
-        /// The kind of the delays.
-        kind: ValueKind,
-    },
-    /// A delay is keyed by a wire or an output port the `Graph` does not have.
-    #[error("{kind} delay {delay} is keyed by a wire or port the Graph does not have")]
-    UnknownDelayKey {
-        /// The kind of the delay.
-        kind: ValueKind,
-        /// The delay.
-        delay: u32,
-    },
-    /// A delay is longer than [`MAX_LATENCY`]: a backstop, since no edit of a `Graph` can lead to one.
-    #[error("{kind} delay {delay} is {len} frames long, past the bound of {} frames", MAX_LATENCY.samples().get())]
-    DelayTooLong {
-        /// The kind of the delay.
-        kind: ValueKind,
-        /// The delay.
-        delay: u32,
-        /// Its length in frames.
-        len: usize,
-    },
     /// An op names a value the program does not have.
     #[error("{at} names {kind} value {value}, which does not exist")]
     UnknownValue {
@@ -97,27 +72,32 @@ pub enum VerifyError {
         /// The audio value.
         value: u32,
     },
-    /// An align names a delay the program does not have.
-    #[error("{at} names {kind} delay {delay}, which does not exist")]
-    UnknownDelay {
+    /// A delay op is at a site the `Graph` does not have for its kind: a wire of the other kind or
+    /// that is absent, or an input port that is not an output's.
+    #[error("{at} delays at a site the Graph does not have for its kind")]
+    UnknownDelaySite {
         /// The op.
         at: OpId,
-        /// The kind of the delay.
-        kind: ValueKind,
-        /// The delay.
-        delay: u32,
     },
-    /// Two aligns name one delay.
-    #[error("{first} and {second} both name {kind} delay {delay}: a delay line has one align")]
-    DelayShared {
-        /// The kind of the delay.
-        kind: ValueKind,
-        /// The delay.
-        delay: u32,
-        /// The first align.
+    /// Two delay ops are at one site.
+    #[error("{first} and {second} both delay at {site}: a delay line has one op")]
+    DuplicateDelaySite {
+        /// The site.
+        site: DelaySite,
+        /// The first op.
         first: OpId,
-        /// The second align.
+        /// The second op.
         second: OpId,
+    },
+    /// A delay is longer than [`MAX_LATENCY`](crate::MAX_LATENCY): a backstop, since no edit of a `Graph` can lead to one.
+    #[error("{at}: a delay of {found} frames is past the bound of {expected} frames")]
+    DelayLength {
+        /// The op.
+        at: OpId,
+        /// The longest length allowed, [`MAX_LATENCY`](crate::MAX_LATENCY) in frames.
+        expected: usize,
+        /// The delay's length in frames.
+        found: usize,
     },
     /// A `Process` names a key that is not a node of the `Graph`: an output, or no key at all.
     #[error("{at} processes {node}, which is not a node of the Graph")]
@@ -203,15 +183,15 @@ pub enum VerifyError {
         /// The width it reads.
         found: usize,
     },
-    /// An event join's sources hold more events together than an [`EventCapacity`] can.
-    #[error("{at}: the sources of an event join hold {sum} events, at most {} fit", EventCapacity::MAX.get())]
-    JoinCapacity {
+    /// An event sum's inputs hold more events together than an [`EventCapacity`] can.
+    #[error("{at}: the inputs of an event sum hold {total_events} events, at most {} fit", EventCapacity::MAX.get())]
+    EventSumCapacity {
         /// The op.
         at: OpId,
-        /// The sum of the sources' capacities, `usize::MAX` if it overflows.
-        sum: usize,
+        /// The sum of the inputs' capacities, `usize::MAX` if it overflows.
+        total_events: usize,
     },
-    /// A join or an align has values of sizes that do not fit.
+    /// A sum or a delay has values of sizes that do not fit.
     #[error("{at}: a {kind} op needs size {expected} and finds {found}")]
     OpSize {
         /// The op.

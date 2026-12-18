@@ -13,9 +13,8 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, Event, Graph,
-    Input, Join, NodeKey, Op, Port, Process, Program, Schedule, Tables, Task, ValueId, Values,
-    Wire,
+    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, Event, Graph, NodeKey, Op, Port,
+    Process, Program, Schedule, Sum, Task, ValueId, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -121,14 +120,14 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         })
         .unwrap();
 
-    // Values: v0 src.out, v1 a.out, v2 b.out, v3 the aligned v1, v4 the join of v3 and v2, v5
+    // Values: v0 src.out, v1 a.out, v2 b.out, v3 the delayed v1, v4 the sum of v3 and v2, v5
     // mix.out. Event value e0 is src's event output.
     let v = audio_value;
     let process = |node,
                    arrival,
-                   audio_inputs: Vec<Input<Audio>>,
+                   audio_inputs: Vec<Option<ValueId<Audio>>>,
                    audio_outputs: Vec<u32>,
-                   event_inputs: Vec<Input<Event>>,
+                   event_inputs: Vec<Option<ValueId<Event>>>,
                    event_outputs: Vec<u32>| {
         Op::Process(Process::new(
             node,
@@ -138,54 +137,35 @@ pub(crate) fn diamond() -> (Graph, Draft) {
         ))
     };
     let tasks: Vec<Task> = vec![
-        Task::new([process(SRC, 0, vec![Input::Idle], vec![0], vec![], vec![0])]),
+        Task::new([process(SRC, 0, vec![None], vec![0], vec![], vec![0])]),
         Task::new([process(
             A,
             0,
-            vec![Input::Value(v(0))],
+            vec![Some(v(0))],
             vec![1],
-            vec![Input::Value(ValueId::new(0))],
+            vec![Some(ValueId::new(0))],
             vec![],
         )]),
-        Task::new([process(
-            B,
-            0,
-            vec![Input::Value(v(0))],
-            vec![2],
-            vec![Input::Idle],
-            vec![],
-        )]),
+        Task::new([process(B, 0, vec![Some(v(0))], vec![2], vec![None], vec![])]),
         Task::new([
-            Op::AlignAudio(Align {
-                source: v(1),
-                out: v(3),
-                delay: DelayId::new(0),
+            Op::DelayAudio(Delay {
+                input: v(1),
+                output: v(3),
+                site: DelaySite::Wire(a_to_mix),
+                length: Samples::new(64),
             }),
-            Op::JoinAudio(Join {
-                sources: [v(3), v(2)].into(),
-                out: v(4),
+            Op::SumAudio(Sum {
+                inputs: [v(3), v(2)].into(),
+                output: v(4),
             }),
-            process(
-                MIX,
-                64,
-                vec![Input::Value(v(4))],
-                vec![5],
-                vec![Input::Idle],
-                vec![],
-            ),
+            process(MIX, 64, vec![Some(v(4))], vec![5], vec![None], vec![]),
         ]),
     ];
     let program = Program::new(
         tasks,
-        Tables::new(
-            Values::<Audio>::new([ChannelCount::STEREO; 6]),
-            [Delay {
-                key: AudioDelayKey::Wire(a_to_mix),
-                len: Samples::new(64),
-            }],
-        ),
-        Tables::new(Values::<Event>::new([EventCapacity::new(8).unwrap()]), []),
-        [(OUT, Input::Value(v(5)))],
+        [ChannelCount::STEREO; 6],
+        [EventCapacity::new(8).unwrap()],
+        [(OUT, Some(v(5)))],
     );
     let audio = Buffers::<Audio>::new([0, 1, 2, 0, 3, 4].map(buffer), [ChannelCount::STEREO; 5]);
     let events = Buffers::<Event>::new([BufferId::new(0)], [EventCapacity::new(8).unwrap()]);

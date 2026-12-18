@@ -25,12 +25,12 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
     let (_, plan) = diamond();
     let program = &plan.program;
     let weights = Weights::from_iter([(SRC, micros(10)), (A, micros(20)), (MIX, micros(40))]);
-    // Task 3 is `mix`: an align, a join, then its Process.
+    // Task 3 is `mix`: a delay, a sum, then its Process.
     let task = program.task(TaskId::new(3)).unwrap();
-    assert!(matches!(task.ops[0], Op::AlignAudio(_)));
-    assert!(matches!(task.ops[1], Op::JoinAudio(_)));
+    assert!(matches!(task.ops[0], Op::DelayAudio(_)));
+    assert!(matches!(task.ops[1], Op::SumAudio(_)));
     assert!(matches!(task.ops[2], Op::Process(_)));
-    // The align and the join add nothing to the Process op's weight.
+    // The delay and the sum add nothing to the Process op's weight.
     assert_eq!(
         weights.of_task(&Task::new([task.ops[0].clone(), task.ops[1].clone()])),
         Duration::ZERO
@@ -58,7 +58,7 @@ fn only_a_process_op_has_a_weight_and_a_task_weighs_the_sum_of_its_ops() {
 fn a_task_with_an_unmeasured_op_is_unmeasured_and_measured_ops_add() {
     let (_, plan) = diamond();
     let program = &plan.program;
-    // Task 3 holds an align, a join and the Process of `mix`.
+    // Task 3 holds a delay, a sum and the Process of `mix`.
     let task = program.task(TaskId::new(3)).unwrap();
     let weights = Weights::from_iter([(MIX, micros(40))]);
     assert_eq!(weights.of_task(task), micros(40));

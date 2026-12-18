@@ -1,7 +1,5 @@
 //! The two kinds of value, as types and as run-time names.
 
-use crate::program::AudioDelayKey;
-use crate::wire::Wire;
 use core::fmt;
 use core::hash::Hash;
 use tutti_buffers::ChannelCount;
@@ -34,7 +32,7 @@ impl fmt::Display for ValueKind {
 
 /// The two kinds of value as types: [`Audio`] and [`Event`].
 ///
-/// A kind fixes what the size of a value and the key of a delay are. The trait is sealed: only
+/// A kind fixes what the size of a value is. The trait is sealed: only
 /// those two types implement it.
 ///
 /// ```compile_fail
@@ -46,7 +44,6 @@ impl fmt::Display for ValueKind {
 /// impl Kind for Mine {
 ///     const KIND: tutti_graph_spec::ValueKind = tutti_graph_spec::ValueKind::Audio;
 ///     type Size = usize;
-///     type DelayKey = usize;
 /// }
 /// ```
 pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
@@ -54,8 +51,6 @@ pub trait Kind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     const KIND: ValueKind;
     /// The size of a value and of a buffer: a width in channels or a capacity in events.
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
-    /// What names a delay of the kind.
-    type DelayKey: Copy + fmt::Debug + Eq + Ord + Hash;
 
     /// The size as a number: channels for audio, events for events.
     fn count(size: Self::Size) -> usize;
@@ -76,7 +71,6 @@ impl sealed::Sealed for Event {}
 impl Kind for Audio {
     const KIND: ValueKind = ValueKind::Audio;
     type Size = ChannelCount;
-    type DelayKey = AudioDelayKey;
 
     fn count(size: ChannelCount) -> usize {
         size.count()
@@ -86,7 +80,6 @@ impl Kind for Audio {
 impl Kind for Event {
     const KIND: ValueKind = ValueKind::Event;
     type Size = EventCapacity;
-    type DelayKey = Wire;
 
     fn count(size: EventCapacity) -> usize {
         size.get()

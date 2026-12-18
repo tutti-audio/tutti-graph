@@ -11,9 +11,8 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Align, Audio, AudioDelayKey, Bindings, BufferId, Buffers, Delay, DelayId, Draft, EditError,
-    Event, Graph, Input, Join, NodeKey, Op, Plan, Port, Process, Program, Schedule, Tables, Task,
-    ValueId, Values, Wire,
+    Audio, Bindings, BufferId, Buffers, Delay, DelaySite, Draft, EditError, Event, Graph, NodeKey,
+    Op, Plan, Port, Process, Program, Schedule, Sum, Task, ValueId, Wire,
 };
 use tutti_units::Samples;
 
@@ -79,24 +78,21 @@ fn compile(graph: &Graph) -> Draft {
     };
 
     // The delays, in key order, with the delay of an output after the join of its port.
-    let mut delays: BTreeMap<AudioDelayKey, usize> = BTreeMap::new();
+    let mut delays: BTreeMap<DelaySite, usize> = BTreeMap::new();
     for w in graph.wires() {
         let (s, n) = w.keys();
         let d = a[&n] - a[&s] - relax.latency[&s];
         if d > 0 {
-            delays.insert(AudioDelayKey::Wire(w), d);
+            delays.insert(DelaySite::Wire(w), d);
         }
     }
     for &k in &outputs {
         let port = Port::new(k, input_of(k));
         let d = alignment - a[&k];
         if d > 0 && graph.audio_sources(port).next().is_some() {
-            delays.insert(AudioDelayKey::Output(port), d);
+            delays.insert(DelaySite::Output(port), d);
         }
     }
-    let delay_id = |key: &AudioDelayKey| {
-        DelayId::<Audio>::new(delays.keys().position(|k| k == key).unwrap() as u32)
-    };
 
     // Value i < nodes.len() is the output of node i; the rest are made as the ops need them.
     let mut values = nodes.len();
@@ -121,7 +117,7 @@ fn compile(graph: &Graph) -> Draft {
     order.sort_by_key(|k| (depth[k], *k));
     let mut tasks = Vec::new();
     let mut task_depth = Vec::new();
-    let mut output_input: BTreeMap<NodeKey, Input<Audio>> = BTreeMap::new();
+    let mut output_input: BTreeMap<NodeKey, Option<ValueId<Audio>>> = BTreeMap::new();
     for k in order {
         let port = Port::new(k, input_of(k));
         let mut ops = Vec::new();
@@ -129,40 +125,42 @@ fn compile(graph: &Graph) -> Draft {
         for from in graph.audio_sources(port) {
             let w = Wire::Audio { from, to: port };
             let mut v = value_of(from.key);
-            if delays.contains_key(&AudioDelayKey::Wire(w)) {
-                let out = fresh();
-                ops.push(Op::AlignAudio(Align {
-                    source: v,
-                    out,
-                    delay: delay_id(&AudioDelayKey::Wire(w)),
+            if let Some(&length) = delays.get(&DelaySite::Wire(w)) {
+                let output = fresh();
+                ops.push(Op::DelayAudio(Delay {
+                    input: v,
+                    output,
+                    site: DelaySite::Wire(w),
+                    length: Samples::new(length),
                 }));
-                v = out;
+                v = output;
             }
             sources.push(v);
         }
         let mut input = match sources.len() {
-            0 => Input::Idle,
-            1 => Input::Value(sources[0]),
+            0 => None,
+            1 => Some(sources[0]),
             _ => {
-                let out = fresh();
-                ops.push(Op::JoinAudio(Join {
-                    sources: sources.into(),
-                    out,
+                let output = fresh();
+                ops.push(Op::SumAudio(Sum {
+                    inputs: sources.into(),
+                    output,
                 }));
-                Input::Value(out)
+                Some(output)
             }
         };
         if graph.is_output(k) {
-            if delays.contains_key(&AudioDelayKey::Output(port)) {
-                let (Input::Value(source), out) = (input, fresh()) else {
+            if let Some(&length) = delays.get(&DelaySite::Output(port)) {
+                let (Some(source), output) = (input, fresh()) else {
                     unreachable!("an output with a delay has a wire")
                 };
-                ops.push(Op::AlignAudio(Align {
-                    source,
-                    out,
-                    delay: delay_id(&AudioDelayKey::Output(port)),
+                ops.push(Op::DelayAudio(Delay {
+                    input: source,
+                    output,
+                    site: DelaySite::Output(port),
+                    length: Samples::new(length),
                 }));
-                input = Input::Value(out);
+                input = Some(output);
             }
             output_input.insert(k, input);
         } else {
@@ -190,17 +188,11 @@ fn compile(graph: &Graph) -> Draft {
 
     let program = Program::new(
         tasks,
-        Tables::new(
-            Values::<Audio>::new(vec![ChannelCount::MONO; values]),
-            delays.iter().map(|(&key, &len)| Delay {
-                key,
-                len: Samples::new(len),
-            }),
-        ),
-        Tables::new(Values::<Event>::new([]), []),
+        vec![ChannelCount::MONO; values],
+        [],
         outputs
             .iter()
-            .map(|&k| (k, output_input.get(&k).copied().unwrap_or(Input::Idle))),
+            .map(|&k| (k, output_input.get(&k).copied().flatten())),
     );
     let audio = Buffers::<Audio>::new(
         (0..values).map(|v| BufferId::new(v as u32)),
@@ -354,6 +346,16 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
     graph.connect(wire(&graph, 3, 100)).unwrap();
     verifies(&graph);
     let mut draft = compile(&graph);
-    draft.program.audio.delays[0].len = Samples::new(MAX + 1);
+    let delay = draft
+        .program
+        .tasks
+        .iter_mut()
+        .flat_map(|task| task.ops.iter_mut())
+        .find_map(|op| match op {
+            Op::DelayAudio(delay) => Some(delay),
+            _ => None,
+        })
+        .unwrap();
+    delay.length = Samples::new(MAX + 1);
     assert!(Plan::verify(&graph, draft).is_err());
 }

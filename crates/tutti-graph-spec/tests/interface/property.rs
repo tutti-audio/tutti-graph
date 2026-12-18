@@ -1,14 +1,14 @@
 //! T7: whatever `verify` accepts, a schedule simulator gets the serial result from.
 //!
 //! The simulator treats a buffer as a cell of one number. `Process` is a deterministic function of its
-//! input values, `Join` wraps-adds, `Align` is a function of its source and its delay. It runs the
+//! input values, `Sum` wraps-adds, `Delay` is a function of its input and its length. It runs the
 //! tasks of each stage in every order (or seeded shuffles for a wide stage) over shared buffers whose
 //! cells start as garbage, and compares what every op read and what the outputs hold with the
 //! serial run, which gives every value a cell of its own.
 
 use crate::fixture::diamond;
 use std::collections::BTreeMap;
-use tutti_graph_spec::{Audio, BufferId, Draft, Input, Op, Plan, Schedule, TaskId, ValueId};
+use tutti_graph_spec::{Audio, BufferId, Draft, Op, Plan, Schedule, TaskId, ValueId};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -50,10 +50,10 @@ struct Memory {
 }
 
 impl Memory {
-    fn input(&self, input: Input<tutti_graph_spec::Audio>) -> u64 {
+    fn input(&self, input: Option<ValueId<Audio>>) -> u64 {
         match input {
-            Input::Idle => self.idle.map_or(0, |cell| self.cells[cell]),
-            Input::Value(v) => self.get(v.get()),
+            None => self.idle.map_or(0, |cell| self.cells[cell]),
+            Some(v) => self.get(v.get()),
         }
     }
 
@@ -93,20 +93,20 @@ fn run_task(
                 }
                 reads.insert(key, inputs);
             }
-            Op::JoinAudio(j) => {
-                let inputs: Vec<u64> = j.sources.iter().map(|s| memory.get(s.get())).collect();
+            Op::SumAudio(s) => {
+                let inputs: Vec<u64> = s.inputs.iter().map(|v| memory.get(v.get())).collect();
                 memory.set(
-                    j.out.get(),
+                    s.output.get(),
                     inputs.iter().fold(0, |acc, &x| acc.wrapping_add(x)),
                 );
                 reads.insert(key, inputs);
             }
-            Op::AlignAudio(a) => {
-                let x = memory.get(a.source.get());
-                memory.set(a.out.get(), mix(u64::from(a.delay.get()) + 1000, x));
+            Op::DelayAudio(d) => {
+                let x = memory.get(d.input.get());
+                memory.set(d.output.get(), mix(d.length.get() as u64 + 1000, x));
                 reads.insert(key, vec![x]);
             }
-            Op::JoinEvents(_) | Op::AlignEvents(_) => {}
+            Op::SumEvents(_) | Op::DelayEvents(_) => {}
         }
     }
 }
@@ -122,7 +122,7 @@ fn outputs(draft: &Draft, memory: &Memory) -> Vec<u64> {
 
 /// Every value in a cell of its own, the tasks in schedule order.
 fn serial(draft: &Draft) -> Result {
-    let values = draft.program.audio.values.len();
+    let values = draft.program.audio.len();
     let mut memory = Memory {
         cells: vec![0; values],
         slot: (0..values).collect(),
