@@ -2,7 +2,9 @@
 
 use crate::fixture::{config, pass};
 use tutti_buffers::{ChannelCount, ChannelMap};
-use tutti_graph_node::{AudioInput, AudioOutput, Declaration, EventCapacity, PortKind};
+use tutti_graph_node::{
+    AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, PortKind,
+};
 use tutti_graph_spec::{
     AnyWire, AudioWire, EditError, EventWire, MapMismatch, NodeKey, Port, PortRef, Spec,
 };
@@ -305,9 +307,81 @@ fn disconnect_reports_and_reopens_the_reverse_wire() {
     let backward = wire(1, output, 0, input);
     spec.connect(forward).unwrap();
     assert!(matches!(spec.connect(backward), Err(EditError::Cycle(_))));
-    assert!(spec.disconnect(forward));
-    assert!(!spec.disconnect(forward));
+    assert!(spec.disconnect(forward).unwrap());
+    assert!(!spec.disconnect(forward).unwrap());
     spec.connect(backward).unwrap();
+}
+
+#[test]
+fn disconnect_names_a_missing_node_then_a_missing_port_and_changes_nothing() {
+    let (mut spec, input, output) = nodes(2);
+    let out = spec.add_output(key(10), ChannelMap::STEREO).unwrap();
+    spec.connect(wire(0, output, 1, input)).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.disconnect(wire(7, output, 1, input))),
+        EditError::NoSuchNode(key(7))
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.disconnect(wire(0, output, 7, input))),
+        EditError::NoSuchNode(key(7))
+    );
+    // A node that was removed is a missing node, though the wire was once in the spec.
+    let mut removed = spec.clone();
+    removed.remove(key(1)).unwrap();
+    assert_eq!(
+        refused(&mut removed, |s| s.disconnect(wire(0, output, 1, input))),
+        EditError::NoSuchNode(key(1))
+    );
+    // A port past the node's ports names the node, the kind, the position and the count.
+    let wide = Declaration::new(Latency::ZERO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_output(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .audio_input(ChannelMap::STEREO)
+        .build()
+        .unwrap();
+    let [_, second_out] = wide.audio_outputs().indices().unwrap();
+    let [_, second_in] = wide.audio_inputs().indices().unwrap();
+    spec.add(key(3), wide).unwrap();
+    assert_eq!(
+        refused(&mut spec, |s| s.disconnect(wire(0, second_out, 1, input))),
+        EditError::NoSuchPort {
+            port: PortRef {
+                key: key(0),
+                kind: PortKind::AudioOutput,
+                position: 1
+            },
+            count: 1
+        }
+    );
+    assert_eq!(
+        refused(&mut spec, |s| s.disconnect(wire(0, output, 1, second_in))),
+        EditError::NoSuchPort {
+            port: PortRef {
+                key: key(1),
+                kind: PortKind::AudioInput,
+                position: 1
+            },
+            count: 1
+        }
+    );
+    // An output has no output port.
+    assert_eq!(
+        refused(&mut spec, |s| s
+            .disconnect(AudioWire::new(Port::new(out.key, output), out))),
+        EditError::NoSuchPort {
+            port: PortRef {
+                key: key(10),
+                kind: PortKind::AudioOutput,
+                position: 0
+            },
+            count: 0
+        }
+    );
+    // A wire between ports that exist and is not in the spec is `Ok(false)`, and the wire that is
+    // there stays.
+    assert!(!spec.disconnect(wire(1, output, 0, input)).unwrap());
+    assert!(spec.contains_wire(wire(0, output, 1, input)));
 }
 
 #[test]
@@ -379,7 +453,7 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     assert_eq!(build(&[1, 0, 2]), reference);
     // Connect-then-disconnect leaves no trace.
     let mut spec = build(&[0, 1, 2]);
-    assert!(spec.disconnect(wire(0, output, 2, input)));
+    assert!(spec.disconnect(wire(0, output, 2, input)).unwrap());
     assert_ne!(spec, reference);
     spec.connect(wire(0, output, 2, input)).unwrap();
     assert_eq!(spec, reference);
@@ -439,10 +513,13 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
          event input port 0 of node 100 hold 4194305 events, at most 4194304 fit"
     );
     // Removing one source makes room again.
-    assert!(spec.disconnect(EventWire::new(
-        Port::new(key(0), output),
-        Port::new(key(100), input),
-    )));
+    assert!(
+        spec.disconnect(EventWire::new(
+            Port::new(key(0), output),
+            Port::new(key(100), input),
+        ))
+        .unwrap()
+    );
     spec.connect(extra).unwrap();
 }
 
@@ -467,4 +544,89 @@ fn the_join_ceiling_counts_each_input_port_on_its_own() {
         ))
         .unwrap();
     }
+}
+
+// Parallel wires between one pair of nodes are counted: the reverse wire stays a cycle until the
+// last of them is gone.
+
+/// A node with a mono audio input, two mono audio outputs, an event input and an event output.
+fn parallel() -> (
+    Declaration,
+    AudioInput,
+    [AudioOutput; 2],
+    EventInput,
+    EventOutput,
+) {
+    let declaration = Declaration::new(Latency::ZERO)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .event_input()
+        .event_output(EventCapacity::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let outputs = declaration.audio_outputs().indices().unwrap();
+    let [event_input] = declaration.event_inputs().indices().unwrap();
+    let [event_output] = declaration.event_outputs().indices().unwrap();
+    (declaration, input, outputs, event_input, event_output)
+}
+
+#[test]
+fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone() {
+    let (declaration, input, [first, second], event_input, event_output) = parallel();
+    let mut spec = Spec::new(config());
+    spec.add(key(1), declaration.clone()).unwrap();
+    spec.add(key(2), declaration).unwrap();
+    let audio = |out, from: u64, to: u64| {
+        AudioWire::new(Port::new(key(from), out), Port::new(key(to), input))
+    };
+    // Two audio wires into one port, and one event wire.
+    let (w1, w2) = (audio(first, 1, 2), audio(second, 1, 2));
+    let event = EventWire::new(
+        Port::new(key(1), event_output),
+        Port::new(key(2), event_input),
+    );
+    spec.connect(w1).unwrap();
+    spec.connect(w2).unwrap();
+    spec.connect(event).unwrap();
+    let back = audio(first, 2, 1);
+    assert!(matches!(spec.connect(back), Err(EditError::Cycle(_))));
+    assert!(spec.disconnect(w1).unwrap());
+    assert!(spec.disconnect(event).unwrap());
+    assert_eq!(
+        refused(&mut spec, |s| s.connect(back)),
+        EditError::Cycle(AnyWire::Audio(back)),
+        "one wire from 1 to 2 is left"
+    );
+    assert!(spec.disconnect(w2).unwrap());
+    spec.connect(back).unwrap();
+}
+
+#[test]
+fn removing_a_node_drops_every_parallel_wire_to_it_at_once() {
+    let (declaration, input, [first, second], event_input, event_output) = parallel();
+    let mut spec = Spec::new(config());
+    spec.add(key(1), declaration.clone()).unwrap();
+    spec.add(key(2), declaration.clone()).unwrap();
+    for out in [first, second] {
+        spec.connect(AudioWire::new(
+            Port::new(key(1), out),
+            Port::new(key(2), input),
+        ))
+        .unwrap();
+    }
+    spec.connect(EventWire::new(
+        Port::new(key(1), event_output),
+        Port::new(key(2), event_input),
+    ))
+    .unwrap();
+    spec.remove(key(2)).unwrap();
+    spec.add(key(2), declaration).unwrap();
+    // No wire from 1 to 2 is left, so 2 may feed 1.
+    spec.connect(AudioWire::new(
+        Port::new(key(2), first),
+        Port::new(key(1), input),
+    ))
+    .unwrap();
 }

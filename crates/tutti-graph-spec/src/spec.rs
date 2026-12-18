@@ -298,6 +298,65 @@ impl Spec {
     /// is unchanged on an error.
     pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), EditError> {
         let wire = wire.into();
+        if let Some((from, to)) = self.ports_of(wire)?
+            && from != to
+        {
+            return Err(EditError::ChannelMismatch(Box::new(MapMismatch {
+                from: *from,
+                to: *to,
+            })));
+        }
+        if self.contains_wire(wire) {
+            return Err(EditError::DuplicateWire(wire));
+        }
+        let (from, to) = match wire {
+            AnyWire::Audio(w) => (w.from.key, w.to.key),
+            AnyWire::Event(w) => (w.from.key, w.to.key),
+        };
+        if self.reaches(to, from) {
+            return Err(EditError::Cycle(wire));
+        }
+        if let AnyWire::Event(w) = wire {
+            self.check_join(w)?;
+        }
+        match wire {
+            AnyWire::Audio(w) => self.audio_wires.insert(w),
+            AnyWire::Event(w) => self.event_wires.insert(w),
+        };
+        *self
+            .successors
+            .entry(from)
+            .or_default()
+            .entry(to)
+            .or_default() += 1;
+        Ok(())
+    }
+
+    /// Removes `wire` and reports whether it was there: `Ok(false)` is a wire that this `Spec` does
+    /// not hold between two ports that exist.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::NoSuchNode`] when either end names a node or output that is not in the `Spec`,
+    /// and [`EditError::NoSuchPort`] when a port is past the node's ports of its kind (the output
+    /// port first). The `Spec` is unchanged on an error.
+    #[must_use = "a refused disconnect is an error, and `false` says the wire was not there"]
+    pub fn disconnect(&mut self, wire: impl Into<AnyWire>) -> Result<bool, EditError> {
+        let wire = wire.into();
+        self.ports_of(wire)?;
+        let (removed, from, to) = match wire {
+            AnyWire::Audio(w) => (self.audio_wires.remove(&w), w.from.key, w.to.key),
+            AnyWire::Event(w) => (self.event_wires.remove(&w), w.from.key, w.to.key),
+        };
+        if removed {
+            self.unlink(from, to);
+        }
+        Ok(removed)
+    }
+
+    /// The channel maps of the ports `wire` names, for an audio wire, or `None` for an event wire:
+    /// both nodes exist and both ports exist, the output port checked first.
+    fn ports_of(&self, wire: AnyWire) -> Result<Option<(&ChannelMap, &ChannelMap)>, EditError> {
         let (from, to) = match wire {
             AnyWire::Audio(w) => (w.from.key, w.to.key),
             AnyWire::Event(w) => (w.from.key, w.to.key),
@@ -314,12 +373,7 @@ impl Spec {
                 let to_map = input.get(w.to.index).ok_or_else(|| {
                     no_port(w.to.key, PortKind::AudioInput, w.to.index, input.len())
                 })?;
-                if from_map != to_map {
-                    return Err(EditError::ChannelMismatch(Box::new(MapMismatch {
-                        from: *from_map,
-                        to: *to_map,
-                    })));
-                }
+                Ok(Some((from_map, to_map)))
             }
             AnyWire::Event(w) => {
                 let out = from_declaration.event_outputs();
@@ -340,41 +394,9 @@ impl Spec {
                         input.len(),
                     ));
                 }
+                Ok(None)
             }
         }
-        if self.contains_wire(wire) {
-            return Err(EditError::DuplicateWire(wire));
-        }
-        if self.reaches(to, from) {
-            return Err(EditError::Cycle(wire));
-        }
-        if let AnyWire::Event(w) = wire {
-            self.check_join(w)?;
-        }
-        match wire {
-            AnyWire::Audio(w) => self.audio_wires.insert(w),
-            AnyWire::Event(w) => self.event_wires.insert(w),
-        };
-        *self
-            .successors
-            .entry(from)
-            .or_default()
-            .entry(to)
-            .or_default() += 1;
-        Ok(())
-    }
-
-    /// Removes `wire` and reports whether it was there.
-    pub fn disconnect(&mut self, wire: impl Into<AnyWire>) -> bool {
-        let wire = wire.into();
-        let (removed, from, to) = match wire {
-            AnyWire::Audio(w) => (self.audio_wires.remove(&w), w.from.key, w.to.key),
-            AnyWire::Event(w) => (self.event_wires.remove(&w), w.from.key, w.to.key),
-        };
-        if removed {
-            self.unlink(from, to);
-        }
-        removed
     }
 
     /// Refuses the event wire `wire` if the join at its input port would hold more than
