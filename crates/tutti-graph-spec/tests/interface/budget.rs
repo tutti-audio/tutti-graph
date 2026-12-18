@@ -5,7 +5,6 @@
 //! and delays of 7.2 by repeated relaxation, which shares nothing with the `Spec`'s search, builds
 //! one task per node and stages them by depth. A seeded generator makes the edits.
 
-use crate::fixture::config;
 use crate::latency::{MAX, key, pass, wire};
 use crate::property::Rng;
 use std::collections::BTreeMap;
@@ -247,7 +246,7 @@ struct Tally {
 
 fn run(seed: u64, steps: usize) -> Tally {
     let mut rng = Rng(seed);
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     let mut tally = Tally::default();
     let mut next = 1;
     for _ in 0..steps {
@@ -345,7 +344,7 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan_verify_accepts() {
 fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_budget_is_not() {
     // The reference compiler is only a witness if it can be refused: lengthen a delay past the
     // budget and `verify` says so.
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), pass(MAX)).unwrap();
     spec.add(key(2), pass(0)).unwrap();
     spec.add(key(3), pass(0)).unwrap();

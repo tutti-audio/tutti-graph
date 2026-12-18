@@ -1,7 +1,6 @@
 //! The latency budget `MAX_LATENCY`: a stated latency past it is refused at `add`, and a wire that
 //! would make an arrival past it is refused at `connect`. Nothing is clamped.
 
-use crate::fixture::config;
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Arrival, Declaration, EventCapacity};
 use tutti_graph_spec::{
@@ -56,7 +55,7 @@ fn link(spec: &mut Spec, from: u64, to: u64) -> Result<(), EditError> {
 
 /// A `Spec` of the nodes `1..=latencies.len()` with those latencies and the output `100`.
 fn nodes(latencies: &[usize]) -> Spec {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     for (i, &frames) in latencies.iter().enumerate() {
         spec.add(key(i as u64 + 1), pass(frames)).unwrap();
     }
@@ -88,14 +87,14 @@ fn the_budget_is_ten_seconds_at_192_khz() {
 
 #[test]
 fn a_latency_of_exactly_the_budget_is_added() {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), pass(MAX)).unwrap();
     assert_eq!(spec.declaration(key(1)).unwrap().latency(), MAX_LATENCY);
 }
 
 #[test]
 fn one_frame_past_the_budget_is_refused_naming_the_node_and_changes_nothing() {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(9), pass(0)).unwrap();
     let before = spec.clone();
     let over = latency(MAX + 1);
@@ -113,7 +112,7 @@ fn one_frame_past_the_budget_is_refused_naming_the_node_and_changes_nothing() {
 
 #[test]
 fn a_duplicate_key_is_reported_before_the_latency() {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), pass(0)).unwrap();
     assert_eq!(
         spec.add(key(1), pass(MAX + 1)),
@@ -270,7 +269,7 @@ fn an_event_wire_counts_in_the_arrival() {
         .unwrap();
     let [events_out] = events.event_outputs().indices().unwrap();
     let [events_in] = sink.event_inputs().indices().unwrap();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), events).unwrap();
     spec.add(key(2), sink).unwrap();
     let out = spec.add_output(key(100), ChannelMap::MONO).unwrap();

@@ -1,6 +1,6 @@
 //! The edits of a `Spec` and their errors: a refused edit leaves the `Spec` equal.
 
-use crate::fixture::{config, pass};
+use crate::fixture::pass;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, PortKind,
@@ -16,7 +16,7 @@ fn key(n: u64) -> NodeKey {
 
 /// A spec of `count` pass-through stereo nodes keyed `0..count`, unwired.
 fn nodes(count: u64) -> (Spec, AudioInput, AudioOutput) {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     let (_, input, output) = pass(ChannelMap::STEREO);
     for n in 0..count {
         spec.add(key(n), pass(ChannelMap::STEREO).0).unwrap();
@@ -191,7 +191,7 @@ fn only_equal_channel_maps_join() {
     ];
     for (i, from) in maps.iter().enumerate() {
         for (j, to) in maps.iter().enumerate() {
-            let mut spec = Spec::new(config());
+            let mut spec = Spec::new();
             let (a, _, a_out) = pass(*from);
             let (b, b_in, _) = pass(*to);
             spec.add(key(1), a).unwrap();
@@ -236,7 +236,7 @@ fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
         .unwrap();
     let [o0, o1] = two.audio_outputs().indices().unwrap();
     let [i0, i1] = two.audio_inputs().indices().unwrap();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), two.clone()).unwrap();
     spec.add(key(2), two).unwrap();
     let first = wire(1, o0, 2, i0);
@@ -289,7 +289,7 @@ fn an_event_wire_closes_a_cycle_with_audio_wires() {
     let [output] = both.audio_outputs().indices().unwrap();
     let [e_in] = both.event_inputs().indices().unwrap();
     let [e_out] = both.event_outputs().indices().unwrap();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), both.clone()).unwrap();
     spec.add(key(2), both).unwrap();
     spec.connect(wire(1, output, 2, input)).unwrap();
@@ -419,7 +419,7 @@ fn removing_an_output_removes_its_wires() {
 #[test]
 fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
     for order in [[10, 9, 100], [100, 10, 9], [9, 100, 10]] {
-        let mut spec = Spec::new(config());
+        let mut spec = Spec::new();
         for n in order {
             spec.add(key(n), pass(ChannelMap::MONO).0).unwrap();
         }
@@ -434,7 +434,7 @@ fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
 fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     let (_, input, output) = nodes(0);
     let build = |order: &[usize]| {
-        let mut spec = Spec::new(config());
+        let mut spec = Spec::new();
         for n in 0..3 {
             spec.add(key(n), pass(ChannelMap::STEREO).0).unwrap();
         }
@@ -473,7 +473,7 @@ fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput)
 
 #[test]
 fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
         .build()
@@ -525,7 +525,7 @@ fn a_join_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
 
 #[test]
 fn the_join_ceiling_counts_each_input_port_on_its_own() {
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
         .event_input()
@@ -585,7 +585,7 @@ fn parallel() -> (
 #[test]
 fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), declaration.clone()).unwrap();
     spec.add(key(2), declaration).unwrap();
     let audio = |out, from: u64, to: u64| {
@@ -616,7 +616,7 @@ fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone()
 #[test]
 fn removing_a_node_drops_every_parallel_wire_to_it_at_once() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(key(1), declaration.clone()).unwrap();
     spec.add(key(2), declaration.clone()).unwrap();
     for out in [first, second] {
@@ -671,7 +671,7 @@ fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
 #[test]
 fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_order_of_connects() {
     let (declaration, input, [first, second], _, _) = parallel();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     for n in [5, 1, 9, 3] {
         spec.add(key(n), declaration.clone()).unwrap();
     }
@@ -716,7 +716,7 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
 #[test]
 fn the_event_wires_into_a_port_come_in_the_order_of_their_source_ports() {
     let (declaration, _, _, event_input, event_output) = parallel();
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     for n in 0..4 {
         spec.add(key(n), declaration.clone()).unwrap();
     }
@@ -762,5 +762,5 @@ fn keys_merge_the_nodes_and_the_outputs_in_key_order() {
         spec.keys().map(NodeKey::get).collect::<Vec<_>>(),
         [5, 10, 30, 40]
     );
-    assert_eq!(Spec::new(config()).keys().count(), 0);
+    assert_eq!(Spec::new().keys().count(), 0);
 }

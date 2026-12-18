@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
     Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput,
-    PortIndex, PortKind, RenderConfig,
+    PortIndex, PortKind,
 };
 use tutti_units::{Latency, Samples};
 
@@ -120,8 +120,8 @@ pub enum EditError {
     },
 }
 
-/// The structure of a graph: the render configuration, the nodes with their declarations, the
-/// outputs with their channel maps and the audio and event wires.
+/// The structure of a graph: the nodes with their declarations, the outputs with their channel
+/// maps and the audio and event wires.
 ///
 /// Its fields are private and only its edits change it, so every `Spec` is valid: every wire joins
 /// two existing ports of equal channel maps, every key is unique and the wires form no cycle. An
@@ -133,13 +133,12 @@ pub enum EditError {
 /// render. Nodes and outputs share one key space.
 ///
 /// ```
-/// use tutti_buffers::{ChannelMap, MaxBlock};
-/// use tutti_graph_node::{Declaration, RenderConfig, RenderMode};
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::Declaration;
 /// use tutti_graph_spec::{AudioWire, NodeKey, Port, Spec};
-/// use tutti_units::{Latency, SampleRate, Samples};
+/// use tutti_units::Latency;
 ///
-/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64))).mode(RenderMode::Offline);
-/// let mut spec = Spec::new(config);
+/// let mut spec = Spec::new();
 /// let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 /// let [from] = source.audio_outputs().indices()?;
 /// spec.add(NodeKey::new(1), source)?;
@@ -148,9 +147,8 @@ pub enum EditError {
 /// assert_eq!(spec.audio_wires().count(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spec {
-    config: RenderConfig,
     nodes: BTreeMap<NodeKey, Declaration>,
     /// The declaration of an output: one audio input of its map.
     outputs: BTreeMap<NodeKey, Declaration>,
@@ -172,11 +170,10 @@ pub struct Spec {
 type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
 impl Spec {
-    /// An empty `Spec` for `config`.
+    /// An empty `Spec`.
     #[must_use]
-    pub fn new(config: RenderConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            config,
             nodes: BTreeMap::new(),
             outputs: BTreeMap::new(),
             audio_wires: BTreeSet::new(),
@@ -186,12 +183,6 @@ impl Spec {
             successors: BTreeMap::new(),
             predecessors: BTreeMap::new(),
         }
-    }
-
-    /// The configuration every node is prepared for.
-    #[must_use]
-    pub const fn config(&self) -> &RenderConfig {
-        &self.config
     }
 
     /// The nodes with their declarations, in key order. Outputs are not among them.

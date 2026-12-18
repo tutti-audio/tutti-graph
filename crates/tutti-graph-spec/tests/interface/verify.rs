@@ -226,7 +226,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         .audio_input(ChannelMap::MONO)
         .build()
         .unwrap();
-    let mut spec = Spec::new(crate::fixture::config());
+    let mut spec = Spec::new();
     spec.add(NodeKey::new(1), sink).unwrap();
     let process = || {
         Op::Process(Process::new(

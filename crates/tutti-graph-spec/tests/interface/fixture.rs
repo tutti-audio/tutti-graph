@@ -10,28 +10,20 @@
 //! delayed by 64 frames), `out` 64, so the alignment is 64. The tasks are the chains: `src`, `a`,
 //! `b`, and `mix` alone (the output has no op).
 
-use tutti_buffers::{ChannelCount, ChannelMap, MaxBlock};
-use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, RenderConfig,
-    RenderMode,
-};
+use tutti_buffers::{ChannelCount, ChannelMap};
+use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
     Align, Arena, Audio, AudioDelayKey, AudioWire, Delay, DelayId, Event, EventWire, Input, Join,
     NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Task,
     TaskId, ValueId, Values,
 };
-use tutti_units::{Latency, SampleRate, Samples};
+use tutti_units::{Latency, Samples};
 
 pub(crate) const SRC: NodeKey = NodeKey::new(1);
 pub(crate) const A: NodeKey = NodeKey::new(2);
 pub(crate) const B: NodeKey = NodeKey::new(3);
 pub(crate) const MIX: NodeKey = NodeKey::new(4);
 pub(crate) const OUT: NodeKey = NodeKey::new(5);
-
-pub(crate) fn config() -> RenderConfig {
-    RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(64)))
-        .mode(RenderMode::Offline)
-}
 
 /// A node with one stereo input and one stereo output.
 pub(crate) fn pass(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
@@ -83,7 +75,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     let [b_out] = b.audio_outputs().indices().unwrap();
     let [mix_in] = mix.audio_inputs().indices().unwrap();
 
-    let mut spec = Spec::new(config());
+    let mut spec = Spec::new();
     spec.add(SRC, src).unwrap();
     spec.add(A, a).unwrap();
     spec.add(B, b).unwrap();
