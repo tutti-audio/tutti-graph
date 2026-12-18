@@ -82,14 +82,15 @@ fn run_task(
         match op {
             Op::Process(p) => {
                 let inputs: Vec<u64> = p
-                    .audio_inputs
+                    .audio
+                    .inputs
                     .iter()
                     .map(|&input| memory.input(input))
                     .collect();
                 let seed = inputs
                     .iter()
                     .fold(u64::from(p.node.get()), |acc, &x| mix(acc, x));
-                for (k, out) in p.audio_outputs.iter().enumerate() {
+                for (k, out) in p.audio.outputs.iter().enumerate() {
                     memory.set(out.get(), mix(seed, k as u64 + 1));
                 }
                 reads.insert(key, inputs);
@@ -122,7 +123,7 @@ fn outputs(plan: &Plan, memory: &Memory) -> Vec<u64> {
 
 /// Every value in a cell of its own, the tasks in schedule order.
 fn serial(plan: &Plan) -> Result {
-    let values = plan.program.audio.len();
+    let values = plan.program.audio.values.len();
     let mut memory = Memory {
         cells: vec![0; values],
         slot: (0..values).collect(),

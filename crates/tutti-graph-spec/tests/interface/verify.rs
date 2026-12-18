@@ -220,7 +220,7 @@ fn a_second_process_of_a_node_rewrites_its_values_and_is_refused() {
 #[test]
 fn a_node_with_no_outputs_has_exactly_one_process() {
     use tutti_graph_node::Declaration;
-    use tutti_graph_spec::{Process, Program, Slots, Spec, Values};
+    use tutti_graph_spec::{Bindings, Process, Program, Slots, Spec, Tables, Values};
     use tutti_units::Latency;
     let sink = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
@@ -232,10 +232,8 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         Op::Process(Process::new(
             NodeIndex::new(0),
             Arrival::ZERO,
-            [Input::Idle],
-            [],
-            [],
-            [],
+            Bindings::new([Input::Idle], []),
+            Bindings::new([], []),
         ))
     };
     let plan = |ops: Vec<Op>| {
@@ -243,10 +241,8 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
             Program::new(
                 [NodeKey::new(1)],
                 [tutti_graph_spec::Task::new(ops)],
-                Values::new([]),
-                Values::new([]),
-                [],
-                [],
+                Tables::new(Values::new([]), []),
+                Tables::new(Values::new([]), []),
                 [],
             ),
             Slots::new(
@@ -295,8 +291,8 @@ fn a_missing_join_leaves_its_value_without_a_writer() {
 #[test]
 fn a_value_nobody_writes_is_refused() {
     let error = refuse(|plan| {
-        plan.program.audio.sizes = [
-            plan.program.audio.sizes.to_vec(),
+        plan.program.audio.values.sizes = [
+            plan.program.audio.values.sizes.to_vec(),
             vec![ChannelCount::STEREO],
         ]
         .concat()
@@ -372,7 +368,7 @@ fn a_run_that_does_not_exist_is_refused() {
 fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
     // a's output port is stereo; make its value and the value's run mono.
     let error = refuse(|plan| {
-        plan.program.audio.sizes[1] = ChannelCount::MONO;
+        plan.program.audio.values.sizes[1] = ChannelCount::MONO;
         plan.slots.audio.sizes[2] = ChannelCount::MONO;
     });
     assert!(matches!(
@@ -388,7 +384,7 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
 #[test]
 fn an_event_output_of_the_wrong_capacity_is_refused() {
     let error = refuse(|plan| {
-        plan.program.events.sizes[0] = EventCapacity::new(4);
+        plan.program.events.values.sizes[0] = EventCapacity::new(4);
         plan.slots.events.sizes[1] = EventCapacity::new(4);
     });
     assert!(matches!(
@@ -422,7 +418,7 @@ fn a_process_with_the_wrong_number_of_ports_is_refused() {
         let Op::Process(process) = &mut ops[0] else {
             unreachable!()
         };
-        process.audio_inputs = [].into();
+        process.audio.inputs = [].into();
         plan.program.tasks[1].ops = ops.into();
     });
     assert!(matches!(
@@ -490,7 +486,7 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 fn with_event_join(out: usize) -> (tutti_graph_spec::Spec, Plan) {
     let (spec, mut plan) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
-    plan.program.events.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
+    plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
     let mut ops = ops_of(&mut plan, 3);
@@ -548,13 +544,13 @@ fn a_delay_keyed_by_a_wire_the_spec_lacks_is_refused() {
     let Delay {
         key: AudioDelayKey::Wire(wire),
         len,
-    } = plan.program.audio_delays[0]
+    } = plan.program.audio.delays[0]
     else {
         unreachable!()
     };
     let mut other = wire;
     other.to.key = NodeKey::new(99);
-    plan.program.audio_delays[0] = Delay {
+    plan.program.audio.delays[0] = Delay {
         key: AudioDelayKey::Wire(other),
         len,
     };
@@ -620,7 +616,7 @@ fn the_first_failing_check_is_the_error() {
 fn with_second_align(delay: u32) -> (tutti_graph_spec::Spec, Plan) {
     let (spec, mut plan) = diamond();
     let v = audio_value;
-    plan.program.audio = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
+    plan.program.audio.values = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
     plan.slots.audio.sizes = [ChannelCount::STEREO; 7].into();
     let mut runs = plan.slots.audio.of_value.to_vec();
     runs.push(RunId::new(6));
@@ -663,10 +659,10 @@ fn a_second_align_naming_a_missing_delay_is_the_unknown_delay_and_not_a_shared_o
 #[test]
 fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
     let (spec, mut plan) = diamond();
-    plan.program.audio_delays[0].len = MAX_LATENCY.samples();
+    plan.program.audio.delays[0].len = MAX_LATENCY.samples();
     VerifiedPlan::verify(&spec, plan).unwrap();
     let error = refuse(|plan| {
-        plan.program.audio_delays[0].len = Samples::new(MAX_LATENCY.samples().get() + 1);
+        plan.program.audio.delays[0].len = Samples::new(MAX_LATENCY.samples().get() + 1);
     });
     assert_eq!(
         error,
@@ -676,7 +672,7 @@ fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refus
             len: MAX_LATENCY.samples().get() + 1,
         }
     );
-    let error = refuse(|plan| plan.program.audio_delays[0].len = Samples::new(usize::MAX));
+    let error = refuse(|plan| plan.program.audio.delays[0].len = Samples::new(usize::MAX));
     assert!(matches!(
         error,
         VerifyError::DelayTooLong {
@@ -692,7 +688,7 @@ fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refus
 fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Spec, Plan) {
     let (spec, mut plan) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
-    plan.program.events.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
+    plan.program.events.values.sizes = [EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.sizes = [None, EventCapacity::new(8), EventCapacity::new(out)].into();
     plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
     let mut ops = ops_of(&mut plan, 3);

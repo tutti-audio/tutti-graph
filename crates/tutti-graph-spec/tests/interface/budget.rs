@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, Delay, DelayId, EditError, Event, Input, Join, NodeIndex,
-    NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Task, TaskId, ValueId,
-    Values, VerifiedPlan,
+    Align, Arena, Audio, AudioDelayKey, Bindings, Delay, DelayId, EditError, Event, Input, Join,
+    NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Tables,
+    Task, TaskId, ValueId, Values, VerifiedPlan,
 };
 use tutti_units::Samples;
 
@@ -171,10 +171,8 @@ fn compile(spec: &Spec) -> Plan {
             ops.push(Op::Process(Process::new(
                 NodeIndex::new(index),
                 Arrival::new(Samples::new(a[&k])),
-                [input],
-                [value_of(k)],
-                [],
-                [],
+                Bindings::new([input], [value_of(k)]),
+                Bindings::new([], []),
             )));
         }
         tasks.push(Task::new(ops));
@@ -196,13 +194,14 @@ fn compile(spec: &Spec) -> Plan {
     let program = Program::new(
         nodes.iter().copied(),
         tasks,
-        Values::<Audio>::new(vec![ChannelCount::MONO; values]),
-        Values::<Event>::new([]),
-        delays.iter().map(|(&key, &len)| Delay {
-            key,
-            len: Samples::new(len),
-        }),
-        [],
+        Tables::new(
+            Values::<Audio>::new(vec![ChannelCount::MONO; values]),
+            delays.iter().map(|(&key, &len)| Delay {
+                key,
+                len: Samples::new(len),
+            }),
+        ),
+        Tables::new(Values::<Event>::new([]), []),
         outputs
             .iter()
             .map(|&k| (k, output_input.get(&k).copied().unwrap_or(Input::Idle))),
@@ -354,6 +353,6 @@ fn the_reference_plan_of_the_diamond_is_accepted_and_one_with_a_delay_past_the_b
     spec.connect(wire(&spec, 3, 100)).unwrap();
     verifies(&spec);
     let mut plan = compile(&spec);
-    plan.program.audio_delays[0].len = Samples::new(MAX + 1);
+    plan.program.audio.delays[0].len = Samples::new(MAX + 1);
     assert!(VerifiedPlan::verify(&spec, plan).is_err());
 }

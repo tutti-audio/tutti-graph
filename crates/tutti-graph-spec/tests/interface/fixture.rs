@@ -13,9 +13,9 @@
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity};
 use tutti_graph_spec::{
-    Align, Arena, Audio, AudioDelayKey, AudioWire, Delay, DelayId, Event, EventWire, Input, Join,
-    NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots, Spec, Task,
-    TaskId, ValueId, Values,
+    Align, Arena, Audio, AudioDelayKey, AudioWire, Bindings, Delay, DelayId, Event, EventWire,
+    Input, Join, NodeIndex, NodeKey, Op, Plan, Port, Process, Program, RunId, Schedule, Slots,
+    Spec, Tables, Task, TaskId, ValueId, Values,
 };
 use tutti_units::{Latency, Samples};
 
@@ -113,10 +113,8 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         Op::Process(Process::new(
             NodeIndex::new(node),
             Arrival::new(Samples::new(arrival)),
-            audio_inputs,
-            audio_outputs.into_iter().map(v),
-            event_inputs,
-            event_outputs.into_iter().map(ValueId::new),
+            Bindings::new(audio_inputs, audio_outputs.into_iter().map(v)),
+            Bindings::new(event_inputs, event_outputs.into_iter().map(ValueId::new)),
         ))
     };
     let tasks: Vec<Task> = vec![
@@ -160,13 +158,14 @@ pub(crate) fn diamond() -> (Spec, Plan) {
     let program = Program::new(
         [SRC, A, B, MIX],
         tasks,
-        Values::<Audio>::new([ChannelCount::STEREO; 6]),
-        Values::<Event>::new([EventCapacity::new(8)]),
-        [Delay {
-            key: AudioDelayKey::Wire(a_to_mix),
-            len: Samples::new(64),
-        }],
-        [],
+        Tables::new(
+            Values::<Audio>::new([ChannelCount::STEREO; 6]),
+            [Delay {
+                key: AudioDelayKey::Wire(a_to_mix),
+                len: Samples::new(64),
+            }],
+        ),
+        Tables::new(Values::<Event>::new([EventCapacity::new(8)]), []),
         [(OUT, Input::Value(v(5)))],
     );
     let slots = Slots::new(

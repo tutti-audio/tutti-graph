@@ -409,16 +409,16 @@ fn task_id(index: usize) -> TaskId {
 fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
     match op {
         Op::Process(p) => {
-            reads.extend(p.audio_inputs.iter().filter_map(|i| match i {
+            reads.extend(p.audio.inputs.iter().filter_map(|i| match i {
                 Input::Value(v) => Some(audio(*v)),
                 Input::Idle => None,
             }));
-            reads.extend(p.event_inputs.iter().filter_map(|i| match i {
+            reads.extend(p.events.inputs.iter().filter_map(|i| match i {
                 Input::Value(v) => Some(events(*v)),
                 Input::Idle => None,
             }));
-            writes.extend(p.audio_outputs.iter().map(|v| audio(*v)));
-            writes.extend(p.event_outputs.iter().map(|v| events(*v)));
+            writes.extend(p.audio.outputs.iter().map(|v| audio(*v)));
+            writes.extend(p.events.outputs.iter().map(|v| events(*v)));
         }
         Op::JoinAudio(j) => {
             reads.extend(j.sources.iter().map(|v| audio(*v)));
@@ -461,19 +461,19 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
         return Err(VerifyError::OutputTable);
     }
 
-    let idle_audio = check_arena(&program.audio, &plan.slots.audio, |s| s.count())?;
-    check_arena(&program.events, &plan.slots.events, events_in)?;
-    check_delays(&program.audio_delays, |key| match key {
+    let idle_audio = check_arena(&program.audio.values, &plan.slots.audio, |s| s.count())?;
+    check_arena(&program.events.values, &plan.slots.events, events_in)?;
+    check_delays(&program.audio.delays, |key| match key {
         crate::program::AudioDelayKey::Wire(w) => spec.contains_wire(*w),
         crate::program::AudioDelayKey::Output(port) => spec
             .declaration(port.key)
             .filter(|_| spec.is_output(port.key))
             .is_some_and(|d| d.audio_inputs().get(port.index).is_some()),
     })?;
-    check_delays(&program.event_delays, |wire| spec.contains_wire(*wire))?;
+    check_delays(&program.events.delays, |wire| spec.contains_wire(*wire))?;
 
-    let audio_values = program.audio.len();
-    let total = audio_values + program.events.len();
+    let audio_values = program.audio.values.len();
+    let total = audio_values + program.events.values.len();
     let mut facts = Facts {
         stage_of,
         stages: plan.schedule.num_stages(),
@@ -484,8 +484,8 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     };
     let mut writer: Vec<Option<OpAt>> = vec![None; total];
     let mut processed: Vec<Option<OpAt>> = vec![None; program.nodes.len()];
-    let mut audio_users: Vec<Option<OpAt>> = vec![None; program.audio_delays.len()];
-    let mut event_users: Vec<Option<OpAt>> = vec![None; program.event_delays.len()];
+    let mut audio_users: Vec<Option<OpAt>> = vec![None; program.audio.delays.len()];
+    let mut event_users: Vec<Option<OpAt>> = vec![None; program.events.delays.len()];
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
 
     for (t, task) in program.tasks.iter().enumerate() {
@@ -499,8 +499,8 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
             accesses(op, &mut reads, &mut writes);
             for &value in reads.iter().chain(&writes) {
                 let len = match value.kind {
-                    ValueKind::Audio => program.audio.len(),
-                    ValueKind::Event => program.events.len(),
+                    ValueKind::Audio => program.audio.values.len(),
+                    ValueKind::Event => program.events.values.len(),
                 };
                 if value.id as usize >= len {
                     return Err(VerifyError::UnknownValue { at, value });
@@ -537,12 +537,12 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         check_process(program, declaration, p, node, at, idle_audio)?;
                     }
                 }
-                Op::JoinAudio(j) => check_join(&program.audio, j, at, |s| s.count())?,
-                Op::JoinEvents(j) => check_join_events(&program.events, j, at)?,
+                Op::JoinAudio(j) => check_join(&program.audio.values, j, at, |s| s.count())?,
+                Op::JoinEvents(j) => check_join_events(&program.events.values, j, at)?,
                 Op::AlignAudio(a) => {
                     check_align(
-                        &program.audio,
-                        &program.audio_delays,
+                        &program.audio.values,
+                        &program.audio.delays,
                         a,
                         at,
                         &mut audio_users,
@@ -551,8 +551,8 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                 }
                 Op::AlignEvents(a) => {
                     check_align(
-                        &program.events,
-                        &program.event_delays,
+                        &program.events.values,
+                        &program.events.delays,
                         a,
                         at,
                         &mut event_users,
@@ -586,7 +586,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                 }
             }
             Input::Value(v) => {
-                let Some(found) = program.audio.size(*v) else {
+                let Some(found) = program.audio.values.size(*v) else {
                     return Err(VerifyError::UnknownOutputValue {
                         output: *key,
                         value: audio(*v),
@@ -720,22 +720,22 @@ fn check_process(
         (
             PortKind::AudioInput,
             declaration.audio_inputs().len(),
-            p.audio_inputs.len(),
+            p.audio.inputs.len(),
         ),
         (
             PortKind::AudioOutput,
             declaration.audio_outputs().len(),
-            p.audio_outputs.len(),
+            p.audio.outputs.len(),
         ),
         (
             PortKind::EventInput,
             declaration.event_inputs().len(),
-            p.event_inputs.len(),
+            p.events.inputs.len(),
         ),
         (
             PortKind::EventOutput,
             declaration.event_outputs().len(),
-            p.event_outputs.len(),
+            p.events.outputs.len(),
         ),
     ];
     for (kind, expected, found) in counts {
@@ -757,7 +757,7 @@ fn check_process(
     for (position, ((_, map), input)) in declaration
         .audio_inputs()
         .iter()
-        .zip(&p.audio_inputs)
+        .zip(&p.audio.inputs)
         .enumerate()
     {
         let expected = map.channels().count();
@@ -772,7 +772,7 @@ fn check_process(
                 });
             }
             Input::Value(v) => {
-                let found = program.audio.size(*v).map_or(0, |s| s.count());
+                let found = program.audio.values.size(*v).map_or(0, |s| s.count());
                 if found != expected {
                     return Err(VerifyError::PortSize {
                         at,
@@ -788,11 +788,11 @@ fn check_process(
     for (position, ((_, map), value)) in declaration
         .audio_outputs()
         .iter()
-        .zip(&p.audio_outputs)
+        .zip(&p.audio.outputs)
         .enumerate()
     {
         let expected = map.channels().count();
-        let found = program.audio.size(*value).map_or(0, |s| s.count());
+        let found = program.audio.values.size(*value).map_or(0, |s| s.count());
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
@@ -805,11 +805,11 @@ fn check_process(
     for (position, ((_, capacity), value)) in declaration
         .event_outputs()
         .iter()
-        .zip(&p.event_outputs)
+        .zip(&p.events.outputs)
         .enumerate()
     {
         let expected = capacity.get();
-        let found = program.events.size(*value).map_or(0, events_in);
+        let found = program.events.values.size(*value).map_or(0, events_in);
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,

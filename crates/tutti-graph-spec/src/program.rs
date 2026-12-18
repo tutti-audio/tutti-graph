@@ -213,6 +213,36 @@ pub struct Delay<K: Kind> {
     pub len: Samples,
 }
 
+/// The values and the delays of one kind in a program.
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Tables<K: Kind> {
+    /// The sizes of the values.
+    pub values: Values<K>,
+    /// The delays, sorted by key.
+    pub delays: Box<[Delay<K>]>,
+}
+
+impl<K: Kind> Tables<K> {
+    /// Tables of `values` and the `delays`, which are sorted by key.
+    #[must_use]
+    pub fn new(values: Values<K>, delays: impl IntoIterator<Item = Delay<K>>) -> Self {
+        Self {
+            values,
+            delays: delays.into_iter().collect(),
+        }
+    }
+
+    /// The id of the delay keyed by `key`.
+    #[must_use]
+    pub fn delay_of(&self, key: &K::DelayKey) -> Option<DelayId<K>> {
+        let at = self.delays.binary_search_by(|d| d.key.cmp(key)).ok()?;
+        Some(DelayId::new(u32::try_from(at).ok()?))
+    }
+}
+
 /// A node's one op: call its processor.
 ///
 /// There is one value for each output port, and the run of each value comes from the arena's
@@ -227,35 +257,54 @@ pub struct Process {
     /// The node's arrival `a(n)`: the largest accumulated latency over its direct input paths. The
     /// node's output frame is derived from it and the plan's alignment.
     pub arrival: Arrival,
-    /// What each audio input port reads, in port order.
-    pub audio_inputs: Box<[Input<Audio>]>,
-    /// The value of each audio output port, in port order.
-    pub audio_outputs: Box<[ValueId<Audio>]>,
-    /// What each event input port reads, in port order.
-    pub event_inputs: Box<[Input<Event>]>,
-    /// The value of each event output port, in port order.
-    pub event_outputs: Box<[ValueId<Event>]>,
+    /// What the audio input ports read and the values the audio output ports write.
+    pub audio: Bindings<Audio>,
+    /// What the event input ports read and the values the event output ports write.
+    pub events: Bindings<Event>,
 }
 
 impl Process {
-    /// The call of the node `node`, whose arrival is `arrival`, reading `audio_inputs` and
-    /// `event_inputs` and writing `audio_outputs` and `event_outputs`, each list in port order.
+    /// The call of the node `node`, whose arrival is `arrival`, with the `audio` and `events`
+    /// bindings of its ports.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         node: NodeIndex,
         arrival: Arrival,
-        audio_inputs: impl IntoIterator<Item = Input<Audio>>,
-        audio_outputs: impl IntoIterator<Item = ValueId<Audio>>,
-        event_inputs: impl IntoIterator<Item = Input<Event>>,
-        event_outputs: impl IntoIterator<Item = ValueId<Event>>,
+        audio: Bindings<Audio>,
+        events: Bindings<Event>,
     ) -> Self {
         Self {
             node,
             arrival,
-            audio_inputs: audio_inputs.into_iter().collect(),
-            audio_outputs: audio_outputs.into_iter().collect(),
-            event_inputs: event_inputs.into_iter().collect(),
-            event_outputs: event_outputs.into_iter().collect(),
+            audio,
+            events,
+        }
+    }
+}
+
+/// What a node's ports of one kind are bound to: the input ports read a value or the idle run, and
+/// each output port writes a value.
+///
+/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Bindings<K> {
+    /// What each input port reads, in port order.
+    pub inputs: Box<[Input<K>]>,
+    /// The value of each output port, in port order.
+    pub outputs: Box<[ValueId<K>]>,
+}
+
+impl<K> Bindings<K> {
+    /// The bindings of `inputs` and `outputs`, each list in port order.
+    #[must_use]
+    pub fn new(
+        inputs: impl IntoIterator<Item = Input<K>>,
+        outputs: impl IntoIterator<Item = ValueId<K>>,
+    ) -> Self {
+        Self {
+            inputs: inputs.into_iter().collect(),
+            outputs: outputs.into_iter().collect(),
         }
     }
 }
@@ -331,29 +380,23 @@ pub struct Program {
     pub nodes: Box<[NodeKey]>,
     /// The tasks, by [`TaskId`].
     pub tasks: Box<[Task]>,
-    /// The audio values.
-    pub audio: Values<Audio>,
-    /// The event values.
-    pub events: Values<Event>,
-    /// The audio delays, sorted by key.
-    pub audio_delays: Box<[Delay<Audio>]>,
-    /// The event delays, sorted by key.
-    pub event_delays: Box<[Delay<Event>]>,
+    /// The audio values and delays.
+    pub audio: Tables<Audio>,
+    /// The event values and delays.
+    pub events: Tables<Event>,
     /// What each output reads after the render, in key order.
     pub outputs: Box<[(NodeKey, Input<Audio>)]>,
 }
 
 impl Program {
-    /// A program of the node table `nodes`, the `tasks`, the sizes of the `audio` and `events`
-    /// values, the sorted `audio_delays` and `event_delays`, and what each output reads.
+    /// A program of the node table `nodes`, the `tasks`, the `audio` and `events` tables, and what
+    /// each output reads.
     #[must_use]
     pub fn new(
         nodes: impl IntoIterator<Item = NodeKey>,
         tasks: impl IntoIterator<Item = Task>,
-        audio: Values<Audio>,
-        events: Values<Event>,
-        audio_delays: impl IntoIterator<Item = Delay<Audio>>,
-        event_delays: impl IntoIterator<Item = Delay<Event>>,
+        audio: Tables<Audio>,
+        events: Tables<Event>,
         outputs: impl IntoIterator<Item = (NodeKey, Input<Audio>)>,
     ) -> Self {
         Self {
@@ -361,8 +404,6 @@ impl Program {
             tasks: tasks.into_iter().collect(),
             audio,
             events,
-            audio_delays: audio_delays.into_iter().collect(),
-            event_delays: event_delays.into_iter().collect(),
             outputs: outputs.into_iter().collect(),
         }
     }
@@ -379,22 +420,4 @@ impl Program {
     pub fn task(&self, task: TaskId) -> Option<&Task> {
         self.tasks.get(task.get() as usize)
     }
-
-    /// The audio delay keyed by `key`.
-    #[must_use]
-    pub fn audio_delay_of(&self, key: &AudioDelayKey) -> Option<DelayId<Audio>> {
-        delay_of(&self.audio_delays, key)
-    }
-
-    /// The event delay on `wire`.
-    #[must_use]
-    pub fn event_delay_of(&self, wire: &EventWire) -> Option<DelayId<Event>> {
-        delay_of(&self.event_delays, wire)
-    }
-}
-
-/// The id of the delay keyed by `key` in `delays`, which are sorted by key.
-fn delay_of<K: Kind>(delays: &[Delay<K>], key: &K::DelayKey) -> Option<DelayId<K>> {
-    let at = delays.binary_search_by(|d| d.key.cmp(key)).ok()?;
-    Some(DelayId::new(u32::try_from(at).ok()?))
 }
