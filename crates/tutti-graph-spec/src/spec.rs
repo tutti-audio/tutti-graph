@@ -1,6 +1,7 @@
 //! The `Spec`: the structure of a graph, valid by construction.
 
 use crate::key::{AnyWire, AudioWire, EventWire, NodeKey, Port};
+use crate::program::Capacity;
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{AudioInput, Declaration, PortIndex, PortKind, RenderConfig};
@@ -66,11 +67,26 @@ pub enum EditError {
     #[error(transparent)]
     ChannelMismatch(Box<MapMismatch>),
     /// The wire is already in the `Spec`.
-    #[error("the wire {0:?} is already in the graph")]
+    #[error("the wire {0} is already in the graph")]
     DuplicateWire(AnyWire),
     /// The wire would close a cycle.
-    #[error("the wire {0:?} would close a cycle")]
+    #[error("the wire {0} would close a cycle")]
     Cycle(AnyWire),
+    /// The wire would make the join at its event input port hold more events than a
+    /// [`Capacity`] can.
+    #[error(
+        "the wire {wire} would make the join at {} port {} of node {} hold {events} events, \
+         at most {} fit",
+        .port.kind, .port.position, .port.key, Capacity::MAX.get()
+    )]
+    JoinCapacity {
+        /// The wire that was refused.
+        wire: AnyWire,
+        /// The event input port the wires join at.
+        port: PortRef,
+        /// The events the join would hold: the sum of the capacities of its sources.
+        events: usize,
+    },
     /// The latency a node states is past [`MAX_NODE_LATENCY`].
     #[error(
         "the node {node} states a latency of {} frames, past the bound of {} frames",
@@ -270,14 +286,16 @@ impl Spec {
     ///
     /// The checks run in this order, and the first that fails is the error: both nodes exist, both
     /// ports exist (the output port first), an audio wire joins equal channel maps, the wire is new,
-    /// and it closes no cycle. The cycle test is a search from the wire's target node for its source
+    /// it closes no cycle, and an event wire leaves the join at its input port within
+    /// [`Capacity::MAX`]. The cycle test is a search from the wire's target node for its source
     /// node over the wires, in time linear in the nodes and wires. An event wire closes a cycle
     /// with audio wires too.
     ///
     /// # Errors
     ///
     /// [`EditError::NoSuchNode`], [`EditError::NoSuchPort`], [`EditError::ChannelMismatch`],
-    /// [`EditError::DuplicateWire`] or [`EditError::Cycle`]. The `Spec` is unchanged on an error.
+    /// [`EditError::DuplicateWire`], [`EditError::Cycle`] or [`EditError::JoinCapacity`]. The `Spec`
+    /// is unchanged on an error.
     pub fn connect(&mut self, wire: impl Into<AnyWire>) -> Result<(), EditError> {
         let wire = wire.into();
         let (from, to) = match wire {
@@ -330,6 +348,9 @@ impl Spec {
         if self.reaches(to, from) {
             return Err(EditError::Cycle(wire));
         }
+        if let AnyWire::Event(w) = wire {
+            self.check_join(w)?;
+        }
         match wire {
             AnyWire::Audio(w) => self.audio_wires.insert(w),
             AnyWire::Event(w) => self.event_wires.insert(w),
@@ -354,6 +375,34 @@ impl Spec {
             self.unlink(from, to);
         }
         removed
+    }
+
+    /// Refuses the event wire `wire` if the join at its input port would hold more than
+    /// [`Capacity::MAX`] events with it.
+    fn check_join(&self, wire: EventWire) -> Result<(), EditError> {
+        let capacity = |w: &EventWire| {
+            self.declaration(w.from.key)
+                .and_then(|d| d.event_outputs().get(w.from.index))
+                .map_or(0, |c| c.get())
+        };
+        let events = self
+            .event_wires
+            .iter()
+            .filter(|w| w.to == wire.to)
+            .map(capacity)
+            .fold(capacity(&wire), usize::saturating_add);
+        if events > Capacity::MAX.get() {
+            return Err(EditError::JoinCapacity {
+                wire: wire.into(),
+                port: PortRef {
+                    key: wire.to.key,
+                    kind: PortKind::EventInput,
+                    position: wire.to.index.position(),
+                },
+                events,
+            });
+        }
+        Ok(())
     }
 
     /// Whether `target` is `start` or can be reached from it along wires: a depth-first search,

@@ -7,7 +7,8 @@
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
-    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
+    Align, Audio, Capacity, Delay, Event, Input, Join, Kind, MAX_DELAY, NodeIndex, Op, ValueKind,
+    Values,
 };
 use crate::slots::Arena;
 use crate::spec::{PortRef, Spec};
@@ -136,6 +137,16 @@ pub enum VerifyError {
         /// The delay.
         delay: u32,
     },
+    /// A delay is longer than [`MAX_DELAY`].
+    #[error("{kind} delay {delay} is {len} frames long, past the bound of {} frames", MAX_DELAY.get())]
+    DelayTooLong {
+        /// The kind of the delay.
+        kind: ValueKind,
+        /// The delay.
+        delay: u32,
+        /// Its length in frames.
+        len: usize,
+    },
     /// An op names a value the program does not have.
     #[error("{at} names {value}, which does not exist")]
     UnknownValue {
@@ -161,6 +172,18 @@ pub enum VerifyError {
         kind: ValueKind,
         /// The delay.
         delay: u32,
+    },
+    /// Two aligns name one delay.
+    #[error("{first} and {second} both name {kind} delay {delay}: a delay line has one align")]
+    DelayShared {
+        /// The kind of the delay.
+        kind: ValueKind,
+        /// The delay.
+        delay: u32,
+        /// The first align.
+        first: OpAt,
+        /// The second align.
+        second: OpAt,
     },
     /// A `Process` names a node the program's table does not have.
     #[error("{at} processes {node:?}, which is not in the node table")]
@@ -235,6 +258,14 @@ pub enum VerifyError {
         expected: usize,
         /// The width it reads.
         found: usize,
+    },
+    /// An event join's sources hold more events together than a [`Capacity`] can.
+    #[error("{at}: the sources of an event join hold {sum} events, at most {} fit", Capacity::MAX.get())]
+    JoinCapacity {
+        /// The op.
+        at: OpAt,
+        /// The sum of the sources' capacities, `usize::MAX` if it overflows.
+        sum: usize,
     },
     /// A join or an align has values of sizes that do not fit.
     #[error("{at}: a {kind} op needs size {expected} and finds {found}")]
@@ -479,6 +510,8 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
     };
     let mut writer: Vec<Option<OpAt>> = vec![None; total];
     let mut processed: Vec<Option<OpAt>> = vec![None; program.nodes.len()];
+    let mut audio_users: Vec<Option<OpAt>> = vec![None; program.audio_delays.len()];
+    let mut event_users: Vec<Option<OpAt>> = vec![None; program.event_delays.len()];
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
 
     for (t, task) in program.tasks.iter().enumerate() {
@@ -533,10 +566,24 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                 Op::JoinAudio(j) => check_join(&program.audio, j, at, |s| s.count())?,
                 Op::JoinEvents(j) => check_join_events(&program.events, j, at)?,
                 Op::AlignAudio(a) => {
-                    check_align(&program.audio, &program.audio_delays, a, at, |s| s.count())?;
+                    check_align(
+                        &program.audio,
+                        &program.audio_delays,
+                        a,
+                        at,
+                        &mut audio_users,
+                        |s| s.count(),
+                    )?;
                 }
                 Op::AlignEvents(a) => {
-                    check_align(&program.events, &program.event_delays, a, at, |s| s.get())?;
+                    check_align(
+                        &program.events,
+                        &program.event_delays,
+                        a,
+                        at,
+                        &mut event_users,
+                        |s| s.get(),
+                    )?;
                 }
             }
         }
@@ -670,10 +717,17 @@ fn check_delays<K: Kind>(
     if !delays.windows(2).all(|pair| pair[0].key < pair[1].key) {
         return Err(VerifyError::DelayTable { kind });
     }
-    match delays.iter().position(|d| !known(&d.key)) {
-        Some(delay) => Err(VerifyError::UnknownDelayKey {
+    if let Some(delay) = delays.iter().position(|d| !known(&d.key)) {
+        return Err(VerifyError::UnknownDelayKey {
             kind,
             delay: u32::try_from(delay).unwrap_or(u32::MAX),
+        });
+    }
+    match delays.iter().position(|d| d.len > MAX_DELAY) {
+        Some(delay) => Err(VerifyError::DelayTooLong {
+            kind,
+            delay: u32::try_from(delay).unwrap_or(u32::MAX),
+            len: delays[delay].len.get(),
         }),
         None => Ok(()),
     }
@@ -817,17 +871,26 @@ fn check_join<K: Kind>(
     Ok(())
 }
 
-/// Checks that an event join holds the sum of its sources' capacities.
+/// Checks that an event join holds the sum of its sources' capacities, and that the sum is a
+/// capacity.
 fn check_join_events(
     values: &Values<Event>,
     join: &Join<Event>,
     at: OpAt,
 ) -> Result<(), VerifyError> {
-    let expected: usize = join
-        .sources
-        .iter()
-        .map(|s| values.size(*s).map_or(0, Capacity::get))
-        .sum();
+    let sum = join.sources.iter().try_fold(0usize, |sum, source| {
+        sum.checked_add(values.size(*source).map_or(0, Capacity::get))
+    });
+    let expected = match sum {
+        Some(sum) if sum <= Capacity::MAX.get() => sum,
+        Some(sum) => return Err(VerifyError::JoinCapacity { at, sum }),
+        None => {
+            return Err(VerifyError::JoinCapacity {
+                at,
+                sum: usize::MAX,
+            });
+        }
+    };
     let found = values.size(join.out).map_or(0, Capacity::get);
     if found == expected {
         Ok(())
@@ -847,6 +910,7 @@ fn check_align<K: Kind>(
     delays: &[Delay<K>],
     align: &Align<K>,
     at: OpAt,
+    users: &mut [Option<OpAt>],
     number: impl Fn(K::Size) -> usize,
 ) -> Result<(), VerifyError> {
     let kind = K::KIND;
@@ -855,6 +919,14 @@ fn check_align<K: Kind>(
             at,
             kind,
             delay: align.delay.get(),
+        });
+    }
+    if let Some(first) = users[align.delay.get() as usize].replace(at) {
+        return Err(VerifyError::DelayShared {
+            kind,
+            delay: align.delay.get(),
+            first,
+            second: at,
         });
     }
     let expected = values.size(align.source).map_or(0, &number);

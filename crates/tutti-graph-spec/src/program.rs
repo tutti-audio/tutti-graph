@@ -1,13 +1,15 @@
 //! The program: the ops one block runs and the values they read and write.
 
 use crate::key::{AudioWire, EventWire, NodeKey, Port};
+use crate::spec::MAX_NODE_LATENCY;
 use core::fmt;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{Arrival, AudioInput};
+use tutti_graph_node::{Arrival, AudioInput, EventCapacity};
 use tutti_graph_pool::TaskId;
 use tutti_units::Samples;
+use tutti_units::Unit;
 
 mod sealed {
     /// The private half of [`Kind`](super::Kind): only this crate names a kind.
@@ -85,30 +87,49 @@ impl Kind for Event {
     type DelayKey = EventWire;
 }
 
-/// The most events an event value holds in one block.
+/// The most events one event value holds in one block, from `0` to [`Capacity::MAX`].
 ///
 /// A join's capacity is the sum of its sources' capacities, so it may exceed the capacity of any
-/// event output port.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// event output port. The ceiling is `4_194_304` events, four times the largest event output
+/// ([`EventCapacity`]): a run of that many events is `4_194_304 * 24` bytes, 96 MiB (an event is a
+/// 4-word message and its offset), which a run of an instance holds on a 32-bit target as well. A
+/// [`Spec`](crate::Spec) refuses the wire that would make a join pass it
+/// ([`EditError::JoinCapacity`](crate::EditError::JoinCapacity)) and the verifier refuses a plan
+/// whose join does ([`VerifyError::JoinCapacity`](crate::VerifyError::JoinCapacity)). Capacity `0`
+/// is the idle run's.
+///
+/// ```
+/// use tutti_graph_spec::Capacity;
+///
+/// assert_eq!(Capacity::new(256).map(Capacity::get), Some(256));
+/// assert_eq!(Capacity::new(Capacity::MAX.get() + 1), None);
+/// let two = Capacity::new(Capacity::MAX.get() / 2).unwrap();
+/// assert_eq!(two.checked_add(two), Some(Capacity::MAX));
+/// assert_eq!(Capacity::MAX.checked_add(Capacity::new(1).unwrap()), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(min = 0, max = 4_194_304))]
 pub struct Capacity(usize);
 
-impl Capacity {
-    /// A capacity of `events` events.
-    #[must_use]
-    pub const fn new(events: usize) -> Self {
-        Self(events)
-    }
+const _: () = assert!(
+    EventCapacity::MAX.get() <= Capacity::MAX.get(),
+    "an event output's capacity is a capacity"
+);
 
-    /// The number of events.
+impl Capacity {
+    /// This capacity and `other` together, or `None` if the sum is past [`Capacity::MAX`].
     #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
+    pub const fn checked_add(self, other: Self) -> Option<Self> {
+        match self.0.checked_add(other.0) {
+            Some(sum) => Self::new(sum),
+            None => None,
+        }
     }
 }
 
-impl fmt::Display for Capacity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+impl From<EventCapacity> for Capacity {
+    fn from(capacity: EventCapacity) -> Self {
+        Self(capacity.get())
     }
 }
 
@@ -224,7 +245,16 @@ pub enum AudioDelayKey {
     Output(Port<AudioInput>),
 }
 
-/// A delay line: what names it and its length in frames.
+/// The longest delay line a plan may hold: 15 360 000 frames, eight times [`MAX_NODE_LATENCY`].
+///
+/// A delay is the difference of two arrivals, and an arrival is a sum of the latencies on a path of
+/// nodes, each at most [`MAX_NODE_LATENCY`]. The bound admits eight nodes in a row at that latency,
+/// which is 80 s at 192 kHz. A line of that length over two channels of `f64` is 245 MB, which an
+/// instance holds on a 32-bit target as well; one frame more is a
+/// [`VerifyError::DelayTooLong`](crate::VerifyError::DelayTooLong).
+pub const MAX_DELAY: Samples = Samples::new(8 * MAX_NODE_LATENCY.samples().get());
+
+/// A delay line: what names it and its length in frames, at most [`MAX_DELAY`].
 ///
 /// The renderer knows no latency figure: the length is the compiler's. A delay carries its contents
 /// to a later plan through its key.

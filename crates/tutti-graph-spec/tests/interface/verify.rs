@@ -4,9 +4,11 @@ use crate::fixture::{A, B, MIX, OUT, SRC, audio_value, diamond};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{Alignment, Arrival};
 use tutti_graph_spec::{
-    Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, NodeIndex, NodeKey,
-    Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan, VerifyError,
+    Arena, Audio, AudioDelayKey, Capacity, Check, Delay, Event, Input, Join, MAX_DELAY, NodeIndex,
+    NodeKey, Op, OpAt, Plan, RunId, Schedule, TaskId, ValueKind, ValueRef, VerifiedPlan,
+    VerifyError,
 };
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Samples;
 
 fn at(task: u32, op: usize) -> OpAt {
@@ -151,7 +153,7 @@ fn a_value_in_the_idle_run_is_refused() {
 #[test]
 fn an_event_value_in_the_idle_run_is_refused() {
     let error = refuse(|plan| {
-        plan.slots.events.sizes[0] = Capacity::new(8);
+        plan.slots.events.sizes[0] = Capacity::new(8).unwrap();
         plan.slots.events.of_value[0] = Arena::<Event>::idle();
     });
     assert!(
@@ -253,7 +255,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
             },
             events: Arena::<Event> {
                 of_value: [].into(),
-                sizes: [Capacity::new(0)].into(),
+                sizes: [Capacity::new(0).unwrap()].into(),
             },
         },
         schedule: stages(&[&[0]]),
@@ -390,8 +392,8 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
 #[test]
 fn an_event_output_of_the_wrong_capacity_is_refused() {
     let error = refuse(|plan| {
-        plan.program.events.sizes[0] = Capacity::new(4);
-        plan.slots.events.sizes[1] = Capacity::new(4);
+        plan.program.events.sizes[0] = Capacity::new(4).unwrap();
+        plan.slots.events.sizes[1] = Capacity::new(4).unwrap();
     });
     assert!(matches!(
         error,
@@ -492,8 +494,13 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 fn with_event_join(out: usize) -> (tutti_graph_spec::Spec, Plan) {
     let (spec, mut plan) = diamond();
     let e = tutti_graph_spec::ValueId::<Event>::new;
-    plan.program.events.sizes = [Capacity::new(8), Capacity::new(out)].into();
-    plan.slots.events.sizes = [Capacity::new(0), Capacity::new(8), Capacity::new(out)].into();
+    plan.program.events.sizes = [Capacity::new(8).unwrap(), Capacity::new(out).unwrap()].into();
+    plan.slots.events.sizes = [
+        Capacity::new(0).unwrap(),
+        Capacity::new(8).unwrap(),
+        Capacity::new(out).unwrap(),
+    ]
+    .into();
     plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
     let mut ops = ops_of(&mut plan, 3);
     ops.insert(
@@ -610,4 +617,135 @@ fn the_first_failing_check_is_the_error() {
         plan.slots.audio.of_value[4] = RunId::new(1);
     });
     assert_eq!(error.check(), Check::Ordered);
+}
+
+// Delays: one align for each delay line, and a bounded length.
+
+/// The diamond with a second align, of the value `mix.out`, that names delay `delay` and writes a
+/// new value in a run of its own.
+fn with_second_align(delay: u32) -> (tutti_graph_spec::Spec, Plan) {
+    let (spec, mut plan) = diamond();
+    let v = audio_value;
+    plan.program.audio = tutti_graph_spec::Values::<Audio>::new([ChannelCount::STEREO; 7]);
+    plan.slots.audio.sizes = [ChannelCount::STEREO; 7].into();
+    let mut runs = plan.slots.audio.of_value.to_vec();
+    runs.push(RunId::new(6));
+    plan.slots.audio.of_value = runs.into();
+    let mut ops = ops_of(&mut plan, 3);
+    ops.push(Op::AlignAudio(tutti_graph_spec::Align {
+        source: v(5),
+        out: v(6),
+        delay: tutti_graph_spec::DelayId::new(delay),
+    }));
+    plan.program.tasks[3].ops = ops.into();
+    (spec, plan)
+}
+
+#[test]
+fn two_aligns_that_name_one_delay_are_refused() {
+    let (spec, plan) = with_second_align(0);
+    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    assert_eq!(
+        error,
+        VerifyError::DelayShared {
+            kind: ValueKind::Audio,
+            delay: 0,
+            first: at(3, 0),
+            second: at(3, 3),
+        }
+    );
+    assert_eq!(error.check(), Check::WellFormed);
+}
+
+#[test]
+fn a_second_align_naming_a_missing_delay_is_the_unknown_delay_and_not_a_shared_one() {
+    // Delay 1 does not exist, so the refusal is the unknown delay and not a shared one.
+    let (spec, plan) = with_second_align(1);
+    assert!(matches!(
+        VerifiedPlan::verify(&spec, plan).unwrap_err(),
+        VerifyError::UnknownDelay { delay: 1, .. }
+    ));
+}
+
+#[test]
+fn a_delay_of_exactly_the_longest_length_is_accepted_and_one_frame_more_is_refused() {
+    let (spec, mut plan) = diamond();
+    plan.program.audio_delays[0].len = MAX_DELAY;
+    VerifiedPlan::verify(&spec, plan).unwrap();
+    let error = refuse(|plan| {
+        plan.program.audio_delays[0].len = Samples::new(MAX_DELAY.get() + 1);
+    });
+    assert_eq!(
+        error,
+        VerifyError::DelayTooLong {
+            kind: ValueKind::Audio,
+            delay: 0,
+            len: MAX_DELAY.get() + 1,
+        }
+    );
+    let error = refuse(|plan| plan.program.audio_delays[0].len = Samples::new(usize::MAX));
+    assert!(matches!(
+        error,
+        VerifyError::DelayTooLong {
+            len: usize::MAX,
+            ..
+        }
+    ));
+}
+
+// Capacity: a join's sum is a capacity.
+
+/// The diamond with an event join of `sources` copies of `e0` that writes a value of capacity `out`.
+fn with_wide_event_join(sources: usize, out: usize) -> (tutti_graph_spec::Spec, Plan) {
+    let (spec, mut plan) = diamond();
+    let e = tutti_graph_spec::ValueId::<Event>::new;
+    plan.program.events.sizes = [Capacity::new(8).unwrap(), Capacity::new(out).unwrap()].into();
+    plan.slots.events.sizes = [
+        Capacity::new(0).unwrap(),
+        Capacity::new(8).unwrap(),
+        Capacity::new(out).unwrap(),
+    ]
+    .into();
+    plan.slots.events.of_value = [RunId::new(1), RunId::new(2)].into();
+    let mut ops = ops_of(&mut plan, 3);
+    ops.insert(
+        0,
+        Op::JoinEvents(Join {
+            sources: vec![e(0); sources].into(),
+            out: e(1),
+        }),
+    );
+    plan.program.tasks[3].ops = ops.into();
+    (spec, plan)
+}
+
+#[test]
+fn a_join_of_events_that_sums_to_exactly_the_ceiling_is_accepted() {
+    // 524 288 sources of capacity 8 sum to 4 194 304, which is Capacity::MAX.
+    let (spec, plan) = with_wide_event_join(524_288, Capacity::MAX.get());
+    VerifiedPlan::verify(&spec, plan).unwrap();
+}
+
+#[test]
+fn a_join_of_events_that_sums_past_the_ceiling_is_refused_without_a_panic() {
+    let (spec, plan) = with_wide_event_join(524_289, Capacity::MAX.get());
+    let error = VerifiedPlan::verify(&spec, plan).unwrap_err();
+    assert_eq!(
+        error,
+        VerifyError::JoinCapacity {
+            at: at(3, 0),
+            sum: 4_194_312,
+        }
+    );
+    assert_eq!(error.check(), Check::WellFormed);
+}
+
+#[test]
+fn capacity_keeps_its_range() {
+    check_range_contract(&RangeContract {
+        new: Capacity::new,
+        get: Capacity::get,
+        valid: &[0, 1, 4_194_304],
+        invalid: &[4_194_305, usize::MAX],
+    });
 }

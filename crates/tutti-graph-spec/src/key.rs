@@ -1,7 +1,7 @@
 //! The names a `Spec` is built from: node keys, ports and wires.
 
 use core::fmt;
-use tutti_graph_node::{AudioInput, AudioOutput, EventInput, EventOutput};
+use tutti_graph_node::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};
 
 /// The key of a node or an output: a `u64` the caller supplies, unique in a [`Spec`](crate::Spec).
 ///
@@ -49,6 +49,13 @@ pub struct Port<P> {
     pub index: P,
 }
 
+impl<P: PortIndex> fmt::Display for Port<P> {
+    /// Prints the port as `audio output 0 of node 3`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of node {}", self.index, self.key)
+    }
+}
+
 impl<P> Port<P> {
     /// The port `index` of the node `key`.
     #[must_use]
@@ -67,6 +74,13 @@ pub struct Wire<O, I> {
     pub from: Port<O>,
     /// The input port the wire feeds.
     pub to: Port<I>,
+}
+
+impl<O: PortIndex, I: PortIndex> fmt::Display for Wire<O, I> {
+    /// Prints the wire as `audio output 0 of node 1 -> audio input 0 of node 2`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} -> {}", self.from, self.to)
+    }
 }
 
 impl<O, I> Wire<O, I> {
@@ -90,6 +104,15 @@ pub enum AnyWire {
     Audio(AudioWire),
     /// An event wire.
     Event(EventWire),
+}
+
+impl fmt::Display for AnyWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Audio(wire) => wire.fmt(f),
+            Self::Event(wire) => wire.fmt(f),
+        }
+    }
 }
 
 impl From<AudioWire> for AnyWire {

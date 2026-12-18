@@ -403,6 +403,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-graph-node",
  "tutti-graph-pool",
+ "tutti-test-support",
  "tutti-units",
 ]
 

@@ -30,6 +30,10 @@ tutti-buffers.workspace = true
 # The `Error` derive of the crate's errors.
 thiserror.workspace = true
 
+[dev-dependencies]
+# `check_range_contract`, the check of `Capacity`.
+tutti-test-support.workspace = true
+
 [[test]]
 name = "interface"
 path = "tests/interface/main.rs"

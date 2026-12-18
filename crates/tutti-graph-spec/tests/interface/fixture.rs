@@ -183,7 +183,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         nodes: [SRC, A, B, MIX].into(),
         tasks: tasks.into(),
         audio: Values::<Audio>::new([ChannelCount::STEREO; 6]),
-        events: Values::<Event>::new([Capacity::new(8)]),
+        events: Values::<Event>::new([Capacity::new(8).unwrap()]),
         audio_delays: [Delay {
             key: AudioDelayKey::Wire(a_to_mix),
             len: Samples::new(64),
@@ -199,7 +199,7 @@ pub(crate) fn diamond() -> (Spec, Plan) {
         },
         events: Arena::<Event> {
             of_value: [RunId::new(1)].into(),
-            sizes: [Capacity::new(0), Capacity::new(8)].into(),
+            sizes: [Capacity::new(0).unwrap(), Capacity::new(8).unwrap()].into(),
         },
     };
     let schedule = Schedule::new([

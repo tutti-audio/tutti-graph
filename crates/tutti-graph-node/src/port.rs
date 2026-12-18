@@ -1,5 +1,6 @@
 //! The port index types.
 
+use crate::declaration::PortKind;
 use core::fmt;
 
 mod sealed {
@@ -30,12 +31,18 @@ mod sealed {
 ///     }
 /// }
 /// ```
-pub trait PortIndex: sealed::Sealed + Copy + fmt::Debug + Eq + core::hash::Hash + Ord {
+pub trait PortIndex:
+    sealed::Sealed + Copy + fmt::Debug + fmt::Display + Eq + core::hash::Hash + Ord
+{
+    /// The kind of port the index names.
+    const KIND: PortKind;
+
     /// The position in the declaration's list of ports of this kind.
     fn position(self) -> usize;
 }
 
-/// The index of an audio input port of a node: a position in its declaration.
+/// The index of an audio input port of a node: a position in its declaration. It prints as, for
+/// instance, `audio input 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AudioInput(u8);
 
@@ -57,7 +64,15 @@ impl sealed::Sealed for AudioInput {
     }
 }
 
+impl fmt::Display for AudioInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", Self::KIND, self.0)
+    }
+}
+
 impl PortIndex for AudioInput {
+    const KIND: PortKind = PortKind::AudioInput;
+
     fn position(self) -> usize {
         usize::from(self.0)
     }
@@ -69,7 +84,15 @@ impl sealed::Sealed for AudioOutput {
     }
 }
 
+impl fmt::Display for AudioOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", Self::KIND, self.0)
+    }
+}
+
 impl PortIndex for AudioOutput {
+    const KIND: PortKind = PortKind::AudioOutput;
+
     fn position(self) -> usize {
         usize::from(self.0)
     }
@@ -81,7 +104,15 @@ impl sealed::Sealed for EventInput {
     }
 }
 
+impl fmt::Display for EventInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", Self::KIND, self.0)
+    }
+}
+
 impl PortIndex for EventInput {
+    const KIND: PortKind = PortKind::EventInput;
+
     fn position(self) -> usize {
         usize::from(self.0)
     }
@@ -93,7 +124,15 @@ impl sealed::Sealed for EventOutput {
     }
 }
 
+impl fmt::Display for EventOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", Self::KIND, self.0)
+    }
+}
+
 impl PortIndex for EventOutput {
+    const KIND: PortKind = PortKind::EventOutput;
+
     fn position(self) -> usize {
         usize::from(self.0)
     }
