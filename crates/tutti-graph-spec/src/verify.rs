@@ -7,11 +7,12 @@
 use crate::key::NodeKey;
 use crate::plan::Plan;
 use crate::program::{
-    Align, Audio, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueKind, Values,
+    Align, Audio, Delay, Event, Input, Join, Kind, NodeIndex, Op, ValueId, ValueKind, Values,
 };
 use crate::slots::Arena;
 use crate::spec::{MAX_LATENCY, PortRef, Spec};
 use core::fmt;
+use tutti_buffers::ChannelCount;
 use tutti_graph_node::{EventCapacity, PortKind};
 use tutti_graph_pool::TaskId;
 
@@ -387,17 +388,27 @@ impl Facts {
     }
 }
 
-fn audio(id: crate::program::ValueId<Audio>) -> ValueRef {
+fn value_ref<K: Kind>(id: ValueId<K>) -> ValueRef {
     ValueRef {
-        kind: ValueKind::Audio,
+        kind: K::KIND,
         id: id.get(),
     }
 }
 
-fn events(id: crate::program::ValueId<Event>) -> ValueRef {
-    ValueRef {
-        kind: ValueKind::Event,
-        id: id.get(),
+/// How a size of a kind counts: channels for audio, events for events (none for the idle run).
+trait Count: Kind {
+    fn count(size: Self::Size) -> usize;
+}
+
+impl Count for Audio {
+    fn count(size: ChannelCount) -> usize {
+        size.count()
+    }
+}
+
+impl Count for Event {
+    fn count(size: Option<EventCapacity>) -> usize {
+        size.map_or(0, EventCapacity::get)
     }
 }
 
@@ -410,31 +421,31 @@ fn accesses(op: &Op, reads: &mut Vec<ValueRef>, writes: &mut Vec<ValueRef>) {
     match op {
         Op::Process(p) => {
             reads.extend(p.audio.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(audio(*v)),
+                Input::Value(v) => Some(value_ref(*v)),
                 Input::Idle => None,
             }));
             reads.extend(p.events.inputs.iter().filter_map(|i| match i {
-                Input::Value(v) => Some(events(*v)),
+                Input::Value(v) => Some(value_ref(*v)),
                 Input::Idle => None,
             }));
-            writes.extend(p.audio.outputs.iter().map(|v| audio(*v)));
-            writes.extend(p.events.outputs.iter().map(|v| events(*v)));
+            writes.extend(p.audio.outputs.iter().map(|v| value_ref(*v)));
+            writes.extend(p.events.outputs.iter().map(|v| value_ref(*v)));
         }
         Op::JoinAudio(j) => {
-            reads.extend(j.sources.iter().map(|v| audio(*v)));
-            writes.push(audio(j.out));
+            reads.extend(j.sources.iter().map(|v| value_ref(*v)));
+            writes.push(value_ref(j.out));
         }
         Op::JoinEvents(j) => {
-            reads.extend(j.sources.iter().map(|v| events(*v)));
-            writes.push(events(j.out));
+            reads.extend(j.sources.iter().map(|v| value_ref(*v)));
+            writes.push(value_ref(j.out));
         }
         Op::AlignAudio(a) => {
-            reads.push(audio(a.source));
-            writes.push(audio(a.out));
+            reads.push(value_ref(a.source));
+            writes.push(value_ref(a.out));
         }
         Op::AlignEvents(a) => {
-            reads.push(events(a.source));
-            writes.push(events(a.out));
+            reads.push(value_ref(a.source));
+            writes.push(value_ref(a.out));
         }
     }
 }
@@ -461,8 +472,8 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
         return Err(VerifyError::OutputTable);
     }
 
-    let idle_audio = check_arena(&program.audio.values, &plan.slots.audio, |s| s.count())?;
-    check_arena(&program.events.values, &plan.slots.events, events_in)?;
+    let idle_audio = check_arena(&program.audio.values, &plan.slots.audio)?;
+    check_arena(&program.events.values, &plan.slots.events)?;
     check_delays(&program.audio.delays, |key| match key {
         crate::program::AudioDelayKey::Wire(w) => spec.contains_wire(*w),
         crate::program::AudioDelayKey::Output(port) => spec
@@ -537,7 +548,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         check_process(program, declaration, p, node, at, idle_audio)?;
                     }
                 }
-                Op::JoinAudio(j) => check_join(&program.audio.values, j, at, |s| s.count())?,
+                Op::JoinAudio(j) => check_join(&program.audio.values, j, at)?,
                 Op::JoinEvents(j) => check_join_events(&program.events.values, j, at)?,
                 Op::AlignAudio(a) => {
                     check_align(
@@ -546,7 +557,6 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         a,
                         at,
                         &mut audio_users,
-                        |s| s.count(),
                     )?;
                 }
                 Op::AlignEvents(a) => {
@@ -556,7 +566,6 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         a,
                         at,
                         &mut event_users,
-                        events_in,
                     )?;
                 }
             }
@@ -589,7 +598,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                 let Some(found) = program.audio.values.size(*v) else {
                     return Err(VerifyError::UnknownOutputValue {
                         output: *key,
-                        value: audio(*v),
+                        value: value_ref(*v),
                     });
                 };
                 if found.count() != expected {
@@ -599,7 +608,7 @@ fn well_formed(spec: &Spec, plan: &Plan) -> Result<Facts, VerifyError> {
                         found: found.count(),
                     });
                 }
-                facts.output_values.push(facts.index(audio(*v)));
+                facts.output_values.push(facts.index(value_ref(*v)));
             }
         }
     }
@@ -643,11 +652,7 @@ fn schedule_stages(plan: &Plan) -> Result<Vec<usize>, VerifyError> {
 
 /// Checks that an arena maps each value to a run of the value's size, and returns the idle run's
 /// size as a number.
-fn check_arena<K: Kind>(
-    values: &Values<K>,
-    arena: &Arena<K>,
-    number: impl Fn(K::Size) -> usize,
-) -> Result<usize, VerifyError> {
+fn check_arena<K: Count>(values: &Values<K>, arena: &Arena<K>) -> Result<usize, VerifyError> {
     let kind = K::KIND;
     let Some(idle) = arena.sizes.first() else {
         return Err(VerifyError::NoIdleRun { kind });
@@ -674,12 +679,12 @@ fn check_arena<K: Kind>(
             return Err(VerifyError::RunSize {
                 value,
                 run: run.get(),
-                expected: number(*size),
-                found: number(found),
+                expected: K::count(*size),
+                found: K::count(found),
             });
         }
     }
-    Ok(number(*idle))
+    Ok(K::count(*idle))
 }
 
 /// Checks that delays are sorted by key without repeat and that `known` accepts each key.
@@ -809,7 +814,7 @@ fn check_process(
         .enumerate()
     {
         let expected = capacity.get();
-        let found = program.events.values.size(*value).map_or(0, events_in);
+        let found = program.events.values.size(*value).map_or(0, Event::count);
         if found != expected {
             return Err(VerifyError::PortSize {
                 at,
@@ -823,20 +828,14 @@ fn check_process(
 }
 
 /// Checks that an audio join's sources and result have one width.
-fn check_join<K: Kind>(
-    values: &Values<K>,
-    join: &Join<K>,
-    at: OpAt,
-    number: impl Fn(K::Size) -> usize,
-) -> Result<(), VerifyError> {
-    let kind = K::KIND;
-    let expected = values.size(join.out).map_or(0, &number);
+fn check_join(values: &Values<Audio>, join: &Join<Audio>, at: OpAt) -> Result<(), VerifyError> {
+    let expected = values.size(join.out).map_or(0, Audio::count);
     for source in &join.sources {
-        let found = values.size(*source).map_or(0, &number);
+        let found = values.size(*source).map_or(0, Audio::count);
         if found != expected {
             return Err(VerifyError::OpSize {
                 at,
-                kind,
+                kind: ValueKind::Audio,
                 expected,
                 found,
             });
@@ -853,7 +852,7 @@ fn check_join_events(
     at: OpAt,
 ) -> Result<(), VerifyError> {
     let sum = join.sources.iter().try_fold(0usize, |sum, source| {
-        sum.checked_add(values.size(*source).map_or(0, events_in))
+        sum.checked_add(values.size(*source).map_or(0, Event::count))
     });
     let expected = match sum {
         Some(sum) if sum <= EventCapacity::MAX.get() => sum,
@@ -865,7 +864,7 @@ fn check_join_events(
             });
         }
     };
-    let found = values.size(join.out).map_or(0, events_in);
+    let found = values.size(join.out).map_or(0, Event::count);
     if found == expected {
         Ok(())
     } else {
@@ -879,13 +878,12 @@ fn check_join_events(
 }
 
 /// Checks that an align names a delay and moves a value into one of its own size.
-fn check_align<K: Kind>(
+fn check_align<K: Count>(
     values: &Values<K>,
     delays: &[Delay<K>],
     align: &Align<K>,
     at: OpAt,
     users: &mut [Option<OpAt>],
-    number: impl Fn(K::Size) -> usize,
 ) -> Result<(), VerifyError> {
     let kind = K::KIND;
     if align.delay.get() as usize >= delays.len() {
@@ -903,8 +901,8 @@ fn check_align<K: Kind>(
             second: at,
         });
     }
-    let expected = values.size(align.source).map_or(0, &number);
-    let found = values.size(align.out).map_or(0, &number);
+    let expected = values.size(align.source).map_or(0, K::count);
+    let found = values.size(align.out).map_or(0, K::count);
     if found == expected {
         Ok(())
     } else {
@@ -1001,9 +999,4 @@ fn stored(plan: &Plan, facts: &Facts) -> Result<(), VerifyError> {
         }
     }
     Ok(())
-}
-
-/// The events an event run or value of size `size` holds: none for the idle run.
-fn events_in(size: Option<EventCapacity>) -> usize {
-    size.map_or(0, EventCapacity::get)
 }
