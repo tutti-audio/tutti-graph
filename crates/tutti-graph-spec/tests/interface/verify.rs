@@ -227,7 +227,7 @@ fn a_delay_before_the_process_that_feeds_its_line_is_refused() {
 #[test]
 fn a_delay_after_its_feeder_in_the_feeders_own_task_is_accepted() {
     // A delay in the stage of the feeder but later in the same task is after it; in another task of
-    // that stage it is not. Here the line of S's events is tapped inside the task of S after its `NodeCall`.
+    // that stage it is not. Here the line of S's events is read by a delay inside the task of S after its `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let delay = stages[2][0].1.remove(1);
@@ -474,7 +474,7 @@ fn an_operation_never_writes_over_a_value_it_reads() {
 #[test]
 fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
     // A delay in a task after M writes a6. At the place of a5, the output value of M, it is refused; at the place
-    // of a4, which is free once M has run, it passes V3 (and the draft is refused later for the delay nobody needs).
+    // of a4, which is free once M has run, it passes the order check (and the draft is refused later for the delay nobody needs).
     let refuse_late_delay = |offset: u32| {
         let (topology, mut draft) = diamond();
         add_audio_value(&mut draft);
@@ -942,7 +942,7 @@ fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
     );
 }
 
-// V1, form: sums, delays and lines.
+// The form check: sums, delays and lines.
 
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
 fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {

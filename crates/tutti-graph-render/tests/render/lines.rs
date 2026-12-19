@@ -1,4 +1,4 @@
-//! Delay lines (D59, D60, R106 to R108): a delay reads its source a length back, a line that fits keeps
+//! Delay lines: a delay reads its source a length back, a line that fits keeps
 //! its ring across a swap, a longer line reads the frames before the swap from the old ring, the
 //! control side frees an old ring once the audio side lets it go, and the events of a line come out
 //! a length later, across a swap too.
