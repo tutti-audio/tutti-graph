@@ -3,7 +3,6 @@
 
 use crate::config;
 use tutti_buffers::{ChannelMap, Float, PlanesBuf};
-use tutti_events::EventBuf;
 use tutti_graph_node::{
     Alignment, Arrival, AudioInput, AudioMut, AudioOutput, Declaration, EventRate, Io, OutputFrame,
     PortViews, Processor, Rate, RenderMode,
@@ -92,12 +91,19 @@ fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
 
 #[test]
 fn a_port_index_out_of_range_for_silence_panics_by_name() {
-    let mut buffer = EventBuf::<Ump>::with_capacity(1);
-    let mut rate = EventRate::new(Rate::new(1), config(RenderMode::Realtime).max_block);
+    let mut slots = vec![
+        tutti_events::Timed {
+            offset: Samples::ZERO,
+            value: Ump::default(),
+        };
+        1
+    ];
+    let mut state = tutti_graph_node::EventPortState::new(EventRate::new(
+        Rate::new(1),
+        config(RenderMode::Realtime).max_block,
+    ));
     let mut views = PortViews::<f32>::new();
-    views
-        .push_event_output(&mut buffer, &mut rate, Frame::ZERO)
-        .unwrap();
+    views.push_event_output(&mut slots, &mut state).unwrap();
     let other = Declaration::new(Latency::ZERO)
         .audio_input(ChannelMap::MONO)
         .build()

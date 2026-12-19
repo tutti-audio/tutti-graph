@@ -410,7 +410,8 @@ impl ThreadPool {
 
     /// Runs `work` once for every task of `schedule` as [`for_each`](Self::for_each) does, and hands each task the
     /// value of `locals` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
-    /// one task at a time, so the value is the task's alone for its length and nothing is claimed or searched.
+    /// one task at a time, so the value is the task's alone for its length: it is claimed once per task, uncontended, and
+    /// nothing is searched.
     ///
     /// # Panics
     ///

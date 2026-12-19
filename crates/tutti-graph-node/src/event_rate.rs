@@ -1,5 +1,6 @@
-//! [`EventRate`], the check of an event port's rate at the push, and [`EventWriter`], the write view
-//! that applies it.
+//! [`EventRate`], the check of an event port's rate at the push, [`EventPortState`], what the
+//! renderer keeps of an event port between calls, and [`EventWriter`], the write view that applies
+//! the rate.
 
 use crate::rate::Rate;
 use tutti_buffers::MaxBlock;
@@ -14,7 +15,8 @@ use tutti_units::{Frame, Samples};
 /// The rate keeps the frames of its last `κ` events in a ring made with it, so a check and a record
 /// take constant time and allocate nothing; an event is refused when it would be the `κ + 1`th in a
 /// window, and a rate of zero refuses every event. The renderer makes one per event port when it
-/// builds an instance, and keeps it across blocks.
+/// builds an instance, and keeps it across blocks. The frames it is given never go back: a render's
+/// frame count only rises, and a new render is a new instance with new rates.
 #[derive(Clone, Debug)]
 pub struct EventRate {
     /// The frames of the events kept, a ring of `κ` slots, the oldest at `head`.
@@ -32,7 +34,8 @@ impl EventRate {
     ///
     /// # Panics
     ///
-    /// If `rate` is more than a `usize` counts: no port's buffer could hold its events either.
+    /// If `rate` is more than a `usize` counts, or than memory holds: the ring cannot be allocated,
+    /// and no port's buffer of that many events could be either.
     #[must_use]
     pub fn new(rate: Rate, window: MaxBlock) -> Self {
         let slots = usize::try_from(rate.get()).expect("a rate a buffer can hold");
@@ -42,6 +45,14 @@ impl EventRate {
             len: 0,
             window: window.samples().get() as u64,
             refused: 0,
+        }
+    }
+
+    /// Counts events already held at `offsets` in a block that starts at `block_start` against the
+    /// rate, as if each had been pushed.
+    pub(crate) fn count(&mut self, offsets: impl Iterator<Item = Samples>, block_start: Frame) {
+        for offset in offsets {
+            self.record(block_start.get().saturating_add(offset.get() as u64));
         }
     }
 
@@ -82,6 +93,53 @@ impl EventRate {
     }
 }
 
+/// What the renderer keeps of one event port of a node: the number of events stored in the port's
+/// slots and the port's [`EventRate`].
+///
+/// The renderer sets the count before a call (zero for an output, the input's count for an
+/// in-place port) and reads it after; the rate lives across blocks.
+#[derive(Clone, Debug)]
+pub struct EventPortState {
+    len: usize,
+    rate: EventRate,
+}
+
+impl EventPortState {
+    /// A port with no event stored and the rate `rate`.
+    #[must_use]
+    pub const fn new(rate: EventRate) -> Self {
+        Self { len: 0, rate }
+    }
+
+    /// The number of events stored in the port's slots.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no event is stored.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Sets the number of events stored in the port's slots.
+    pub const fn set_len(&mut self, len: usize) {
+        self.len = len;
+    }
+
+    /// The port's rate.
+    #[must_use]
+    pub const fn rate(&self) -> &EventRate {
+        &self.rate
+    }
+
+    /// The count and the rate, borrowed apart.
+    pub(crate) const fn parts(&mut self) -> (&mut usize, &mut EventRate) {
+        (&mut self.len, &mut self.rate)
+    }
+}
+
 /// The write view of an event port: the block's events, which a node appends to in order.
 ///
 /// A push is checked against the port's computed rate before it is stored, so a node that emits too
@@ -107,25 +165,18 @@ impl<'a> EventWriter<'a> {
         }
     }
 
-    /// Counts the events the port holds on entry against its rate: the input of an in-place port
-    /// fits its rate, so none leaves, and a push after them is checked against what is left.
-    pub(crate) fn count_held(&mut self) {
-        let start = self.block_start.get();
-        for event in self.events.as_events().iter() {
-            self.rate
-                .record(start.saturating_add(event.offset.get() as u64));
-        }
-    }
-
     /// Appends `item` if it keeps the events sorted and inside the block, the port has room, and the
-    /// port stays within its computed rate. The checks run in that order, so the error does not
-    /// depend on how many events the window already holds.
+    /// port stays within its computed rate.
+    ///
+    /// An event past the block or out of order is refused as such whether or not the rate has room,
+    /// so the error does not depend on how many events the window holds. The renderer gives a port
+    /// at least as many slots as its rate, so an event the rate allows always has room.
     ///
     /// # Errors
     ///
-    /// The refusals of [`EventsMut::push`], and [`PushError::Full`] for an event past the rate, each
-    /// carrying `item` back. An event refused past the rate is counted in
-    /// [`EventRate::refused`].
+    /// [`PushError::PastBlock`] and [`PushError::OutOfOrder`], and [`PushError::Full`] for an event
+    /// past the rate or past the slots, each carrying `item` back. An event refused past the rate
+    /// is counted in [`EventRate::refused`].
     pub fn push(&mut self, item: Timed<Ump>) -> Result<(), PushError<Ump>> {
         let frame = self
             .block_start

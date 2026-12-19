@@ -28,7 +28,7 @@ Each task counts its unfinished predecessors; the thread that finishes the last 
 
 `for_each` allocates, frees, locks and waits for nothing but the tasks in flight on threads that already entered: it never waits for a worker that has not joined. Dropping the pool stops it and wakes every worker, whose `run` then returns; the executor that started the threads joins them.
 
-This is the only crate of the graph with `unsafe`: one block, a worker that dereferences the caller's job while it is counted inside the block. The loom models in `tests/loom.rs` run the shipped code.
+The crate holds `unsafe` in two places, each with its `SAFETY` comments: the `ExclusiveCell` behind a node's processor and each participant's `Locals` value, and the pool's job, which a worker dereferences while it is counted inside the block, with the panic slot beside it. The loom models in `tests/loom.rs` run the shipped code.
 
 ## Minimum Rust version
 

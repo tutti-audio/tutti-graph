@@ -37,15 +37,82 @@
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
     AudioInput, AudioMut, AudioOutput, Declaration, EmptyBlock, EventInput, EventMut, EventOutput,
-    EventRate, EventSource, Io, Node, OutputFrame, PortIndex, PortViews, PrepareError, Processor,
-    Rate, RenderConfig,
+    EventPortState, EventRate, EventSource, Io, Node, OutputFrame, PortIndex, PortViews,
+    PrepareError, Processor, Rate, RenderConfig,
 };
 use arrayvec::ArrayVec;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
-use tutti_events::EventBuf;
+use tutti_events::{Events, EventsMut, Timed};
 use tutti_rt_panic::{Fuse, Fused, Payload};
 use tutti_ump::Ump;
 use tutti_units::Samples;
+
+/// The events of one event port of a [`NodeRig`]: slots of a fixed count and the number of events
+/// stored in them, as the renderer keeps an event value.
+#[derive(Clone, Debug)]
+pub struct EventSlots {
+    slots: Box<[Timed<Ump>]>,
+    len: usize,
+}
+
+impl EventSlots {
+    /// Room for `capacity` events, none stored.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            slots: vec![
+                Timed {
+                    offset: Samples::ZERO,
+                    value: Ump::default(),
+                };
+                capacity
+            ]
+            .into_boxed_slice(),
+            len: 0,
+        }
+    }
+
+    /// The number of events stored.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether no event is stored.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Removes every event.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// The events stored, in a block of `frames` frames.
+    ///
+    /// # Panics
+    ///
+    /// If an event is at or past `frames`.
+    #[must_use]
+    pub fn events(&self, frames: Samples) -> Events<'_, Ump> {
+        Events::new(self.stored(), frames).expect("the events are inside the block")
+    }
+
+    /// The events stored, to add to in a block of `frames` frames.
+    ///
+    /// # Panics
+    ///
+    /// If an event is at or past `frames`.
+    pub fn events_mut(&mut self, frames: Samples) -> EventsMut<'_, Ump> {
+        EventsMut::new(&mut self.slots, &mut self.len, frames)
+            .expect("the events are inside the block")
+    }
+
+    fn stored(&self) -> &[Timed<Ump>] {
+        self.slots.get(..self.len).unwrap_or(&self.slots)
+    }
+}
 
 /// One node and the buffers of its ports, run block by block as the renderer runs it.
 pub struct NodeRig<F: Float> {
@@ -55,12 +122,12 @@ pub struct NodeRig<F: Float> {
     audio_inputs: Vec<PlanesBuf<F>>,
     audio_outputs: Vec<PlanesBuf<F>>,
     audio_muts: Vec<PlanesBuf<F>>,
-    event_inputs: Vec<EventBuf<Ump>>,
-    event_outputs: Vec<EventBuf<Ump>>,
-    event_muts: Vec<EventBuf<Ump>>,
+    event_inputs: Vec<EventSlots>,
+    event_outputs: Vec<EventSlots>,
+    event_muts: Vec<EventSlots>,
     /// The rate of each event output, then of each in-place event port, kept across blocks.
-    output_rates: Vec<EventRate>,
-    mut_rates: Vec<EventRate>,
+    output_rates: Vec<EventPortState>,
+    mut_rates: Vec<EventPortState>,
     /// Whether the last call marked each audio output silent, and whether it reported rest.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     rest: bool,
@@ -126,7 +193,7 @@ impl<F: Float> NodeRig<F> {
         let event_inputs = declaration
             .event_inputs()
             .iter()
-            .map(|_| EventBuf::with_capacity(slots(input_rate)))
+            .map(|_| EventSlots::with_capacity(slots(input_rate)))
             .collect();
         let rate_of = |source: EventSource| {
             declaration
@@ -145,19 +212,19 @@ impl<F: Float> NodeRig<F> {
             .collect();
         let event_outputs = output_sources
             .iter()
-            .map(|&rate| EventBuf::with_capacity(slots(rate)))
+            .map(|&rate| EventSlots::with_capacity(slots(rate)))
             .collect();
         let event_muts = mut_sources
             .iter()
-            .map(|&rate| EventBuf::with_capacity(slots(rate)))
+            .map(|&rate| EventSlots::with_capacity(slots(rate)))
             .collect();
         let output_rates = output_sources
             .iter()
-            .map(|&rate| EventRate::new(rate, config.max_block))
+            .map(|&rate| EventPortState::new(EventRate::new(rate, config.max_block)))
             .collect();
         let mut_rates = mut_sources
             .iter()
-            .map(|&rate| EventRate::new(rate, config.max_block))
+            .map(|&rate| EventPortState::new(EventRate::new(rate, config.max_block)))
             .collect();
         Self {
             declaration,
@@ -211,12 +278,12 @@ impl<F: Float> NodeRig<F> {
     }
 
     /// The events at event input `port`, to fill before a [`run`](Self::run) through
-    /// [`EventBuf::events_mut`].
+    /// [`EventSlots::events_mut`].
     ///
     /// # Panics
     ///
     /// If `port` is not a port of this rig's declaration.
-    pub fn event_input_mut(&mut self, port: EventInput) -> &mut EventBuf<Ump> {
+    pub fn event_input_mut(&mut self, port: EventInput) -> &mut EventSlots {
         &mut self.event_inputs[port.position()]
     }
 
@@ -236,7 +303,7 @@ impl<F: Float> NodeRig<F> {
     /// # Panics
     ///
     /// If `port` is not a port of this rig's declaration.
-    pub fn event_mut(&mut self, port: EventMut) -> &mut EventBuf<Ump> {
+    pub fn event_mut(&mut self, port: EventMut) -> &mut EventSlots {
         &mut self.event_muts[port.position()]
     }
 
@@ -260,7 +327,7 @@ impl<F: Float> NodeRig<F> {
     ///
     /// If `port` is not a port of this rig's declaration.
     #[must_use]
-    pub fn event_output(&self, port: EventOutput) -> &EventBuf<Ump> {
+    pub fn event_output(&self, port: EventOutput) -> &EventSlots {
         &self.event_outputs[port.position()]
     }
 
@@ -286,7 +353,7 @@ impl<F: Float> NodeRig<F> {
         self.output_rates
             .iter()
             .chain(&self.mut_rates)
-            .map(EventRate::refused)
+            .map(|state| state.rate().refused())
             .sum()
     }
 
@@ -319,7 +386,7 @@ impl<F: Float> NodeRig<F> {
                 .iter_mut()
                 .for_each(|plane| plane.fill(nan));
         }
-        self.event_outputs.iter_mut().for_each(EventBuf::clear);
+        self.event_outputs.iter_mut().for_each(EventSlots::clear);
         let Self {
             processor,
             audio_inputs,
@@ -333,7 +400,6 @@ impl<F: Float> NodeRig<F> {
             fuse,
             ..
         } = self;
-        let start = output.block_start();
         let mut views = PortViews::new();
         for buf in audio_inputs.iter() {
             views
@@ -347,12 +413,13 @@ impl<F: Float> NodeRig<F> {
         }
         for buf in event_inputs.iter() {
             views
-                .push_event_input(buf)
+                .push_event_input(buf.stored())
                 .expect("the declaration bounds the ports");
         }
-        for (buf, rate) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
+        for (buf, state) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
+            state.set_len(buf.len);
             views
-                .push_event_output(buf, rate, start)
+                .push_event_output(&mut buf.slots, state)
                 .expect("the declaration bounds the ports");
         }
         for buf in audio_muts.iter_mut() {
@@ -360,9 +427,10 @@ impl<F: Float> NodeRig<F> {
                 .push_audio_mut(buf.as_planes_mut(), false)
                 .expect("the declaration bounds the ports");
         }
-        for (buf, rate) in event_muts.iter_mut().zip(mut_rates.iter_mut()) {
+        for (buf, state) in event_muts.iter_mut().zip(mut_rates.iter_mut()) {
+            state.set_len(buf.len);
             views
-                .push_event_mut(buf, rate, start)
+                .push_event_mut(&mut buf.slots, state)
                 .expect("the declaration bounds the ports");
         }
         let mut io = Io::new(&mut views, frames, output)?;
@@ -372,6 +440,12 @@ impl<F: Float> NodeRig<F> {
             views.audio_outputs_marked_silent().collect();
         let rest = views.rest_reported();
         drop(views);
+        for (buf, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
+            buf.len = state.len();
+        }
+        for (buf, state) in self.event_muts.iter_mut().zip(&self.mut_rates) {
+            buf.len = state.len();
+        }
         self.marked_silent = marked_silent;
         self.rest = rest;
         match ran {
@@ -396,7 +470,7 @@ impl<F: Float> NodeRig<F> {
         self.event_outputs
             .iter_mut()
             .chain(&mut self.event_muts)
-            .for_each(EventBuf::clear);
+            .for_each(EventSlots::clear);
     }
 
     /// Whether every sample of every audio output over the last block is finite.
