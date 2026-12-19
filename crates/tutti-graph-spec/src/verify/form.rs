@@ -417,8 +417,8 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
     Ok(sums)
 }
 
-/// Every delay reads a line the graph needs, within its length, writes the line's size, and no two
-/// read one line the same length back.
+/// Every delay reads a line the graph needs, within its length, writes the size of what it delivers,
+/// and no two read one line the same length back for the same plans.
 fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>, VerifyError> {
     let mut taps: Taps<K> = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
@@ -439,12 +439,13 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
                 line_length: line.length,
             });
         }
-        operation_size::<K>(at, K::units(line.size), K::size(draft, delay.output))?;
+        let key = (delay.line, delay.length.get(), delay.sent);
+        operation_size::<K>(at, K::tap_size(derived, key), K::size(draft, delay.output))?;
         let tap = Tap {
             at,
             output: delay.output,
         };
-        if let Some(first) = taps.insert((delay.line, delay.length.get()), tap) {
+        if let Some(first) = taps.insert((delay.line, delay.length.get(), delay.sent), tap) {
             return Err(VerifyError::DuplicateTap {
                 line: K::any_source(delay.line),
                 length: delay.length,

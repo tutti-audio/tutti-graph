@@ -10,7 +10,7 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
     let topology = diamond();
     let plan = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -80,7 +80,7 @@ fn the_compiler_is_deterministic() {
     let topology = random_graph(5, 20, 2);
     let first = draft(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -89,7 +89,7 @@ fn the_compiler_is_deterministic() {
         first,
         draft(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default()
         )
@@ -106,14 +106,14 @@ fn every_random_graph_compiles_to_a_plan() {
         // The baseline's draft is a plan too: the verifier checks every strategy's output.
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::baseline(),
         )
         .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )
@@ -194,10 +194,10 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
             for strategy in [Strategy::default(), Strategy::baseline()] {
                 Plan::verify(
                     &topology,
-                    &tutti_graph_spec::RateFloors::new(),
+                    &tutti_graph_spec::Lifetimes::new(),
                     tutti_graph_plan::draft(
                         &topology,
-                        &tutti_graph_spec::RateFloors::new(),
+                        &tutti_graph_spec::Lifetimes::new(),
                         &Weights::default(),
                         &strategy,
                     )
@@ -242,7 +242,7 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     }
     let plan = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -293,7 +293,7 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
     // `u32::MAX`.
     let error = draft(
         &multiplied(4095),
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -309,7 +309,7 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
     let fits = 4094;
     draft(
         &multiplied(fits),
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )

@@ -222,6 +222,8 @@ pub struct Delay<K: SignalKind> {
     pub line: K::LineSource,
     /// How far back the read is, in frames.
     pub length: Samples,
+    /// Which events it delivers: those of the plans its wire was in. Audio has no such choice.
+    pub sent: K::Sent,
     /// The value written.
     pub output: ValueId<K>,
 }

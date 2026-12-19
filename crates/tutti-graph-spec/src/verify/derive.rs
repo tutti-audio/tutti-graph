@@ -1,8 +1,8 @@
 //! What the verifier derives from the graph by its own walk: arrivals, rates, the delays the timing
-//! needs and the lines they read.
+//! and the retired wires need and the lines they read.
 
+use crate::lifetime::{Lifetimes, RetiredWire, Sent};
 use crate::program::{DelayLine, DelayLines};
-use crate::rates::RateFloors;
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::timing::{length, through};
 use crate::topology::Topology;
@@ -18,17 +18,17 @@ pub(super) struct Derived {
     latency: BTreeMap<NodeKey, Latency>,
     arrival: BTreeMap<NodeKey, u64>,
     alignment: u64,
-    source_rates: BTreeMap<Port<EventSource>, Rate>,
-    /// What each source's node may push: its rate without its own floor.
-    pub(super) push_limits: BTreeMap<Port<EventSource>, Rate>,
-    pub(super) audio_taps: BTreeSet<(AudioLineSource, usize)>,
-    pub(super) event_taps: BTreeSet<(Port<EventSource>, usize)>,
+    pub(super) source_rates: BTreeMap<Port<EventSource>, Rate>,
+    pub(super) audio_taps: BTreeSet<(AudioLineSource, usize, ())>,
+    pub(super) event_taps: BTreeSet<(Port<EventSource>, usize, Sent)>,
+    /// The generations of the wires and the retired wires.
+    pub(super) lifetimes: Lifetimes,
     pub(super) audio_lines: DelayLines<AudioSignal>,
     pub(super) event_lines: DelayLines<EventSignal>,
 }
 
 impl Derived {
-    pub(super) fn new(topology: &Topology, floors: &RateFloors) -> Self {
+    pub(super) fn new(topology: &Topology, lifetimes: &Lifetimes) -> Self {
         let latency: BTreeMap<NodeKey, Latency> = topology
             .nodes()
             .chain(topology.outputs())
@@ -48,9 +48,8 @@ impl Derived {
             .collect();
         let mut arrival: BTreeMap<NodeKey, u64> = latency.keys().map(|&node| (node, 0)).collect();
         let mut source_rates = BTreeMap::new();
-        let mut push_limits = BTreeMap::new();
         while let Some(node) = ready.pop_front() {
-            add_source_rates(topology, floors, node, &mut source_rates, &mut push_limits);
+            add_source_rates(topology, lifetimes, node, &mut source_rates);
             let after = through(arrival[&node], latency[&node]);
             for &target in targets.get(&node).into_iter().flatten() {
                 let at = arrival.entry(target).or_default();
@@ -72,9 +71,9 @@ impl Derived {
             arrival,
             alignment,
             source_rates,
-            push_limits,
             audio_taps: BTreeSet::new(),
             event_taps: BTreeSet::new(),
+            lifetimes: lifetimes.clone(),
             audio_lines: DelayLines::new([]),
             event_lines: DelayLines::new([]),
         };
@@ -82,7 +81,7 @@ impl Derived {
         derived
     }
 
-    /// The delays the timing needs, and the lines that hold them.
+    /// The delays the timing and the retired wires need, and the lines that hold them.
     fn add_taps(&mut self, topology: &Topology) {
         for wire in topology.wires() {
             let slack = self.wire_slack(wire);
@@ -90,25 +89,33 @@ impl Derived {
                 continue;
             }
             match wire {
-                Wire::Audio { from, .. } => self
-                    .audio_taps
-                    .insert((AudioLineSource::Source(from), slack)),
-                Wire::Event { from, .. } => self.event_taps.insert((from, slack)),
+                Wire::Audio { from, .. } => {
+                    self.audio_taps
+                        .insert((AudioLineSource::Source(from), slack, ()))
+                }
+                Wire::Event { from, to } => {
+                    let sent = self.lifetimes.sent(from, to);
+                    self.event_taps.insert((from, slack, sent))
+                }
             };
+        }
+        for wire in delivering(topology, &self.lifetimes) {
+            self.event_taps
+                .insert((wire.from(), wire.length().get(), wire.sent()));
         }
         for (output, _) in topology.outputs() {
             let slack = self.output_slack(output);
             if let (true, Some(line)) = (slack > 0, output_line(topology, output)) {
-                self.audio_taps.insert((line, slack));
+                self.audio_taps.insert((line, slack, ()));
             }
         }
         let mut audio: BTreeMap<AudioLineSource, usize> = BTreeMap::new();
-        for &(source, slack) in &self.audio_taps {
+        for &(source, slack, ()) in &self.audio_taps {
             let longest = audio.entry(source).or_default();
             *longest = (*longest).max(slack);
         }
         let mut events: BTreeMap<Port<EventSource>, usize> = BTreeMap::new();
-        for &(source, slack) in &self.event_taps {
+        for &(source, slack, _) in &self.event_taps {
             let longest = events.entry(source).or_default();
             *longest = (*longest).max(slack);
         }
@@ -117,10 +124,18 @@ impl Derived {
             length: Samples::new(longest),
             size: audio_line_width(topology, source),
         }));
-        self.event_lines = DelayLines::new(events.into_iter().map(|(source, longest)| DelayLine {
-            source,
-            length: Samples::new(longest),
-            size: self.source_rate(source),
+        // A line keeps the events some delay of it delivers: those its source sends now, and those
+        // the retired wires from it still carry.
+        self.event_lines = DelayLines::new(events.into_iter().map(|(source, longest)| {
+            DelayLine {
+                source,
+                length: Samples::new(longest),
+                size: self
+                    .lifetimes
+                    .retired_from(source)
+                    .map(RetiredWire::rate)
+                    .fold(self.source_rate(source), Rate::max),
+            }
         }));
     }
 
@@ -153,36 +168,49 @@ impl Derived {
     }
 }
 
-/// Adds the rates and push limits of the event sources of `node`, whose predecessors are all
-/// walked: a rate is the larger of the push limit and the source's floor.
+/// Adds the rates of the event sources of `node`, whose predecessors are all walked: what its
+/// declaration states over the rates of its sinks, each the sum of its wires' sources and of the
+/// retired wires into it.
 fn add_source_rates(
     topology: &Topology,
-    floors: &RateFloors,
+    lifetimes: &Lifetimes,
     node: NodeKey,
     rates: &mut BTreeMap<Port<EventSource>, Rate>,
-    push_limits: &mut BTreeMap<Port<EventSource>, Rate>,
 ) {
     let Some(declaration) = topology.declaration(node) else {
         return;
     };
     let sink_rate = |sink: EventSink| {
+        let port = Port::new(node, sink);
         topology
-            .event_sources(Port::new(node, sink))
+            .event_sources(port)
             .map(|source| rates.get(&source).copied().unwrap_or(Rate::ZERO))
+            .chain(lifetimes.retired_into(port).map(RetiredWire::rate))
             .fold(Rate::ZERO, Rate::saturating_add)
     };
     let made: Vec<(Port<EventSource>, Rate)> = ends::event_sources(declaration)
         .map(|source| {
-            let limit = declaration
+            let rate = declaration
                 .event_rate(source, sink_rate)
                 .unwrap_or(Rate::ZERO);
-            (Port::new(node, source), limit)
+            (Port::new(node, source), rate)
         })
         .collect();
-    for (port, limit) in made {
-        rates.insert(port, limit.max(floors.get(port)));
-        push_limits.insert(port, limit);
-    }
+    rates.extend(made);
+}
+
+/// The retired wires of `lifetimes` that deliver events: those with a line, into a sink the graph
+/// has. A wire with no line delivers nothing more; it only counts its rate.
+pub(super) fn delivering<'a>(
+    topology: &'a Topology,
+    lifetimes: &'a Lifetimes,
+) -> impl Iterator<Item = &'a RetiredWire> + 'a {
+    lifetimes.retired().filter(move |wire| {
+        wire.length() > Samples::ZERO
+            && topology
+                .declaration(wire.to().node)
+                .is_some_and(|declaration| ends::has_event_sink(declaration, wire.to().index))
+    })
 }
 
 /// The input port of the output `output`.

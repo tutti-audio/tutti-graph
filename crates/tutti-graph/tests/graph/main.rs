@@ -1,4 +1,4 @@
-//! The graph's tests through the public API: commits, the memory, the rate floors, the log, silence and rest, in-place
+//! The graph's tests through the public API: commits, the memory, retired wires, the log, silence and rest, in-place
 //! ports, random graphs and the figures of whole graphs. The binary installs `AllocDisabler`, so an allocation or a
 //! free inside an `assert_no_alloc` closure aborts.
 
@@ -10,12 +10,12 @@ static ALLOC: AllocDisabler = AllocDisabler;
 mod commit;
 mod concurrent;
 mod figures;
-mod floors;
 mod in_place;
 mod log;
 mod memory;
 mod nodes;
 mod random;
 mod rates;
+mod retired;
 mod rig;
 mod silence;

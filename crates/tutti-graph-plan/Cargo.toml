@@ -30,6 +30,10 @@ tutti-buffers.workspace = true
 # The `Error` derive of `CompileError`.
 thiserror.workspace = true
 
+[dev-dependencies]
+# `Generation`: the plans a retired wire delivers the events of.
+tutti-rt-seqlock.workspace = true
+
 [[test]]
 name = "interface"
 path = "tests/interface/main.rs"

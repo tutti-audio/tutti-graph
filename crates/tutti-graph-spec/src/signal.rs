@@ -1,5 +1,6 @@
 //! The two signals of a graph, audio and events, and what differs between them in a program.
 
+use crate::lifetime::Sent;
 use crate::program::{InPlace, Process};
 use crate::wire::{NodeKey, Port};
 use core::fmt;
@@ -47,6 +48,10 @@ pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'st
 
     /// What the silence a port with no wire reads states: its channels for audio, nothing for events.
     type Silence: Copy + fmt::Debug + Eq + Ord + Hash;
+
+    /// Which events a delay delivers: the plans whose events it reads for events ([`Sent`]), nothing
+    /// for audio, whose lines keep no generation.
+    type Sent: Copy + fmt::Debug + Eq + Ord + Hash;
 
     /// The port a sum of wires fills.
     type Sink: Copy + fmt::Debug + Eq + Ord + Hash + fmt::Display;
@@ -97,6 +102,7 @@ impl SignalKind for AudioSignal {
     type Size = ChannelCount;
     type LineSource = AudioLineSource;
     type Silence = ChannelCount;
+    type Sent = ();
     type Sink = Port<AudioSink>;
 
     fn units(size: ChannelCount) -> u64 {
@@ -113,6 +119,7 @@ impl SignalKind for EventSignal {
     type Size = Rate;
     type LineSource = Port<EventSource>;
     type Silence = ();
+    type Sent = Sent;
     type Sink = Port<EventSink>;
 
     fn units(size: Rate) -> u64 {

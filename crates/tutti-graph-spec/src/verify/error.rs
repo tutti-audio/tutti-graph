@@ -322,6 +322,17 @@ pub enum VerifyError {
         /// What feeds the line.
         feeder: OperationId,
     },
+    /// A delay of a retired wire may run at the same time as what feeds its line. Every event it
+    /// delivers was fed by an earlier plan, so it may run before or after the feed, but not beside it.
+    #[error("{tap} reads {line}, which {feeder} feeds, and no edge orders them")]
+    RetiredTapUnordered {
+        /// The line.
+        line: AnyLineSource,
+        /// The delay.
+        tap: OperationId,
+        /// What feeds the line.
+        feeder: OperationId,
+    },
     /// The input of an in-place port is read by an operation not ordered before the call.
     #[error("{at} changes {value} in place, which {reader} reads and does not precede it")]
     InPlaceInputStillRead {

@@ -1368,6 +1368,43 @@ impl Processor<f64> for RecorderP {
     }
 }
 
+/// Records every event at its event input with the frame rendered when it came: the node counts
+/// the frames of its blocks from `first`, the frame of its first block.
+pub(crate) struct RenderedRecorder(pub(crate) Log, pub(crate) u64);
+struct RenderedRecorderP {
+    log: Log,
+    frame: u64,
+    i: EventInput,
+}
+impl Node<f64> for RenderedRecorder {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let d = Declaration::new(Latency::ZERO).event_input().build()?;
+        let [i] = d.event_inputs().indices().map_err(decl_err)?;
+        Ok((
+            d,
+            Box::new(RenderedRecorderP {
+                log: self.0.clone(),
+                frame: self.1,
+                i,
+            }),
+        ))
+    }
+}
+impl Processor<f64> for RenderedRecorderP {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let mut log = self.log.lock().unwrap();
+        for e in io.event_input(self.i).iter() {
+            if log.len() < log.capacity() {
+                log.push((self.frame + e.offset.get() as u64, e.value.words()[0]));
+            }
+        }
+        self.frame += io.block_frames().get() as u64;
+    }
+}
+
 /// An in-place event port that adds none and edits nothing.
 pub(crate) struct Narrow;
 struct NarrowP;

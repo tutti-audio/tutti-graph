@@ -21,10 +21,10 @@ pub use strategy::{Cluster, Order, Place, PlaceInput, Strategy};
 pub use tasks::{Dependencies, GroupEdges};
 pub use weights::Weights;
 
-use tutti_graph_spec::{Draft, Plan, Program, RateFloors, Signal, Topology, ValueSizes};
+use tutti_graph_spec::{Draft, Lifetimes, Plan, Program, Signal, Topology, ValueSizes};
 
-/// The draft of `graph` with `floors` under its event sources, made by `strategy`, with `weights` for
-/// the priorities. It holds for blocks of any length.
+/// The draft of `graph` with the wires `lifetimes` states, made by `strategy`, with `weights` for the
+/// priorities. It holds for blocks of any length.
 ///
 /// # Errors
 ///
@@ -34,16 +34,16 @@ use tutti_graph_spec::{Draft, Plan, Program, RateFloors, Signal, Topology, Value
 /// [`CompileError::ArenaTooLarge`] when the values of a signal together pass what an arena counts.
 pub fn draft(
     topology: &Topology,
-    floors: &RateFloors,
+    lifetimes: &Lifetimes,
     weights: &Weights,
     strategy: &Strategy,
 ) -> Result<Draft, CompileError> {
     let timing = topology.timing();
-    let rates = topology.event_rates(floors);
+    let rates = topology.event_rates(lifetimes);
     if let Some(node) = rates.first_saturated() {
         return Err(CompileError::EventRateSaturated { node });
     }
-    let lowered = lower(topology, &timing, &rates, &topology.order());
+    let lowered = lower(topology, &timing, &rates, lifetimes, &topology.order());
     // Ids of values and tasks are `u32`; a task holds one or more groups.
     for (signal, values) in [
         (Signal::Audio, lowered.audio.len()),
@@ -88,8 +88,8 @@ fn total(units: impl Iterator<Item = u64>) -> u64 {
     units.fold(0, u64::saturating_add)
 }
 
-/// The plan of `graph` with `floors` under its event sources: its draft, made by `strategy` with
-/// `weights` for the priorities, verified against the same floors.
+/// The plan of `graph` with the wires `lifetimes` states: its draft, made by `strategy` with
+/// `weights` for the priorities, verified against the same lifetimes.
 ///
 /// A pure function: equal arguments give equal plans, and no state carries from an earlier compile.
 ///
@@ -99,13 +99,13 @@ fn total(units: impl Iterator<Item = u64>) -> u64 {
 /// draft.
 pub fn compile(
     topology: &Topology,
-    floors: &RateFloors,
+    lifetimes: &Lifetimes,
     weights: &Weights,
     strategy: &Strategy,
 ) -> Result<Plan, CompileError> {
     Ok(Plan::verify(
         topology,
-        floors,
-        draft(topology, floors, weights, strategy)?,
+        lifetimes,
+        draft(topology, lifetimes, weights, strategy)?,
     )?)
 }

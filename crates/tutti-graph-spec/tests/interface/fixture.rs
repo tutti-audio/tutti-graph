@@ -210,11 +210,13 @@ pub(crate) fn diamond() -> (Topology, Draft) {
                 Operation::DelayAudio(Delay {
                     line: AudioLineSource::Source(Port::new(A, ports.a_out).end()),
                     length: Samples::new(192),
+                    sent: (),
                     output: audio_value(3),
                 }),
                 Operation::DelayEvents(Delay {
                     line: Port::new(S, ports.s_events).end(),
                     length: Samples::new(256),
+                    sent: tutti_graph_spec::Sent::ALL,
                     output: event_value(1),
                 }),
                 Operation::SumAudio(Sum {
@@ -299,7 +301,7 @@ pub(crate) fn set_stages(draft: &mut Draft, layers: Layers) {
 pub(crate) fn refuse(mutate: impl FnOnce(&mut Draft)) -> tutti_graph_spec::VerifyError {
     let (topology, mut draft) = diamond();
     mutate(&mut draft);
-    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err()
+    Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err()
 }
 
 pub(crate) const P: NodeKey = NodeKey::new(1);
@@ -396,6 +398,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
                     Operation::DelayAudio(Delay {
                         line: lines.after_sum,
                         length: Samples::new(200),
+                        sent: (),
                         output: audio_value(4),
                     }),
                 ],
@@ -405,6 +408,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
                 [Operation::DelayAudio(Delay {
                     line: lines.after_p,
                     length: Samples::new(200),
+                    sent: (),
                     output: audio_value(5),
                 })],
             ),
@@ -495,6 +499,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
                 Operation::DelayAudio(Delay {
                     line,
                     length: Samples::new(length),
+                    sent: (),
                     output: audio_value(2),
                 }),
                 Operation::SumAudio(Sum {

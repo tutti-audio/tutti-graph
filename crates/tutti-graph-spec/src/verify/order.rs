@@ -68,13 +68,27 @@ pub(super) fn check(
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
     let feeds = Feeds::new(topology, draft, derived, dataflow)?;
-    for (&(line, _), tap) in &dataflow.audio_taps {
+    for (&(line, _, ()), tap) in &dataflow.audio_taps {
         let feeder = feeds.audio[&line];
         check_tap(AnyLineSource::Audio(line), tap.at, feeder, &reach)?;
     }
-    for (&(line, _), tap) in &dataflow.event_taps {
-        let feeder = feeds.events[&line];
-        check_tap(AnyLineSource::Event(line), tap.at, feeder, &reach)?;
+    // An event line whose source the graph no longer has is fed by nothing: its retired wires
+    // deliver what it holds. A retired wire's delay delivers only what earlier plans fed, so it
+    // needs only an order with the feed, either way.
+    for (&(line, _, sent), tap) in &dataflow.event_taps {
+        let feeder = feeds.events.get(&line).copied();
+        if sent.last().is_none() {
+            let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
+            check_tap(AnyLineSource::Event(line), tap.at, feeder, &reach)?;
+        } else if let Some(feeder) = feeder
+            && !(reach.before(feeder, tap.at) || reach.before(tap.at, feeder))
+        {
+            return Err(VerifyError::RetiredTapUnordered {
+                line: AnyLineSource::Event(line),
+                tap: tap.at,
+                feeder,
+            });
+        }
     }
     for (at, operation) in draft.tasks.operations() {
         if let Operation::Process(process) = operation {
@@ -165,9 +179,13 @@ impl Feeds {
                 .insert(value, AnyLineSource::Audio(line.source));
         }
         for line in derived.event_lines.iter() {
+            if !dataflow.process_of.contains_key(&line.source.node) {
+                continue;
+            }
             let (at, process) = process(draft, dataflow, line.source.node);
-            let value = source_value(&process.events, line.source.index)
-                .expect("the form check counted the ports");
+            let Some(value) = source_value(&process.events, line.source.index) else {
+                continue;
+            };
             feeds.events.insert(line.source, at);
             feeds
                 .event_values

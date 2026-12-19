@@ -95,19 +95,3 @@ fn a_node_new_to_the_plan_starts_with_an_empty_ring() {
     rig.render(BLOCK);
     assert_eq!(rig.node(again).refused_events(), 0);
 }
-
-#[test]
-fn a_floor_sizes_the_value_but_the_node_still_pushes_only_its_rate() {
-    let mut rig = Rig::new(0);
-    let from = source(&mut rig);
-    sink(&mut rig, from);
-    let declaration = rig.topology.declaration(from).unwrap();
-    let [out] = declaration.event_outputs().indices().unwrap();
-    let mut floors = tutti_graph_spec::RateFloors::new();
-    floors.set(Port::new(from, out), tutti_graph_node::Rate::new(5));
-    rig.commit_with(&floors);
-    // The second block pushes two more inside the first pair's window: refused at the rate of 2,
-    // though the value has room for 5.
-    rig.render(BLOCK * 2);
-    assert_eq!(rig.node(from).refused_events(), 2);
-}

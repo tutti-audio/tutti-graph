@@ -174,11 +174,12 @@ impl<F: Float> Renderer<F> {
         offset: Samples,
         outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        // The new instance, if one was sent, replaces the old one, which goes back whole; each event
-        // port's rate carries the frames the old one kept.
+        // The new instance, if one was sent, replaces the old one, which goes back whole; it takes
+        // the old one's rate windows and line contents before any task runs.
+        let (start, lost) = (self.frame.get(), &self.lost_line_events);
         let Some(instance) = self
             .receiver
-            .receive(|_| {}, |old, new| new.carry_rates_from(old))
+            .receive(|_| {}, |old, new| new.adopt(old, start, lost))
         else {
             return;
         };

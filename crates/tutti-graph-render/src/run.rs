@@ -16,10 +16,11 @@ use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
 use tutti_graph_node::{Arrival, EventPortState, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews};
 use tutti_graph_pool::{ExclusiveCell, TaskId};
-use tutti_graph_spec::NodeKey;
+use tutti_graph_spec::{NodeKey, Sent};
 use tutti_rt_log::{Level, Record, Sender};
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::Fused;
+use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples, Seconds};
 
@@ -47,11 +48,13 @@ pub(crate) enum Op<F: Float> {
         value: AudioValue,
         ring: Arc<AudioRing<F>>,
     },
-    /// The feed of an event line of `length` frames from the value its feeder just wrote.
+    /// The feed of an event line of `length` frames from the value its feeder just wrote, which the
+    /// plan `plan` sent.
     FeedEvents {
         value: EventValue,
         list: Arc<EventList>,
         length: usize,
+        plan: Generation,
     },
     /// A tap of an audio line, `length` frames back.
     DelayAudio {
@@ -59,10 +62,11 @@ pub(crate) enum Op<F: Float> {
         length: usize,
         output: AudioValue,
     },
-    /// A tap of an event line, `length` frames back.
+    /// A tap of an event line, `length` frames back, of the events of the plans `sent`.
     DelayEvents {
         list: Arc<EventList>,
         length: usize,
+        sent: Sent,
         output: EventValue,
     },
 }
@@ -186,7 +190,8 @@ impl<F: Float> Instance<F> {
                     value,
                     list,
                     length,
-                } => self.feed_events(value, list, *length, block),
+                    plan,
+                } => self.feed_events(value, list, *length, *plan, block),
                 Op::DelayAudio {
                     ring,
                     length,
@@ -195,8 +200,9 @@ impl<F: Float> Instance<F> {
                 Op::DelayEvents {
                     list,
                     length,
+                    sent,
                     output,
-                } => self.delay_events(list, *length, output, block),
+                } => self.delay_events(list, *length, *sent, output, block),
             }
         }
     }
@@ -486,13 +492,21 @@ impl<F: Float> Instance<F> {
     }
 
     /// Feeds an event line the events of `value`.
-    fn feed_events(&self, value: &EventValue, list: &EventList, length: usize, block: Block<'_>) {
+    fn feed_events(
+        &self,
+        value: &EventValue,
+        list: &EventList,
+        length: usize,
+        plan: Generation,
+        block: Block<'_>,
+    ) {
         let start = block.start.get();
+        let lost = block.lost_line_events;
         if value.len() == 0 {
-            list.feed(start, length, &[], block.lost_line_events);
+            list.feed(start, plan, length, &[], lost);
         } else {
             let events = self.events.borrow(value.filled());
-            list.feed(start, length, &events, block.lost_line_events);
+            list.feed(start, plan, length, &events, lost);
         }
     }
 
@@ -515,10 +529,24 @@ impl<F: Float> Instance<F> {
     }
 
     /// A tap of an event line: the events fed `length` frames before this block's frames.
-    fn delay_events(&self, list: &EventList, length: usize, output: &EventValue, block: Block<'_>) {
+    fn delay_events(
+        &self,
+        list: &EventList,
+        length: usize,
+        sent: Sent,
+        output: &EventValue,
+        block: Block<'_>,
+    ) {
         let mut slots = self.events.borrow_mut(output.slots.clone());
         let (start, frames) = (block.start.get(), block.frames.get());
-        let len = list.read(start, frames, length, &mut slots, block.lost_line_events);
+        let len = list.read(
+            start,
+            frames,
+            length,
+            sent,
+            &mut slots,
+            block.lost_line_events,
+        );
         output.set_len(len);
     }
 

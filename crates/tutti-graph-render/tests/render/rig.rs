@@ -113,17 +113,17 @@ impl Rig {
 
     /// Compiles the topology and sends its instance; frees what the renderer gave back.
     pub(crate) fn commit(&mut self) -> Generation {
-        self.commit_with(&tutti_graph_spec::RateFloors::new())
+        self.commit_with(&tutti_graph_spec::Lifetimes::new())
     }
 
-    /// As [`commit`](Self::commit), with `floors` under the event sources.
-    pub(crate) fn commit_with(&mut self, floors: &tutti_graph_spec::RateFloors) -> Generation {
+    /// As [`commit`](Self::commit), with the wires `lifetimes` states.
+    pub(crate) fn commit_with(&mut self, lifetimes: &tutti_graph_spec::Lifetimes) -> Generation {
         self.free_returned();
         self.generation += 1;
         let generation = Generation::new(self.generation);
         let plan = compile(
             &self.topology,
-            floors,
+            lifetimes,
             &Weights::default(),
             &Strategy::default(),
         )
@@ -216,7 +216,7 @@ impl Rig {
     pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_render::BuildError> {
         let plan = compile(
             &self.topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )

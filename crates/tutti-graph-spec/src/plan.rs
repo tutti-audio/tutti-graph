@@ -1,7 +1,7 @@
 //! A [`Draft`], what a compiler makes of a graph, and a [`Plan`], a draft the verifier accepted.
 
+use crate::lifetime::Lifetimes;
 use crate::program::{DelayLines, Program};
-use crate::rates::RateFloors;
 use crate::signal::{AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::TaskGraph;
 use crate::topology::Topology;
@@ -103,11 +103,11 @@ pub(crate) struct Derived {
     pub(crate) arrivals: BTreeMap<NodeKey, Arrival>,
     pub(crate) audio_lines: DelayLines<AudioSignal>,
     pub(crate) event_lines: DelayLines<EventSignal>,
-    pub(crate) push_limits: BTreeMap<Port<EventSource>, Rate>,
+    pub(crate) event_rates: BTreeMap<Port<EventSource>, Rate>,
 }
 
 impl Plan {
-    /// Checks `draft` against `graph` with `floors` under its event sources, and makes a `Plan` of it.
+    /// Checks `draft` against `graph` with the wires `lifetimes` states, and makes a `Plan` of it.
     ///
     /// The checks run in this order, and the first that fails is the error:
     ///
@@ -130,10 +130,10 @@ impl Plan {
     /// The [`VerifyError`] of the first check that fails.
     pub fn verify(
         topology: &Topology,
-        floors: &RateFloors,
+        lifetimes: &Lifetimes,
         draft: Draft,
     ) -> Result<Self, VerifyError> {
-        let derived = verify::check(topology, floors, &draft)?;
+        let derived = verify::check(topology, lifetimes, &draft)?;
         Ok(Self { draft, derived })
     }
 
@@ -163,19 +163,19 @@ impl Plan {
         self.derived.arrivals.get(&node).copied()
     }
 
-    /// The most events the node may push to the event source `port` in any window: its rate without
-    /// the port's floor, which the renderer checks each push against. `None` if the graph has no
-    /// such port.
+    /// The rate of the event source `port`: the most events its node may push in any window, which
+    /// the renderer checks each push against, and every value of it is sized from. `None` if the
+    /// graph has no such port.
     #[must_use]
-    pub fn push_limit<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
-        self.derived.push_limits.get(&port.end()).copied()
+    pub fn event_rate<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
+        self.derived.event_rates.get(&port.end()).copied()
     }
 
-    /// The push limit of every event source of `node`, in port order: its event outputs by
-    /// position, then its in-place event ports by position.
-    pub fn push_limits(&self, node: NodeKey) -> impl Iterator<Item = (EventSource, Rate)> + '_ {
+    /// The rate of every event source of `node`, in port order: its event outputs by position, then
+    /// its in-place event ports by position.
+    pub fn event_rates(&self, node: NodeKey) -> impl Iterator<Item = (EventSource, Rate)> + '_ {
         self.derived
-            .push_limits
+            .event_rates
             .iter()
             .filter(move |(port, _)| port.node == node)
             .map(|(port, &rate)| (port.index, rate))

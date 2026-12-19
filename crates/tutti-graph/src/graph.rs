@@ -1,7 +1,7 @@
 //! [`Graph`], the control half of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::floors::{Carried, Source, sources};
+use crate::lifetime::{Added, Wires};
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,13 +41,17 @@ pub struct Graph<F: Float> {
     memory_capacity: usize,
     lines: LineStorage<F>,
     control: Control<F>,
-    /// The ticket, alignment and event sources of the plan last sent.
+    /// The ticket and alignment of the plan last sent.
     committed: Committed,
     /// The number of the last ticket handed out.
     generation: u32,
     /// Whether an edit waits for a commit.
     edited: bool,
-    carried: Carried,
+    /// The number of each node's add.
+    added: Added,
+    /// How many nodes were added.
+    adds: u64,
+    wires: Wires,
     threads: Vec<JoinHandle<()>>,
     priority_refusals: Arc<AtomicUsize>,
 }
@@ -63,7 +67,6 @@ struct Entry<F: Float> {
 struct Committed {
     generation: Generation,
     alignment: Alignment,
-    sources: Vec<Source>,
 }
 
 impl<F: Float> core::fmt::Debug for Graph<F> {
@@ -103,11 +106,12 @@ impl<F: Float> Graph<F> {
             committed: Committed {
                 generation: Generation::new(0),
                 alignment: Alignment::ZERO,
-                sources: Vec::new(),
             },
             generation: 0,
             edited: false,
-            carried: Carried::default(),
+            added: Added::new(),
+            adds: 0,
+            wires: Wires::default(),
             threads,
             priority_refusals,
         }
@@ -142,6 +146,8 @@ impl<F: Float> Graph<F> {
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }
+        self.adds += 1;
+        self.added.insert(key, self.adds);
         let (state, metrics) = NodeState::new(processor);
         self.nodes.insert(
             key,
@@ -180,6 +186,7 @@ impl<F: Float> Graph<F> {
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
         self.nodes.remove(&key);
+        self.added.remove(&key);
         self.edited = true;
         Ok(())
     }
@@ -328,7 +335,15 @@ impl<F: Float> Graph<F> {
         self.take_back();
         self.observe();
         let frames = self.control.metrics().frames_rendered();
-        let floors = self.carried.floors(frames, &self.committed.sources);
+        let generation = Generation::new(self.generation.wrapping_add(1));
+        let next = self.wires.next(
+            &self.topology,
+            &self.added,
+            self.committed.generation,
+            generation,
+            frames,
+            self.config.max_block.samples(),
+        );
         let weights: Weights = self
             .nodes
             .iter()
@@ -338,13 +353,17 @@ impl<F: Float> Graph<F> {
                 (!time.is_zero()).then_some((key, time))
             })
             .collect();
-        let plan = compile(&self.topology, &floors, &weights, &Strategy::default())?;
+        let plan = compile(
+            &self.topology,
+            next.lifetimes(),
+            &weights,
+            &Strategy::default(),
+        )?;
         let handles: BTreeMap<NodeKey, NodeHandle<F>> = self
             .nodes
             .iter()
             .map(|(&key, entry)| (key, Arc::clone(&entry.handle)))
             .collect();
-        let generation = Generation::new(self.generation.wrapping_add(1));
         let instance = Instance::new(
             plan.clone(),
             &self.config,
@@ -359,13 +378,10 @@ impl<F: Float> Graph<F> {
             return Err(CommitError::Disconnected);
         }
         self.generation = generation.get();
-        let largest = self.config.max_block.samples();
-        self.carried
-            .carry(&self.committed.sources, &plan, generation, largest);
+        self.wires.sent(next, &plan);
         self.committed = Committed {
             generation,
             alignment: plan.alignment(),
-            sources: sources(&self.topology, &plan),
         };
         self.edited = false;
         Ok(generation)
@@ -379,13 +395,13 @@ impl<F: Float> Graph<F> {
         }
     }
 
-    /// Fixes the end of each carried rate whose replacing plan is adopted.
+    /// Fixes the adoption frame of each retired wire whose replacing plan is adopted.
     fn observe(&mut self) {
         let metrics = self.control.metrics();
         let adopted = metrics.adopted_generation();
         // Read after the generation: the frames are those of the adoption block or later.
         let frames = metrics.frames_rendered();
-        self.carried.observe(adopted, frames);
+        self.wires.observe(adopted, frames);
     }
 }
 

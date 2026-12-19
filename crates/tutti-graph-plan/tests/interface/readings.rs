@@ -12,7 +12,7 @@ fn stats_of(topology: &Topology, strategy: &Strategy) -> Readings {
     Readings::new(
         &compile(
             topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             strategy,
         )
@@ -228,7 +228,7 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
     let topology = diamond();
     let plan = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -241,7 +241,7 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
         }
         task
     });
-    let other = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), other).unwrap();
+    let other = Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), other).unwrap();
     assert!(
         plan.draft().tasks.operations().map(|(_, o)| o).eq(other
             .draft()
@@ -259,7 +259,7 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
     let topology = fan_out_graph(1000);
     let plan = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -317,14 +317,14 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
     let (a, b) = (
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &heavy,
             &Strategy::default(),
         )
         .unwrap(),
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &light,
             &Strategy::default(),
         )
@@ -394,7 +394,7 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     assert!(
         compile(
             &g,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default()
         )
@@ -403,7 +403,7 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     assert_eq!(g.disconnect(q_to_x), Ok(true), "removal is not refused");
     let plan = compile(
         &g,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )

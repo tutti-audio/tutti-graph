@@ -263,14 +263,10 @@ fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
 
 /// The audio delay lines of the graph, which the plan derives: the same for every mutant of `draft`.
 fn lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<AudioSignal> {
-    Plan::verify(
-        topology,
-        &tutti_graph_spec::RateFloors::new(),
-        draft.clone(),
-    )
-    .unwrap()
-    .audio_lines()
-    .clone()
+    Plan::verify(topology, &tutti_graph_spec::Lifetimes::new(), draft.clone())
+        .unwrap()
+        .audio_lines()
+        .clone()
 }
 
 /// Whether the shared-arena simulation gives the serial result under every order the task graph allows.
@@ -341,7 +337,7 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
         }
         match Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone(),
         ) {
             Ok(_) => {
@@ -368,7 +364,7 @@ fn the_simulator_sees_a_clobber() {
     assert!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone()
         )
         .is_err()
@@ -388,7 +384,7 @@ fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
     assert!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone()
         )
         .is_err()

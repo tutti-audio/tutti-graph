@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod builder;
-mod floors;
 mod graph;
+mod lifetime;
 mod priority;
 
 pub use builder::{GraphBuildError, GraphBuilder};
@@ -24,7 +24,8 @@ pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
 pub use tutti_graph_spec::{
-    EditError, EventRates, NodeKey, Port, RateFloors, Site, Timing, Topology, Wire,
+    EditError, EventRates, Lifetimes, NodeKey, Port, RetiredWire, Sent, Site, Timing, Topology,
+    Wire,
 };
 pub use tutti_rt_log::{Level, LevelFilter, Lost, Record};
 pub use tutti_rt_seqlock::Generation;

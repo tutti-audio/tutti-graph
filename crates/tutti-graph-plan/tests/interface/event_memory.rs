@@ -17,7 +17,7 @@ fn the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them() {
         let topology = random_graph(seed, 4 + seed % 20, 1 + seed % 3);
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )
@@ -29,7 +29,7 @@ fn the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them() {
     assert!(shared > 0, "no random graph shared an event slot");
     let plan = compile(
         &diamond(),
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )

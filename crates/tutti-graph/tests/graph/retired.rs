@@ -1,5 +1,5 @@
-//! D80: a rate an earlier plan gave a source stays a floor until its events have left every
-//! window and line.
+//! A wire that leaves the plans keeps delivering what was sent over it, and its rate counts at
+//! its sink, until its events have left every line and window after it.
 
 use crate::rig::{BLOCK, Prepared, declare, graph};
 use tutti_graph::Samples;
@@ -166,7 +166,7 @@ fn a_lowered_rate_loses_no_event_on_a_line_across_the_swap() {
 }
 
 #[test]
-fn a_floor_ends_once_its_events_have_left_the_line_and_the_next_commit_sizes_down() {
+fn a_retired_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_sizes_down() {
     let (mut graph, mut renderer, _log) = graph();
     let fast = source(&mut graph, 1, 4);
     let (input, out) = relay(&mut graph);
@@ -179,18 +179,24 @@ fn a_floor_ends_once_its_events_have_left_the_line_and_the_next_commit_sizes_dow
     graph.connect(Wire::event(slow, input)).unwrap();
     graph.commit().unwrap();
     counts(&mut renderer, 1);
+    // The graph sees the adoption at `s`, one block in. The wire from node 1 had no line and the
+    // relay no latency, but the relay's events stay 32 frames on its line to the sink and in a
+    // window of the largest block: the wire ends at s + 32 + 16, three blocks on.
     graph.collect();
-    let carried = graph.memory().allocated();
-    // The floor lasts the line's 32 frames past the adoption; after that a commit drops it.
+    let retired = graph.memory().allocated();
     counts(&mut renderer, 2);
     graph.rebalance().unwrap();
     counts(&mut renderer, 1);
     graph.collect();
-    assert!(graph.memory().allocated() < carried);
+    assert_eq!(graph.memory().allocated(), retired);
+    graph.rebalance().unwrap();
+    counts(&mut renderer, 1);
+    graph.collect();
+    assert!(graph.memory().allocated() < retired);
 }
 
 #[test]
-fn a_commit_while_the_old_events_are_on_the_line_keeps_their_floor() {
+fn a_commit_while_the_old_events_are_on_the_line_keeps_their_wire() {
     let (mut graph, mut renderer, _log) = graph();
     let fast = source(&mut graph, 1, 4);
     let (input, out) = relay(&mut graph);

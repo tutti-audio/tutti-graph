@@ -4,7 +4,8 @@ pub(crate) mod ends;
 mod error;
 mod index;
 
-use crate::rates::{EventRates, RateFloors};
+use crate::lifetime::{Lifetimes, RetiredWire};
+use crate::rates::EventRates;
 use crate::timing::Timing;
 use crate::wire::{NodeKey, Port, Wire};
 use index::TopologyIndex;
@@ -182,15 +183,14 @@ impl Topology {
         Timing::new(arrival, latency, alignment)
     }
 
-    /// The rate of every event port, with `floors` under the sources: what arrives at each sink and
-    /// what leaves each source.
+    /// The rate of every event port, with the retired wires of `lifetimes`: what arrives at each
+    /// sink and what leaves each source.
     ///
-    /// The rate of a sink is the sum of the rates of the sources wired to it; a source's push limit
-    /// is what its node states, applied to the rates of the node's sinks
-    /// ([`Declaration::event_rate`]), and its rate the larger of that and its floor. One pass in
-    /// [`order`](Self::order).
+    /// The rate of a sink is the sum of the rates of the sources wired to it and of the retired wires
+    /// into it; a source's rate is what its node states, applied to the rates of the node's sinks
+    /// ([`Declaration::event_rate`]). One pass in [`order`](Self::order).
     #[must_use]
-    pub fn event_rates(&self, floors: &RateFloors) -> EventRates {
+    pub fn event_rates(&self, lifetimes: &Lifetimes) -> EventRates {
         let mut rates = EventRates::default();
         for node in self.order() {
             let Some(declaration) = self.nodes.get(&node) else {
@@ -202,6 +202,7 @@ impl Topology {
                     .index
                     .event_sources(port)
                     .map(|source| rates.source(source).unwrap_or_default())
+                    .chain(lifetimes.retired_into(port).map(RetiredWire::rate))
                     .fold(Default::default(), tutti_graph_node::Rate::saturating_add);
                 rates.insert_sink(port, arriving);
             }
@@ -212,7 +213,7 @@ impl Topology {
                     })
                     .unwrap_or_default();
                 let port = Port::new(node, source);
-                rates.insert_source(port, leaving, floors.get(port));
+                rates.insert_source(port, leaving);
             }
         }
         rates

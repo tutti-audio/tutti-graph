@@ -6,13 +6,13 @@
 
 use crate::nodes::{
     Adder, Burst, Bursts, Chord, Counter, EventLatency, Gain, Greedy, LatencyDelay, Log, Merge,
-    Overadd, Pattern, RateSource, Recorder, Transpose, log, note,
+    Overadd, Pattern, RateSource, Recorder, RenderedRecorder, Transpose, log, note,
 };
 use crate::rig::{
     Rng, audio_wire, declaration_of, event_source, event_wire, graph_f64, key, speaker,
 };
 use std::sync::{Arc, Mutex};
-use tutti_graph::RateFloors;
+use tutti_graph::Lifetimes;
 use tutti_graph::{
     AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io, Latency,
     Node, Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
@@ -338,6 +338,15 @@ impl Rig {
         self.graph.connect(wire).unwrap();
     }
 
+    fn remove(&mut self, n: u64) {
+        self.graph.remove(key(n)).unwrap();
+    }
+
+    fn unwire(&mut self, from: u64, to: u64) {
+        let wire = event_wire(&self.graph, from, to);
+        assert!(self.graph.disconnect(wire).unwrap());
+    }
+
     /// An audio path of `length` frames to an output, so the graph aligns to `length` and an event
     /// recorder fed through a node of that latency reads the render's own frames.
     fn align(&mut self, length: usize) {
@@ -377,7 +386,7 @@ impl Rig {
 fn rate_of(graph: &Graph<f64>, node: u64) -> Rate {
     graph
         .topology()
-        .event_rates(&RateFloors::new())
+        .event_rates(&Lifetimes::new())
         .source(source_of(graph, node))
         .unwrap()
 }
@@ -564,7 +573,7 @@ fn rates_propagate_through_a_chain_and_a_sum_to_the_hand_figures() {
     rig.ewire(4, 5);
     rig.commit();
     let graph = &rig.graph;
-    let rates = graph.topology().event_rates(&RateFloors::new());
+    let rates = graph.topology().event_rates(&Lifetimes::new());
     assert_eq!(rates.source(source_of(graph, 1)), Some(Rate::new(5)));
     assert_eq!(rates.source(source_of(graph, 2)), Some(Rate::new(7)));
     assert_eq!(
@@ -704,6 +713,274 @@ fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_a
     assert_eq!(sorted(heard(&seen)), sorted(want));
     assert_eq!(rig.refused(2), 0);
     assert_eq!(rig.lost_line_events(), 0, "growing a rate loses nothing");
+}
+
+#[test]
+fn an_edit_that_lowers_a_relative_rate_refuses_none_of_the_events_its_earlier_inputs_bring() {
+    let (mu, kappa, wait) = (32usize, 6usize, 40usize);
+    let mut rig = Rig::new(mu);
+    let seen = log();
+    rig.add(1, Burst(kappa));
+    rig.add(2, Chord(3));
+    rig.add(3, EventLatency(wait));
+    rig.add(4, Recorder(seen.clone()));
+    rig.add(5, Burst(kappa));
+    rig.align(wait);
+    rig.ewire(1, 2);
+    rig.ewire(5, 2);
+    rig.ewire(2, 4);
+    rig.ewire(2, 3);
+    rig.ewire(3, 4);
+    rig.commit();
+    let kappa_rate = kappa as u64;
+    assert_eq!(rig.rate(2), Rate::new(6 * kappa_rate));
+    rig.render(3);
+    // The edit: the second source leaves. The chord's window still holds the events it pushed for
+    // both, and the latency node's for `wait` frames more.
+    rig.unwire(5, 2);
+    rig.commit();
+    rig.render(5);
+    // Blocks 0 to 2 had two sources, blocks 3 to 7 have one; each chord event is heard twice,
+    // `wait` frames late.
+    let blocks = 8u64;
+    let mut want = Vec::new();
+    for block in 0..blocks {
+        let mut sources = burst(kappa, mu, block);
+        if block < 3 {
+            sources.extend(burst(kappa, mu, block));
+        }
+        for (frame, word) in sources {
+            for step in 0..3 {
+                want.push((frame + wait as u64, word + step));
+                want.push((frame + wait as u64, word + step));
+            }
+        }
+    }
+    want.retain(|&(frame, _)| frame < blocks * mu as u64);
+    assert_eq!(sorted(heard(&seen)), sorted(want));
+    assert_eq!(
+        rig.refused(2),
+        0,
+        "the chord pushes what its earlier inputs brought"
+    );
+    assert_eq!(
+        rig.refused(3),
+        0,
+        "the latency node pushes what it took in before the edit"
+    );
+    assert_eq!(rig.lost_line_events(), 0, "lowering a rate loses nothing");
+}
+
+// ---------------------------------------------------------------- wire lifetimes
+
+/// The block of the wire-lifetime tests.
+const LIFE_MU: usize = 32;
+
+/// A burst of 4 a block, node 1, into a recorder of the frames rendered, node 4, whose other input comes through an event
+/// latency of `length` frames, node 3, that nothing feeds: the wire from 1 to 4 is `length` frames
+/// long.
+fn delayed_burst(length: usize) -> (Rig, Log) {
+    let mut rig = Rig::new(LIFE_MU);
+    let seen = log();
+    rig.add(1, Burst(4));
+    rig.add(3, EventLatency(length));
+    rig.add(4, RenderedRecorder(seen.clone(), 0));
+    rig.ewire(1, 4);
+    rig.ewire(3, 4);
+    (rig, seen)
+}
+
+/// Replaces node 3 with an event latency of `length` frames: the wire from 1 to 4 becomes that
+/// long.
+fn relengthen(rig: &mut Rig, length: usize) {
+    rig.remove(3);
+    rig.add(3, EventLatency(length));
+    rig.ewire(3, 4);
+}
+
+/// The burst's events of `blocks`, each heard `length(block)` frames late, before frame `end`.
+fn heard_late(
+    blocks: core::ops::Range<u64>,
+    length: impl Fn(u64) -> usize,
+    end: u64,
+) -> Vec<(u64, u32)> {
+    let mut want: Vec<(u64, u32)> = blocks
+        .flat_map(|block| {
+            let late = length(block) as u64;
+            burst(4, LIFE_MU, block)
+                .into_iter()
+                .map(move |(frame, word)| (frame + late, word))
+        })
+        .collect();
+    want.retain(|&(frame, _)| frame < end);
+    sorted(want)
+}
+
+/// A wire made longer delivers each event once: those sent before the edit at the old length,
+/// those after at the new one. One delay of the longer length over every event would deliver the
+/// events of the 32 frames before the edit twice.
+#[test]
+fn a_wire_made_longer_delivers_each_event_once() {
+    let (mut rig, seen) = delayed_burst(40);
+    rig.commit();
+    rig.render(4);
+    relengthen(&mut rig, 72);
+    rig.commit();
+    rig.render(6);
+    let end = 10 * LIFE_MU as u64;
+    let want = heard_late(0..10, |block| if block < 4 { 40 } else { 72 }, end);
+    assert_eq!(sorted(heard(&seen)), want);
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A wire made shorter delivers each event once: those sent before the edit still at the old
+/// length. One delay of the shorter length would skip the events of the 32 frames before the edit.
+#[test]
+fn a_wire_made_shorter_delivers_each_event_once() {
+    let (mut rig, seen) = delayed_burst(72);
+    rig.commit();
+    rig.render(4);
+    relengthen(&mut rig, 40);
+    rig.commit();
+    rig.render(6);
+    let end = 10 * LIFE_MU as u64;
+    let want = heard_late(0..10, |block| if block < 4 { 72 } else { 40 }, end);
+    assert_eq!(sorted(heard(&seen)), want);
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A wire connected to a line that holds older events delivers only the events sent after it was
+/// connected, though another wire of the same length reads that line.
+#[test]
+fn a_new_wire_on_a_line_delivers_none_of_the_events_sent_before_it() {
+    let (mut rig, first) = delayed_burst(40);
+    rig.commit();
+    rig.render(4);
+    let second = log();
+    rig.add(6, EventLatency(40));
+    rig.add(7, RenderedRecorder(second.clone(), 4 * LIFE_MU as u64));
+    rig.ewire(1, 7);
+    rig.ewire(6, 7);
+    rig.commit();
+    rig.render(4);
+    let end = 8 * LIFE_MU as u64;
+    assert_eq!(sorted(heard(&first)), heard_late(0..8, |_| 40, end));
+    assert_eq!(sorted(heard(&second)), heard_late(4..8, |_| 40, end));
+}
+
+/// A disconnected wire still delivers what was sent over it before the edit.
+#[test]
+fn a_disconnected_wire_delivers_the_events_already_on_its_line() {
+    let (mut rig, seen) = delayed_burst(40);
+    rig.commit();
+    rig.render(4);
+    rig.unwire(1, 4);
+    rig.commit();
+    rig.render(4);
+    assert_eq!(
+        sorted(heard(&seen)),
+        heard_late(0..4, |_| 40, 8 * LIFE_MU as u64)
+    );
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A source removed and added again under its key is a new node on the same line: its sink hears
+/// each event of both once.
+#[test]
+fn a_source_added_again_shares_its_line_and_each_event_is_heard_once() {
+    let (mut rig, seen) = delayed_burst(40);
+    rig.commit();
+    rig.render(4);
+    rig.remove(1);
+    rig.add(1, Burst(4));
+    rig.ewire(1, 4);
+    rig.commit();
+    rig.render(4);
+    assert_eq!(
+        sorted(heard(&seen)),
+        heard_late(0..8, |_| 40, 8 * LIFE_MU as u64)
+    );
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A source and its sink both removed and added again, the source at a quarter of the rate and its
+/// wire ten times longer: the line's list grows from 16 × 3 to 4 × 14 slots. The 20 events of the
+/// last 40 frames before the edit, which no wire delivers any more, are not handed down, so the
+/// new events, up to 52 at once over 400 frames, lose none.
+#[test]
+fn a_line_hands_down_only_the_events_a_wire_still_delivers() {
+    let mut rig = Rig::new(LIFE_MU);
+    rig.add(1, Burst(16));
+    rig.add(3, EventLatency(40));
+    rig.add(4, RenderedRecorder(log(), 0));
+    rig.ewire(1, 4);
+    rig.ewire(3, 4);
+    rig.commit();
+    rig.render(4);
+    for n in [1, 3, 4] {
+        rig.remove(n);
+    }
+    let seen = log();
+    rig.add(1, Burst(4));
+    rig.add(3, EventLatency(400));
+    rig.add(4, RenderedRecorder(seen.clone(), 4 * LIFE_MU as u64));
+    rig.ewire(1, 4);
+    rig.ewire(3, 4);
+    rig.commit();
+    rig.render(16);
+    assert_eq!(
+        sorted(heard(&seen)),
+        heard_late(4..20, |_| 400, 20 * LIFE_MU as u64)
+    );
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A wire from a burst, node 9, into a recorder, node 1, 40 frames long, is disconnected while a new
+/// wire from the burst, 200 frames long, grows the burst's line. The recorder now comes before the
+/// burst in the order, so the retired wire's delay runs before the line is fed in the block that
+/// adopts the plan: it still reads every event the old list held.
+#[test]
+fn a_retired_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_first_block() {
+    let mut rig = Rig::new(LIFE_MU);
+    let (first, second) = (log(), log());
+    rig.add(9, Burst(4));
+    rig.add(5, EventLatency(40));
+    rig.add(1, RenderedRecorder(first.clone(), 0));
+    rig.ewire(9, 1);
+    rig.ewire(5, 1);
+    rig.commit();
+    rig.render(4);
+    rig.unwire(9, 1);
+    rig.add(6, EventLatency(200));
+    rig.add(3, RenderedRecorder(second.clone(), 4 * LIFE_MU as u64));
+    rig.ewire(9, 3);
+    rig.ewire(6, 3);
+    rig.commit();
+    rig.render(6);
+    let end = 10 * LIFE_MU as u64;
+    assert_eq!(sorted(heard(&first)), heard_late(0..4, |_| 40, end));
+    assert_eq!(sorted(heard(&second)), heard_late(4..10, |_| 200, end));
+    assert_eq!(rig.lost_line_events(), 0);
+}
+
+/// A disconnected wire's sink removed and added again under its key a block later: the retired
+/// wire goes with the node it ended at, and the new node hears none of its events.
+#[test]
+fn a_retired_wire_goes_with_its_sink() {
+    let (mut rig, _) = delayed_burst(40);
+    rig.commit();
+    rig.render(4);
+    rig.unwire(1, 4);
+    rig.commit();
+    rig.render(1);
+    rig.remove(4);
+    let seen = log();
+    rig.add(4, RenderedRecorder(seen.clone(), 5 * LIFE_MU as u64));
+    rig.ewire(3, 4);
+    rig.commit();
+    rig.render(4);
+    assert_eq!(heard(&seen), []);
+    assert_eq!(rig.lost_line_events(), 0);
 }
 
 // ---------------------------------------------------------------- the memory an edit takes

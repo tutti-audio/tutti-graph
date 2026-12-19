@@ -3,7 +3,7 @@
 
 use super::AnyValueId;
 use super::derive::{Derived, output_line, output_port};
-use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, sink_input, source_value};
+use super::{AnyLineSource, Dataflow, PerSignal, TapKey, VerifyError, sink_input, source_value};
 use crate::plan::Draft;
 use crate::program::{Input, Operation, PortValues, Process, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
@@ -26,13 +26,13 @@ fn check_delays_of<K: PerSignal>(
 ) -> Result<(), VerifyError> {
     let needed = K::needed(derived);
     let taps = K::taps(dataflow);
-    if let Some(&(line, length)) = needed.iter().find(|key| !taps.contains_key(*key)) {
+    if let Some(&(line, length, _)) = needed.iter().find(|key| !taps.contains_key(*key)) {
         return Err(VerifyError::MissingDelay {
             line: K::any_source(line),
             length: Samples::new(length),
         });
     }
-    if let Some((&(line, length), tap)) = taps.iter().find(|(key, _)| !needed.contains(*key)) {
+    if let Some((&(line, length, _), tap)) = taps.iter().find(|(key, _)| !needed.contains(*key)) {
         return Err(VerifyError::ExtraDelay {
             at: tap.at,
             line: K::any_source(line),
@@ -114,21 +114,30 @@ impl Wiring<'_> {
             return Ok(source_value(process.ports::<K>(), from.index)
                 .expect("the form check counted the ports"));
         }
-        let line = K::wire_line(from);
+        self.tap_value::<K>((
+            K::wire_line(from),
+            slack,
+            K::wire_sent(self.derived, from, to),
+        ))
+    }
+
+    /// The value of the delay `key`.
+    fn tap_value<K: PerSignal>(&self, key: TapKey<K>) -> Result<ValueId<K>, VerifyError> {
+        let (line, length, _) = key;
         K::taps(self.dataflow)
-            .get(&(line, slack))
+            .get(&key)
             .map(|tap| tap.output)
             .ok_or(VerifyError::MissingDelay {
                 line: K::any_source(line),
-                length: Samples::new(slack),
+                length: Samples::new(length),
             })
     }
 
-    /// The sum of the sink `port`, whose wires bring `sources`: it adds their values in source order.
+    /// The sum of the sink `port`, which adds `expected` in that order.
     fn sum_value<K: PerSignal>(
         &mut self,
         port: Port<K::SinkEnd>,
-        sources: &[Port<K::SourceEnd>],
+        expected: &[ValueId<K>],
     ) -> Result<ValueId<K>, VerifyError> {
         let at = *K::sums(self.dataflow).get(&port).ok_or_else(|| {
             let (port_kind, position) = port.index.port();
@@ -144,10 +153,6 @@ impl Wiring<'_> {
             .operation(at)
             .and_then(Operation::as_sum::<K>)
             .expect("sums names a sum of this signal");
-        let expected: Vec<ValueId<K>> = sources
-            .iter()
-            .map(|&from| self.value_of::<K>(from, port))
-            .collect::<Result<_, _>>()?;
         if *sum.inputs != *expected {
             return Err(VerifyError::WrongSumInputs {
                 at,
@@ -159,17 +164,24 @@ impl Wiring<'_> {
         Ok(sum.output)
     }
 
-    /// What the sink `port` should read: silence with no wire, the one wire's value, or the sum.
+    /// What the sink `port` should read: what its wires bring in source order, then what its retired
+    /// wires deliver: silence with none, the one value, or their sum.
     fn expected<K: PerSignal>(
         &mut self,
         port: Port<K::SinkEnd>,
         silence: K::Silence,
     ) -> Result<Input<K>, VerifyError> {
-        let sources = K::sources(self.topology, port);
-        Ok(match sources.as_slice() {
+        let mut values: Vec<ValueId<K>> = K::sources(self.topology, port)
+            .into_iter()
+            .map(|from| self.value_of::<K>(from, port))
+            .collect::<Result<_, _>>()?;
+        for key in K::retired_taps(self.topology, self.derived, port) {
+            values.push(self.tap_value::<K>(key)?);
+        }
+        Ok(match values.as_slice() {
             [] => Input::Silence(silence),
-            &[from] => Input::Value(self.value_of::<K>(from, port)?),
-            _ => Input::Value(self.sum_value::<K>(port, &sources)?),
+            &[value] => Input::Value(value),
+            _ => Input::Value(self.sum_value::<K>(port, &values)?),
         })
     }
 
@@ -231,10 +243,14 @@ impl Wiring<'_> {
         let expected = match output_line(self.topology, output) {
             Some(line) if slack > 0 => {
                 if let AudioLineSource::Output(_) = line {
-                    let sources = AudioSignal::sources(self.topology, port);
-                    self.sum_value::<AudioSignal>(port, &sources)?;
+                    let values: Vec<ValueId<AudioSignal>> =
+                        AudioSignal::sources(self.topology, port)
+                            .into_iter()
+                            .map(|from| self.value_of::<AudioSignal>(from, port))
+                            .collect::<Result<_, _>>()?;
+                    self.sum_value::<AudioSignal>(port, &values)?;
                 }
-                let tap = self.dataflow.audio_taps.get(&(line, slack)).ok_or(
+                let tap = self.dataflow.audio_taps.get(&(line, slack, ())).ok_or(
                     VerifyError::MissingDelay {
                         line: AnyLineSource::Audio(line),
                         length: Samples::new(slack),

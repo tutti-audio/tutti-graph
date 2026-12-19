@@ -17,8 +17,10 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   capacity. An app calls it now and then, as once per frame.
 - **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
   plan does not fit is refused by name and the running plan stays.
-- **A rate lowered by an edit loses no event.** The rates of the plan a commit replaces stay floors
-  under the plan's sizes until their events have left every window and delay line.
+- **An edit loses no event and delivers none twice.** A wire a commit disconnects, or whose length
+  it changes, retires: it still delivers what was sent over it, and its rate still counts where it
+  ends, until those events have left the graph. A wire delivers only what was sent while it was
+  there.
 - **The order of the tasks follows the time each node takes,** and [`Graph::rebalance`] sorts
   them again as those times change. The order shares the work among the threads and never changes
   a sample.

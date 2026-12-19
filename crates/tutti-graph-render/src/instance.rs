@@ -7,7 +7,7 @@
     reason = "control side: a verified plan's ids are in range of the tables built from it here"
 )]
 
-use crate::line::{AudioRing, EventList, LineStorage};
+use crate::line::{AudioRing, EventList, Kept, LineStorage};
 use crate::node::NodeHandle;
 use crate::run::{Call, CallState, Op};
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
@@ -26,8 +26,9 @@ use tutti_graph_node::{
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
-    AudioLineSource, AudioSignal, EventSignal, Input, NodeKey, Operation, Plan, Port, ValueId,
+    AudioLineSource, AudioSignal, EventSignal, Input, NodeKey, Operation, Plan, Port, Sent, ValueId,
 };
+use tutti_rt_metrics::SharedCounter;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 
@@ -60,6 +61,8 @@ pub struct Instance<F: Float> {
     pub(crate) alignment: Alignment,
     /// Where each node's call is, by key: its task and its place in the task.
     calls: Box<[(NodeKey, usize, usize)]>,
+    /// The event lists of the plan, which take what the lists they replace hold at adoption.
+    event_lists: Box<[Arc<EventList>]>,
 }
 
 impl<F: Float> core::fmt::Debug for Instance<F> {
@@ -104,8 +107,7 @@ impl<F: Float> Instance<F> {
         let draft = plan.draft();
         let program = &draft.program;
         // Every node's state is there, and its ports' rates are made, before any memory is taken.
-        // Each port is checked against its push limit, with a ring as large as the port's value: the
-        // floor of the plan is the rate it carries (D80).
+        // Each port is checked against its rate, with a ring as large as the port's value.
         let mut port_rates: BTreeMap<NodeKey, Box<[EventPortState]>> = BTreeMap::new();
         for (_, operation) in draft.tasks.operations() {
             let Operation::Process(process) = operation else {
@@ -120,7 +122,7 @@ impl<F: Float> Instance<F> {
                 .iter()
                 .chain(events.in_place.iter().map(|tie| &tie.output))
                 .map(|&id| program.events.get(id).expect("a verified value"));
-            let limits = plan.push_limits(process.node).map(|(_, limit)| limit);
+            let limits = plan.event_rates(process.node).map(|(_, limit)| limit);
             let ports = limits
                 .zip(sizes)
                 .map(|(limit, size)| {
@@ -171,6 +173,13 @@ impl<F: Float> Instance<F> {
             };
             audio_plans.push((line.source, length, line.size, line_plan));
         }
+        // The plans whose events the delays of each event line deliver: a grown list takes only those of the list it replaces.
+        let mut delivered: BTreeMap<Port<EventSource>, Vec<Sent>> = BTreeMap::new();
+        for (_, operation) in draft.tasks.operations() {
+            if let Operation::DelayEvents(delay) = operation {
+                delivered.entry(delay.line).or_default().push(delay.sent);
+            }
+        }
         // A list holds the events of `ℓ` frames and the block being fed: `κ(⌈ℓ/μ⌉ + 1)` (D60).
         let mut event_plans = Vec::with_capacity(plan.event_lines().len());
         for line in plan.event_lines().iter() {
@@ -181,7 +190,7 @@ impl<F: Float> Instance<F> {
             let line_plan = match existing {
                 Some(list) if list.fits(needed) => LinePlan::Keep(Arc::clone(list)),
                 _ => {
-                    layouts.push(array::<(u64, Ump)>(needed.max(1))?);
+                    layouts.push(array::<Kept>(needed.max(1))?);
                     LinePlan::Grow(needed, existing.map(Arc::clone))
                 }
             };
@@ -219,9 +228,10 @@ impl<F: Float> Instance<F> {
                         let kept = taken
                             .next()
                             .expect("allocate_all gives a range for each list's layout")
-                            .into_buffer::<(u64, Ump)>(capacity.max(1))
+                            .into_buffer::<Kept>(capacity.max(1))
                             .expect("a list's range is allocated for its capacity");
-                        EventList::new(kept, capacity, older)
+                        let taps = delivered.get(&source).cloned().unwrap_or_default();
+                        EventList::new(kept, capacity, older, length, taps.into_boxed_slice())
                     }
                 };
                 (source, (list, length))
@@ -324,7 +334,11 @@ impl<F: Float> Instance<F> {
                                     .get(port.position())
                                     .map(|tie| tie.output),
                             };
-                            event_feeds.insert(value.expect("a verified port"), line.clone());
+                            // A node added under the key of a removed one may lack the port: the
+                            // line is then fed by nothing, and its retired wires empty it.
+                            if let Some(value) = value {
+                                event_feeds.insert(value, line.clone());
+                            }
                         }
                     }
                 }
@@ -411,6 +425,7 @@ impl<F: Float> Instance<F> {
                     Operation::DelayEvents(delay) => Op::DelayEvents {
                         list: Arc::clone(&event_lines.get(&delay.line).expect("a verified line").0),
                         length: delay.length.get(),
+                        sent: delay.sent,
                         output: event_value(delay.output),
                     },
                 });
@@ -429,6 +444,7 @@ impl<F: Float> Instance<F> {
                             value: event_value(value),
                             list: Arc::clone(list),
                             length: *length,
+                            plan: generation,
                         });
                     }
                 }
@@ -452,6 +468,10 @@ impl<F: Float> Instance<F> {
         .expect("a verified task graph is a schedule");
         let alignment = plan.alignment();
         calls.sort_unstable();
+        let event_lists = event_lines
+            .values()
+            .map(|(list, _)| Arc::clone(list))
+            .collect();
         lines.replace(
             audio_lines
                 .into_iter()
@@ -464,6 +484,7 @@ impl<F: Float> Instance<F> {
         );
         Ok(Self {
             calls: calls.into_boxed_slice(),
+            event_lists,
             plan,
             generation,
             schedule,
@@ -494,7 +515,17 @@ impl<F: Float> Instance<F> {
     /// one replaces, so a port's window spans the swap (D80). A node `old` did not have, by its state
     /// and not its key, starts with empty rates. Run on the audio thread at adoption: it allocates
     /// nothing, and its work is bounded by the calls and ports of the two instances.
-    pub(crate) fn carry_rates_from(&self, old: &Self) {
+    /// Takes over from `old` at its adoption in the block at `start`: each event port's rate window
+    /// carries the frames the same port of `old` kept, and each event list takes what the list it
+    /// replaces holds. An event a list cannot keep is counted in `lost`.
+    pub(crate) fn adopt(&self, old: &Self, start: u64, lost: &SharedCounter<u64>) {
+        for list in &*self.event_lists {
+            list.adopt(start, lost);
+        }
+        self.carry_rates_from(old);
+    }
+
+    fn carry_rates_from(&self, old: &Self) {
         for &(key, _, _) in &*self.calls {
             let (Some(new), Some(previous)) = (self.call_of(key), old.call_of(key)) else {
                 continue;

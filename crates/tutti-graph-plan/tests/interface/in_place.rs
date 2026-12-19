@@ -197,14 +197,14 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
         let topology = in_place_graph(seed, 3 + seed % 30, 1 + seed % 3);
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::baseline(),
         )
         .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )
@@ -216,7 +216,7 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
             plan.draft(),
             &draft(
                 &topology,
-                &tutti_graph_spec::RateFloors::new(),
+                &tutti_graph_spec::Lifetimes::new(),
                 &Weights::default(),
                 &Strategy::default()
             )
@@ -253,7 +253,7 @@ fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> 
     extra(&mut topology, from);
     compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -302,7 +302,7 @@ fn a_port_with_no_wire_changes_a_copy_of_silence() {
     topology.add_node(NodeKey::new(1), changer).unwrap();
     let plan = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )

@@ -28,7 +28,7 @@ fn a_node_that_was_never_measured_weighs_more_than_every_measured_time() {
 fn task_of(head: NodeKey) -> Task {
     let plan = compile(
         &diamond(),
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -93,7 +93,7 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
     let topology = diamond();
     let base = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
         &Strategy::default(),
     )
@@ -112,14 +112,14 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
     ]);
     let plan_b = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &heavy_b,
         &Strategy::default(),
     )
     .unwrap();
     let plan_a = compile(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         &heavy_a,
         &Strategy::default(),
     )
@@ -179,7 +179,7 @@ fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
     let sources = |weights: &Weights| -> Vec<u64> {
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             weights,
             &Strategy::baseline(),
         )

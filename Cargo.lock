@@ -545,6 +545,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-graph-node",
  "tutti-graph-spec",
+ "tutti-rt-seqlock",
  "tutti-units",
 ]
 
@@ -589,6 +590,7 @@ dependencies = [
  "thiserror",
  "tutti-buffers",
  "tutti-graph-node",
+ "tutti-rt-seqlock",
  "tutti-units",
 ]
 

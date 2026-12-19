@@ -2,8 +2,9 @@
 //! and output.
 //!
 //! A port with no wire reads silence, a port with one wire reads its source's value (or a delay of
-//! it, when the wire has slack), and a port with several reads their sum. A delay of a line is made
-//! once for each line and length. A delay one group reads is in that group, after the group that
+//! it, when the wire has slack), and a port with several reads their sum. The delays of the retired
+//! wires into a port that still deliver come after its wires. A delay of a line is made once for
+//! each line, length and range of plans it delivers. A delay one group reads is in that group, after the group that
 //! feeds its line; a delay several groups read is at the end of the group that feeds its line, so no
 //! reader waits for anything but the feeder. An output that waits does so on one line: its source's
 //! when it has one wire, else the line of its sum.
@@ -17,8 +18,8 @@ use tutti_buffers::ChannelCount;
 use tutti_graph_node::{AudioSink, AudioSource, Declaration, EventSink, EventSource, Rate};
 use tutti_graph_spec::{
     AudioLineSource, AudioSignal, Delay, Duplicate, EventRates, EventSignal, GraphOutput, InPlace,
-    Input, NodeKey, Operation, Port, PortValues, Process, Site, Sum, Timing, Topology, ValueId,
-    Wire,
+    Input, Lifetimes, NodeKey, Operation, Port, PortValues, Process, Sent, Site, Sum, Timing,
+    Topology, ValueId, Wire,
 };
 use tutti_units::Samples;
 
@@ -55,19 +56,21 @@ pub struct Lowered {
     pub outputs: Vec<GraphOutput>,
 }
 
-/// Lowers `graph`, whose timing is `timing` and whose event rates are `rates`, taking its nodes and
-/// outputs in `order`.
+/// Lowers `graph`, whose timing is `timing` and whose event rates are `rates`, with the wires
+/// `lifetimes` states, taking its nodes and outputs in `order`.
 #[must_use]
 pub fn lower(
     topology: &Topology,
     timing: &Timing,
     rates: &EventRates,
+    lifetimes: &Lifetimes,
     order: &[NodeKey],
 ) -> Lowered {
     let mut lowerer = Lowerer {
         topology,
         timing,
         rates,
+        lifetimes,
         group_of: order
             .iter()
             .enumerate()
@@ -80,6 +83,7 @@ pub fn lower(
         event_source: BTreeMap::new(),
         audio_taps: BTreeMap::new(),
         event_taps: BTreeMap::new(),
+        waiting_feeds: BTreeMap::new(),
         audio_fed: BTreeSet::new(),
         event_fed: BTreeSet::new(),
         outputs: Vec::new(),
@@ -93,6 +97,12 @@ pub fn lower(
         lowerer.lower_vertex(group, node);
     }
     lowerer.outputs.sort_by_key(|output| output.node);
+    // A feeder lowered after a retired wire's reader feeds its line too.
+    for &(from, _, _) in lowerer.event_taps.keys() {
+        if let Some(&value) = lowerer.event_source.get(&from) {
+            lowerer.event_fed.insert(value);
+        }
+    }
     lowerer.move_shared_taps();
     lowerer.copy_kept_inputs();
     Lowered {
@@ -107,6 +117,7 @@ struct Lowerer<'a> {
     topology: &'a Topology,
     timing: &'a Timing,
     rates: &'a EventRates,
+    lifetimes: &'a Lifetimes,
     group_of: BTreeMap<NodeKey, usize>,
     groups: Vec<Group>,
     audio: Vec<ChannelCount>,
@@ -114,9 +125,12 @@ struct Lowerer<'a> {
     /// The value each source writes.
     audio_source: BTreeMap<Port<AudioSource>, ValueId<AudioSignal>>,
     event_source: BTreeMap<Port<EventSource>, ValueId<EventSignal>>,
-    /// The delay of each line and length.
+    /// The delay of each line, length and range of plans.
     audio_taps: BTreeMap<(AudioLineSource, usize), ValueId<AudioSignal>>,
-    event_taps: BTreeMap<(Port<EventSource>, usize), ValueId<EventSignal>>,
+    event_taps: BTreeMap<(Port<EventSource>, usize, Sent), ValueId<EventSignal>>,
+    /// The groups that read, through a retired wire, the line of a node not lowered yet: its call
+    /// runs after them, so the feed of the line never runs beside the read.
+    waiting_feeds: BTreeMap<NodeKey, Vec<usize>>,
     /// The values that feed a line.
     audio_fed: BTreeSet<ValueId<AudioSignal>>,
     event_fed: BTreeSet<ValueId<EventSignal>>,
@@ -168,7 +182,11 @@ impl Lowerer<'_> {
             return;
         }
         let process = self.process(group, node, declaration);
-        self.push(group, Operation::Process(process), Vec::new());
+        let mut waited = self.waiting_feeds.remove(&node).unwrap_or_default();
+        waited.retain(|&reader| reader != group);
+        waited.sort_unstable();
+        waited.dedup();
+        self.push(group, Operation::Process(process), waited);
     }
 
     /// The `Process` of `node`: what each port reads, and a new value for each port it writes.
@@ -323,13 +341,28 @@ impl Lowerer<'_> {
     /// made in `group`.
     fn event_reading(&mut self, group: usize, port: Port<EventSink>) -> Input<EventSignal> {
         let topology = self.topology;
-        let values: Vec<ValueId<EventSignal>> = topology
+        let mut values: Vec<ValueId<EventSignal>> = topology
             .event_sources(port)
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Event { from, to: port }));
-                self.event_through(group, from, slack)
+                let sent = self.lifetimes.sent(from, port);
+                self.event_through(group, from, slack, sent)
             })
             .collect();
+        let lifetimes = self.lifetimes;
+        for wire in lifetimes
+            .retired_into(port)
+            .filter(|wire| wire.length() > Samples::ZERO)
+        {
+            let value = self.event_tap(
+                group,
+                wire.from(),
+                wire.length().get(),
+                wire.sent(),
+                wire.rate(),
+            );
+            values.push(value);
+        }
         match values[..] {
             [] => Input::Silence(()),
             [value] => Input::Value(value),
@@ -364,29 +397,61 @@ impl Lowerer<'_> {
         self.audio_tap(group, AudioLineSource::Source(from), value, feeder, slack)
     }
 
+    /// What a wire from `from` brings, `slack` frames late: of the events of the plans `sent`.
     fn event_through(
         &mut self,
         group: usize,
         from: Port<EventSource>,
         slack: usize,
+        sent: Sent,
     ) -> ValueId<EventSignal> {
-        let value = self.event_source[&from];
         if slack == 0 {
-            return value;
+            return self.event_source[&from];
         }
-        let feeder = self.group_of[&from.node];
-        if let Some(&tap) = self.event_taps.get(&(from, slack)) {
+        let rate = self.rates.source(from).unwrap_or(Rate::ZERO);
+        self.event_tap(group, from, slack, sent, rate)
+    }
+
+    /// The delay of `length` frames on the event line of `from`, of the events of the plans `sent`,
+    /// as large as `rate`, the rate of the wire it serves;
+    /// made in `group`, the first reader's, if there is none yet. It runs after the group that feeds
+    /// the line. A retired wire's delay reads only what earlier plans fed, so when the feeder comes
+    /// later in the order, the feeder waits for it instead; a line whose source the graph no longer
+    /// has is fed by nothing.
+    fn event_tap(
+        &mut self,
+        group: usize,
+        from: Port<EventSource>,
+        length: usize,
+        sent: Sent,
+        rate: Rate,
+    ) -> ValueId<EventSignal> {
+        if let Some(&tap) = self.event_taps.get(&(from, length, sent)) {
             return tap;
         }
-        let output = self.new_event(self.events[value.get() as usize]);
-        self.event_taps.insert((from, slack), output);
-        self.event_fed.insert(value);
+        let output = self.new_event(rate);
+        self.event_taps.insert((from, length, sent), output);
+        let feeder = match self.event_source.get(&from) {
+            Some(&value) => {
+                self.event_fed.insert(value);
+                after(self.group_of[&from.node], group)
+            }
+            None => {
+                if let Some(&feeder) = self.group_of.get(&from.node)
+                    && feeder > group
+                {
+                    self.waiting_feeds.entry(from.node).or_default().push(group);
+                }
+                Vec::new()
+            }
+        };
         let operation = Operation::DelayEvents(Delay {
             line: from,
-            length: Samples::new(slack),
+            length: Samples::new(length),
+            sent,
             output,
         });
-        self.push(group, operation, after(feeder, group));
+        self.push(group, operation, feeder);
         output
     }
 
@@ -409,6 +474,7 @@ impl Lowerer<'_> {
         let operation = Operation::DelayAudio(Delay {
             line,
             length: Samples::new(length),
+            sent: (),
             output,
         });
         self.push(group, operation, after(feeder, group));

@@ -161,7 +161,7 @@ fn a_wire_runs_into_and_out_of_an_in_place_port() {
     let into_out: Vec<_> = topology.audio_sources(Port::new(OUT, out_input)).collect();
     assert_eq!(into_out, [Port::new(N, AudioSource::Mut(n_audio))]);
     // The in-place event port adds 2 to the 4 events that arrive.
-    let rates = topology.event_rates(&tutti_graph_spec::RateFloors::new());
+    let rates = topology.event_rates(&tutti_graph_spec::Lifetimes::new());
     assert_eq!(rates.sink(Port::new(N, n_events)), Some(Rate::new(4)));
     assert_eq!(rates.source(Port::new(N, n_events)), Some(Rate::new(6)));
 }
@@ -208,7 +208,7 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
 #[test]
 fn a_draft_that_changes_its_wires_values_in_place_is_accepted() {
     let (topology, draft) = chain();
-    let plan = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
+    let plan = Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 }
 
@@ -219,7 +219,7 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone()
         )
         .unwrap_err(),
@@ -245,7 +245,7 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone()
         )
         .unwrap_err(),
@@ -261,7 +261,7 @@ fn an_in_place_input_and_output_at_different_offsets_are_refused() {
     let (topology, mut draft) = chain();
     draft.storage.audio = Arena::new(4, [0, 2]);
     assert_eq!(
-        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::InPlaceOffsets {
             input: any_audio(0),
             output: any_audio(1),
@@ -303,7 +303,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             unordered.clone()
         )
         .unwrap_err(),
@@ -315,7 +315,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     );
     Plan::verify(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         with_t(&draft, true),
     )
     .unwrap();
@@ -333,7 +333,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
             }),
         );
     });
-    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), copied).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), copied).unwrap();
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     };
     Plan::verify(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         draft(copies.to_vec(), ChannelCount::STEREO),
     )
     .unwrap();
@@ -385,7 +385,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             narrow.clone()
         )
         .unwrap_err(),
@@ -418,7 +418,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             wrong.clone()
         )
         .unwrap_err(),
@@ -447,7 +447,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             draft.clone()
         )
         .unwrap_err(),
@@ -541,11 +541,13 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
                 Operation::DelayAudio(Delay {
                     line: s_line,
                     length: Samples::new(64),
+                    sent: (),
                     output: audio_value(3),
                 }),
                 Operation::DelayAudio(Delay {
                     line: n_line,
                     length: Samples::new(64),
+                    sent: (),
                     output: audio_value(4),
                 }),
                 Operation::SumAudio(Sum {
@@ -580,7 +582,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     });
     Plan::verify(
         &topology,
-        &tutti_graph_spec::RateFloors::new(),
+        &tutti_graph_spec::Lifetimes::new(),
         draft.clone(),
     )
     .unwrap();
@@ -592,7 +594,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     assert_eq!(
         Plan::verify(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             direct.clone()
         )
         .unwrap_err(),
@@ -647,11 +649,11 @@ fn beside(added: u32) -> (Topology, Draft) {
 #[test]
 fn a_value_of_no_units_overlaps_nothing() {
     let (topology, draft) = beside(0);
-    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     // The same place for a value of one slot is an overlap.
     let (topology, draft) = beside(1);
     assert!(matches!(
-        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }
     ));
 }

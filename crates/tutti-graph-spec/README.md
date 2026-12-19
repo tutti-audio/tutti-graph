@@ -35,13 +35,13 @@ A port with no wire reads silence. The operations sit in the tasks of a `TaskGra
 
 ## The plan
 
-`Plan::verify(&graph, &floors, draft)` is the only way to make a `Plan`. It derives the timing, the rates and the lines from the graph by its own walk, with `floors` (`RateFloors`) under the event sources, shares no code with a compiler, and makes five checks in order; the first that fails is the error (`VerifyError`):
+`Plan::verify(&graph, &lifetimes, draft)` is the only way to make a `Plan`. It derives the timing, the rates and the lines from the graph by its own walk, with the wires `lifetimes` (`Lifetimes`) states: the plan each event wire entered at, and the retired wires that still deliver what was sent over them. It shares no code with a compiler, and makes five checks in order; the first that fails is the error (`VerifyError`):
 
 1. the draft is well formed: every id is in range, every value has one writer and lies inside its arena, every node has one `Process`, and every port, value and delay agrees with the declarations and the rates;
 2. every read follows its write on any number of threads, every delay follows what feeds its line, and the input of an in-place port is read by nothing after the call;
 3. values that share units of an arena are never live at once;
-4. a delay is at every wire and output whose slack is positive, of that length, and nowhere else;
-5. every port and output reads what its wires give: silence, the source's value, its delay, or the sum of them in source order; every sum and copy is one some port reads.
+4. a delay is at every wire and output whose slack is positive and every retired wire with a length, of that length and for that wire's plans, and nowhere else;
+5. every port and output reads what its wires give: silence, the source's value, its delay, or the sum of them in source order, then the delays of its retired wires; every sum and copy is one some port reads.
 
 So a renderer that runs only a `Plan` computes what the graph's wires say, and the same at any number of threads.
 
@@ -50,7 +50,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::Declaration;
 use tutti_graph_spec::{
     Arena, Draft, GraphOutput, Input, NodeKey, Operation, Plan, Port, PortValues, Priority, Process,
-    Program, RateFloors, Storage, Task, TaskGraph, Topology, ValueId, ValueSizes, Wire,
+    Program, Lifetimes, Storage, Task, TaskGraph, Topology, ValueId, ValueSizes, Wire,
 };
 use tutti_units::Latency;
 
@@ -77,7 +77,7 @@ let program = Program::new(
     [GraphOutput { node: NodeKey::new(2), value: Input::Value(ValueId::new(0)) }],
 );
 let storage = Storage::new(Arena::new(2, [0]), Arena::new(0, []));
-let plan = Plan::verify(&graph, &RateFloors::new(), Draft::new(program, tasks, storage))?;
+let plan = Plan::verify(&graph, &Lifetimes::new(), Draft::new(program, tasks, storage))?;
 assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```

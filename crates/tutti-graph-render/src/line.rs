@@ -12,8 +12,9 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Buffer, ForeignAllocation, Memory};
 use tutti_graph_node::EventSource;
-use tutti_graph_spec::{AudioLineSource, Port};
+use tutti_graph_spec::{AudioLineSource, Port, Sent};
 use tutti_rt_metrics::SharedCounter;
+use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 use tutti_units::Samples;
 
@@ -303,29 +304,39 @@ fn fill_zero<F: Float>(samples: &mut [F]) {
     samples.fill(F::ZERO);
 }
 
-/// The list of an event delay line: the events fed and the frame each was fed at, oldest first, in
-/// a ring of `capacity` slots (D60).
+/// An event a line keeps: the frame it was fed at, the generation of the plan that fed it, and the
+/// event.
+pub(crate) type Kept = (u64, u32, Ump);
+
+/// The list of an event delay line: the events fed, with the frame each was fed at and the plan that
+/// fed it, oldest first, in a ring of `capacity` slots (D60). A delay delivers only the events of the
+/// plans its wire was in.
 pub(crate) struct EventList {
     capacity: usize,
+    /// The line's length in the plan that made the list.
+    length: u64,
+    /// The plans whose events the delays of that plan deliver: of the older list, the list takes
+    /// only those.
+    taps: Box<[Sent]>,
     state: AtomicRefCell<EventListState>,
 }
 
 struct EventListState {
-    /// Each event kept, with the frame it was fed at.
-    kept: Buffer<(u64, Ump)>,
+    /// Each event kept.
+    kept: Buffer<Kept>,
     head: usize,
     len: usize,
     /// The longest length the line has had: an event is kept this long while there is room, so a
     /// longer tap finds it. A full list lets go first of the events no tap of the line's present
     /// length reaches.
     horizon: u64,
-    /// The list this one replaced, whose events and horizon the first feed takes.
+    /// The list this one replaced, whose events and horizon the adoption of its instance takes.
     older: Option<Arc<EventList>>,
 }
 
 impl EventListState {
-    /// The frame and the value of the `i`th event kept, oldest first.
-    fn get(&self, i: usize, capacity: usize) -> Option<(u64, Ump)> {
+    /// The `i`th event kept, oldest first.
+    fn get(&self, i: usize, capacity: usize) -> Option<Kept> {
         if i >= self.len {
             return None;
         }
@@ -334,14 +345,14 @@ impl EventListState {
     }
 
     /// Keeps an event as the newest; refused when the list is full.
-    fn push(&mut self, frame: u64, value: Ump, capacity: usize) -> bool {
+    fn push(&mut self, event: Kept, capacity: usize) -> bool {
         if self.len >= capacity {
             return false;
         }
         let slot = (self.head + self.len) % capacity;
         match self.kept.as_mut_slice().get_mut(slot) {
             Some(kept) => {
-                *kept = (frame, value);
+                *kept = event;
                 self.len += 1;
                 true
             }
@@ -357,24 +368,23 @@ impl EventListState {
         }
     }
 
-    /// Keeps an event fed at `frame` in the block at `start`. A full list lets its oldest event go
-    /// when no tap of the line's `length` reaches it any more; otherwise the event is lost and counted.
+    /// Keeps `event` in the block at `start`. A full list lets its oldest event go when no tap of the
+    /// line's `length` reaches it any more; otherwise the event is lost and counted.
     fn keep(
         &mut self,
-        frame: u64,
-        value: Ump,
+        event: Kept,
         start: u64,
         length: u64,
         capacity: usize,
         lost: &SharedCounter<u64>,
     ) {
-        if self.push(frame, value, capacity) {
+        if self.push(event, capacity) {
             return;
         }
         match self.get(0, capacity) {
-            Some((oldest, _)) if oldest.saturating_add(length) < start => {
+            Some((oldest, _, _)) if oldest.saturating_add(length) < start => {
                 self.pop(capacity);
-                self.push(frame, value, capacity);
+                self.push(event, capacity);
             }
             _ => lost.add(1),
         }
@@ -382,15 +392,20 @@ impl EventListState {
 }
 
 impl EventList {
-    /// A list of `capacity` slots over `kept`, which is zeros and holds them, after `older`.
+    /// A list of `capacity` slots over `kept`, which is zeros and holds them, after `older`, for a
+    /// line of `length` whose delays deliver the plans `taps`.
     pub(crate) fn new(
-        kept: Buffer<(u64, Ump)>,
+        kept: Buffer<Kept>,
         capacity: usize,
         older: Option<Arc<Self>>,
+        length: usize,
+        taps: Box<[Sent]>,
     ) -> Arc<Self> {
         let capacity = capacity.max(1);
         Arc::new(Self {
             capacity,
+            length: length as u64,
+            taps,
             state: AtomicRefCell::new(EventListState {
                 kept,
                 head: 0,
@@ -401,26 +416,28 @@ impl EventList {
         })
     }
 
-    /// Gives `newer`, at its first feed, the events and the horizon this list holds, after those of
-    /// the lists before it that this one never took: a list never fed still links to the one before
-    /// it, whose events are the ones in flight. The chain is as deep as the lists `LineStorage`
-    /// linked with no feed between, and nothing in it is fed.
+    /// Gives `newer` the events and the horizon this list holds, after those of the lists before it
+    /// that this one never took: a list whose instance was never adopted still links to the one
+    /// before it, whose events are the ones in flight.
     fn hand_down(
         &self,
         newer: &mut EventListState,
         start: u64,
         length: u64,
         capacity: usize,
+        taps: &[Sent],
         lost: &SharedCounter<u64>,
     ) {
         let state = self.state.borrow();
         if let Some(older) = &state.older {
-            older.hand_down(newer, start, length, capacity, lost);
+            older.hand_down(newer, start, length, capacity, taps, lost);
         }
         newer.horizon = newer.horizon.max(state.horizon);
         for i in 0..state.len {
-            if let Some((frame, value)) = state.get(i, self.capacity) {
-                newer.keep(frame, value, start, length, capacity, lost);
+            if let Some(event) = state.get(i, self.capacity)
+                && delivered(taps, event.1)
+            {
+                newer.keep(event, start, length, capacity, lost);
             }
         }
     }
@@ -430,12 +447,33 @@ impl EventList {
         self.capacity >= needed
     }
 
-    /// Feeds the events of the block at `start` for a line of `length`: the first feed takes the
-    /// events and the horizon of the older list, events past the horizon go, and each event is kept.
-    /// An event the list cannot keep is counted in `lost`.
+    /// Takes, at the adoption of its instance in the block at `start`, the horizon of the list it
+    /// replaced and the events of it a delay of the instance delivers, before any delay reads or
+    /// any feed writes. An event it cannot keep is counted in `lost`.
+    ///
+    /// An older list may hold events of a wire the graph dropped with its sink; those are not
+    /// handed down, so they take no slot the line's own events need.
+    pub(crate) fn adopt(&self, start: u64, lost: &SharedCounter<u64>) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        state.horizon = state.horizon.max(self.length);
+        if let Some(older) = state.older.take() {
+            older.hand_down(state, start, self.length, self.capacity, &self.taps, lost);
+            // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
+        }
+    }
+
+    /// Feeds the events of the block at `start` that the plan `plan` sent, for a line of `length`:
+    /// events past the horizon go, and each event is kept. An event the list cannot keep is counted
+    /// in `lost`.
+    ///
+    /// The list keeps every event its line's source sends, and the line is sized for the larger of
+    /// that source's rate and the rates of the retired wires from it, which deliver only events of
+    /// earlier plans.
     pub(crate) fn feed(
         &self,
         start: u64,
+        plan: Generation,
         length: usize,
         events: &[Timed<Ump>],
         lost: &SharedCounter<u64>,
@@ -444,11 +482,7 @@ impl EventList {
         let state = &mut *state;
         let (capacity, length) = (self.capacity, length as u64);
         state.horizon = state.horizon.max(length);
-        if let Some(older) = state.older.take() {
-            older.hand_down(state, start, length, capacity, lost);
-            // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
-        }
-        while let Some((oldest, _)) = state.get(0, capacity) {
+        while let Some((oldest, _, _)) = state.get(0, capacity) {
             if oldest.saturating_add(state.horizon) >= start {
                 break;
             }
@@ -456,17 +490,25 @@ impl EventList {
         }
         for event in events {
             let frame = start + event.offset.get() as u64;
-            state.keep(frame, event.value, start, length, capacity, lost);
+            state.keep(
+                (frame, plan.get(), event.value),
+                start,
+                length,
+                capacity,
+                lost,
+            );
         }
     }
 
-    /// Writes into `slots` the events that a tap of `length` reads in the `frames` frames of the block
-    /// at `start`, in order, and returns how many. An event past the slots is counted in `lost`.
+    /// Writes into `slots` the events of the plans `sent` that a tap of `length` reads in the
+    /// `frames` frames of the block at `start`, in order, and returns how many. An event past the
+    /// slots is counted in `lost`.
     pub(crate) fn read(
         &self,
         start: u64,
         frames: usize,
         length: usize,
+        sent: Sent,
         slots: &mut [Timed<Ump>],
         lost: &SharedCounter<u64>,
     ) -> usize {
@@ -478,13 +520,13 @@ impl EventList {
         );
         let mut written = 0;
         for i in 0..state.len {
-            let Some((frame, value)) = state.get(i, self.capacity) else {
+            let Some((frame, plan, value)) = state.get(i, self.capacity) else {
                 break;
             };
             if frame >= high {
                 break;
             }
-            if frame < low {
+            if frame < low || !sent.contains(Generation::new(plan)) {
                 continue;
             }
             let offset = Samples::new((frame + length - start) as usize);
@@ -631,4 +673,9 @@ impl<F: Float> LineStorage<F> {
             }
         }
     }
+}
+
+/// Whether a delay of `taps` delivers an event the plan of raw generation `plan` fed.
+fn delivered(taps: &[Sent], plan: u32) -> bool {
+    taps.iter().any(|sent| sent.contains(Generation::new(plan)))
 }

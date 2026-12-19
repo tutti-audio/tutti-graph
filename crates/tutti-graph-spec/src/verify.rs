@@ -21,15 +21,15 @@ use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind}
 
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
-use crate::rates::RateFloors;
+use crate::lifetime::{Lifetimes, RetiredWire, Sent};
 
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
 pub(crate) fn check(
     topology: &Topology,
-    floors: &RateFloors,
+    lifetimes: &Lifetimes,
     draft: &Draft,
 ) -> Result<PlanDerived, VerifyError> {
-    let derived = Derived::new(topology, floors);
+    let derived = Derived::new(topology, lifetimes);
     let dataflow = form::check(topology, draft, &derived)?;
     let reach = order::check(topology, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
@@ -41,7 +41,7 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         audio_lines: derived.audio_lines,
         event_lines: derived.event_lines,
-        push_limits: derived.push_limits,
+        event_rates: derived.source_rates,
     })
 }
 
@@ -69,14 +69,21 @@ fn silence_width(topology: &Topology, draft: &Draft) -> ChannelCount {
     ChannelCount::clamped(widest)
 }
 
-/// A delay of the draft, keyed by its line and length.
+/// A delay of the draft, keyed by its line, its length and the events it delivers.
 #[derive(Clone, Copy)]
 struct Tap<K: SignalKind> {
     at: OperationId,
     output: ValueId<K>,
 }
 
-type Taps<K> = BTreeMap<(<K as SignalKind>::LineSource, usize), Tap<K>>;
+/// What tells two delays apart: their line, their length and the events they deliver.
+type TapKey<K> = (
+    <K as SignalKind>::LineSource,
+    usize,
+    <K as SignalKind>::Sent,
+);
+
+type Taps<K> = BTreeMap<TapKey<K>, Tap<K>>;
 
 /// The writer and readers of every value of one signal.
 struct ValueAccess<K> {
@@ -123,7 +130,24 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
     fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId>;
     fn lines(derived: &Derived) -> &DelayLines<Self>;
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(Self::LineSource, usize)>;
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<TapKey<Self>>;
+    /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
+    /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
+    /// retired one, since it delivers only that wire's events.
+    fn tap_size(derived: &Derived, key: TapKey<Self>) -> u64;
+    /// What a wire from `from` to `to` delivers.
+    fn wire_sent(
+        derived: &Derived,
+        from: Port<Self::SourceEnd>,
+        to: Port<Self::SinkEnd>,
+    ) -> Self::Sent;
+    /// The delays of the retired wires into `sink` that deliver events, in the order the lifetimes
+    /// list them: after its wires, the sink reads these.
+    fn retired_taps(
+        topology: &Topology,
+        derived: &Derived,
+        sink: Port<Self::SinkEnd>,
+    ) -> Vec<TapKey<Self>>;
     fn any_source(source: Self::LineSource) -> AnyLineSource;
     /// The line of a wire from `source`.
     fn wire_line(source: Port<Self::SourceEnd>) -> Self::LineSource;
@@ -184,8 +208,18 @@ impl PerSignal for AudioSignal {
     fn lines(derived: &Derived) -> &DelayLines<Self> {
         &derived.audio_lines
     }
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(AudioLineSource, usize)> {
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<TapKey<Self>> {
         &derived.audio_taps
+    }
+    fn tap_size(derived: &Derived, (line, _, ()): TapKey<Self>) -> u64 {
+        derived
+            .audio_lines
+            .get(line)
+            .map_or(0, |line| Self::units(line.size))
+    }
+    fn wire_sent(_: &Derived, _: Port<AudioSource>, _: Port<AudioSink>) {}
+    fn retired_taps(_: &Topology, _: &Derived, _: Port<AudioSink>) -> Vec<TapKey<Self>> {
+        Vec::new()
     }
     fn any_source(source: AudioLineSource) -> AnyLineSource {
         AnyLineSource::Audio(source)
@@ -232,8 +266,34 @@ impl PerSignal for EventSignal {
     fn lines(derived: &Derived) -> &DelayLines<Self> {
         &derived.event_lines
     }
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(Port<EventSource>, usize)> {
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<TapKey<Self>> {
         &derived.event_taps
+    }
+    fn tap_size(derived: &Derived, (line, length, sent): TapKey<Self>) -> u64 {
+        let rate = if sent.last().is_none() {
+            derived.source_rate(line)
+        } else {
+            derived
+                .lifetimes
+                .retired_from(line)
+                .filter(|wire| wire.length().get() == length && wire.sent() == sent)
+                .map(RetiredWire::rate)
+                .fold(tutti_graph_node::Rate::ZERO, tutti_graph_node::Rate::max)
+        };
+        Self::units(rate)
+    }
+    fn wire_sent(derived: &Derived, from: Port<EventSource>, to: Port<EventSink>) -> Sent {
+        derived.lifetimes.sent(from, to)
+    }
+    fn retired_taps(
+        topology: &Topology,
+        derived: &Derived,
+        sink: Port<EventSink>,
+    ) -> Vec<TapKey<Self>> {
+        derive::delivering(topology, &derived.lifetimes)
+            .filter(|wire| wire.to() == sink)
+            .map(|wire| (wire.from(), wire.length().get(), wire.sent()))
+            .collect()
     }
     fn any_source(source: Port<EventSource>) -> AnyLineSource {
         AnyLineSource::Event(source)

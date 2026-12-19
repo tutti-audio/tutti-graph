@@ -13,7 +13,7 @@ fn stats(topology: &Topology, strategy: &Strategy) -> Readings {
     Readings::new(
         &compile(
             topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             strategy,
         )
@@ -209,7 +209,7 @@ fn the_critical_path_of_version_1_is_the_critical_path_of_the_operations() {
         let weights = random_weights(&topology, seed);
         let v1 = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::default(),
         )
@@ -226,7 +226,7 @@ fn the_critical_path_of_version_1_is_the_critical_path_of_the_operations() {
         // The baseline's layers add edges the data does not need, so its path is never shorter than version 1's.
         let baseline = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::baseline(),
         )
@@ -266,7 +266,7 @@ fn the_task_edges_of_version_1_are_the_transitive_reduction_of_the_edges_the_dat
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )
@@ -314,7 +314,7 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
         let weights = random_weights(&topology, seed);
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::default(),
         )
@@ -362,7 +362,7 @@ fn the_baseline_puts_every_task_of_a_stage_before_every_task_of_the_next() {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::baseline(),
         )
@@ -398,7 +398,7 @@ fn the_placement_of_each_strategy_is_offsets_in_one_arena() {
     for strategy in [Strategy::default(), Strategy::baseline()] {
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &strategy,
         )
@@ -530,7 +530,7 @@ fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
         let topology = random_graph(seed, 3 + seed % 14, 1 + seed % 3);
         let plan = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
             &Strategy::default(),
         )
@@ -563,14 +563,14 @@ fn where_the_baseline_uses_less_memory_it_has_paid_with_ordering() {
         let weights = random_weights(&topology, seed);
         let v1 = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::default(),
         )
         .unwrap();
         let baseline = compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::baseline(),
         )
@@ -604,7 +604,7 @@ fn best_fit_makes_a_plan_over_the_stage_order() {
         let weights = random_weights(&topology, seed);
         compile(
             &topology,
-            &tutti_graph_spec::RateFloors::new(),
+            &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::new(MaximalChains, StageLayers, BestFit),
         )
