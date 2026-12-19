@@ -62,6 +62,8 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
             "block_frames",
             "output_frame",
             "audio",
+            "audio_input",
+            "audio_output",
             "audio_block",
             "audio_mut",
             "event_input",
