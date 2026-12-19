@@ -17,9 +17,9 @@ use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate, Rate,
 };
 use tutti_graph_spec::{
-    Arena, AudioLineSource, AudioSignal, Delay, Draft, EventSignal, GraphOutput, Input, NodeKey,
-    Operation, Plan, Port, PortValues, Priority, Process, Program, Storage, Sum, Task, TaskGraph,
-    TaskId, Topology, ValueId, ValueSizes, Wire,
+    AudioLineSource, AudioSignal, Delay, Draft, EventSignal, GraphOutput, Input, NodeCall, NodeKey,
+    Operation, Plan, Port, PortValues, Priority, Program, Storage, Sum, Task, TaskGraph, TaskId,
+    Topology, ValueId, ValueLayout, ValueSizes, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -71,8 +71,11 @@ pub(crate) fn layered(stages: Vec<Vec<Task>>) -> TaskGraph {
 }
 
 /// An arena in which value `i` is at `offsets[i]` and the arena is `len` long.
-pub(crate) fn audio_arena(len: u32, offsets: impl IntoIterator<Item = u32>) -> Arena<AudioSignal> {
-    Arena::new(len, offsets)
+pub(crate) fn audio_arena(
+    len: u32,
+    offsets: impl IntoIterator<Item = u32>,
+) -> ValueLayout<AudioSignal> {
+    ValueLayout::new(len, offsets)
 }
 
 pub(crate) fn audio_value(id: u32) -> ValueId<AudioSignal> {
@@ -184,7 +187,7 @@ fn process(
     event_inputs: Vec<Input<EventSignal>>,
     event_outputs: Vec<u32>,
 ) -> Operation {
-    Operation::Process(Process::new(
+    Operation::Call(NodeCall::new(
         node,
         PortValues::new(audio_inputs, audio_outputs.into_iter().map(audio_value), []),
         PortValues::new(event_inputs, event_outputs.into_iter().map(event_value), []),
@@ -211,13 +214,13 @@ pub(crate) fn diamond() -> (Topology, Draft) {
                 Operation::DelayAudio(Delay {
                     line: AudioLineSource::Source(Port::new(A, ports.a_out).end()),
                     length: Samples::new(192),
-                    sent: (),
+                    generations: (),
                     output: audio_value(3),
                 }),
                 Operation::DelayEvents(Delay {
                     line: Port::new(S, ports.s_events).end(),
                     length: Samples::new(256),
-                    sent: tutti_graph_spec::Sent::ALL,
+                    generations: tutti_graph_spec::GenerationRange::ALL,
                     output: event_value(1),
                 }),
                 Operation::SumAudio(Sum {
@@ -244,7 +247,10 @@ pub(crate) fn diamond() -> (Topology, Draft) {
         }],
     );
     // Six stereo values of two planes in four places; the two event values, 16 slots each, lie side by side.
-    let storage = Storage::new(audio_arena(8, [0, 2, 4, 0, 2, 6]), Arena::new(32, [0, 16]));
+    let storage = Storage::new(
+        audio_arena(8, [0, 2, 4, 0, 2, 6]),
+        ValueLayout::new(32, [0, 16]),
+    );
     let draft = Draft::new(program, tasks, storage);
     (topology, draft)
 }
@@ -395,7 +401,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
                     Operation::DelayAudio(Delay {
                         line: lines.after_sum,
                         length: Samples::new(200),
-                        sent: (),
+                        generations: (),
                         output: audio_value(4),
                     }),
                 ],
@@ -405,7 +411,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
                 [Operation::DelayAudio(Delay {
                     line: lines.after_p,
                     length: Samples::new(200),
-                    sent: (),
+                    generations: (),
                     output: audio_value(5),
                 })],
             ),
@@ -434,7 +440,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
         ],
     );
     // Six mono values of one plane, each in a place of its own.
-    let storage = Storage::new(audio_arena(6, [0, 1, 2, 3, 4, 5]), Arena::new(0, []));
+    let storage = Storage::new(audio_arena(6, [0, 1, 2, 3, 4, 5]), ValueLayout::new(0, []));
     let draft = Draft::new(program, tasks, storage);
     (topology, draft, lines)
 }
@@ -497,7 +503,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
                 Operation::DelayAudio(Delay {
                     line,
                     length: Samples::new(length),
-                    sent: (),
+                    generations: (),
                     output: audio_value(2),
                 }),
                 Operation::SumAudio(Sum {
@@ -517,7 +523,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
             value: v(4),
         }],
     );
-    let storage = Storage::new(audio_arena(5, [0, 1, 2, 3, 4]), Arena::new(0, []));
+    let storage = Storage::new(audio_arena(5, [0, 1, 2, 3, 4]), ValueLayout::new(0, []));
     (topology, Draft::new(program, tasks, storage))
 }
 
@@ -586,7 +592,7 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
         )],
     ]);
     let program = Program::new(ValueSizes::new([width; 4]), ValueSizes::new([]), []);
-    let storage = Storage::new(audio_arena(4, [0, 1, 2, 3]), Arena::new(0, []));
+    let storage = Storage::new(audio_arena(4, [0, 1, 2, 3]), ValueLayout::new(0, []));
     (topology, Draft::new(program, tasks, storage))
 }
 

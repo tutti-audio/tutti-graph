@@ -9,7 +9,7 @@ use tutti_graph_spec::{NodeKey, Operation, Task};
 /// It is plain data the caller builds with `from_iter` and passes to [`compile`](crate::compile); nothing
 /// reads a gauge, a clock or a declaration for it. A node with no entry was never measured and weighs
 /// [`UNMEASURED`](Self::UNMEASURED), `Duration::MAX`: more than every measured time, so a list sorted
-/// longest first starts with it. An operation that is not a `Process` weighs zero, and a task weighs the
+/// longest first starts with it. An operation that is not a `NodeCall` weighs zero, and a task weighs the
 /// saturating sum of its operations, so a task with an unmeasured operation is unmeasured too. The
 /// head of a task is the tie-break when the compiler orders tasks of equal weight.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl Weights {
         task.operations
             .iter()
             .map(|operation| match operation {
-                Operation::Process(process) => self.get(process.node),
+                Operation::Call(process) => self.get(process.node),
                 _ => Duration::ZERO,
             })
             .fold(Duration::ZERO, Duration::saturating_add)
@@ -53,7 +53,7 @@ impl Weights {
         task.operations
             .iter()
             .map(|operation| match operation {
-                Operation::Process(process) => self.get(process.node).as_nanos(),
+                Operation::Call(process) => self.get(process.node).as_nanos(),
                 _ => 0,
             })
             .sum()

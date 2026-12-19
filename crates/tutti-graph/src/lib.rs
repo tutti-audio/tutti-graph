@@ -274,7 +274,9 @@ pub mod port {
 /// The graph as data: what [`Graph::topology`] returns, and the timing and
 /// rates it computes.
 pub mod topology {
-    pub use tutti_graph_spec::{EventRates, Lifetimes, RetiredWire, Sent, Site, Timing, Topology};
+    pub use tutti_graph_spec::{
+        DrainingWire, EventRates, GenerationRange, Lifetimes, Site, Timing, Topology,
+    };
 }
 
 /// The records nodes log, which a [`LogDrain`] emits.

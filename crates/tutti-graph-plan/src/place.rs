@@ -4,7 +4,7 @@ use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
-    Arena, AudioSignal, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph,
+    AudioSignal, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph, ValueLayout,
 };
 
 /// What placement needs of one value: how long it is, where its writer is, where its readers are, and whether an
@@ -67,7 +67,7 @@ impl Chains {
             in_place_output: vec![false; count],
         };
         for (_, operation) in tasks.operations() {
-            let Operation::Process(process) = operation else {
+            let Operation::Call(process) = operation else {
                 continue;
             };
             for port in process.ports::<K>().in_place.iter() {
@@ -460,7 +460,10 @@ fn colour_chains<K: SignalKind>(
 }
 
 /// An arena that holds the buffers one after another, and the offset of each value: the offset of its buffer.
-fn arena_of_buffers<K: SignalKind>(buffer_of: &[usize], buffer_lengths: &[usize]) -> Arena<K> {
+fn arena_of_buffers<K: SignalKind>(
+    buffer_of: &[usize],
+    buffer_lengths: &[usize],
+) -> ValueLayout<K> {
     let mut starts = Vec::with_capacity(buffer_lengths.len());
     let mut len = 0;
     for &buffer in buffer_lengths {
@@ -479,10 +482,10 @@ fn arena_of_buffers<K: SignalKind>(buffer_of: &[usize], buffer_lengths: &[usize]
 ///
 /// If `len` passes `u32::MAX`: draft checked that the values fit an arena side by side, and no placement
 /// is longer than that.
-fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> Arena<K> {
+fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
     let unit =
         |count: usize| u32::try_from(count).expect("draft checked that the arena fits a u32");
-    Arena::new(unit(len), offsets.into_iter().map(unit))
+    ValueLayout::new(unit(len), offsets.into_iter().map(unit))
 }
 
 /// The placement of the stage design: values of the same length share a buffer only when their stage intervals are

@@ -73,7 +73,7 @@ fn version_1_uses_fewer_bytes_on_graphs_of_mixed_channel_counts() {
 
 /// The tasks, the edges `E` induces between them and the data edges between operations, from the draft alone.
 struct Data {
-    /// Each operation's weight in nanoseconds: a `Process` weighs its node, the rest nothing.
+    /// Each operation's weight in nanoseconds: a `NodeCall` weighs its node, the rest nothing.
     weight: Vec<u128>,
     /// The successors of each operation in `D`.
     edges: Vec<Vec<usize>>,
@@ -101,7 +101,7 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
             writer_event.insert(value, i);
         }
         match operation {
-            Operation::Process(process) => {
+            Operation::Call(process) => {
                 process_of.insert(process.node, i);
             }
             Operation::SumAudio(sum) => {
@@ -134,7 +134,7 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
     let weight = ids
         .iter()
         .map(|(_, operation)| match operation {
-            Operation::Process(process) => weights.get(process.node).as_nanos(),
+            Operation::Call(process) => weights.get(process.node).as_nanos(),
             _ => 0,
         })
         .collect();

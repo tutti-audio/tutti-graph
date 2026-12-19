@@ -183,7 +183,7 @@ impl OutputFrame {
 
 /// The ports of one call: the table every port index of the node is resolved through.
 ///
-/// The renderer builds one per call from the buffers of the node's `Process` op, an input and an output
+/// The renderer builds one per call from the buffers of the node's `NodeCall` op, an input and an output
 /// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
 /// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
 /// block's frames when a node asks for it. After the call the renderer reads what the node reported:

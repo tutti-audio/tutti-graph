@@ -21,7 +21,7 @@ use tutti_graph_node::{Alignment, Arrival, EventSource, Rate};
 /// The counts are `u32` on every target, so a graph compiles to the same plan on a 32-bit and a 64-bit
 /// machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Arena<K: SignalKind> {
+pub struct ValueLayout<K: SignalKind> {
     /// The length of the arena, in units.
     pub len: u32,
     /// The offset of each value, by value position.
@@ -29,7 +29,7 @@ pub struct Arena<K: SignalKind> {
     signal: PhantomData<fn() -> K>,
 }
 
-impl<K: SignalKind> Arena<K> {
+impl<K: SignalKind> ValueLayout<K> {
     /// An arena of `len` units with these offsets, the first being value 0's.
     #[must_use]
     pub fn new(len: u32, offsets: impl IntoIterator<Item = u32>) -> Self {
@@ -45,15 +45,15 @@ impl<K: SignalKind> Arena<K> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Storage {
     /// The audio arena.
-    pub audio: Arena<AudioSignal>,
+    pub audio: ValueLayout<AudioSignal>,
     /// The event arena.
-    pub events: Arena<EventSignal>,
+    pub events: ValueLayout<EventSignal>,
 }
 
 impl Storage {
     /// The storage of these two arenas.
     #[must_use]
-    pub const fn new(audio: Arena<AudioSignal>, events: Arena<EventSignal>) -> Self {
+    pub const fn new(audio: ValueLayout<AudioSignal>, events: ValueLayout<EventSignal>) -> Self {
         Self { audio, events }
     }
 }
@@ -113,7 +113,7 @@ impl Plan {
     /// The checks run in this order, and the first that fails is the error:
     ///
     /// 1. the draft is well formed: every id is in range, every value has one writer and lies inside
-    ///    its arena, every node has one `Process`, and every port, value and delay agrees with the
+    ///    its arena, every node has one `NodeCall`, and every port, value and delay agrees with the
     ///    declarations and the event rates;
     /// 2. every read follows its write, every delay follows what feeds its line, and the input of an
     ///    in-place port is read by nothing after it;

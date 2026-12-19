@@ -1,4 +1,4 @@
-//! D80 (the plan's side): a retired wire delivers from its line through a delay of its own, sizes
+//! D80 (the plan's side): a draining wire delivers from its line through a delay of its own, sizes
 //! the line, and counts at its sink; a source pushes its own rate; and the verifier checks a draft
 //! against the same lifetimes.
 
@@ -6,8 +6,8 @@ use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
 use tutti_graph_plan::{Strategy, Weights, compile, draft};
 use tutti_graph_spec::{
-    Lifetimes, NodeKey, Operation, Plan, Port, Priority, RetiredWire, Sent, Task, TaskGraph,
-    Topology, VerifyError, Wire,
+    DrainingWire, GenerationRange, Lifetimes, NodeKey, Operation, Plan, Port, Priority, Task,
+    TaskGraph, Topology, VerifyError, Wire,
 };
 use tutti_rt_seqlock::Generation;
 use tutti_units::{Latency, Samples};
@@ -61,14 +61,14 @@ fn delayed_events() -> (Topology, Port<EventSource>, Port<EventSink>) {
 }
 
 /// The size and the plans of every event delay in `plan`, in task order.
-fn taps(plan: &Plan) -> Vec<(Rate, Sent)> {
+fn taps(plan: &Plan) -> Vec<(Rate, GenerationRange)> {
     let draft = plan.draft();
     draft
         .tasks
         .operations()
         .filter_map(|(_, operation)| match operation {
             Operation::DelayEvents(delay) => {
-                Some((draft.program.events.get(delay.output)?, delay.sent))
+                Some((draft.program.events.get(delay.output)?, delay.generations))
             }
             _ => None,
         })
@@ -77,8 +77,13 @@ fn taps(plan: &Plan) -> Vec<(Rate, Sent)> {
 
 /// The wire from `from` to `to`, `length` frames long, of rate `rate`, last in the plan of
 /// generation 1.
-fn retired(from: Port<EventSource>, to: Port<EventSink>, length: usize, rate: u64) -> RetiredWire {
-    RetiredWire::new(
+fn draining(
+    from: Port<EventSource>,
+    to: Port<EventSink>,
+    length: usize,
+    rate: u64,
+) -> DrainingWire {
+    DrainingWire::new(
         from,
         to,
         Samples::new(length),
@@ -89,11 +94,11 @@ fn retired(from: Port<EventSource>, to: Port<EventSink>, length: usize, rate: u6
 }
 
 /// The wire of `delayed_events` entered at generation 2, and it had a wire of rate 5 from the same
-/// source before, 64 frames long, retired after generation 1.
+/// source before, 64 frames long, draining after generation 1.
 fn reconnected(from: Port<EventSource>, to: Port<EventSink>) -> Lifetimes {
     let mut lifetimes = Lifetimes::new();
-    lifetimes.set_since(from, to, Generation::new(2));
-    lifetimes.retire(retired(from, to, 64, 5));
+    lifetimes.record_connection(from, to, Generation::new(2));
+    lifetimes.add_draining(draining(from, to, 64, 5));
     lifetimes
 }
 
@@ -108,17 +113,17 @@ fn compiled(topology: &Topology, lifetimes: &Lifetimes) -> Plan {
 }
 
 #[test]
-fn a_retired_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_limit_or_other_delays()
-{
+fn a_draining_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_limit_or_other_delays()
+ {
     let (topology, from, to) = delayed_events();
     let plain = compiled(&topology, &Lifetimes::new());
-    assert_eq!(taps(&plain), [(Rate::new(2), Sent::ALL)]);
+    assert_eq!(taps(&plain), [(Rate::new(2), GenerationRange::ALL)]);
 
     let plan = compiled(&topology, &reconnected(from, to));
     let mut found = taps(&plan);
     found.sort();
-    let since = Sent::since(Generation::new(2));
-    let before = retired(from, to, 64, 5).sent();
+    let since = GenerationRange::starting_at(Generation::new(2));
+    let before = draining(from, to, 64, 5).generations();
     let mut expected = [(Rate::new(2), since), (Rate::new(5), before)];
     expected.sort();
     // One delay for each range of plans, each as large as the rate of its wire; the line keeps the
@@ -131,9 +136,9 @@ fn a_retired_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_lim
 
 /// A source of rate 2 delayed 64 frames into the in-place event port of node 3, which takes no more
 /// than its rate: the delay of the wire is as large as the source's rate, not as the line, which a
-/// retired wire of rate 10 from the source into node 4 keeps larger.
+/// draining wire of rate 10 from the source into node 4 keeps larger.
 #[test]
-fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_retired_wire_widens_the_line() {
+fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_widens_the_line() {
     let mut topology = Topology::new();
     let source = Declaration::builder()
         .event_output(FixedRate::new(2).unwrap())
@@ -170,7 +175,7 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_retired_wire_wi
         ))
         .unwrap();
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(retired(
+    lifetimes.add_draining(draining(
         from.end(),
         Port::new(NodeKey::new(4), other_events).end(),
         64,
@@ -180,16 +185,16 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_retired_wire_wi
     let mut found = taps(&plan);
     found.sort();
     let mut expected = [
-        (Rate::new(2), Sent::ALL),
+        (Rate::new(2), GenerationRange::ALL),
         (
             Rate::new(10),
-            retired(
+            draining(
                 from.end(),
                 Port::new(NodeKey::new(4), other_events).end(),
                 64,
                 10,
             )
-            .sent(),
+            .generations(),
         ),
     ];
     expected.sort();
@@ -201,7 +206,7 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_retired_wire_wi
 }
 
 #[test]
-fn a_draft_without_the_retired_wire_is_refused() {
+fn a_draft_without_the_draining_wire_is_refused() {
     let (topology, from, to) = delayed_events();
     let lifetimes = reconnected(from, to);
     let without = draft(
@@ -223,11 +228,11 @@ fn a_draft_without_the_retired_wire_is_refused() {
 }
 
 #[test]
-fn a_retired_wire_from_a_removed_node_reads_a_line_nothing_feeds() {
+fn a_draining_wire_from_a_removed_node_reads_a_line_nothing_feeds() {
     let (topology, from, to) = delayed_events();
     let gone = Port::new(NodeKey::new(7), from.index);
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(retired(gone, to, 64, 3));
+    lifetimes.add_draining(draining(gone, to, 64, 3));
     let plan = compiled(&topology, &lifetimes);
     assert_eq!(plan.event_lines().get(gone).unwrap().size, Rate::new(3));
     assert_eq!(plan.event_rate(gone), None);
@@ -235,17 +240,17 @@ fn a_retired_wire_from_a_removed_node_reads_a_line_nothing_feeds() {
 }
 
 #[test]
-fn a_retired_wire_with_no_line_has_no_delay() {
+fn a_draining_wire_with_no_line_has_no_delay() {
     let (topology, from, to) = delayed_events();
     let gone = Port::new(NodeKey::new(7), from.index);
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(retired(gone, to, 0, 3));
+    lifetimes.add_draining(draining(gone, to, 0, 3));
     let plan = compiled(&topology, &lifetimes);
-    assert_eq!(taps(&plan), [(Rate::new(2), Sent::ALL)]);
+    assert_eq!(taps(&plan), [(Rate::new(2), GenerationRange::ALL)]);
     assert!(plan.event_lines().get(gone).is_none());
 }
 
-/// Two unwired relays, node 1 first in the order, and a retired wire of 16 frames from node 2 into
+/// Two unwired relays, node 1 first in the order, and a draining wire of 16 frames from node 2 into
 /// node 1.
 fn later_feeder() -> (Topology, Lifetimes) {
     let mut topology = Topology::new();
@@ -261,7 +266,7 @@ fn later_feeder() -> (Topology, Lifetimes) {
     let [input] = declaration.event_inputs().indices().unwrap();
     let [output] = declaration.event_outputs().indices().unwrap();
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(retired(
+    lifetimes.add_draining(draining(
         Port::new(NodeKey::new(2), output).end(),
         Port::new(NodeKey::new(1), input).end(),
         16,
@@ -271,17 +276,17 @@ fn later_feeder() -> (Topology, Lifetimes) {
 }
 
 #[test]
-fn a_retired_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line() {
+fn a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line() {
     let (topology, lifetimes) = later_feeder();
-    // The verifier refuses a delay of a retired wire that may run beside its line's feed.
+    // The verifier refuses a delay of a draining wire that may run beside its line's feed.
     for strategy in [Strategy::version_1(), Strategy::baseline()] {
         let plan = compile(&topology, &lifetimes, &Weights::default(), &strategy).unwrap();
         assert_eq!(taps(&plan).len(), 1);
     }
 }
 
-/// The draft of `a_retired_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line`
-/// rebuilt as two tasks under `edges`: task 0 holds the delay of the retired wire and node 1, task 1
+/// The draft of `a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line`
+/// rebuilt as two tasks under `edges`: task 0 holds the delay of the draining wire and node 1, task 1
 /// the call of node 2, which feeds the line.
 fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
     let (topology, lifetimes) = later_feeder();
@@ -293,7 +298,7 @@ fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
     )
     .unwrap();
     // Every operation but the call of node 2 goes in task 0, that call in task 1.
-    let feeds = |operation: &Operation| matches!(operation, Operation::Process(process) if process.node == NodeKey::new(2));
+    let feeds = |operation: &Operation| matches!(operation, Operation::Call(process) if process.node == NodeKey::new(2));
     let operations: Vec<Operation> = draft
         .tasks
         .operations()
@@ -333,12 +338,12 @@ fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
 }
 
 #[test]
-fn a_retired_wires_delay_runs_before_or_after_the_feed_of_its_line_but_never_beside_it() {
+fn a_draining_wires_delay_runs_before_or_after_the_feed_of_its_line_but_never_beside_it() {
     assert!(reordered(&[(0, 1)]).is_ok());
     assert!(reordered(&[(1, 0)]).is_ok());
     assert!(matches!(
         reordered(&[]),
-        Err(VerifyError::RetiredTapUnordered { .. })
+        Err(VerifyError::DrainingTapUnordered { .. })
     ));
 }
 

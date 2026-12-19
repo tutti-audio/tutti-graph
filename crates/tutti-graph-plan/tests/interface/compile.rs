@@ -35,14 +35,14 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
         .collect();
     assert_eq!(successors, [vec![1, 2], vec![3], vec![3], vec![]]);
     assert_eq!(draft.tasks.in_degrees(), [0, 1, 1, 2]);
-    // Seven operations: four Process, two taps and one sum.
+    // Seven operations: four NodeCall, two taps and one sum.
     let (mut processes, mut taps, mut sums) = (0, 0, 0);
     for (_, operation) in draft.tasks.operations() {
         match operation {
-            Operation::Process(_) => processes += 1,
+            Operation::Call(_) => processes += 1,
             Operation::DelayAudio(_) | Operation::DelayEvents(_) => taps += 1,
             Operation::SumAudio(_) | Operation::SumEvents(_) => sums += 1,
-            Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) => {
+            Operation::CopyAudio(_) | Operation::CopyEvents(_) => {
                 unreachable!("no in-place port")
             }
         }

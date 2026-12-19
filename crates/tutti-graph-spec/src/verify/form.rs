@@ -5,7 +5,7 @@ use super::{
     AnyValueId, Dataflow, PerSignal, Tap, TapKey, Taps, ValueAccess, VerifyError, id_number,
 };
 use crate::plan::Draft;
-use crate::program::{InPlace, Input, Operation, PortValues, Process, ValueId};
+use crate::program::{InPlace, Input, NodeCall, Operation, PortValues, ValueId};
 use crate::signal::{AudioSignal, EventSignal, Signal};
 use crate::taskgraph::OperationId;
 use crate::topology::Topology;
@@ -49,14 +49,14 @@ pub(super) fn check(
     })
 }
 
-/// The ports of every `Process` have the counts and sizes its node's declaration needs.
+/// The ports of every `NodeCall` have the counts and sizes its node's declaration needs.
 fn check_process_ports(
     topology: &Topology,
     draft: &Draft,
     derived: &Derived,
 ) -> Result<(), VerifyError> {
     for (at, operation) in draft.tasks.operations() {
-        if let Operation::Process(process) = operation {
+        if let Operation::Call(process) = operation {
             let declaration = topology
                 .declaration(process.node)
                 .expect("a node, checked above");
@@ -129,14 +129,14 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
     Ok(())
 }
 
-/// Every node of the graph has one `Process`, and no `Process` calls anything else.
+/// Every node of the graph has one `NodeCall`, and no `NodeCall` calls anything else.
 fn check_processes(
     topology: &Topology,
     draft: &Draft,
 ) -> Result<BTreeMap<NodeKey, OperationId>, VerifyError> {
     let mut process_of = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Operation::Process(process) = operation else {
+        let Operation::Call(process) = operation else {
             continue;
         };
         if topology.declaration(process.node).is_none() || topology.is_output(process.node) {
@@ -146,7 +146,7 @@ fn check_processes(
             });
         }
         if let Some(first) = process_of.insert(process.node, at) {
-            return Err(VerifyError::DuplicateProcess {
+            return Err(VerifyError::DuplicateNodeCall {
                 node: process.node,
                 first,
                 second: at,
@@ -225,7 +225,7 @@ struct Needs {
 fn check_audio_ports(
     draft: &Draft,
     at: OperationId,
-    process: &Process,
+    process: &NodeCall,
     declaration: &Declaration,
 ) -> Result<(), VerifyError> {
     let channels = |map: &tutti_buffers::ChannelMap| map.channels().count() as u64;
@@ -262,7 +262,7 @@ fn check_audio_ports(
 fn check_event_ports(
     draft: &Draft,
     at: OperationId,
-    process: &Process,
+    process: &NodeCall,
     declaration: &Declaration,
     derived: &Derived,
 ) -> Result<(), VerifyError> {
@@ -480,7 +480,7 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
                 line_length: line.length,
             });
         }
-        let key: TapKey<K> = (delay.line, delay.length.get(), delay.sent);
+        let key: TapKey<K> = (delay.line, delay.length.get(), delay.generations);
         operation_size::<K>(at, K::tap_size(derived, key), K::size(draft, delay.output))?;
         let tap = Tap {
             at,
@@ -504,7 +504,7 @@ fn check_copies<K: PerSignal>(
 ) -> Result<BTreeMap<ValueId<K>, OperationId>, VerifyError> {
     let mut copies = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Some(copy) = operation.as_duplicate::<K>() else {
+        let Some(copy) = operation.as_copy::<K>() else {
             continue;
         };
         operation_size::<K>(

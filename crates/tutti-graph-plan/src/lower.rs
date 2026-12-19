@@ -2,7 +2,7 @@
 //! and output.
 //!
 //! A port with no wire reads silence, a port with one wire reads its source's value (or a delay of
-//! it, when the wire has slack), and a port with several reads their sum. The delays of the retired
+//! it, when the wire has slack), and a port with several reads their sum. The delays of the draining
 //! wires into a port that still deliver come after its wires. A delay of a line is made once for
 //! each line, length and range of plans it delivers. A delay one group reads is in that group, after the group that
 //! feeds its line; a delay several groups read is at the end of the group that feeds its line, so no
@@ -19,9 +19,9 @@ use tutti_graph_node::{
     AudioMut, AudioSink, AudioSource, Declaration, EventMut, EventSink, EventSource, Rate,
 };
 use tutti_graph_spec::{
-    AudioLineSource, AudioSignal, Delay, Duplicate, EventRates, EventSignal, GraphOutput, InPlace,
-    Input, Lifetimes, NodeKey, Operation, Port, PortValues, Process, Sent, Site, Sum, Timing,
-    Topology, ValueId, Wire,
+    AudioLineSource, AudioSignal, Delay, EventRates, EventSignal, GenerationRange, GraphOutput,
+    InPlace, Input, Lifetimes, NodeCall, NodeKey, Operation, Port, PortValues, Site, Sum, Timing,
+    Topology, ValueCopy, ValueId, Wire,
 };
 use tutti_units::Samples;
 
@@ -36,7 +36,7 @@ pub struct LoweredOperation {
 }
 
 /// The operations that serve one node or output, in the order they run: the delays, sums and copies
-/// of its ports, then its `Process`, then the delays it feeds that several groups read.
+/// of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
 #[derive(Clone, Debug)]
 pub struct Group {
     /// The node or output.
@@ -48,7 +48,7 @@ pub struct Group {
 /// What lowering makes: the groups in the graph's order, and the values the program records.
 #[derive(Clone, Debug)]
 pub struct Lowered {
-    /// One group for each node and output, in [`Topology::order`].
+    /// One group for each node and output, in [`Topology::topological_order`].
     pub groups: Vec<Group>,
     /// The channels of each audio value.
     pub audio: Vec<ChannelCount>,
@@ -99,7 +99,7 @@ pub fn lower(
         lowerer.lower_vertex(group, node);
     }
     lowerer.outputs.sort_by_key(|output| output.node);
-    // A feeder lowered after a retired wire's reader feeds its line too.
+    // A feeder lowered after a draining wire's reader feeds its line too.
     for &(from, _, _) in lowerer.event_taps.keys() {
         if let Some(&value) = lowerer.event_source.get(&from) {
             lowerer.event_fed.insert(value);
@@ -129,8 +129,8 @@ struct Lowerer<'a> {
     event_source: BTreeMap<Port<EventSource>, ValueId<EventSignal>>,
     /// The delay of each line, length and range of plans.
     audio_taps: BTreeMap<(AudioLineSource, usize), ValueId<AudioSignal>>,
-    event_taps: BTreeMap<(Port<EventSource>, usize, Sent), ValueId<EventSignal>>,
-    /// The groups that read, through a retired wire, the line of a node not lowered yet: its call
+    event_taps: BTreeMap<(Port<EventSource>, usize, GenerationRange), ValueId<EventSignal>>,
+    /// The groups that read, through a draining wire, the line of a node not lowered yet: its call
     /// runs after them, so the feed of the line never runs beside the read.
     waiting_feeds: BTreeMap<NodeKey, Vec<usize>>,
     /// The values that feed a line.
@@ -188,14 +188,14 @@ impl Lowerer<'_> {
         waited.retain(|&reader| reader != group);
         waited.sort_unstable();
         waited.dedup();
-        self.push(group, Operation::Process(process), waited);
+        self.push(group, Operation::Call(process), waited);
     }
 
-    /// The `Process` of `node`: what each port reads, and a new value for each port it writes.
-    fn process(&mut self, group: usize, node: NodeKey, declaration: &Declaration) -> Process {
+    /// The `NodeCall` of `node`: what each port reads, and a new value for each port it writes.
+    fn process(&mut self, group: usize, node: NodeKey, declaration: &Declaration) -> NodeCall {
         let audio = self.audio_port_values(group, node, declaration);
         let events = self.event_port_values(group, node, declaration);
-        Process::new(node, audio, events)
+        NodeCall::new(node, audio, events)
     }
 
     /// The audio values `node` reads, changes in place and writes. Inputs and in-place ports are
@@ -311,7 +311,7 @@ impl Lowerer<'_> {
             Input::Value(value) => value,
             Input::Silence(_) => {
                 let copy = self.new_audio(width);
-                let operation = Operation::DuplicateAudio(Duplicate {
+                let operation = Operation::CopyAudio(ValueCopy {
                     input: reading,
                     output: copy,
                 });
@@ -331,7 +331,7 @@ impl Lowerer<'_> {
             Input::Value(value) => value,
             Input::Silence(()) => {
                 let copy = self.new_event(Rate::ZERO);
-                let operation = Operation::DuplicateEvents(Duplicate {
+                let operation = Operation::CopyEvents(ValueCopy {
                     input: reading,
                     output: copy,
                 });
@@ -377,7 +377,7 @@ impl Lowerer<'_> {
     /// made in `group`.
     fn event_reading(&mut self, group: usize, port: Port<EventSink>) -> Input<EventSignal> {
         let mut values = self.live_event_values(group, port);
-        values.extend(self.retired_event_values(group, port));
+        values.extend(self.draining_event_values(group, port));
         match values[..] {
             [] => Input::Silence(()),
             [value] => Input::Value(value),
@@ -396,27 +396,27 @@ impl Lowerer<'_> {
             .event_sources(port)
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Event { from, to: port }));
-                let sent = self.lifetimes.sent(from, port);
-                self.event_through(group, from, slack, sent)
+                let generations = self.lifetimes.generations(from, port);
+                self.event_through(group, from, slack, generations)
             })
             .collect()
     }
 
-    /// The delay of each retired wire into `port` that still delivers.
-    fn retired_event_values(
+    /// The delay of each draining wire into `port` that still delivers.
+    fn draining_event_values(
         &mut self,
         group: usize,
         port: Port<EventSink>,
     ) -> Vec<ValueId<EventSignal>> {
         let lifetimes = self.lifetimes;
         lifetimes
-            .retired_into(port)
+            .draining_into(port)
             .filter(|wire| wire.length() > Samples::ZERO)
             .map(|wire| {
                 let line = EventLine {
-                    from: wire.from(),
+                    from: wire.source(),
                     length: wire.length().get(),
-                    sent: wire.sent(),
+                    generations: wire.generations(),
                 };
                 self.event_tap(group, line, wire.rate())
             })
@@ -464,7 +464,7 @@ impl Lowerer<'_> {
         group: usize,
         from: Port<EventSource>,
         slack: usize,
-        sent: Sent,
+        generations: GenerationRange,
     ) -> ValueId<EventSignal> {
         if slack == 0 {
             return self.event_source[&from];
@@ -473,7 +473,7 @@ impl Lowerer<'_> {
         let line = EventLine {
             from,
             length: slack,
-            sent,
+            generations,
         };
         self.event_tap(group, line, rate)
     }
@@ -482,7 +482,7 @@ impl Lowerer<'_> {
     /// `group`, the first reader's, if there is none yet. It runs after the group that feeds the
     /// line.
     fn event_tap(&mut self, group: usize, line: EventLine, rate: Rate) -> ValueId<EventSignal> {
-        let key = (line.from, line.length, line.sent);
+        let key = (line.from, line.length, line.generations);
         if let Some(&tap) = self.event_taps.get(&key) {
             return tap;
         }
@@ -492,14 +492,14 @@ impl Lowerer<'_> {
         let operation = Operation::DelayEvents(Delay {
             line: line.from,
             length: Samples::new(line.length),
-            sent: line.sent,
+            generations: line.generations,
             output,
         });
         self.push(group, operation, after);
         output
     }
 
-    /// The groups a delay in `group` on the event line of `from` waits for. A retired wire's delay
+    /// The groups a delay in `group` on the event line of `from` waits for. A draining wire's delay
     /// reads only what earlier plans fed, so when the feeder comes later in the order, the feeder
     /// waits for the delay instead; a line whose source the graph no longer has is fed by nothing.
     fn event_feeder_after(&mut self, group: usize, from: Port<EventSource>) -> Vec<usize> {
@@ -534,7 +534,7 @@ impl Lowerer<'_> {
         let operation = Operation::DelayAudio(Delay {
             line,
             length: Samples::new(length),
-            sent: (),
+            generations: (),
             output,
         });
         self.push(group, operation, after(feeder, group));
@@ -648,25 +648,25 @@ impl Lowerer<'_> {
         reads
     }
 
-    /// Copies the kept inputs of the `Process` of group `index`, if it has one, just before the call.
+    /// Copies the kept inputs of the `NodeCall` of group `index`, if it has one, just before the call.
     fn copy_kept_inputs_of(&mut self, index: usize, reads: &ReadCounts) {
         let Some(at) = self.groups[index]
             .operations
             .iter()
-            .position(|lowered| matches!(lowered.operation, Operation::Process(_)))
+            .position(|lowered| matches!(lowered.operation, Operation::Call(_)))
         else {
             return;
         };
-        let Operation::Process(mut process) = self.groups[index].operations[at].operation.clone()
+        let Operation::Call(mut process) = self.groups[index].operations[at].operation.clone()
         else {
-            unreachable!("found as a Process");
+            unreachable!("found as a NodeCall");
         };
         let mut copies = Vec::new();
         for port in process.audio.in_place.iter_mut() {
             let value = port.input;
             if reads.audio[value.get() as usize] > 1 || self.audio_fed.contains(&value) {
                 let copy = self.new_audio(self.audio[value.get() as usize]);
-                copies.push(Operation::DuplicateAudio(Duplicate {
+                copies.push(Operation::CopyAudio(ValueCopy {
                     input: Input::Value(value),
                     output: copy,
                 }));
@@ -677,14 +677,14 @@ impl Lowerer<'_> {
             let value = port.input;
             if reads.events[value.get() as usize] > 1 || self.event_fed.contains(&value) {
                 let copy = self.new_event(self.events[value.get() as usize]);
-                copies.push(Operation::DuplicateEvents(Duplicate {
+                copies.push(Operation::CopyEvents(ValueCopy {
                     input: Input::Value(value),
                     output: copy,
                 }));
                 port.input = copy;
             }
         }
-        self.groups[index].operations[at].operation = Operation::Process(process);
+        self.groups[index].operations[at].operation = Operation::Call(process);
         for (offset, operation) in copies.into_iter().enumerate() {
             self.groups[index].operations.insert(
                 at + offset,
@@ -726,7 +726,7 @@ struct ReadCounts {
 struct EventLine {
     from: Port<EventSource>,
     length: usize,
-    sent: Sent,
+    generations: GenerationRange,
 }
 
 /// The groups a delay in `group` waits for: the group `feeder` that feeds its line, unless it is the

@@ -4,7 +4,7 @@ pub(crate) mod ends;
 mod error;
 mod index;
 
-use crate::lifetime::{Lifetimes, RetiredWire};
+use crate::lifetime::{DrainingWire, Lifetimes};
 use crate::rates::EventRates;
 use crate::timing::Timing;
 use crate::wire::{NodeKey, Port, Wire};
@@ -29,7 +29,7 @@ pub use error::EditError;
 /// render. Nodes and outputs share one key space.
 ///
 /// What follows from the structure is derived, never stored beside it: the order of the nodes
-/// ([`order`](Self::order)), when each node's input arrives ([`timing`](Self::timing)) and the rate
+/// ([`topological_order`](Self::topological_order)), when each node's input arrives ([`timing`](Self::timing)) and the rate
 /// of every event port ([`event_rates`](Self::event_rates)).
 ///
 /// ```
@@ -54,7 +54,7 @@ pub struct Topology {
     wires: BTreeSet<Wire>,
     /// What is derived from the wires: updated with them, in `add_wire` and `remove_wire`.
     index: TopologyIndex,
-    /// [`order`](Self::order), made on first use and dropped by every edit.
+    /// [`topological_order`](Self::topological_order), made on first use and dropped by every edit.
     order: OrderCache,
 }
 
@@ -153,7 +153,7 @@ impl Topology {
     /// in it, and two graphs with the same structure give the same order. Kahn's algorithm over the
     /// links between nodes, O((V + E) log V).
     #[must_use]
-    pub fn order(&self) -> Vec<NodeKey> {
+    pub fn topological_order(&self) -> Vec<NodeKey> {
         self.ordered().to_vec()
     }
 
@@ -202,12 +202,12 @@ impl Topology {
         Timing::new(arrival, latency, alignment)
     }
 
-    /// The rate of every event port, with the retired wires of `lifetimes`: what arrives at each
+    /// The rate of every event port, with the draining wires of `lifetimes`: what arrives at each
     /// sink and what leaves each source.
     ///
-    /// The rate of a sink is the sum of the rates of the sources wired to it and of the retired wires
+    /// The rate of a sink is the sum of the rates of the sources wired to it and of the draining wires
     /// into it; a source's rate is what its node states, applied to the rates of the node's sinks
-    /// ([`Declaration::event_rate`]). One pass in [`order`](Self::order).
+    /// ([`Declaration::event_rate`]). One pass in [`topological_order`](Self::topological_order).
     #[must_use]
     pub fn event_rates(&self, lifetimes: &Lifetimes) -> EventRates {
         let mut rates = EventRates::default();
@@ -221,7 +221,7 @@ impl Topology {
                     .index
                     .event_sources(port)
                     .map(|source| rates.source(source).unwrap_or_default())
-                    .chain(lifetimes.retired_into(port).map(RetiredWire::rate))
+                    .chain(lifetimes.draining_into(port).map(DrainingWire::rate))
                     .fold(Default::default(), tutti_graph_node::Rate::saturating_add);
                 rates.insert_sink(port, arriving);
             }

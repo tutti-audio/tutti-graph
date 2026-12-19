@@ -6,7 +6,7 @@ use crate::tasks::Dependencies;
 use crate::weights::Weights;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use tutti_graph_spec::{Placed, Priority, Task, TaskGraph};
+use tutti_graph_spec::{Priority, Task, TaskGraph, TaskHandle};
 
 /// A task graph of `tasks` whose edges are `successors` (indices into `tasks`, every edge leading to a higher index)
 /// and whose priority is `priority`. The tasks keep their numbers.
@@ -19,7 +19,7 @@ fn assemble(tasks: Vec<Task>, successors: &[Vec<usize>], priority: Vec<Priority>
     }
     let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
     TaskGraph::build(|topology| {
-        let mut placed: Vec<Placed<'_>> = Vec::with_capacity(tasks.len());
+        let mut placed: Vec<TaskHandle<'_>> = Vec::with_capacity(tasks.len());
         for (at, slot) in tasks.iter_mut().enumerate() {
             // Every predecessor has a lower index, so it is placed.
             let after = before[at].iter().map(|&from| placed[from]);

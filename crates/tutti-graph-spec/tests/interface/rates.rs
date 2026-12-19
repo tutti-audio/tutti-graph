@@ -2,7 +2,7 @@
 //! an in-place port as the relative rate `a = 1` over its own input.
 
 use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate, RelativeRate};
-use tutti_graph_spec::{Lifetimes, NodeKey, Port, RetiredWire, Topology, Wire};
+use tutti_graph_spec::{DrainingWire, Lifetimes, NodeKey, Port, Topology, Wire};
 use tutti_rt_seqlock::Generation;
 use tutti_units::Samples;
 
@@ -182,7 +182,7 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
 }
 
 #[test]
-fn a_retired_wire_adds_its_rate_at_its_sink_and_after_but_not_at_its_source() {
+fn a_draining_wire_adds_its_rate_at_its_sink_and_after_but_not_at_its_source() {
     let mut topology = Topology::new();
     topology.add_node(key(1), source(2)).unwrap();
     topology.add_node(key(2), relative(1, 1)).unwrap();
@@ -198,7 +198,7 @@ fn a_retired_wire_adds_its_rate_at_its_sink_and_after_but_not_at_its_source() {
 
     // A wire from node 3, of rate 5, left the plans after generation 4.
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(RetiredWire::new(
+    lifetimes.add_draining(DrainingWire::new(
         gone,
         to,
         Samples::ZERO,
@@ -216,14 +216,14 @@ fn a_retired_wire_adds_its_rate_at_its_sink_and_after_but_not_at_its_source() {
 }
 
 #[test]
-fn a_retired_wire_into_another_sink_changes_nothing_here() {
+fn a_draining_wire_into_another_sink_changes_nothing_here() {
     let mut topology = Topology::new();
     topology.add_node(key(1), source(2)).unwrap();
     topology.add_node(key(2), relative(1, 1)).unwrap();
     let (from, to) = (out(&topology, 1), input(&topology, 2));
     topology.connect(Wire::event(from, to)).unwrap();
     let mut lifetimes = Lifetimes::new();
-    lifetimes.retire(RetiredWire::new(
+    lifetimes.add_draining(DrainingWire::new(
         from,
         Port::new(key(9), to.index),
         Samples::ZERO,

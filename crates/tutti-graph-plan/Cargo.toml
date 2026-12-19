@@ -31,7 +31,7 @@ tutti-buffers.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# `Generation`: the plans a retired wire delivers the events of.
+# `Generation`: the plans a draining wire delivers the events of.
 tutti-rt-seqlock.workspace = true
 
 [[test]]

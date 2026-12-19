@@ -12,10 +12,9 @@ use tutti_graph_node::{
     Rate,
 };
 use tutti_graph_spec::{
-    AnyLineSource, Arena, AudioLineSource, AudioSignal, Delay, Draft, Duplicate, EditError,
-    EventSignal, GraphOutput, InPlace, Input, NodeKey, Operation, OperationId, Plan, Port,
-    PortValues, Process, Program, Reading, Storage, Sum, Task, Topology, ValueSizes, VerifyError,
-    Wire,
+    AnyLineSource, AudioLineSource, AudioSignal, Delay, Draft, EditError, EventSignal, GraphOutput,
+    InPlace, Input, NodeCall, NodeKey, Operation, OperationId, Plan, Port, PortValues, Program,
+    Reading, Storage, Sum, Task, Topology, ValueCopy, ValueLayout, ValueSizes, VerifyError, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -70,7 +69,7 @@ fn process(
     audio: PortValues<AudioSignal>,
     events: PortValues<EventSignal>,
 ) -> Operation {
-    Operation::Process(Process::new(node, audio, events))
+    Operation::Call(NodeCall::new(node, audio, events))
 }
 
 fn in_place<K: tutti_graph_spec::SignalKind>(input: u32, output: u32) -> InPlace<K> {
@@ -102,7 +101,7 @@ fn chain() -> (Topology, Draft) {
             value: Input::Value(audio_value(1)),
         }],
     );
-    let storage = Storage::new(Arena::new(2, [0, 0]), Arena::new(6, [0, 0]));
+    let storage = Storage::new(ValueLayout::new(2, [0, 0]), ValueLayout::new(6, [0, 0]));
     (chain_graph(), Draft::new(program, tasks, storage))
 }
 
@@ -134,10 +133,10 @@ fn edit(draft: &mut Draft, node: NodeKey, change: impl FnOnce(&mut Vec<Operation
     });
 }
 
-fn process_of(list: &mut [Operation]) -> &mut Process {
+fn process_of(list: &mut [Operation]) -> &mut NodeCall {
     list.iter_mut()
         .find_map(|operation| match operation {
-            Operation::Process(process) => Some(process),
+            Operation::Call(process) => Some(process),
             _ => None,
         })
         .unwrap()
@@ -259,7 +258,7 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
 #[test]
 fn an_in_place_input_and_output_at_different_offsets_are_refused() {
     let (topology, mut draft) = chain();
-    draft.storage.audio = Arena::new(4, [0, 2]);
+    draft.storage.audio = ValueLayout::new(4, [0, 2]);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::InPlaceOffsets {
@@ -296,7 +295,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
             layered(vec![vec![s], vec![n, t_task]])
         };
         draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
-        draft.storage.audio = Arena::new(4, [0, 0, 2]);
+        draft.storage.audio = ValueLayout::new(4, [0, 0, 2]);
         draft
     };
     let unordered = with_t(&draft, false);
@@ -322,12 +321,12 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     // Or N changes a copy, and T reads a0 whenever it likes.
     let mut copied = with_t(&draft, false);
     copied.program.audio = ValueSizes::new([ChannelCount::STEREO; 4]);
-    copied.storage.audio = Arena::new(6, [0, 4, 2, 4]);
+    copied.storage.audio = ValueLayout::new(6, [0, 4, 2, 4]);
     edit(&mut copied, N, |list| {
         process_of(list).audio.in_place = [in_place(3, 1)].into();
         list.insert(
             0,
-            Operation::DuplicateAudio(Duplicate {
+            Operation::CopyAudio(ValueCopy {
                 input: Input::Value(audio_value(0)),
                 output: audio_value(3),
             }),
@@ -347,11 +346,11 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         PortValues::new([], [], [in_place(0, 1)]),
     );
     let copies = [
-        Operation::DuplicateAudio(Duplicate {
+        Operation::CopyAudio(ValueCopy {
             input: Input::Silence(ChannelCount::STEREO),
             output: audio_value(0),
         }),
-        Operation::DuplicateEvents(Duplicate {
+        Operation::CopyEvents(ValueCopy {
             input: Input::Silence(()),
             output: event_value(0),
         }),
@@ -366,7 +365,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
                 [],
             ),
             layered(vec![vec![Task::new(N, list)]]),
-            Storage::new(Arena::new(2, [0, 0]), Arena::new(2, [0, 0])),
+            Storage::new(ValueLayout::new(2, [0, 0]), ValueLayout::new(2, [0, 0])),
         )
     };
     Plan::verify(
@@ -377,7 +376,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     .unwrap();
     // A copy of silence narrower than the port does not fit the port's buffer.
     let mut narrow = copies.to_vec();
-    narrow[0] = Operation::DuplicateAudio(Duplicate {
+    narrow[0] = Operation::CopyAudio(ValueCopy {
         input: Input::Silence(ChannelCount::MONO),
         output: audio_value(0),
     });
@@ -401,16 +400,16 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     // A copy of something else than the silence the port reads is the wrong input.
     let mut wrong = draft(copies.to_vec(), ChannelCount::STEREO);
     wrong.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
-    wrong.storage.audio = Arena::new(4, [0, 0, 2]);
+    wrong.storage.audio = ValueLayout::new(4, [0, 0, 2]);
     edit(&mut wrong, N, |list| {
         list.insert(
             0,
-            Operation::DuplicateAudio(Duplicate {
+            Operation::CopyAudio(ValueCopy {
                 input: Input::Silence(ChannelCount::STEREO),
                 output: audio_value(2),
             }),
         );
-        list[1] = Operation::DuplicateAudio(Duplicate {
+        list[1] = Operation::CopyAudio(ValueCopy {
             input: Input::Value(audio_value(2)),
             output: audio_value(0),
         });
@@ -437,9 +436,9 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
 fn a_copy_no_in_place_port_reads_is_refused() {
     let (topology, mut draft) = chain();
     draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
-    draft.storage.audio = Arena::new(4, [0, 0, 2]);
+    draft.storage.audio = ValueLayout::new(4, [0, 0, 2]);
     edit(&mut draft, N, |list| {
-        list.push(Operation::DuplicateAudio(Duplicate {
+        list.push(Operation::CopyAudio(ValueCopy {
             input: Input::Value(audio_value(1)),
             output: audio_value(2),
         }));
@@ -521,11 +520,11 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         vec![Task::new(
             N,
             [
-                Operation::DuplicateAudio(Duplicate {
+                Operation::CopyAudio(ValueCopy {
                     input: Input::Value(audio_value(0)),
                     output: audio_value(6),
                 }),
-                Operation::DuplicateEvents(Duplicate {
+                Operation::CopyEvents(ValueCopy {
                     input: Input::Silence(()),
                     output: event_value(1),
                 }),
@@ -542,13 +541,13 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
                 Operation::DelayAudio(Delay {
                     line: s_line,
                     length: Samples::new(64),
-                    sent: (),
+                    generations: (),
                     output: audio_value(3),
                 }),
                 Operation::DelayAudio(Delay {
                     line: n_line,
                     length: Samples::new(64),
-                    sent: (),
+                    generations: (),
                     output: audio_value(4),
                 }),
                 Operation::SumAudio(Sum {
@@ -572,8 +571,8 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         ),
         tasks,
         Storage::new(
-            Arena::new(12, [0, 2, 10, 4, 6, 8, 10]),
-            Arena::new(6, [0, 4, 4]),
+            ValueLayout::new(12, [0, 2, 10, 4, 6, 8, 10]),
+            ValueLayout::new(6, [0, 4, 4]),
         ),
     );
     // S's events have no wire and no reader; its event output still has a value.
@@ -625,7 +624,7 @@ fn beside(added: u32) -> (Topology, Draft) {
         PortValues::new([], [event_value(0)], []),
     );
     let z_ops = [
-        Operation::DuplicateEvents(Duplicate {
+        Operation::CopyEvents(ValueCopy {
             input: Input::Silence(()),
             output: event_value(1),
         }),
@@ -642,7 +641,7 @@ fn beside(added: u32) -> (Topology, Draft) {
             [],
         ),
         layered(vec![vec![Task::new(S, [s_op]), Task::new(z_key, z_ops)]]),
-        Storage::new(Arena::new(2, [0]), Arena::new(4, [0, 0, 0])),
+        Storage::new(ValueLayout::new(2, [0]), ValueLayout::new(4, [0, 0, 0])),
     );
     (topology, draft)
 }

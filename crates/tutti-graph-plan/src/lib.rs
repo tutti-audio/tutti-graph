@@ -44,7 +44,13 @@ pub fn draft(
     if let Some(node) = rates.first_saturated() {
         return Err(CompileError::EventRateSaturated { node });
     }
-    let lowered = lower(topology, &timing, &rates, lifetimes, &topology.order());
+    let lowered = lower(
+        topology,
+        &timing,
+        &rates,
+        lifetimes,
+        &topology.topological_order(),
+    );
     // Ids of values and tasks are `u32`; a task holds one or more groups.
     for (signal, values) in [
         (Signal::Audio, lowered.audio.len()),

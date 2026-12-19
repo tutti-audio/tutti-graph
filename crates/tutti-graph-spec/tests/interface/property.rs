@@ -1,7 +1,7 @@
 //! T7: whatever `verify` accepts, a schedule simulator gets the serial result from.
 //!
 //! The simulator holds the arena as a row of numbers and a delay line as one number. A value writes every
-//! number of its range and reads them all back, so a clobber of any part shows. `Process` is a
+//! number of its range and reads them all back, so a clobber of any part shows. `NodeCall` is a
 //! deterministic function of its input values and feeds the line of each output port that has one,
 //! `Sum` wraps-adds, a tap is a function of its line's cell and its length. It runs the tasks in every order
 //! the task graph allows (every linear extension, for a graph this small) over an arena that starts as
@@ -97,7 +97,7 @@ fn run_task(
     for (i, op) in operations.iter().enumerate() {
         let place = (task, i);
         match op {
-            Operation::Process(p) => {
+            Operation::Call(p) => {
                 let inputs: Vec<u64> = p
                     .audio
                     .inputs
@@ -133,13 +133,12 @@ fn run_task(
                 memory.set(d.output, mix(d.length.get() as u64 + 1000, x));
                 reads.insert(place, vec![x]);
             }
-            Operation::DuplicateAudio(c) => {
+            Operation::CopyAudio(c) => {
                 let x = memory.input(c.input);
                 memory.set(c.output, x);
                 reads.insert(place, vec![x]);
             }
-            Operation::SumEvents(_) | Operation::DelayEvents(_) | Operation::DuplicateEvents(_) => {
-            }
+            Operation::SumEvents(_) | Operation::DelayEvents(_) | Operation::CopyEvents(_) => {}
         }
     }
 }
@@ -374,7 +373,7 @@ fn the_simulator_sees_a_clobber() {
 
 #[test]
 fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
-    // The tap on the line of A moves into the task of S, before A's `Process` feeds the line.
+    // The tap on the line of A moves into the task of S, before A's `NodeCall` feeds the line.
     let (topology, mut draft) = diamond();
     let lines = lines_of(&topology, &draft);
     edit_stages(&mut draft, |stages| {

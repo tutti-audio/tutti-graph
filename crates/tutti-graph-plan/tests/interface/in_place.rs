@@ -161,13 +161,13 @@ fn in_place_counts(plan: &Plan) -> (usize, usize) {
     let mut ports = Vec::new();
     for (_, operation) in plan.draft().tasks.operations() {
         match operation {
-            Operation::DuplicateAudio(copy) => {
+            Operation::CopyAudio(copy) => {
                 copies.insert((0, copy.output.get()));
             }
-            Operation::DuplicateEvents(copy) => {
+            Operation::CopyEvents(copy) => {
                 copies.insert((1, copy.output.get()));
             }
-            Operation::Process(process) => {
+            Operation::Call(process) => {
                 ports.extend(
                     process
                         .audio
@@ -312,8 +312,8 @@ fn a_port_with_no_wire_changes_a_copy_of_silence() {
         .tasks
         .operations()
         .filter_map(|(_, operation)| match operation {
-            Operation::DuplicateAudio(copy) => Some(format!("{:?}", copy.input)),
-            Operation::DuplicateEvents(copy) => Some(format!("{:?}", copy.input)),
+            Operation::CopyAudio(copy) => Some(format!("{:?}", copy.input)),
+            Operation::CopyEvents(copy) => Some(format!("{:?}", copy.input)),
             _ => None,
         })
         .collect();

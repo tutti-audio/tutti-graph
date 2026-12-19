@@ -1,7 +1,7 @@
 //! What the verifier derives from the graph by its own walk: arrivals, rates, the delays the timing
-//! and the retired wires need and the lines they read.
+//! and the draining wires need and the lines they read.
 
-use crate::lifetime::{Lifetimes, RetiredWire, Sent};
+use crate::lifetime::{DrainingWire, GenerationRange, Lifetimes};
 use crate::program::{DelayLine, DelayLines};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::timing::{length, through};
@@ -20,8 +20,8 @@ pub(super) struct Derived {
     alignment: u64,
     pub(super) source_rates: BTreeMap<Port<EventSource>, Rate>,
     pub(super) audio_taps: BTreeSet<(AudioLineSource, usize, ())>,
-    pub(super) event_taps: BTreeSet<(Port<EventSource>, usize, Sent)>,
-    /// The generations of the wires and the retired wires.
+    pub(super) event_taps: BTreeSet<(Port<EventSource>, usize, GenerationRange)>,
+    /// The generations of the wires and the draining wires.
     pub(super) lifetimes: Lifetimes,
     pub(super) audio_lines: DelayLines<AudioSignal>,
     pub(super) event_lines: DelayLines<EventSignal>,
@@ -106,8 +106,8 @@ impl Derived {
         derived
     }
 
-    /// The delays the timing and the retired wires need: one for each wire and output with slack,
-    /// and one for each retired wire that still delivers.
+    /// The delays the timing and the draining wires need: one for each wire and output with slack,
+    /// and one for each draining wire that still delivers.
     fn add_taps(&mut self, topology: &Topology) {
         for wire in topology.wires() {
             let slack = self.wire_slack(wire);
@@ -120,14 +120,14 @@ impl Derived {
                         .insert((AudioLineSource::Source(from), slack, ()))
                 }
                 Wire::Event { from, to } => {
-                    let sent = self.lifetimes.sent(from, to);
-                    self.event_taps.insert((from, slack, sent))
+                    let generations = self.lifetimes.generations(from, to);
+                    self.event_taps.insert((from, slack, generations))
                 }
             };
         }
         for wire in delivering(topology, &self.lifetimes) {
             self.event_taps
-                .insert((wire.from(), wire.length().get(), wire.sent()));
+                .insert((wire.source(), wire.length().get(), wire.generations()));
         }
         for (output, _) in topology.outputs() {
             let slack = self.output_slack(output);
@@ -156,15 +156,15 @@ impl Derived {
             size: audio_line_width(topology, source),
         }));
         // A line keeps the events some delay of it delivers: those its source sends now, and those
-        // the retired wires from it still carry.
+        // the draining wires from it still carry.
         self.event_lines = DelayLines::new(events.into_iter().map(|(source, longest)| {
             DelayLine {
                 source,
                 length: Samples::new(longest),
                 size: self
                     .lifetimes
-                    .retired_from(source)
-                    .map(RetiredWire::rate)
+                    .draining_from(source)
+                    .map(DrainingWire::rate)
                     .fold(self.source_rate(source), Rate::max),
             }
         }));
@@ -201,7 +201,7 @@ impl Derived {
 
 /// Adds the rates of the event sources of `node`, whose predecessors are all walked: what its
 /// declaration states over the rates of its sinks, each the sum of its wires' sources and of the
-/// retired wires into it.
+/// draining wires into it.
 fn add_source_rates(
     topology: &Topology,
     lifetimes: &Lifetimes,
@@ -216,7 +216,7 @@ fn add_source_rates(
         topology
             .event_sources(port)
             .map(|source| rates.get(&source).copied().unwrap_or(Rate::ZERO))
-            .chain(lifetimes.retired_into(port).map(RetiredWire::rate))
+            .chain(lifetimes.draining_into(port).map(DrainingWire::rate))
             .fold(Rate::ZERO, Rate::saturating_add)
     };
     let made: Vec<(Port<EventSource>, Rate)> = ends::event_sources(declaration)
@@ -230,17 +230,17 @@ fn add_source_rates(
     rates.extend(made);
 }
 
-/// The retired wires of `lifetimes` that deliver events: those with a line, into a sink the graph
+/// The draining wires of `lifetimes` that deliver events: those with a line, into a sink the graph
 /// has. A wire with no line delivers nothing more; it only counts its rate.
 pub(super) fn delivering<'a>(
     topology: &'a Topology,
     lifetimes: &'a Lifetimes,
-) -> impl Iterator<Item = &'a RetiredWire> + 'a {
-    lifetimes.retired().filter(move |wire| {
+) -> impl Iterator<Item = &'a DrainingWire> + 'a {
+    lifetimes.draining().filter(move |wire| {
         wire.length() > Samples::ZERO
             && topology
-                .declaration(wire.to().node)
-                .is_some_and(|declaration| ends::has_event_sink(declaration, wire.to().index))
+                .declaration(wire.sink().node)
+                .is_some_and(|declaration| ends::has_event_sink(declaration, wire.sink().index))
     })
 }
 

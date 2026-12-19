@@ -189,12 +189,12 @@ pub struct TaskGraph {
 /// It carries the lifetime of its build, which no other build shares, so it can be used only with the builder that made it, and
 /// only after the push that made it: an edge always leads to a later task.
 #[derive(Clone, Copy, Debug)]
-pub struct Placed<'b> {
+pub struct TaskHandle<'b> {
     task: TaskId,
     brand: PhantomData<fn(&'b ()) -> &'b ()>,
 }
 
-impl Placed<'_> {
+impl TaskHandle<'_> {
     /// The task's id in the graph that is built.
     #[must_use]
     pub const fn id(self) -> TaskId {
@@ -218,8 +218,8 @@ impl<'b> TaskGraphBuilder<'b> {
         &mut self,
         task: Task,
         priority: Priority,
-        after: impl IntoIterator<Item = Placed<'b>>,
-    ) -> Placed<'b> {
+        after: impl IntoIterator<Item = TaskHandle<'b>>,
+    ) -> TaskHandle<'b> {
         let id = TaskId::new(id_number(self.tasks.len()));
         let mut waits: Vec<u32> = after.into_iter().map(|placed| placed.task.get()).collect();
         waits.sort_unstable();
@@ -227,7 +227,7 @@ impl<'b> TaskGraphBuilder<'b> {
         self.tasks.push(task);
         self.priority.push(priority);
         self.after.push(waits);
-        Placed {
+        TaskHandle {
             task: id,
             brand: PhantomData,
         }

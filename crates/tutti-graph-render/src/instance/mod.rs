@@ -198,7 +198,7 @@ impl<F: Float> Instance<F> {
             .ok()?;
         let site = self.calls.get(at)?;
         match self.tasks.get(site.task)?.get(site.op)? {
-            Op::Process(call) => Some(call),
+            Op::Call(call) => Some(call),
             _ => None,
         }
     }

@@ -33,7 +33,7 @@ impl EventRates {
     }
 
     /// The rate of what arrives at `port`, an input or in-place port or the `EventSink` that holds
-    /// one: the sum of the rates of its wires and of the retired wires into it, or `None` if the
+    /// one: the sum of the rates of its wires and of the draining wires into it, or `None` if the
     /// graph has no such port.
     #[must_use]
     pub fn sink<P: Into<EventSink>>(&self, port: Port<P>) -> Option<Rate> {

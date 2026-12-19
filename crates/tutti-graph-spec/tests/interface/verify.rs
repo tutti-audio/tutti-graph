@@ -7,9 +7,9 @@ use crate::fixture::{
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{FixedRate, PortKind, Rate};
 use tutti_graph_spec::{
-    AnyLineSource, Arena, AudioLineSource, Delay, Draft, EventSignal, GraphOutput, Input, NodeKey,
+    AnyLineSource, AudioLineSource, Delay, Draft, EventSignal, GraphOutput, Input, NodeKey,
     Operation, OperationId, Plan, Port, Priority, Reading, Signal, Sum, Task, TaskGraph, TaskId,
-    Topology, ValueId, VerifyError,
+    Topology, ValueId, ValueLayout, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -106,7 +106,7 @@ fn an_empty_graph_has_the_empty_plan() {
             [],
         ),
         TaskGraph::default(),
-        tutti_graph_spec::Storage::new(Arena::new(0, []), Arena::new(0, [])),
+        tutti_graph_spec::Storage::new(ValueLayout::new(0, []), ValueLayout::new(0, [])),
     );
     Plan::verify(
         &crate::fixture::new_graph(),
@@ -159,7 +159,7 @@ fn a_read_in_the_same_stage_as_its_write_is_refused() {
 
 #[test]
 fn a_read_before_its_write_in_one_task_is_refused() {
-    // The `Process` of M runs before the sum that writes the value it reads.
+    // The `NodeCall` of M runs before the sum that writes the value it reads.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| stages[2][0].1.reverse());
     let error = Plan::verify(
@@ -202,7 +202,7 @@ fn an_operation_that_reads_its_own_output_is_refused() {
 
 #[test]
 fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
-    // The tap on the line of A moves into the task of S, in the stage before A's `Process`.
+    // The tap on the line of A moves into the task of S, in the stage before A's `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(0);
@@ -227,7 +227,7 @@ fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
 #[test]
 fn a_tap_after_its_feeder_in_the_feeders_own_task_is_accepted() {
     // A tap in the stage of the feeder but later in the same task is after it; in another task of
-    // that stage it is not. Here the line of S's events is tapped inside the task of S after its `Process`.
+    // that stage it is not. Here the line of S's events is tapped inside the task of S after its `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(1);
@@ -459,7 +459,7 @@ fn a_value_is_in_use_until_its_last_read() {
 
 #[test]
 fn an_operation_never_writes_over_a_value_it_reads() {
-    // a4 is read by M's `Process`, which writes a5.
+    // a4 is read by M's `NodeCall`, which writes a5.
     let error = refuse(|draft| draft.storage.audio.offsets[5] = 2);
     assert!(
         matches!(
@@ -485,7 +485,7 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
                 vec![Operation::DelayAudio(Delay {
                     line: audio_line_a(),
                     length: Samples::new(100),
-                    sent: (),
+                    generations: (),
                     output: audio_value(6),
                 })],
             )]);
@@ -507,7 +507,7 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
 
 #[test]
 fn an_output_value_may_take_the_place_of_values_freed_before_it_is_written() {
-    // a5 at 0, over a0 (read by A and B) and a3 (read by the sum that precedes M's `Process`).
+    // a5 at 0, over a0 (read by A and B) and a3 (read by the sum that precedes M's `NodeCall`).
     let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[5] = 0;
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
@@ -691,7 +691,7 @@ fn a_second_process_of_a_node_is_refused() {
     });
     let first = diamond_at(1, 1, 0);
     assert!(
-        matches!(error, VerifyError::DuplicateProcess { node, first: f, .. } if node == B && f == first),
+        matches!(error, VerifyError::DuplicateNodeCall { node, first: f, .. } if node == B && f == first),
         "{error}"
     );
 }
@@ -817,7 +817,7 @@ fn silence_of_the_wrong_width_is_refused() {
     // silence is wrong in width and in kind.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Process(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(process) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
             process.audio.inputs = [Input::Silence(ChannelCount::MONO)].into();
@@ -841,7 +841,7 @@ fn silence_of_the_wrong_width_is_refused() {
 fn a_process_with_the_wrong_number_of_ports_is_refused() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Process(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(process) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
             process.audio.inputs = [].into();
@@ -866,7 +866,7 @@ fn a_process_for_an_output_or_an_absent_key_is_refused() {
     for node in [OUT, NodeKey::new(99)] {
         let error = refuse(|draft| {
             edit_stages(draft, |stages| {
-                let Operation::Process(process) = &mut stages[1][0].1[0] else {
+                let Operation::Call(process) = &mut stages[1][0].1[0] else {
                     panic!("A")
                 };
                 process.node = node;
@@ -982,7 +982,7 @@ fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
 fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
     let (topology, _) = event_sum_graph();
     let process = |node: u64, outputs: Vec<u32>, inputs: Vec<Input<EventSignal>>| {
-        Operation::Process(tutti_graph_spec::Process::new(
+        Operation::Call(tutti_graph_spec::NodeCall::new(
             NodeKey::new(node),
             tutti_graph_spec::PortValues::new([], [], []),
             tutti_graph_spec::PortValues::new(inputs, outputs.into_iter().map(event_value), []),
@@ -1012,8 +1012,8 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
     );
     // The values lie side by side: the sum writes its value while it reads the other two.
     let storage = tutti_graph_spec::Storage::new(
-        Arena::new(0, []),
-        Arena::new(12 + u32::try_from(sum_capacity).unwrap(), [0, 8, 12]),
+        ValueLayout::new(0, []),
+        ValueLayout::new(12 + u32::try_from(sum_capacity).unwrap(), [0, 8, 12]),
     );
     (topology, Draft::new(program, tasks, storage))
 }
@@ -1098,7 +1098,7 @@ fn two_taps_of_one_line_and_length_are_refused() {
         let second = Operation::DelayAudio(Delay {
             line: audio_line_a(),
             length: Samples::new(192),
-            sent: (),
+            generations: (),
             output: audio_value(6),
         });
         stages[2][0].1.insert(1, second);
@@ -1201,7 +1201,7 @@ fn a_tap_nobody_needs_is_refused() {
             Operation::DelayAudio(Delay {
                 line: audio_line_a(),
                 length: Samples::new(50),
-                sent: (),
+                generations: (),
                 output: audio_value(6),
             }),
         );
@@ -1298,7 +1298,7 @@ fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
     // M's event input reads e0 (the events of S, in stage 0) and not the tap e1 its wire needs.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Process(process) = &mut stages[2][0].1[3] else {
+            let Operation::Call(process) = &mut stages[2][0].1[3] else {
                 panic!("M")
             };
             process.events.inputs = [Input::Value(event_value(0))].into();
@@ -1381,7 +1381,7 @@ fn a_port_with_several_wires_that_reads_no_sum_is_refused() {
     // M's audio input reads the tap a3 directly.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Process(process) = &mut stages[2][0].1[3] else {
+            let Operation::Call(process) = &mut stages[2][0].1[3] else {
                 panic!("M")
             };
             process.audio.inputs = [Input::Value(audio_value(3))].into();
@@ -1405,7 +1405,7 @@ fn a_port_with_no_wire_reads_silence_and_a_port_with_one_wire_reads_its_value() 
     // A's input has one wire, from S: reading silence is wrong, as is another value.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Process(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(process) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
             process.audio.inputs = [Input::Silence(ChannelCount::STEREO)].into();
@@ -1655,7 +1655,7 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
     // Both inputs of the node read the first sum; the second port reads a value that is not its sum.
     let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
-        let Operation::Process(process) = &mut stages[1][0].1[2] else {
+        let Operation::Call(process) = &mut stages[1][0].1[2] else {
             panic!("the node")
         };
         process.audio.inputs = [Input::Value(audio_value(2)), Input::Value(audio_value(2))].into();
@@ -1663,7 +1663,7 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
     let (at, _) = draft
         .tasks
         .operations()
-        .find(|(_, operation)| matches!(operation, Operation::Process(process) if process.node == crate::fixture::TWIN))
+        .find(|(_, operation)| matches!(operation, Operation::Call(process) if process.node == crate::fixture::TWIN))
         .unwrap();
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
@@ -1732,7 +1732,7 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
     .unwrap_err();
     assert_eq!(
         error,
-        VerifyError::DuplicateProcess {
+        VerifyError::DuplicateNodeCall {
             node: crate::fixture::TWIN,
             first: at(&draft, 1, 0, 2),
             second: at(&draft, 1, 0, 3)

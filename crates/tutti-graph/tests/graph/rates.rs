@@ -938,10 +938,10 @@ fn a_line_hands_down_only_the_events_a_wire_still_delivers() {
 
 /// A wire from a burst, node 9, into a recorder, node 1, 40 frames long, is disconnected while a new
 /// wire from the burst, 200 frames long, grows the burst's line. The recorder now comes before the
-/// burst in the order, so the retired wire's delay runs before the line is fed in the block that
+/// burst in the order, so the draining wire's delay runs before the line is fed in the block that
 /// adopts the plan: it still reads every event the old list held.
 #[test]
-fn a_retired_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_first_block() {
+fn a_draining_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_first_block() {
     let mut rig = Rig::new(LIFE_MU);
     let (first, second) = (log(), log());
     rig.add(9, Burst(4));
@@ -964,10 +964,10 @@ fn a_retired_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_fir
     assert_eq!(rig.lost_line_events(), 0);
 }
 
-/// A disconnected wire's sink removed and added again under its key a block later: the retired
+/// A disconnected wire's sink removed and added again under its key a block later: the draining
 /// wire goes with the node it ended at, and the new node hears none of its events.
 #[test]
-fn a_retired_wire_goes_with_its_sink() {
+fn a_draining_wire_goes_with_its_sink() {
     let (mut rig, _) = delayed_burst(40);
     rig.commit();
     rig.render(4);

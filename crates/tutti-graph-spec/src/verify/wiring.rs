@@ -5,7 +5,7 @@ use super::AnyValueId;
 use super::derive::{Derived, output_line, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, TapKey, VerifyError, sink_input, source_value};
 use crate::plan::Draft;
-use crate::program::{Input, Operation, PortValues, Process, ValueId};
+use crate::program::{Input, NodeCall, Operation, PortValues, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::taskgraph::OperationId;
 use crate::topology::Topology;
@@ -80,8 +80,8 @@ impl Wiring<'_> {
     /// Every sink of the node `node`, whose declaration is `declaration`, reads what its wires give.
     fn check_node(&mut self, node: NodeKey, declaration: &Declaration) -> Result<(), VerifyError> {
         let at = self.dataflow.process_of[&node];
-        let Some(Operation::Process(process)) = self.draft.tasks.operation(at) else {
-            unreachable!("process_of names a Process");
+        let Some(Operation::Call(process)) = self.draft.tasks.operation(at) else {
+            unreachable!("process_of names a NodeCall");
         };
         for sink in AudioSignal::sinks(declaration) {
             let silence = AudioSignal::silence(declaration, sink);
@@ -101,7 +101,7 @@ impl Wiring<'_> {
                 Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
                     return Err(VerifyError::UnclaimedSum { at });
                 }
-                Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) if unclaimed => {
+                Operation::CopyAudio(_) | Operation::CopyEvents(_) if unclaimed => {
                     return Err(VerifyError::UnclaimedCopy { at });
                 }
                 _ => {}
@@ -120,8 +120,8 @@ impl Wiring<'_> {
         let slack = self.derived.wire_slack(K::wire(from, to));
         if slack == 0 {
             let at = self.dataflow.process_of[&from.node];
-            let Some(Operation::Process(process)) = self.draft.tasks.operation(at) else {
-                unreachable!("process_of names a Process");
+            let Some(Operation::Call(process)) = self.draft.tasks.operation(at) else {
+                unreachable!("process_of names a NodeCall");
             };
             return Ok(source_value(process.ports::<K>(), from.index)
                 .expect("the form check counted the ports"));
@@ -129,7 +129,7 @@ impl Wiring<'_> {
         self.tap_value::<K>((
             K::wire_line(from),
             slack,
-            K::wire_sent(self.derived, from, to),
+            K::wire_generations(self.derived, from, to),
         ))
     }
 
@@ -176,7 +176,7 @@ impl Wiring<'_> {
         Ok(sum.output)
     }
 
-    /// What the sink `port` should read: what its wires bring in source order, then what its retired
+    /// What the sink `port` should read: what its wires bring in source order, then what its draining
     /// wires deliver: silence with none, the one value, or their sum.
     fn expected<K: PerSignal>(
         &mut self,
@@ -187,7 +187,7 @@ impl Wiring<'_> {
             .into_iter()
             .map(|from| self.value_of::<K>(from, port))
             .collect::<Result<_, _>>()?;
-        for key in K::retired_taps(self.topology, self.derived, port) {
+        for key in K::draining_taps(self.topology, self.derived, port) {
             values.push(self.tap_value::<K>(key)?);
         }
         Ok(match values.as_slice() {
@@ -210,7 +210,7 @@ impl Wiring<'_> {
             .draft
             .tasks
             .operation(copy_at)
-            .and_then(Operation::as_duplicate::<K>)
+            .and_then(Operation::as_copy::<K>)
             .expect("copies names a copy");
         self.claimed.insert(copy_at);
         copy.input
@@ -221,7 +221,7 @@ impl Wiring<'_> {
     fn check_sink<K: PerSignal>(
         &mut self,
         at: OperationId,
-        process: &Process,
+        process: &NodeCall,
         ports: &PortValues<K>,
         sink: K::SinkEnd,
         silence: K::Silence,

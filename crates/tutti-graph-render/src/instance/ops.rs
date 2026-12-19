@@ -15,7 +15,7 @@ use tutti_graph_node::{
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
-    AudioLineSource, AudioSignal, Draft, EventSignal, NodeKey, Operation, Plan, Port, Process,
+    AudioLineSource, AudioSignal, Draft, EventSignal, NodeCall, NodeKey, Operation, Plan, Port,
     Task, ValueId,
 };
 use tutti_rt_seqlock::Generation;
@@ -31,7 +31,7 @@ pub(super) fn event_port_states<F: Float>(
     let draft = plan.draft();
     let mut states = BTreeMap::new();
     for (_, operation) in draft.tasks.operations() {
-        let Operation::Process(process) = operation else {
+        let Operation::Call(process) = operation else {
             continue;
         };
         if !nodes.contains_key(&process.node) {
@@ -89,7 +89,7 @@ impl<F: Float> Feeds<F> {
         }
         for (_, operation) in draft.tasks.operations() {
             match operation {
-                Operation::Process(process) => {
+                Operation::Call(process) => {
                     let node = &process.node;
                     feeds.add_audio_of(process, audio_of.get(node).map_or(&[], Vec::as_slice));
                     feeds.add_events_of(process, events_of.get(node).map_or(&[], Vec::as_slice));
@@ -108,7 +108,7 @@ impl<F: Float> Feeds<F> {
     /// Feeds each audio line whose source is a port of `process` from the value the port writes.
     pub(super) fn add_audio_of(
         &mut self,
-        process: &Process,
+        process: &NodeCall,
         lines: &[(Port<AudioSource>, &LineRef<AudioRing<F>>)],
     ) {
         for &(port, line) in lines {
@@ -128,10 +128,10 @@ impl<F: Float> Feeds<F> {
 
     /// Feeds each event line whose source is a port of `process` from the value the port writes. A
     /// node added under the key of a removed one may lack the port: the line is then fed by
-    /// nothing, and its retired wires empty it.
+    /// nothing, and its draining wires empty it.
     pub(super) fn add_events_of(
         &mut self,
-        process: &Process,
+        process: &NodeCall,
         lines: &[(Port<EventSource>, &LineRef<EventList>)],
     ) {
         for &(port, line) in lines {
@@ -196,7 +196,7 @@ impl<F: Float> OpBuilder<'_, F> {
     ) -> Box<[Op<F>]> {
         let mut ops = Vec::new();
         for operation in task.operations.iter() {
-            if let Operation::Process(process) = operation {
+            if let Operation::Call(process) = operation {
                 calls.push(CallSite {
                     key: process.node,
                     task: position,
@@ -212,7 +212,7 @@ impl<F: Float> OpBuilder<'_, F> {
     pub(super) fn operation(&mut self, operation: &Operation) -> Op<F> {
         let values = self.values;
         match operation {
-            Operation::Process(process) => Op::Process(self.call(process)),
+            Operation::Call(process) => Op::Call(self.call(process)),
             Operation::SumAudio(sum) => Op::SumAudio {
                 inputs: sum.inputs.iter().map(|&id| values.audio(id)).collect(),
                 output: values.audio(sum.output),
@@ -221,11 +221,11 @@ impl<F: Float> OpBuilder<'_, F> {
                 inputs: sum.inputs.iter().map(|&id| values.events(id)).collect(),
                 output: values.events(sum.output),
             },
-            Operation::DuplicateAudio(copy) => Op::DuplicateAudio {
+            Operation::CopyAudio(copy) => Op::CopyAudio {
                 input: values.audio_read(copy.input),
                 output: values.audio(copy.output),
             },
-            Operation::DuplicateEvents(copy) => Op::DuplicateEvents {
+            Operation::CopyEvents(copy) => Op::CopyEvents {
                 input: values.event_read(copy.input),
                 output: values.events(copy.output),
             },
@@ -237,14 +237,14 @@ impl<F: Float> OpBuilder<'_, F> {
             Operation::DelayEvents(delay) => Op::DelayEvents {
                 list: Arc::clone(&verified(self.lines.events.get(&delay.line)).shared),
                 length: delay.length.get(),
-                sent: delay.sent,
+                generations: delay.generations,
                 output: values.events(delay.output),
             },
         }
     }
 
     /// The call of a node over its resolved ports.
-    pub(super) fn call(&mut self, process: &Process) -> Call<F> {
+    pub(super) fn call(&mut self, process: &NodeCall) -> Call<F> {
         let values = self.values;
         let (audio, events) = (&process.audio, &process.events);
         Call {

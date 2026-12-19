@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float};
 use tutti_graph_memory::Allocation;
 use tutti_graph_node::EventSource;
-use tutti_graph_spec::{AudioLineSource, Draft, Operation, Plan, Port, Sent};
+use tutti_graph_spec::{AudioLineSource, Draft, GenerationRange, Operation, Plan, Port};
 
 /// A delay line's ring or list, and the line's length in frames.
 pub(super) struct LineRef<T> {
@@ -194,8 +194,14 @@ impl<F: Float> LinePlans<F> {
                                 .into_buffer::<Kept>(capacity.max(1))
                                 .ok(),
                         );
-                        let sent = taps.get(&line.source).cloned().unwrap_or_default();
-                        EventList::new(kept, capacity, older, line.length, sent.into_boxed_slice())
+                        let generations = taps.get(&line.source).cloned().unwrap_or_default();
+                        EventList::new(
+                            kept,
+                            capacity,
+                            older,
+                            line.length,
+                            generations.into_boxed_slice(),
+                        )
                     }
                 };
                 (
@@ -261,11 +267,11 @@ pub(super) fn plan_list(
 
 /// For each event line, the plans whose events the delays reading it deliver: a grown list takes
 /// only those events of the list it replaces.
-pub(super) fn delay_taps(draft: &Draft) -> BTreeMap<Port<EventSource>, Vec<Sent>> {
-    let mut taps: BTreeMap<Port<EventSource>, Vec<Sent>> = BTreeMap::new();
+pub(super) fn delay_taps(draft: &Draft) -> BTreeMap<Port<EventSource>, Vec<GenerationRange>> {
+    let mut taps: BTreeMap<Port<EventSource>, Vec<GenerationRange>> = BTreeMap::new();
     for (_, operation) in draft.tasks.operations() {
         if let Operation::DelayEvents(delay) = operation {
-            taps.entry(delay.line).or_default().push(delay.sent);
+            taps.entry(delay.line).or_default().push(delay.generations);
         }
     }
     taps

@@ -65,7 +65,7 @@ impl Joined {
             is_output: vec![false; count],
         };
         for (_, operation) in draft.tasks.operations() {
-            let Operation::Process(process) = operation else {
+            let Operation::Call(process) = operation else {
                 continue;
             };
             for port in crate::signal::in_place::<K>(process) {

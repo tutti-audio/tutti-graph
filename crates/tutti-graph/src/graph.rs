@@ -396,7 +396,7 @@ impl<F: Float> Graph<F> {
         }
     }
 
-    /// Fixes the adoption frame of each retired wire whose replacing plan is adopted.
+    /// Fixes the adoption frame of each draining wire whose replacing plan is adopted.
     fn observe(&mut self) {
         let metrics = self.control.metrics();
         let adopted = metrics.adopted_generation();

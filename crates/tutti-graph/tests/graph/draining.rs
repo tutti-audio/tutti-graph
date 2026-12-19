@@ -166,7 +166,7 @@ fn a_lowered_rate_loses_no_event_on_a_line_across_the_swap() {
 }
 
 #[test]
-fn a_retired_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_sizes_down() {
+fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_sizes_down() {
     let (mut graph, mut renderer, _log) = graph();
     let fast = source(&mut graph, 1, 4);
     let (input, out) = relay(&mut graph);
@@ -183,16 +183,16 @@ fn a_retired_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_s
     // relay no latency, but the relay's events stay 32 frames on its line to the sink and in a
     // window of the largest block: the wire ends at s + 32 + 16, three blocks on.
     graph.collect();
-    let retired = graph.memory().allocated();
+    let draining = graph.memory().allocated();
     counts(&mut renderer, 2);
     graph.rebalance().unwrap();
     counts(&mut renderer, 1);
     graph.collect();
-    assert_eq!(graph.memory().allocated(), retired);
+    assert_eq!(graph.memory().allocated(), draining);
     graph.rebalance().unwrap();
     counts(&mut renderer, 1);
     graph.collect();
-    assert!(graph.memory().allocated() < retired);
+    assert!(graph.memory().allocated() < draining);
 }
 
 #[test]

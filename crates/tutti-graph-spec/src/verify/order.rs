@@ -5,7 +5,7 @@ use super::AnyValueId;
 use super::derive::{Derived, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, id_number, source_value};
 use crate::plan::Draft;
-use crate::program::{Operation, Process, ValueId};
+use crate::program::{NodeCall, Operation, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::taskgraph::{OperationId, TaskId};
 use crate::topology::Topology;
@@ -71,7 +71,7 @@ pub(super) fn check(
     check_audio_taps(dataflow, &feeds, &reach)?;
     check_event_taps(dataflow, &feeds, &reach)?;
     for (at, operation) in draft.tasks.operations() {
-        if let Operation::Process(process) = operation {
+        if let Operation::Call(process) = operation {
             check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
             check_in_place::<EventSignal>(at, process, dataflow, &feeds.event_values, &reach)?;
         }
@@ -88,22 +88,22 @@ fn check_audio_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result
     Ok(())
 }
 
-/// Every event delay runs after the operation that feeds its line, or for a retired wire's delay,
+/// Every event delay runs after the operation that feeds its line, or for a draining wire's delay,
 /// is ordered with it either way.
 ///
-/// An event line whose source the graph no longer has is fed by nothing: its retired wires deliver
-/// what it holds. A retired wire's delay delivers only what earlier plans fed, so it needs only an
+/// An event line whose source the graph no longer has is fed by nothing: its draining wires deliver
+/// what it holds. A draining wire's delay delivers only what earlier plans fed, so it needs only an
 /// order with the feed.
 fn check_event_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result<(), VerifyError> {
-    for (&(line, _, sent), tap) in &dataflow.event_taps {
+    for (&(line, _, generations), tap) in &dataflow.event_taps {
         let feeder = feeds.events.get(&line).copied();
-        if sent.last().is_none() {
+        if generations.end().is_none() {
             let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
             check_tap(AnyLineSource::Event(line), tap.at, feeder, reach)?;
         } else if let Some(feeder) = feeder
             && !(reach.before(feeder, tap.at) || reach.before(tap.at, feeder))
         {
-            return Err(VerifyError::RetiredTapUnordered {
+            return Err(VerifyError::DrainingTapUnordered {
                 line: AnyLineSource::Event(line),
                 tap: tap.at,
                 feeder,
@@ -240,11 +240,15 @@ fn event_feed(
 }
 
 /// The process that calls `node`.
-fn process<'a>(draft: &'a Draft, dataflow: &Dataflow, node: NodeKey) -> (OperationId, &'a Process) {
+fn process<'a>(
+    draft: &'a Draft,
+    dataflow: &Dataflow,
+    node: NodeKey,
+) -> (OperationId, &'a NodeCall) {
     let at = dataflow.process_of[&node];
     match draft.tasks.operation(at) {
-        Some(Operation::Process(process)) => (at, process),
-        _ => unreachable!("process_of names a Process"),
+        Some(Operation::Call(process)) => (at, process),
+        _ => unreachable!("process_of names a NodeCall"),
     }
 }
 
@@ -252,7 +256,7 @@ fn process<'a>(draft: &'a Draft, dataflow: &Dataflow, node: NodeKey) -> (Operati
 /// operation that may run later, not twice by the call, not by an output, and not as a line's feed.
 fn check_in_place<K: PerSignal>(
     at: OperationId,
-    process: &Process,
+    process: &NodeCall,
     dataflow: &Dataflow,
     feeds: &BTreeMap<ValueId<K>, AnyLineSource>,
     reach: &Reach,

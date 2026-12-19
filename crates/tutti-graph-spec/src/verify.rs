@@ -7,7 +7,7 @@ mod order;
 mod storage;
 mod wiring;
 
-use crate::plan::{Arena, Derived as PlanDerived, Draft};
+use crate::plan::{Derived as PlanDerived, Draft, ValueLayout};
 use crate::program::{DelayLines, Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
@@ -21,7 +21,7 @@ use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind,
 
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
-use crate::lifetime::{Lifetimes, RetiredWire, Sent};
+use crate::lifetime::{DrainingWire, GenerationRange, Lifetimes};
 
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
 pub(crate) fn check(
@@ -94,7 +94,7 @@ struct Tap<K: SignalKind> {
 type TapKey<K> = (
     <K as SignalKind>::LineSource,
     usize,
-    <K as SignalKind>::Sent,
+    <K as SignalKind>::Generations,
 );
 
 type Taps<K> = BTreeMap<TapKey<K>, Tap<K>>;
@@ -138,7 +138,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     type SinkEnd: End + Ord;
 
     fn sizes(draft: &Draft) -> &ValueSizes<Self>;
-    fn arena(draft: &Draft) -> &Arena<Self>;
+    fn arena(draft: &Draft) -> &ValueLayout<Self>;
     fn access(dataflow: &Dataflow) -> &ValueAccess<Self>;
     fn taps(dataflow: &Dataflow) -> &Taps<Self>;
     fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
@@ -147,17 +147,17 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn needed(derived: &Derived) -> &std::collections::BTreeSet<TapKey<Self>>;
     /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
     /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
-    /// retired one, since it delivers only that wire's events.
+    /// draining one, since it delivers only that wire's events.
     fn tap_size(derived: &Derived, key: TapKey<Self>) -> u64;
     /// What a wire from `from` to `to` delivers.
-    fn wire_sent(
+    fn wire_generations(
         derived: &Derived,
         from: Port<Self::SourceEnd>,
         to: Port<Self::SinkEnd>,
-    ) -> Self::Sent;
-    /// The delays of the retired wires into `sink` that deliver events, in the order the lifetimes
+    ) -> Self::Generations;
+    /// The delays of the draining wires into `sink` that deliver events, in the order the lifetimes
     /// list them: after its wires, the sink reads these.
-    fn retired_taps(
+    fn draining_taps(
         topology: &Topology,
         derived: &Derived,
         sink: Port<Self::SinkEnd>,
@@ -204,7 +204,7 @@ impl PerSignal for AudioSignal {
     fn sizes(draft: &Draft) -> &ValueSizes<Self> {
         &draft.program.audio
     }
-    fn arena(draft: &Draft) -> &Arena<Self> {
+    fn arena(draft: &Draft) -> &ValueLayout<Self> {
         &draft.storage.audio
     }
     fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
@@ -231,8 +231,8 @@ impl PerSignal for AudioSignal {
             .get(line)
             .map_or(0, |line| Self::units(line.size))
     }
-    fn wire_sent(_: &Derived, _: Port<AudioSource>, _: Port<AudioSink>) {}
-    fn retired_taps(_: &Topology, _: &Derived, _: Port<AudioSink>) -> Vec<TapKey<Self>> {
+    fn wire_generations(_: &Derived, _: Port<AudioSource>, _: Port<AudioSink>) {}
+    fn draining_taps(_: &Topology, _: &Derived, _: Port<AudioSink>) -> Vec<TapKey<Self>> {
         Vec::new()
     }
     fn any_source(source: AudioLineSource) -> AnyLineSource {
@@ -262,7 +262,7 @@ impl PerSignal for EventSignal {
     fn sizes(draft: &Draft) -> &ValueSizes<Self> {
         &draft.program.events
     }
-    fn arena(draft: &Draft) -> &Arena<Self> {
+    fn arena(draft: &Draft) -> &ValueLayout<Self> {
         &draft.storage.events
     }
     fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
@@ -283,30 +283,34 @@ impl PerSignal for EventSignal {
     fn needed(derived: &Derived) -> &std::collections::BTreeSet<TapKey<Self>> {
         &derived.event_taps
     }
-    fn tap_size(derived: &Derived, (line, length, sent): TapKey<Self>) -> u64 {
-        let rate = if sent.last().is_none() {
+    fn tap_size(derived: &Derived, (line, length, generations): TapKey<Self>) -> u64 {
+        let rate = if generations.end().is_none() {
             derived.source_rate(line)
         } else {
             derived
                 .lifetimes
-                .retired_from(line)
-                .filter(|wire| wire.length().get() == length && wire.sent() == sent)
-                .map(RetiredWire::rate)
+                .draining_from(line)
+                .filter(|wire| wire.length().get() == length && wire.generations() == generations)
+                .map(DrainingWire::rate)
                 .fold(tutti_graph_node::Rate::ZERO, tutti_graph_node::Rate::max)
         };
         Self::units(rate)
     }
-    fn wire_sent(derived: &Derived, from: Port<EventSource>, to: Port<EventSink>) -> Sent {
-        derived.lifetimes.sent(from, to)
+    fn wire_generations(
+        derived: &Derived,
+        from: Port<EventSource>,
+        to: Port<EventSink>,
+    ) -> GenerationRange {
+        derived.lifetimes.generations(from, to)
     }
-    fn retired_taps(
+    fn draining_taps(
         topology: &Topology,
         derived: &Derived,
         sink: Port<EventSink>,
     ) -> Vec<TapKey<Self>> {
         derive::delivering(topology, &derived.lifetimes)
-            .filter(|wire| wire.to() == sink)
-            .map(|wire| (wire.from(), wire.length().get(), wire.sent()))
+            .filter(|wire| wire.sink() == sink)
+            .map(|wire| (wire.source(), wire.length().get(), wire.generations()))
             .collect()
     }
     fn any_source(source: Port<EventSource>) -> AnyLineSource {

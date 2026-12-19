@@ -162,7 +162,7 @@ pub enum VerifyError {
         /// The second writer.
         second: OperationId,
     },
-    /// A `Process` calls a key that is not a node of the graph.
+    /// A `NodeCall` calls a key that is not a node of the graph.
     #[error("{at} processes {node}, which is not a node of the graph")]
     UnknownNode {
         /// The operation.
@@ -170,9 +170,9 @@ pub enum VerifyError {
         /// The key.
         node: NodeKey,
     },
-    /// Two `Process` operations call one node.
+    /// Two `NodeCall` operations call one node.
     #[error("the node {node} is processed by {first} and by {second}")]
-    DuplicateProcess {
+    DuplicateNodeCall {
         /// The node.
         node: NodeKey,
         /// The first operation.
@@ -180,13 +180,13 @@ pub enum VerifyError {
         /// The second operation.
         second: OperationId,
     },
-    /// No `Process` calls a node.
-    #[error("the node {node} has no Process operation")]
+    /// No `NodeCall` calls a node.
+    #[error("the node {node} has no NodeCall operation")]
     MissingProcess {
         /// The node.
         node: NodeKey,
     },
-    /// A `Process` has a different number of ports of a kind than the node's declaration.
+    /// A `NodeCall` has a different number of ports of a kind than the node's declaration.
     #[error("{at} has {found} {port_kind} ports for {node}, whose declaration has {expected}")]
     ProcessPortCount {
         /// The operation.
@@ -322,10 +322,10 @@ pub enum VerifyError {
         /// What feeds the line.
         feeder: OperationId,
     },
-    /// A delay of a retired wire may run at the same time as what feeds its line. Every event it
+    /// A delay of a draining wire may run at the same time as what feeds its line. Every event it
     /// delivers was fed by an earlier plan, so it may run before or after the feed, but not beside it.
     #[error("{tap} reads {line}, which {feeder} feeds, and no edge orders them")]
-    RetiredTapUnordered {
+    DrainingTapUnordered {
         /// The line.
         line: AnyLineSource,
         /// The delay.

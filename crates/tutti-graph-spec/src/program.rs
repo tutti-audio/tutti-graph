@@ -3,11 +3,11 @@
 //! A *value* is what one operation writes in a block: an audio buffer of some channels or a list of
 //! events of some rate. It has one writer and any number of readers. An operation is one of:
 //!
-//! - a [`Process`], which calls one node over the values of its ports;
+//! - a [`NodeCall`], which calls one node over the values of its ports;
 //! - a [`Sum`], which adds the audio values (or merges the event values) the wires bring into one
 //!   sink, in source order;
 //! - a [`Delay`], which reads a delay line a length back;
-//! - a [`Duplicate`], which copies a value or the silence into a new value, for an in-place port
+//! - a [`ValueCopy`], which copies a value or the silence into a new value, for an in-place port
 //!   whose input is still read elsewhere or has no wire.
 
 use crate::signal::{AudioSignal, EventSignal, SignalKind};
@@ -129,7 +129,7 @@ pub enum Input<K: SignalKind> {
 ///
 /// The two are one buffer: they are *tied*, and the storage places them at one offset. So the
 /// input is consumed: nothing reads it after the call. A port with no wire, or one whose input is
-/// still read elsewhere, gets its input from a [`Duplicate`].
+/// still read elsewhere, gets its input from a [`ValueCopy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InPlace<K: SignalKind> {
     /// The value the port holds when the node is called.
@@ -167,7 +167,7 @@ impl<K: SignalKind> PortValues<K> {
 
 /// A call of one node over the values of its ports.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Process {
+pub struct NodeCall {
     /// The node called.
     pub node: NodeKey,
     /// The values of its audio ports.
@@ -176,7 +176,7 @@ pub struct Process {
     pub events: PortValues<EventSignal>,
 }
 
-impl Process {
+impl NodeCall {
     /// The ports of signal `K`.
     ///
     /// # Panics
@@ -223,14 +223,14 @@ pub struct Delay<K: SignalKind> {
     /// How far back the read is, in frames.
     pub length: Samples,
     /// Which events it delivers: those of the plans its wire was in. Audio has no such choice.
-    pub sent: K::Sent,
+    pub generations: K::Generations,
     /// The value written.
     pub output: ValueId<K>,
 }
 
 /// A copy of a value, or of the silence, into a new value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Duplicate<K: SignalKind> {
+pub struct ValueCopy<K: SignalKind> {
     /// What is copied.
     pub input: Input<K>,
     /// The value written.
@@ -241,7 +241,7 @@ pub struct Duplicate<K: SignalKind> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     /// A call of a node.
-    Process(Process),
+    Call(NodeCall),
     /// A sum of audio wires.
     SumAudio(Sum<AudioSignal>),
     /// A merge of event wires.
@@ -251,9 +251,9 @@ pub enum Operation {
     /// A read of an event delay line.
     DelayEvents(Delay<EventSignal>),
     /// A copy of audio.
-    DuplicateAudio(Duplicate<AudioSignal>),
+    CopyAudio(ValueCopy<AudioSignal>),
     /// A copy of events.
-    DuplicateEvents(Duplicate<EventSignal>),
+    CopyEvents(ValueCopy<EventSignal>),
 }
 
 impl Operation {
@@ -279,10 +279,10 @@ impl Operation {
 
     /// The operation as a copy of signal `K`, if it is one.
     #[must_use]
-    pub fn as_duplicate<K: SignalKind>(&self) -> Option<&Duplicate<K>> {
+    pub fn as_copy<K: SignalKind>(&self) -> Option<&ValueCopy<K>> {
         match self {
-            Self::DuplicateAudio(copy) => downcast(copy),
-            Self::DuplicateEvents(copy) => downcast(copy),
+            Self::CopyAudio(copy) => downcast(copy),
+            Self::CopyEvents(copy) => downcast(copy),
             _ => None,
         }
     }
@@ -291,7 +291,7 @@ impl Operation {
     /// port is read.
     pub fn reads<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Process(process) => Some(process.ports::<K>()),
+            Self::Call(process) => Some(process.ports::<K>()),
             _ => None,
         };
         let inputs = ports.into_iter().flat_map(|ports| {
@@ -305,7 +305,7 @@ impl Operation {
             .as_sum::<K>()
             .into_iter()
             .flat_map(|sum| sum.inputs.iter().copied());
-        let copied = self.as_duplicate::<K>().and_then(|copy| match copy.input {
+        let copied = self.as_copy::<K>().and_then(|copy| match copy.input {
             Input::Value(value) => Some(value),
             Input::Silence(_) => None,
         });
@@ -315,7 +315,7 @@ impl Operation {
     /// The values of signal `K` the operation writes. The output of an in-place port is written.
     pub fn writes<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Process(process) => Some(process.ports::<K>()),
+            Self::Call(process) => Some(process.ports::<K>()),
             _ => None,
         };
         let outputs = ports.into_iter().flat_map(|ports| {
@@ -324,7 +324,7 @@ impl Operation {
         });
         let summed = self.as_sum::<K>().map(|sum| sum.output);
         let delayed = self.as_delay::<K>().map(|delay| delay.output);
-        let copied = self.as_duplicate::<K>().map(|copy| copy.output);
+        let copied = self.as_copy::<K>().map(|copy| copy.output);
         outputs.chain(summed).chain(delayed).chain(copied)
     }
 }

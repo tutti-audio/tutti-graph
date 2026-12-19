@@ -1,9 +1,11 @@
-//! [`Wires`]: the event wires of the plan last sent, and the retired wires whose events may still be
+//! [`Wires`]: the event wires of the plan last sent, and the draining wires whose events may still be
 //! in the graph.
 
 use std::collections::BTreeMap;
 use tutti_graph_node::{EventSink, EventSource, Rate};
-use tutti_graph_spec::{Lifetimes, NodeKey, Plan, Port, RetiredWire, Site, Timing, Topology, Wire};
+use tutti_graph_spec::{
+    DrainingWire, Lifetimes, NodeKey, Plan, Port, Site, Timing, Topology, Wire,
+};
 use tutti_rt_seqlock::Generation;
 use tutti_units::Samples;
 
@@ -30,10 +32,10 @@ struct Connected {
     since: Generation,
 }
 
-/// A retired wire, with the frame from which none of its events can be in the graph.
+/// A draining wire, with the frame from which none of its events can be in the graph.
 #[derive(Clone, Copy, Debug)]
-struct Retiring {
-    wire: RetiredWire,
+struct Draining {
+    wire: DrainingWire,
     /// The add of its sink's node: once that node goes, so does the wire.
     sink: u64,
     /// The first plan without the wire, until the graph sees it adopted.
@@ -49,9 +51,9 @@ struct Retiring {
     end: u64,
 }
 
-/// The event wires of the plan last sent, and the retired wires.
+/// The event wires of the plan last sent, and the draining wires.
 ///
-/// A wire retires when a plan no longer has it as it was: disconnected, its length changed, or one
+/// A wire drains when a plan no longer has it as it was: disconnected, its length changed, or one
 /// of its nodes removed or added again. It delivers the events sent over it until then, and its
 /// rate counts at its sink, until `s + L + ℓ + D + μ`: `s` the frame the plan without it was
 /// adopted at, `L` its sink's latency, `ℓ` its length, `D` the longest path after the sink of line
@@ -60,7 +62,7 @@ struct Retiring {
 #[derive(Debug, Default)]
 pub(crate) struct Wires {
     connected: Vec<Connected>,
-    retiring: Vec<Retiring>,
+    draining: Vec<Draining>,
     /// The longest path after each node in the plan last sent.
     down: BTreeMap<NodeKey, usize>,
 }
@@ -69,7 +71,7 @@ pub(crate) struct Wires {
 pub(crate) struct Next {
     lifetimes: Lifetimes,
     connected: Vec<Connected>,
-    retiring: Vec<Retiring>,
+    draining: Vec<Draining>,
     down: BTreeMap<NodeKey, usize>,
 }
 
@@ -81,12 +83,12 @@ impl Next {
 }
 
 impl Wires {
-    /// Fixes the adoption frame of each retired wire whose replacing plan `adopted` has reached,
+    /// Fixes the adoption frame of each draining wire whose replacing plan `adopted` has reached,
     /// `frames` being the frames rendered when the adoption was seen.
     pub(crate) fn observe(&mut self, adopted: Generation, frames: u64) {
-        for retiring in &mut self.retiring {
-            if retiring.adopted_at.is_none() && adopted.has_reached(retiring.replaced_by) {
-                retiring.adopted_at = Some(frames);
+        for draining in &mut self.draining {
+            if draining.adopted_at.is_none() && adopted.has_reached(draining.replaced_by) {
+                draining.adopted_at = Some(frames);
             }
         }
     }
@@ -94,9 +96,9 @@ impl Wires {
     /// The wires of the plan of `generation` over `topology`, whose nodes are `added`, at `frames`
     /// rendered, for blocks of at most `largest` frames. The plan last sent is `last`.
     ///
-    /// Three steps, each over the state of the plan last sent: the retired wires that still deliver
-    /// stay retired ([`Self::still_retiring`]); the connected wires that stay as they were keep
-    /// their `since`, and the rest retire ([`Self::retire_changed`]); the wires of the new plan are
+    /// Three steps, each over the state of the plan last sent: the draining wires that still deliver
+    /// stay draining ([`Self::still_draining`]); the connected wires that stay as they were keep
+    /// their `since`, and the rest start draining ([`Self::drain_changed`]); the wires of the new plan are
     /// connected ([`connect_wires`]).
     pub(crate) fn next(
         &self,
@@ -114,27 +116,27 @@ impl Wires {
             down: down(topology, &timing),
             timing,
         };
-        let mut retiring = self.still_retiring(&plan, frames, largest);
-        let kept = self.retire_changed(&plan, last, generation, &mut retiring);
-        let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &retiring);
+        let mut draining = self.still_draining(&plan, frames, largest);
+        let kept = self.drain_changed(&plan, last, generation, &mut draining);
+        let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
         Next {
             lifetimes,
             connected,
-            retiring,
+            draining,
             down: plan.down,
         }
     }
 
-    /// The retired wires that can still have an event in the graph at `frames`, each with its `down`
+    /// The draining wires that can still have an event in the graph at `frames`, each with its `down`
     /// and `end` brought up to date.
     ///
     /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
     /// has not been adopted yet stays; one that has stays until `end`, which only ever grows.
-    fn still_retiring(&self, plan: &NextPlan, frames: u64, largest: Samples) -> Vec<Retiring> {
-        let mut retiring = Vec::new();
-        for old in &self.retiring {
+    fn still_draining(&self, plan: &NextPlan, frames: u64, largest: Samples) -> Vec<Draining> {
+        let mut draining = Vec::new();
+        for old in &self.draining {
             let mut old = *old;
-            let node = old.wire.to().node;
+            let node = old.wire.sink().node;
             if plan.added.get(&node) != Some(&old.sink) {
                 continue;
             }
@@ -150,21 +152,21 @@ impl Wires {
                     continue;
                 }
             }
-            retiring.push(old);
+            draining.push(old);
         }
-        retiring
+        draining
     }
 
     /// Sorts the connected wires of the plan last sent: a wire the new plan has as it was (same
     /// ends, same nodes, same length) is returned with its `since`; any other whose sink node is
-    /// still the same is pushed onto `retiring`, replaced by `generation`. A wire whose sink node
+    /// still the same is pushed onto `draining`, replaced by `generation`. A wire whose sink node
     /// changed is dropped.
-    fn retire_changed(
+    fn drain_changed(
         &self,
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-        retiring: &mut Vec<Retiring>,
+        draining: &mut Vec<Draining>,
     ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
         let mut kept = BTreeMap::new();
         for wire in &self.connected {
@@ -178,25 +180,25 @@ impl Wires {
             if plan.topology.contains_wire(same) && same_nodes && plan.length(same) == wire.length {
                 kept.insert((wire.from, wire.to), wire.since);
             } else if same_sink {
-                retiring.push(self.retire(wire, plan, last, generation));
+                draining.push(self.start_draining(wire, plan, last, generation));
             }
         }
         kept
     }
 
-    /// `wire` as a retired wire of the plan last sent, `last`, replaced by `generation`. Its `down`
+    /// `wire` as a draining wire of the plan last sent, `last`, replaced by `generation`. Its `down`
     /// is the longer of its path in the plan last sent and in the new one.
-    fn retire(
+    fn start_draining(
         &self,
         wire: &Connected,
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-    ) -> Retiring {
+    ) -> Draining {
         let node = wire.to.node;
         let before = self.down.get(&node).copied().unwrap_or(0);
-        Retiring {
-            wire: RetiredWire::new(
+        Draining {
+            wire: DrainingWire::new(
                 wire.from,
                 wire.to,
                 wire.length,
@@ -218,7 +220,7 @@ impl Wires {
             wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
         }
         self.connected = next.connected;
-        self.retiring = next.retiring;
+        self.draining = next.draining;
         self.down = next.down;
     }
 }
@@ -251,12 +253,12 @@ impl NextPlan<'_> {
 }
 
 /// The event wires of `plan` as connected wires, with the `since` of each: the one in `kept` when
-/// the wire is there, else `generation`. The lifetimes state those `since`, and each of `retiring`.
+/// the wire is there, else `generation`. The lifetimes state those `since`, and each of `draining`.
 fn connect_wires(
     plan: &NextPlan,
     kept: &BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
     generation: Generation,
-    retiring: &[Retiring],
+    draining: &[Draining],
 ) -> (Lifetimes, Vec<Connected>) {
     let add = |node: NodeKey| plan.added.get(&node).copied().unwrap_or(0);
     let mut lifetimes = Lifetimes::new();
@@ -266,7 +268,7 @@ fn connect_wires(
             continue;
         };
         let since = kept.get(&(from, to)).copied().unwrap_or(generation);
-        lifetimes.set_since(from, to, since);
+        lifetimes.record_connection(from, to, since);
         connected.push(Connected {
             from,
             to,
@@ -279,8 +281,8 @@ fn connect_wires(
             since,
         });
     }
-    for retiring in retiring {
-        lifetimes.retire(retiring.wire);
+    for draining in draining {
+        lifetimes.add_draining(draining.wire);
     }
     (lifetimes, connected)
 }
@@ -316,7 +318,7 @@ fn down(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
         }
     }
     let mut down: BTreeMap<NodeKey, usize> = BTreeMap::new();
-    for node in topology.order().into_iter().rev() {
+    for node in topology.topological_order().into_iter().rev() {
         let longest = out_of
             .get(&node)
             .into_iter()

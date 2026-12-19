@@ -16,7 +16,7 @@ use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
 use tutti_graph_node::{Arrival, EventPortState, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews};
 use tutti_graph_pool::{ExclusiveCell, TaskId};
-use tutti_graph_spec::{NodeKey, Sent};
+use tutti_graph_spec::{GenerationRange, NodeKey};
 use tutti_rt_log::{Level, Record, Sender};
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::Fused;
@@ -26,7 +26,7 @@ use tutti_units::{Frame, Samples, Seconds};
 
 /// One operation of a task, with everything it touches resolved.
 pub(crate) enum Op<F: Float> {
-    Process(Call<F>),
+    Call(Call<F>),
     SumAudio {
         inputs: Box<[AudioValue]>,
         output: AudioValue,
@@ -35,11 +35,11 @@ pub(crate) enum Op<F: Float> {
         inputs: Box<[EventValue]>,
         output: EventValue,
     },
-    DuplicateAudio {
+    CopyAudio {
         input: AudioIn,
         output: AudioValue,
     },
-    DuplicateEvents {
+    CopyEvents {
         input: EventIn,
         output: EventValue,
     },
@@ -66,7 +66,7 @@ pub(crate) enum Op<F: Float> {
     DelayEvents {
         list: Arc<EventList>,
         length: usize,
-        sent: Sent,
+        generations: GenerationRange,
         output: EventValue,
     },
 }
@@ -254,13 +254,13 @@ impl<F: Float> Instance<F> {
         };
         for op in ops {
             match op {
-                Op::Process(call) => self.call(call, participant, block),
+                Op::Call(call) => self.call(call, participant, block),
                 Op::SumAudio { inputs, output } => self.sum_audio(inputs, output, block.frames),
                 Op::SumEvents { inputs, output } => self.sum_events(inputs, output),
-                Op::DuplicateAudio { input, output } => {
-                    self.duplicate_audio(input, output, block.frames);
+                Op::CopyAudio { input, output } => {
+                    self.copy_audio(input, output, block.frames);
                 }
-                Op::DuplicateEvents { input, output } => self.duplicate_events(input, output),
+                Op::CopyEvents { input, output } => self.copy_events(input, output),
                 Op::FeedAudio { value, ring } => self.feed_audio(value, ring, block),
                 Op::FeedEvents {
                     value,
@@ -276,9 +276,9 @@ impl<F: Float> Instance<F> {
                 Op::DelayEvents {
                     list,
                     length,
-                    sent,
+                    generations,
                     output,
-                } => self.delay_events(list, *length, *sent, output, block),
+                } => self.delay_events(list, *length, *generations, output, block),
             }
         }
     }
@@ -430,7 +430,7 @@ impl<F: Float> Instance<F> {
     }
 
     /// The copy of an audio value: a silent input is a silent copy, and nothing is written.
-    fn duplicate_audio(&self, input: &AudioIn, output: &AudioValue, frames: Samples) {
+    fn copy_audio(&self, input: &AudioIn, output: &AudioValue, frames: Samples) {
         let silent = input.is_silent();
         output.set_silent(silent);
         if silent {
@@ -448,7 +448,7 @@ impl<F: Float> Instance<F> {
 
     /// The copy of an event value: its events, in order. The output's rate is the input's, so it
     /// holds every event.
-    fn duplicate_events(&self, input: &EventIn, output: &EventValue) {
+    fn copy_events(&self, input: &EventIn, output: &EventValue) {
         let Some(events) = self.borrow_events(input) else {
             output.set_len(0);
             return;
@@ -585,7 +585,7 @@ impl<F: Float> Instance<F> {
         &self,
         list: &EventList,
         length: usize,
-        sent: Sent,
+        generations: GenerationRange,
         output: &EventValue,
         block: Block<'_>,
     ) {
@@ -595,7 +595,7 @@ impl<F: Float> Instance<F> {
             start,
             frames,
             length,
-            sent,
+            generations,
             &mut slots,
             block.lost_line_events,
         );

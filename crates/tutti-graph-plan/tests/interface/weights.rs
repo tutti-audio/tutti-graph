@@ -49,7 +49,7 @@ fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operat
     let taps_and_sum: Vec<Operation> = task
         .operations
         .iter()
-        .filter(|operation| !matches!(operation, Operation::Process(_)))
+        .filter(|operation| !matches!(operation, Operation::Call(_)))
         .cloned()
         .collect();
     assert_eq!(taps_and_sum.len(), 3);

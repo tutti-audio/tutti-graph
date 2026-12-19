@@ -13,15 +13,15 @@ mod topology;
 mod verify;
 mod wire;
 
-pub use lifetime::{Lifetimes, RetiredWire, Sent};
-pub use plan::{Arena, Draft, Plan, Storage};
+pub use lifetime::{DrainingWire, GenerationRange, Lifetimes};
+pub use plan::{Draft, Plan, Storage, ValueLayout};
 pub use program::{
-    Delay, DelayLine, DelayLines, Duplicate, GraphOutput, InPlace, Input, Operation, PortValues,
-    Process, Program, Sum, ValueId, ValueSizes,
+    Delay, DelayLine, DelayLines, GraphOutput, InPlace, Input, NodeCall, Operation, PortValues,
+    Program, Sum, ValueCopy, ValueId, ValueSizes,
 };
 pub use rates::EventRates;
 pub use signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
-pub use taskgraph::{OperationId, Placed, Priority, Task, TaskGraph, TaskGraphBuilder, TaskId};
+pub use taskgraph::{OperationId, Priority, Task, TaskGraph, TaskGraphBuilder, TaskHandle, TaskId};
 pub use timing::{Site, Timing};
 pub use topology::{EditError, Topology};
 pub use verify::{AnyLineSource, AnyValueId, Reading, VerifyError};

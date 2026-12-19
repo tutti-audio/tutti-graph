@@ -13,7 +13,7 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Buffer, ForeignAllocation, Memory};
 use tutti_graph_node::EventSource;
-use tutti_graph_spec::{AudioLineSource, Port, Sent};
+use tutti_graph_spec::{AudioLineSource, GenerationRange, Port};
 use tutti_rt_metrics::SharedCounter;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
@@ -351,7 +351,7 @@ pub(crate) struct EventList {
     length: u64,
     /// The plans whose events the delays of that plan deliver: of the older list, the list takes
     /// only those.
-    taps: Box<[Sent]>,
+    taps: Box<[GenerationRange]>,
     state: AtomicRefCell<EventListState>,
 }
 
@@ -436,7 +436,7 @@ impl EventList {
         capacity: usize,
         older: Option<Arc<Self>>,
         length: usize,
-        taps: Box<[Sent]>,
+        taps: Box<[GenerationRange]>,
     ) -> Arc<Self> {
         let capacity = capacity.max(1);
         Arc::new(Self {
@@ -456,7 +456,7 @@ impl EventList {
     /// Gives `newer` the events and the horizon this list holds, after those of the lists before it
     /// that this one never took: a list whose instance was never adopted still links to the one
     /// before it, whose events are the ones in flight.
-    fn hand_down(&self, newer: &mut EventListState, intake: Intake<'_>, taps: &[Sent]) {
+    fn hand_down(&self, newer: &mut EventListState, intake: Intake<'_>, taps: &[GenerationRange]) {
         let state = self.state.borrow();
         if let Some(older) = &state.older {
             older.hand_down(newer, intake, taps);
@@ -542,7 +542,7 @@ impl EventList {
         start: u64,
         frames: usize,
         length: usize,
-        sent: Sent,
+        generations: GenerationRange,
         slots: &mut [Timed<Ump>],
         lost: &SharedCounter<u64>,
     ) -> usize {
@@ -560,7 +560,7 @@ impl EventList {
             if kept.frame >= high {
                 break;
             }
-            if kept.frame < low || !sent.contains(Generation::new(kept.plan)) {
+            if kept.frame < low || !generations.contains(Generation::new(kept.plan)) {
                 continue;
             }
             let offset = Samples::new((kept.frame + length - start) as usize);
@@ -714,6 +714,7 @@ fn retire_replaced<K: Ord, T>(
 }
 
 /// Whether a delay of `taps` delivers an event the plan of raw generation `plan` fed.
-fn delivered(taps: &[Sent], plan: u32) -> bool {
-    taps.iter().any(|sent| sent.contains(Generation::new(plan)))
+fn delivered(taps: &[GenerationRange], plan: u32) -> bool {
+    taps.iter()
+        .any(|generations| generations.contains(Generation::new(plan)))
 }
