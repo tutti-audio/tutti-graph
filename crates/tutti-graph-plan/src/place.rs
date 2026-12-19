@@ -202,12 +202,12 @@ fn freed_before(reach: &Reach, earlier: &Value, after: &[u64], later: &Value) ->
 /// [`after_every_use`] of `w`, or `w` is used in that task and the rule of [`freed_before`] holds. One pass over the
 /// tasks in `after_every_use` of each `w` sets the first case for every value written there, and the second case is
 /// tested only for the values `w` is used with in a task, so no pair of unrelated values is tested.
-struct Ordered {
+struct Sharing {
     words: usize,
     bits: Vec<u64>,
 }
 
-impl Ordered {
+impl Sharing {
     fn new(values: &[Value], reach: &Reach) -> Self {
         let count = values.len();
         let words = count.div_ceil(64);
@@ -267,7 +267,7 @@ impl Ordered {
 /// not ordered with (`⊲`) that is long enough, or the end of those ranges. Values it is ordered with take no room
 /// from it, so memory is reused along the order of the task graph and no edge is added for it.
 ///
-/// A placed value is skipped by one bit of the matrix [`Ordered`] holds for it, where the pairwise rule of `⊲` was
+/// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it, where the pairwise rule of `⊲` was
 /// tested before: the rule is evaluated once for each value and the task it is used in, never for each pair.
 fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
     let mut by_size: Vec<usize> = (0..values.len()).collect();
@@ -278,7 +278,7 @@ fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
             value,
         )
     });
-    let ordered = Ordered::new(values, reach);
+    let ordered = Sharing::new(values, reach);
     let mut offsets = vec![0usize; values.len()];
     // The placed values by offset: (start, end, value).
     let mut placed: Vec<(usize, usize, usize)> = Vec::with_capacity(values.len());
