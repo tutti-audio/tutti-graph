@@ -30,6 +30,7 @@ impl BitMatrix {
     }
 
     /// The number of rows.
+    #[inline]
     #[must_use]
     pub fn rows(&self) -> usize {
         self.words
@@ -39,6 +40,7 @@ impl BitMatrix {
     }
 
     /// The number of columns.
+    #[inline]
     #[must_use]
     pub const fn columns(&self) -> usize {
         self.columns
@@ -49,6 +51,7 @@ impl BitMatrix {
     /// # Panics
     ///
     /// If `row` or `column` is out of range.
+    #[inline]
     #[must_use]
     pub fn contains(&self, row: usize, column: usize) -> bool {
         assert!(column < self.columns, "the column is in range");
@@ -60,17 +63,20 @@ impl BitMatrix {
     /// # Panics
     ///
     /// If `row` or `column` is out of range.
+    #[inline]
     pub fn insert(&mut self, row: usize, column: usize) {
         assert!(column < self.columns, "the column is in range");
         self.words[row * self.words_per_row + column / WORD_BITS] |= 1 << (column % WORD_BITS);
     }
 
     /// Clears every bit of `row`.
+    #[inline]
     pub fn clear_row(&mut self, row: usize) {
         self.row_mut(row).fill(0);
     }
 
     /// Sets every bit of `row`, in every column.
+    #[inline]
     pub fn fill_row(&mut self, row: usize) {
         let last_bits = self.columns % WORD_BITS;
         let words = self.row_mut(row);
@@ -83,6 +89,7 @@ impl BitMatrix {
     }
 
     /// Sets in `into` every bit that is set in row `from`: the union of the two rows.
+    #[inline]
     pub fn union_row(&mut self, into: usize, from: usize) {
         for word in 0..self.words_per_row {
             let bits = self.words[from * self.words_per_row + word];
@@ -95,6 +102,7 @@ impl BitMatrix {
     /// # Panics
     ///
     /// If the tables have different columns, or a row is out of range.
+    #[inline]
     pub fn union_row_from(&mut self, into: usize, other: &Self, from: usize) {
         assert_eq!(
             self.columns, other.columns,
@@ -111,6 +119,7 @@ impl BitMatrix {
     /// # Panics
     ///
     /// If the tables have different columns, or a row is out of range.
+    #[inline]
     pub fn intersect_row_from(&mut self, into: usize, other: &Self, from: usize) {
         assert_eq!(
             self.columns, other.columns,
@@ -122,6 +131,7 @@ impl BitMatrix {
     }
 
     /// The columns set in `row`, in increasing order.
+    #[inline]
     pub fn iter_ones(&self, row: usize) -> impl Iterator<Item = usize> + '_ {
         self.row(row)
             .iter()
@@ -129,10 +139,26 @@ impl BitMatrix {
             .flat_map(|(at, &word)| OnesInWord { word }.map(move |bit| at * WORD_BITS + bit))
     }
 
+    /// The bits of `row`, to test many columns of one row without computing its place each time.
+    ///
+    /// # Panics
+    ///
+    /// If `row` is out of range.
+    #[inline]
+    #[must_use]
+    pub fn row_bits(&self, row: usize) -> BitRow<'_> {
+        BitRow {
+            columns: self.columns,
+            words: self.row(row),
+        }
+    }
+
+    #[inline]
     fn row(&self, row: usize) -> &[u64] {
         &self.words[row * self.words_per_row..(row + 1) * self.words_per_row]
     }
 
+    #[inline]
     fn row_mut(&mut self, row: usize) -> &mut [u64] {
         &mut self.words[row * self.words_per_row..(row + 1) * self.words_per_row]
     }
@@ -154,5 +180,26 @@ impl Iterator for OnesInWord {
         // Clears the lowest set bit.
         self.word &= self.word - 1;
         Some(bit)
+    }
+}
+
+/// One row of a [`BitMatrix`].
+#[derive(Clone, Copy, Debug)]
+pub struct BitRow<'a> {
+    columns: usize,
+    words: &'a [u64],
+}
+
+impl BitRow<'_> {
+    /// Whether the bit at `column` is set.
+    ///
+    /// # Panics
+    ///
+    /// If `column` is out of range.
+    #[inline]
+    #[must_use]
+    pub fn contains(&self, column: usize) -> bool {
+        assert!(column < self.columns, "the column is in range");
+        self.words[column / WORD_BITS] >> (column % WORD_BITS) & 1 == 1
     }
 }

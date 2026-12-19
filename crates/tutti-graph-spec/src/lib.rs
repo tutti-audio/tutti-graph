@@ -14,7 +14,7 @@ mod topology;
 mod verify;
 mod wire;
 
-pub use bit_matrix::BitMatrix;
+pub use bit_matrix::{BitMatrix, BitRow};
 pub use lifetime::{DrainingWire, GenerationRange, Lifetimes};
 pub use plan::{Draft, Plan, Storage, ValueLayout};
 pub use program::{

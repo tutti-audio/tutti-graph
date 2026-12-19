@@ -4,7 +4,7 @@ use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
-    AudioSignal, BitMatrix, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph,
+    AudioSignal, BitMatrix, BitRow, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph,
     ValueLayout,
 };
 
@@ -270,9 +270,9 @@ impl Sharing {
         Self { may_share }
     }
 
-    /// Whether `value` and `other` may share memory.
-    fn may_share(&self, value: usize, other: usize) -> bool {
-        self.may_share.contains(value, other)
+    /// The values `value` may share memory with.
+    fn row(&self, value: usize) -> BitRow<'_> {
+        self.may_share.row_bits(value)
     }
 }
 
@@ -287,12 +287,12 @@ struct PlacedRange {
 /// The offset for a value of `len` among `placed`, which is sorted by start: the start of the smallest gap that is
 /// long enough between the ranges it may not share with, or the end of those ranges. A value in `may_share` takes
 /// no room from it.
-fn smallest_gap(placed: &[PlacedRange], sharing: &Sharing, value: usize, len: usize) -> usize {
+fn smallest_gap(placed: &[PlacedRange], may_share: BitRow<'_>, len: usize) -> usize {
     let mut cursor = 0;
     // The size of the best gap so far and where it starts.
     let mut best: Option<(usize, usize)> = None;
     for range in placed {
-        if sharing.may_share(value, range.value) {
+        if may_share.contains(range.value) {
             continue;
         }
         if range.start > cursor {
@@ -335,7 +335,7 @@ fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
     let mut top = 0;
     for &value in &by_size {
         let len = values[value].len;
-        let offset = smallest_gap(&placed, &sharing, value, len);
+        let offset = smallest_gap(&placed, sharing.row(value), len);
         offsets[value] = offset;
         top = top.max(offset + len);
         let at = placed.partition_point(|range| (range.start, range.end) < (offset, offset + len));
