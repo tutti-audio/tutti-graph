@@ -384,3 +384,80 @@ fn a_node_that_logs_through_the_renderer_allocates_nothing_and_its_records_reach
         assert_eq!(times, blocks, "{workers} workers");
     }
 }
+
+/// A chain whose last node panics on its first call: `1` writes one, `2` copies it, `3` panics, and the output reads `3`.
+/// The values of `1` and `3` share their place in the audio arena, so the skipped node's output is the buffer a live node
+/// writes a one into every block.
+#[test]
+fn a_skipped_nodes_outputs_read_silent_even_where_its_buffer_is_shared() {
+    for workers in [0, 2] {
+        let mut rig = Rig::new(workers);
+        let mut ports = Vec::new();
+        for key in 1..=3u64 {
+            let mut builder = declare().audio_output(ChannelMap::MONO);
+            if key > 1 {
+                builder = builder.audio_input(ChannelMap::MONO);
+            }
+            let declaration = builder.build().unwrap();
+            let [out] = declaration.audio_outputs().indices().unwrap();
+            let input = declaration.audio_inputs().indices::<1>().ok();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let node = rig.add(
+                key,
+                declaration,
+                FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+                    let (inputs, mut outputs) = io.audio();
+                    let mut planes = outputs.get_mut(out);
+                    match input {
+                        Some([input]) => planes
+                            .plane_mut(0)
+                            .copy_from_slice(inputs.get(input).plane(0)),
+                        None => planes.plane_mut(0).fill(1.0),
+                    }
+                    if key == 3 && calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                        panic!("the first call panics");
+                    }
+                }),
+            );
+            ports.push((
+                input.map(|[input]| Port::new(node, input)),
+                Port::new(node, out),
+            ));
+        }
+        rig.audio(ports[0].1, ports[1].0.unwrap());
+        rig.audio(ports[1].1, ports[2].0.unwrap());
+        let output = rig.output(9, ChannelMap::MONO);
+        rig.audio(ports[2].1, output);
+        // The plan puts the values of the first and the last node in one place.
+        let plan = tutti_graph_plan::compile(
+            &rig.topology,
+            &tutti_graph_spec::Lifetimes::new(),
+            &tutti_graph_plan::Weights::default(),
+            &tutti_graph_plan::Strategy::default(),
+        )
+        .unwrap();
+        let offsets = &plan.draft().storage.audio.offsets;
+        let places: std::collections::BTreeSet<_> = offsets.iter().collect();
+        assert!(
+            places.len() < offsets.len(),
+            "no two audio values share a place: {offsets:?}"
+        );
+        rig.commit();
+        let seen = rig.render(BLOCK);
+        assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
+        assert!(rig.node(NodeKey::new(3)).panicked());
+        // A new instance has fresh values that read as sound until a node reports them silent: the panicked node is
+        // skipped, and its output must read silent.
+        rig.commit();
+        for block in 0..3 {
+            let mut silent = true;
+            let renderer = &mut rig.renderer;
+            assert_no_alloc::assert_no_alloc(|| {
+                renderer.render(tutti_units::Samples::new(BLOCK), |_, _, planes| {
+                    silent &= planes.plane(0).iter().all(|x| x.to_bits() == 0);
+                });
+            });
+            assert!(silent, "block {block}, {workers} workers");
+        }
+    }
+}
