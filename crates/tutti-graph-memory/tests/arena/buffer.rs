@@ -116,9 +116,12 @@ fn a_buffer_of_zero_sized_values_holds_any_number_and_is_borrowed_by_range() {
         .unwrap();
     assert_eq!(buffer.len(), usize::MAX);
     let shared = buffer.into_shared([10]);
-    let borrow = shared.borrow_mut(0..5);
-    assert_eq!(shared.borrow(10..usize::MAX).len(), usize::MAX - 10);
-    assert!(shared.try_borrow(4..6).is_err());
+    let borrow = shared.borrow_mut(&shared.region(0..5));
+    assert_eq!(
+        shared.borrow(&shared.region(10..usize::MAX)).len(),
+        usize::MAX - 10
+    );
+    assert!(shared.try_borrow(&shared.region(4..6)).is_err());
     drop(borrow);
     arena.free(shared.into_buffer().into_allocation()).unwrap();
 }

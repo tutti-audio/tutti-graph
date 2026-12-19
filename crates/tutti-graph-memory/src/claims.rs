@@ -1,7 +1,7 @@
 //! The claim table of a shared buffer: which of its pieces are borrowed, and how.
 //!
-//! The buffer is cut into pieces at the boundaries it was given; a claim takes every piece its
-//! range meets. A piece is free, borrowed by one writer, or borrowed by any number of readers. Taking a piece
+//! The buffer is cut into pieces at the boundaries it was given; a range's pieces are looked up once,
+//! and a claim takes every piece of them. A piece is free, borrowed by one writer, or borrowed by any number of readers. Taking a piece
 //! is an `Acquire` and giving it up a `Release`, so a claim sees every write of the claims of its
 //! pieces that ended before it. A claim never waits: one that meets a conflicting piece gives back
 //! what it took and is refused.
@@ -53,7 +53,7 @@ impl Claims {
     /// # Panics
     ///
     /// If `range` ends before it starts or past the last value.
-    fn pieces(&self, range: &Range<usize>) -> Pieces {
+    pub(crate) fn pieces(&self, range: &Range<usize>) -> Pieces {
         let len = self.len;
         assert!(
             range.start <= range.end && range.end <= len,
@@ -68,10 +68,10 @@ impl Claims {
         first..past
     }
 
-    /// Takes the pieces of `range` for reading, or `None`, having taken nothing, when a writer
-    /// holds one of them.
-    pub(crate) fn read(&self, range: &Range<usize>) -> Option<Pieces> {
-        let pieces = self.pieces(range);
+    /// Takes `pieces` for reading, or `None`, having taken nothing, when a writer holds one of
+    /// them.
+    pub(crate) fn read(&self, pieces: &Pieces) -> Option<Pieces> {
+        let pieces = pieces.clone();
         for piece in pieces.clone() {
             let state = &self.states[piece];
             let mut seen = state.load(Ordering::Relaxed);
@@ -95,10 +95,9 @@ impl Claims {
         Some(pieces)
     }
 
-    /// Takes the pieces of `range` for writing, or `None`, having taken nothing, when any of them
-    /// is borrowed.
-    pub(crate) fn write(&self, range: &Range<usize>) -> Option<Pieces> {
-        let pieces = self.pieces(range);
+    /// Takes `pieces` for writing, or `None`, having taken nothing, when any of them is borrowed.
+    pub(crate) fn write(&self, pieces: &Pieces) -> Option<Pieces> {
+        let pieces = pieces.clone();
         for piece in pieces.clone() {
             if self.states[piece]
                 .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
@@ -181,10 +180,11 @@ mod models {
 
         /// Takes `range`, reading or writing, or `None`.
         fn claim(&self, range: &Range<usize>, reading: bool) -> Option<Pieces> {
+            let pieces = self.claims.pieces(range);
             if reading {
-                self.claims.read(range)
+                self.claims.read(&pieces)
             } else {
-                self.claims.write(range)
+                self.claims.write(&pieces)
             }
         }
 
@@ -217,7 +217,10 @@ mod models {
                 .map(|(range, id)| {
                     let (shared, done) = (Arc::clone(&shared), Arc::clone(&done));
                     loom::thread::spawn(move || {
-                        let pieces = shared.claims.write(&range).expect("disjoint writes");
+                        let pieces = shared
+                            .claims
+                            .write(&shared.claims.pieces(&range))
+                            .expect("disjoint writes");
                         shared.write(range, id);
                         shared.claims.give_up_write(pieces);
                         done.fetch_add(1, Ordering::Relaxed);
@@ -228,7 +231,7 @@ mod models {
             // refused, and asked again.
             let pieces = loop {
                 if done.load(Ordering::Relaxed) == 2
-                    && let Some(pieces) = shared.claims.read(&(0..8))
+                    && let Some(pieces) = shared.claims.read(&shared.claims.pieces(&(0..8)))
                 {
                     break pieces;
                 }
@@ -319,7 +322,10 @@ mod models {
                 .map(|range| {
                     let (shared, holding) = (Arc::clone(&shared), Arc::clone(&holding));
                     loom::thread::spawn(move || {
-                        let pieces = shared.claims.read(&range).expect("readers share");
+                        let pieces = shared
+                            .claims
+                            .read(&shared.claims.pieces(&range))
+                            .expect("readers share");
                         holding.fetch_add(1, Ordering::Relaxed);
                         let _ = shared.read(range);
                         shared.claims.give_up_reads(pieces);
@@ -330,7 +336,7 @@ mod models {
                 loom::thread::yield_now();
             }
             let pieces = loop {
-                if let Some(pieces) = shared.claims.write(&(0..8)) {
+                if let Some(pieces) = shared.claims.write(&shared.claims.pieces(&(0..8))) {
                     break pieces;
                 }
                 loom::thread::yield_now();

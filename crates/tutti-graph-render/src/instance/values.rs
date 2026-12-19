@@ -7,6 +7,7 @@ use core::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tutti_events::Timed;
+use tutti_graph_memory::{Region, SharedBuffer};
 use tutti_graph_spec::{AudioSignal, EventSignal, Input, Plan, Program, Storage, ValueId};
 use tutti_ump::Ump;
 
@@ -52,6 +53,10 @@ pub(super) struct Values<'a> {
     block: usize,
     audio_silent: Vec<Arc<AtomicBool>>,
     event_lens: Vec<Arc<AtomicUsize>>,
+    /// The region of each audio value in the audio arena, once [`place`](Self::place) has found them.
+    audio_regions: Vec<Region>,
+    /// The region of each event value in the event arena.
+    event_regions: Vec<Region>,
 }
 
 #[allow(
@@ -70,7 +75,27 @@ impl<'a> Values<'a> {
             event_lens: (0..program.events.len())
                 .map(|_| Arc::new(AtomicUsize::new(0)))
                 .collect(),
+            audio_regions: Vec::new(),
+            event_regions: Vec::new(),
         }
+    }
+
+    /// Resolves the region of every value in the arenas cut at [`audio_boundaries`] and
+    /// [`event_boundaries`], once, so that no operation looks a piece up.
+    ///
+    /// [`audio_boundaries`]: Self::audio_boundaries
+    /// [`event_boundaries`]: Self::event_boundaries
+    pub(super) fn place<F: tutti_buffers::Float>(
+        &mut self,
+        audio: &SharedBuffer<F>,
+        events: &SharedBuffer<Timed<Ump>>,
+    ) {
+        self.audio_regions = (0..self.program.audio.len())
+            .map(|index| audio.region(self.audio_range(ValueId::new(index as u32))))
+            .collect();
+        self.event_regions = (0..self.program.events.len())
+            .map(|index| events.region(self.event_range(ValueId::new(index as u32))))
+            .collect();
     }
 
     /// The samples of an audio value: whole planes of the largest block.
@@ -89,7 +114,7 @@ impl<'a> Values<'a> {
 
     pub(super) fn audio(&self, id: ValueId<AudioSignal>) -> AudioValue {
         AudioValue {
-            range: self.audio_range(id),
+            region: self.audio_regions[id.get() as usize].clone(),
             channels: verified(self.program.audio.get(id)),
             silent: Arc::clone(&self.audio_silent[id.get() as usize]),
         }
@@ -97,7 +122,7 @@ impl<'a> Values<'a> {
 
     pub(super) fn events(&self, id: ValueId<EventSignal>) -> EventValue {
         EventValue {
-            slots: self.event_range(id),
+            slots: self.event_regions[id.get() as usize].clone(),
             len: Arc::clone(&self.event_lens[id.get() as usize]),
         }
     }
