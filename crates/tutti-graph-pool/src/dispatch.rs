@@ -94,7 +94,15 @@ impl Dispatch {
         panics: &PanicSlot,
         enter: impl FnOnce(usize) -> W,
     ) {
-        let mut run = enter(participant);
+        // A panic of `enter` is a task's panic: kept, and the block aborts.
+        let mut run = match catch_unwind(AssertUnwindSafe(|| enter(participant))) {
+            Ok(run) => run,
+            Err(payload) => {
+                panics.store(payload);
+                self.aborted.store(true, Ordering::Release);
+                return;
+            }
+        };
         let live = schedule.live();
         let mut spin_wait = SpinWait::new(role, budget, live.remaining().load(Ordering::Relaxed));
         // The task this thread continues with: the ready successor of the one it finished.
