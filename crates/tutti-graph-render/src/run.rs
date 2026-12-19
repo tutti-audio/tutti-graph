@@ -42,11 +42,10 @@ pub(crate) enum Op<F: Float> {
         input: EventIn,
         output: EventValue,
     },
-    /// The feed of an audio line of `length` frames from the value its feeder just wrote.
+    /// The feed of an audio line from the value its feeder just wrote.
     FeedAudio {
         value: AudioValue,
         ring: Arc<AudioRing<F>>,
-        length: usize,
     },
     /// The feed of an event line of `length` frames from the value its feeder just wrote.
     FeedEvents {
@@ -182,11 +181,7 @@ impl<F: Float> Instance<F> {
                     self.duplicate_audio(input, output, block.frames);
                 }
                 Op::DuplicateEvents { input, output } => self.duplicate_events(input, output),
-                Op::FeedAudio {
-                    value,
-                    ring,
-                    length,
-                } => self.feed_audio(value, ring, *length, block),
+                Op::FeedAudio { value, ring } => self.feed_audio(value, ring, block),
                 Op::FeedEvents {
                     value,
                     list,
@@ -479,14 +474,14 @@ impl<F: Float> Instance<F> {
 
     /// Feeds an audio line the block of `value`, or silence when it is silent: its memory is
     /// unwritten then.
-    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, length: usize, block: Block<'_>) {
+    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: Block<'_>) {
         let start = block.start.get();
         if value.is_silent() {
-            ring.feed(start, block.frames.get(), length, None);
+            ring.feed(start, block.frames.get(), None);
         } else {
             let samples = self.audio.borrow(value.range.clone());
             let source = planes(&samples, value.channels);
-            ring.feed(start, block.frames.get(), length, Some(source));
+            ring.feed(start, block.frames.get(), Some(source));
         }
     }
 

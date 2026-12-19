@@ -826,7 +826,8 @@ fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
         instance + longer,
         "the commit takes a new instance and a ring for each line"
     );
-    // The old rings stay while the new ones read the frames before the swap from them.
-    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    // The old rings stay while a tap of the new ones can reach the frames before the swap: up to
+    // 104 + 128 = 232 frames past it, so through the second block and not the third.
+    render_and_collect(&mut graph, &mut renderer, 3 * MU);
     assert_eq!(graph.memory().allocated(), instance + longer);
 }

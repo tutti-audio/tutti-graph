@@ -416,11 +416,10 @@ impl<F: Float> Instance<F> {
                 });
                 // A line is fed right after the operation that writes its value, before any tap (V2).
                 for value in operation.writes::<AudioSignal>() {
-                    if let Some((ring, length)) = audio_feeds.get(&value) {
+                    if let Some((ring, _)) = audio_feeds.get(&value) {
                         ops.push(Op::FeedAudio {
                             value: audio_value(value),
                             ring: Arc::clone(ring),
-                            length: *length,
                         });
                     }
                 }

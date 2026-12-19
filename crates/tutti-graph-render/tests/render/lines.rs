@@ -169,6 +169,27 @@ fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
 }
 
 #[test]
+fn a_ring_kept_by_a_shorter_line_still_reads_the_old_ring_when_the_line_grows_back() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    // The first ring holds 24 + 16 frames: 8..48 by the swap.
+    output(&mut rig, 48);
+    // A line of 40 needs a ring of 56, which reads the frames before 48 from the first.
+    relengthen(&mut rig, &mut graph, 40);
+    rig.commit();
+    output(&mut rig, 16);
+    // A line of 10 keeps the ring of 56; the block at 64 is past 48 + 10.
+    relengthen(&mut rig, &mut graph, 10);
+    rig.commit();
+    output(&mut rig, 16);
+    // A line of 40 again keeps it too, and its tap at 80 reads 40..56: 40..48 are the first ring's.
+    relengthen(&mut rig, &mut graph, 40);
+    rig.commit();
+    assert_eq!(output(&mut rig, 16), expected(80, 96, 40, 0..u64::MAX));
+}
+
+#[test]
 fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
     let mut rig = Rig::new(0);
     let mut graph = delayed(&mut rig, 24, always, false);
@@ -189,13 +210,14 @@ fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() 
     relengthen(&mut rig, &mut graph, 30);
     rig.commit();
     let before = rig.memory().allocated();
-    // The new ring reads the old one until the block that starts at 48 + 30.
-    output(&mut rig, 32);
+    // The new ring holds 30 + 16 frames, so a tap of it can reach back to the swap at 48 until the
+    // block that starts at 48 + 46: it keeps the old ring through the block at 80.
+    output(&mut rig, 48);
     rig.free_returned();
     assert_eq!(
         rig.lines().retired_len(),
         1,
-        "the tap still reads the old ring"
+        "a tap can still reach the old ring"
     );
     output(&mut rig, 16);
     rig.free_returned();

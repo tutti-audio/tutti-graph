@@ -70,15 +70,9 @@ impl<F: Float> AudioRing<F> {
         self.channels == channels && self.capacity >= length + block
     }
 
-    /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The line's
-    /// length is `length`: the link to the older ring is let go once no tap reaches before `switch`.
-    pub(crate) fn feed(
-        &self,
-        start: u64,
-        frames: usize,
-        length: usize,
-        source: Option<Planes<'_, F>>,
-    ) {
+    /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The link
+    /// to the older ring is let go once no tap of this ring can reach before `switch`.
+    pub(crate) fn feed(&self, start: u64, frames: usize, source: Option<Planes<'_, F>>) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         if state.switch.is_none() {
@@ -92,7 +86,9 @@ impl<F: Float> AudioRing<F> {
             }
         }
         let switch = *state.switch.get_or_insert(start);
-        if state.older.is_some() && start >= switch.saturating_add(length as u64) {
+        // A tap of this ring reaches back at most its capacity: once it is fed that far past the
+        // switch, no plan that keeps the ring reads before the switch, however long its line.
+        if state.older.is_some() && start >= switch.saturating_add(self.capacity as u64) {
             // `LineStorage` keeps a clone of every replaced ring, so this drop never frees it.
             state.older = None;
         }
