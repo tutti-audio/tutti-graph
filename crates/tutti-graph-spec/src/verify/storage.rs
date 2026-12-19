@@ -122,6 +122,10 @@ fn check_signal<K: PerSignal>(
     let mut open: Vec<usize> = Vec::new();
     for &at in &order {
         let occupant = &occupants[at];
+        // A buffer of no units overlaps nothing.
+        if occupant.end == occupant.start {
+            continue;
+        }
         open.retain(|&other| occupants[other].end > occupant.start);
         for &other in &open {
             let other = &occupants[other];
@@ -138,9 +142,7 @@ fn check_signal<K: PerSignal>(
                 });
             }
         }
-        if occupant.end > occupant.start {
-            open.push(at);
-        }
+        open.push(at);
     }
     Ok(())
 }

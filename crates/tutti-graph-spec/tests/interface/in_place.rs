@@ -554,3 +554,58 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         }
     );
 }
+
+/// `S` writes 4 events and `Z`, in a task no edge orders with `S`'s, has an unwired in-place event port
+/// that adds `added`: it changes a copy of no event. Both values sit at offset 0.
+fn beside(added: u32) -> (Graph, Draft) {
+    let (s, _, _) = source();
+    let z = Declaration::new(Latency::ZERO)
+        .event_mut(FixedRate::new(added).unwrap())
+        .build()
+        .unwrap();
+    let z_key = NodeKey::new(4);
+    let mut graph = Graph::new();
+    graph.add_node(S, s).unwrap();
+    graph.add_node(z_key, z).unwrap();
+    let s_op = process(
+        S,
+        PortValues::new([], [audio_value(0)], []),
+        PortValues::new([], [event_value(0)], []),
+    );
+    let z_ops = [
+        Operation::CopyEvents(Duplicate {
+            input: Input::Silence(()),
+            output: event_value(1),
+        }),
+        process(
+            z_key,
+            PortValues::new([], [], []),
+            PortValues::new([], [], [in_place(1, 2)]),
+        ),
+    ];
+    let draft = Draft::new(
+        Program::new(
+            ValueSizes::new([ChannelCount::STEREO]),
+            ValueSizes::new([Rate::new(4), Rate::ZERO, Rate::new(u64::from(added))]),
+            [],
+        ),
+        layered(vec![vec![Task::new(S, [s_op]), Task::new(z_key, z_ops)]]),
+        Storage::new(Arena::new(2, [0]), Arena::new(4, [0, 0, 0])),
+    );
+    (graph, draft)
+}
+
+#[test]
+fn a_value_of_no_units_overlaps_nothing() {
+    let (graph, draft) = beside(0);
+    Plan::verify(&graph, draft).unwrap();
+    // The same place for a value of one slot is an overlap.
+    let (graph, draft) = beside(1);
+    assert!(matches!(
+        Plan::verify(&graph, draft).unwrap_err(),
+        VerifyError::UnorderedOverlap {
+            signal: Signal::Event,
+            ..
+        }
+    ));
+}
