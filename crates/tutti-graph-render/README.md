@@ -29,7 +29,7 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   values, is not written; its readers are given the silence buffer. A node that reported idle
   and whose inputs are all silent is not called.
 - **A node that panics is fused.** Its fuse catches the panic, its outputs read silence from that
-  block on, [`NodeMetrics::panicked`] turns true, and the panic is logged.
+  block on, [`NodeMetrics::has_panicked`] turns true, and the panic is logged.
 - **Nodes log with `tutti-rt-log`.** Each participant sets its thread's level once per block and,
   after each call, moves the records the node logged into its ring, stamped with the node's key and
   the block's first frame. [`LogDrain`], made with the renderer, empties the rings on a control
@@ -45,4 +45,4 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 [`Instance::new`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.new
 [`Instance::free`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.free
 [`Metrics::running_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.running_generation
-[`NodeMetrics::panicked`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.NodeMetrics.html#method.panicked
+[`NodeMetrics::has_panicked`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.NodeMetrics.html#method.has_panicked

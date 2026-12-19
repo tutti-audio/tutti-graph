@@ -10,7 +10,7 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   the plan and sends it, so every edit between two commits takes effect at one block boundary.
   With no edit it sends nothing.
 - **A commit returns a ticket.** [`Graph::is_running`] reads whether the renderer runs that plan
-  yet, and [`Graph::latency`] reads the plan's latency at once. Nothing waits: at most one commit is
+  yet, and [`Graph::output_latency`] reads the plan's latency at once. Nothing waits: at most one commit is
   on its way, and another before it is adopted is refused by name, its edits kept for the next.
 - **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
   [`Graph::reclaim`] frees it, with the delay lines nothing reads and the arenas past the memory
@@ -83,6 +83,6 @@ graph.reclaim();
 [`LogDrain`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.LogDrain.html
 [`Graph::commit`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.commit
 [`Graph::is_running`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.is_running
-[`Graph::latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.latency
+[`Graph::output_latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.output_latency
 [`Graph::reclaim`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.reclaim
 [`Graph::rebalance`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.rebalance
