@@ -34,11 +34,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use crate::MAX_PORTS_PER_KIND;
 use crate::{
     AudioInput, AudioMut, AudioOutput, Declaration, EmptyBlock, EventInput, EventMut, EventOutput,
-    EventSource, Io, Node, OutputFrame, PortIndex, PortViews, PrepareError, Processor, Rate,
-    RenderConfig,
+    EventRate, EventSource, Io, Node, OutputFrame, PortIndex, PortViews, PrepareError, Processor,
+    Rate, RenderConfig,
 };
+use arrayvec::ArrayVec;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::EventBuf;
 use tutti_rt_panic::{Fuse, Fused, Payload};
@@ -56,6 +58,12 @@ pub struct NodeRig<F: Float> {
     event_inputs: Vec<EventBuf<Ump>>,
     event_outputs: Vec<EventBuf<Ump>>,
     event_muts: Vec<EventBuf<Ump>>,
+    /// The rate of each event output, then of each in-place event port, kept across blocks.
+    output_rates: Vec<EventRate>,
+    mut_rates: Vec<EventRate>,
+    /// Whether the last call marked each audio output silent, and whether it reported rest.
+    marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
+    rest: bool,
     fuse: Fuse,
     payload: Option<Payload>,
     /// The frames of the last block: the part of each buffer a call wrote.
@@ -125,15 +133,31 @@ impl<F: Float> NodeRig<F> {
                 .event_rate(source, |_| input_rate)
                 .unwrap_or(Rate::ZERO)
         };
-        let event_outputs = declaration
+        let output_sources: Vec<_> = declaration
             .event_outputs()
             .iter()
-            .map(|(port, _)| EventBuf::with_capacity(slots(rate_of(EventSource::Output(port)))))
+            .map(|(port, _)| rate_of(EventSource::Output(port)))
             .collect();
-        let event_muts = declaration
+        let mut_sources: Vec<_> = declaration
             .event_muts()
             .iter()
-            .map(|(port, _)| EventBuf::with_capacity(slots(rate_of(EventSource::Mut(port)))))
+            .map(|(port, _)| rate_of(EventSource::Mut(port)))
+            .collect();
+        let event_outputs = output_sources
+            .iter()
+            .map(|&rate| EventBuf::with_capacity(slots(rate)))
+            .collect();
+        let event_muts = mut_sources
+            .iter()
+            .map(|&rate| EventBuf::with_capacity(slots(rate)))
+            .collect();
+        let output_rates = output_sources
+            .iter()
+            .map(|&rate| EventRate::new(rate, config.max_block))
+            .collect();
+        let mut_rates = mut_sources
+            .iter()
+            .map(|&rate| EventRate::new(rate, config.max_block))
             .collect();
         Self {
             declaration,
@@ -145,6 +169,10 @@ impl<F: Float> NodeRig<F> {
             event_inputs,
             event_outputs,
             event_muts,
+            output_rates,
+            mut_rates,
+            marked_silent: ArrayVec::new(),
+            rest: false,
             fuse: Fuse::new(),
             payload: None,
             last: longest,
@@ -236,6 +264,32 @@ impl<F: Float> NodeRig<F> {
         &self.event_outputs[port.position()]
     }
 
+    /// Whether the last call marked audio output `port` silent.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is not a port of this rig's declaration, or no call has run.
+    #[must_use]
+    pub fn audio_output_marked_silent(&self, port: AudioOutput) -> bool {
+        self.marked_silent[port.position()]
+    }
+
+    /// Whether the last call reported rest.
+    #[must_use]
+    pub const fn rest_reported(&self) -> bool {
+        self.rest
+    }
+
+    /// The events every event port of the node refused past its rate since the rig was made.
+    #[must_use]
+    pub fn rate_refused(&self) -> u64 {
+        self.output_rates
+            .iter()
+            .chain(&self.mut_rates)
+            .map(EventRate::refused)
+            .sum()
+    }
+
     /// Calls the node once for a block of `frames` frames output as `output` says.
     ///
     /// Before the call every audio output holds NaN and every event output is empty. A panic in the
@@ -274,13 +328,16 @@ impl<F: Float> NodeRig<F> {
             event_inputs,
             event_outputs,
             event_muts,
+            output_rates,
+            mut_rates,
             fuse,
             ..
         } = self;
+        let start = output.block_start();
         let mut views = PortViews::new();
         for buf in audio_inputs.iter() {
             views
-                .push_audio_input(buf.as_planes())
+                .push_audio_input(buf.as_planes(), false)
                 .expect("the declaration bounds the ports");
         }
         for buf in audio_outputs.iter_mut() {
@@ -293,24 +350,30 @@ impl<F: Float> NodeRig<F> {
                 .push_event_input(buf)
                 .expect("the declaration bounds the ports");
         }
-        for buf in event_outputs.iter_mut() {
+        for (buf, rate) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
             views
-                .push_event_output(buf)
+                .push_event_output(buf, rate, start)
                 .expect("the declaration bounds the ports");
         }
         for buf in audio_muts.iter_mut() {
             views
-                .push_audio_mut(buf.as_planes_mut())
+                .push_audio_mut(buf.as_planes_mut(), false)
                 .expect("the declaration bounds the ports");
         }
-        for buf in event_muts.iter_mut() {
+        for (buf, rate) in event_muts.iter_mut().zip(mut_rates.iter_mut()) {
             views
-                .push_event_mut(buf)
+                .push_event_mut(buf, rate, start)
                 .expect("the declaration bounds the ports");
         }
         let mut io = Io::new(&mut views, frames, output)?;
         let ran = fuse.run(|| processor.process(&mut io));
+        // A table of at most `MAX_PORTS_PER_KIND`, so a call allocates nothing.
+        let marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND> =
+            views.audio_outputs_marked_silent().collect();
+        let rest = views.rest_reported();
         drop(views);
+        self.marked_silent = marked_silent;
+        self.rest = rest;
         match ran {
             Fused::Ran(()) => {}
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {

@@ -82,6 +82,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod declaration;
+mod event_rate;
 mod io;
 mod node;
 mod port;
@@ -95,6 +96,7 @@ pub use declaration::{
     Declaration, DeclarationBuilder, DeclarationError, MAX_PORTS_PER_KIND, PortCountError,
     PortKind, Ports, TooManyPorts,
 };
+pub use event_rate::{EventRate, EventWriter};
 pub use io::{
     Alignment, Arrival, AudioInputs, AudioOutputs, EmptyBlock, Io, OutputFrame, PortViews,
 };

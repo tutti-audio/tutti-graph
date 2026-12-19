@@ -53,7 +53,7 @@ fn set<const N: usize>(names: [&'static str; N]) -> BTreeSet<&'static str> {
 }
 
 #[test]
-fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
+fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
     let io = fns_of(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
     assert_eq!(
         io,
@@ -66,7 +66,11 @@ fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
             "audio_mut",
             "event_input",
             "event_output",
-            "event_mut"
+            "event_mut",
+            "audio_input_is_silent",
+            "audio_mut_is_silent",
+            "mark_audio_output_silent",
+            "report_rest"
         ])
     );
 }
@@ -90,10 +94,15 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_event_input",
             "push_event_output",
             "push_audio_mut",
-            "push_event_mut"
+            "push_event_mut",
+            "audio_outputs_marked_silent",
+            "rest_reported"
         ])
     );
-    assert_eq!(fns_of(IO, "impl OutputFrame {"), set(["new", "frame"]));
+    assert_eq!(
+        fns_of(IO, "impl OutputFrame {"),
+        set(["new", "block_start", "frame"])
+    );
 }
 
 #[test]

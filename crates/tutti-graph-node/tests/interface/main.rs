@@ -10,7 +10,9 @@ mod declaration;
 mod events;
 mod in_place;
 mod indices;
+mod rate_push;
 mod rates;
+mod silence;
 mod time;
 mod views;
 

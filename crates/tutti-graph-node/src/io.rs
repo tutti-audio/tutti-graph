@@ -1,12 +1,13 @@
 //! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
 
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
+use crate::event_rate::{EventRate, EventWriter};
 use crate::port::{
     AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, PortIndex, index,
 };
 use arrayvec::ArrayVec;
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
-use tutti_events::{EventBuf, Events, EventsMut};
+use tutti_events::{EventBuf, Events};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
@@ -131,6 +132,12 @@ impl OutputFrame {
         }
     }
 
+    /// The frame the block starts at, `f`.
+    #[must_use]
+    pub const fn block_start(self) -> Frame {
+        self.block_start
+    }
+
     /// The output frame: `(f + A)` less `a(n)`, saturating at frame 0.
     ///
     /// It is `f + (A - a(n))` while `a(n)` is no more than `f + A`. An output has `a(n) = A`, so its
@@ -152,15 +159,39 @@ impl OutputFrame {
 /// The renderer builds one per call from the buffers of the node's `Process` op, an input and an output
 /// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
 /// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
-/// block's frames when a node asks for it.
+/// block's frames when a node asks for it. After the call the renderer reads what the node reported:
+/// the audio outputs it [marked silent](Self::audio_outputs_marked_silent) and whether it
+/// [reported rest](Self::rest_reported).
 #[derive(Debug)]
 pub struct PortViews<'b, F: Float> {
     audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
+    /// Whether each audio input is silent: its view reads as exact zeros.
+    input_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
+    /// Whether the node marked each audio output silent during the call.
+    output_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     audio_muts: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
+    /// Whether the input of each in-place audio port was silent, and so zero-filled for the call.
+    mut_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     event_inputs: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS_PER_KIND>,
-    event_outputs: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS_PER_KIND>,
-    event_muts: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS_PER_KIND>,
+    event_outputs: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
+    event_muts: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
+    /// Whether the node reported rest during the call.
+    rest: bool,
+}
+
+/// A writable event port: its buffer, its rate and the frame its block starts at.
+#[derive(Debug)]
+struct EventPort<'b> {
+    buffer: &'b mut EventBuf<Ump>,
+    rate: &'b mut EventRate,
+    block_start: Frame,
+}
+
+impl EventPort<'_> {
+    fn writer(&mut self, frames: Samples) -> EventWriter<'_> {
+        EventWriter::new(self.buffer.events_mut(frames), self.rate, self.block_start)
+    }
 }
 
 impl<'b, F: Float> PortViews<'b, F> {
@@ -169,23 +200,35 @@ impl<'b, F: Float> PortViews<'b, F> {
     pub fn new() -> Self {
         Self {
             audio_inputs: ArrayVec::new(),
+            input_silent: ArrayVec::new(),
             audio_outputs: ArrayVec::new(),
+            output_silent: ArrayVec::new(),
             audio_muts: ArrayVec::new(),
+            mut_silent: ArrayVec::new(),
             event_inputs: ArrayVec::new(),
             event_outputs: ArrayVec::new(),
             event_muts: ArrayVec::new(),
+            rest: false,
         }
     }
 
-    /// Appends the next audio input port, whose buffer is `buffer`.
+    /// Appends the next audio input port, whose buffer is `buffer`, and whether the value it reads
+    /// is silent this block. A silent input's `buffer` reads as exact zeros over the block: the
+    /// renderer gives the shared silence buffer, never the memory of the value.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] audio inputs.
-    pub fn push_audio_input(&mut self, buffer: Planes<'b, F>) -> Result<(), TooManyPorts> {
+    pub fn push_audio_input(
+        &mut self,
+        buffer: Planes<'b, F>,
+        silent: bool,
+    ) -> Result<(), TooManyPorts> {
         self.audio_inputs
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioInput))
+            .map_err(|_| too_many(PortKind::AudioInput))?;
+        self.input_silent.push(silent);
+        Ok(())
     }
 
     /// Appends the next audio output port, whose buffer is `buffer`.
@@ -196,7 +239,9 @@ impl<'b, F: Float> PortViews<'b, F> {
     pub fn push_audio_output(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_outputs
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioOutput))
+            .map_err(|_| too_many(PortKind::AudioOutput))?;
+        self.output_silent.push(false);
+        Ok(())
     }
 
     /// Appends the next event input port, whose buffer is `buffer`.
@@ -210,39 +255,78 @@ impl<'b, F: Float> PortViews<'b, F> {
             .map_err(|_| too_many(PortKind::EventInput))
     }
 
-    /// Appends the next event output port, whose buffer is `buffer`.
+    /// Appends the next event output port: its buffer, the `rate` its pushes are checked against
+    /// and the frame `block_start` the block starts at.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] event outputs.
-    pub fn push_event_output(&mut self, buffer: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+    pub fn push_event_output(
+        &mut self,
+        buffer: &'b mut EventBuf<Ump>,
+        rate: &'b mut EventRate,
+        block_start: Frame,
+    ) -> Result<(), TooManyPorts> {
         self.event_outputs
-            .try_push(buffer)
+            .try_push(EventPort {
+                buffer,
+                rate,
+                block_start,
+            })
             .map_err(|_| too_many(PortKind::EventOutput))
     }
 
-    /// Appends the buffer of the next in-place audio port. It holds the sum of the port's wires
-    /// and is where the node leaves its output.
+    /// Appends the buffer of the next in-place audio port, and whether its input is silent this
+    /// block. It holds the sum of the port's wires and is where the node leaves its output; a silent
+    /// input's buffer is zero-filled over the block.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place audio ports.
-    pub fn push_audio_mut(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
+    pub fn push_audio_mut(
+        &mut self,
+        buffer: PlanesMut<'b, F>,
+        silent: bool,
+    ) -> Result<(), TooManyPorts> {
         self.audio_muts
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioMut))
+            .map_err(|_| too_many(PortKind::AudioMut))?;
+        self.mut_silent.push(silent);
+        Ok(())
     }
 
-    /// Appends the list of the next in-place event port. It holds the events of the port's wires
-    /// and is where the node leaves its output.
+    /// Appends the list of the next in-place event port, its `rate` (its input's plus the events it
+    /// adds) and the frame `block_start` the block starts at. It holds the events of the port's wires
+    /// and is where the node leaves its output; the events it holds count against the rate.
     ///
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place event ports.
-    pub fn push_event_mut(&mut self, buffer: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+    pub fn push_event_mut(
+        &mut self,
+        buffer: &'b mut EventBuf<Ump>,
+        rate: &'b mut EventRate,
+        block_start: Frame,
+    ) -> Result<(), TooManyPorts> {
         self.event_muts
-            .try_push(buffer)
+            .try_push(EventPort {
+                buffer,
+                rate,
+                block_start,
+            })
             .map_err(|_| too_many(PortKind::EventMut))
+    }
+
+    /// Whether the node marked each audio output silent during the call, in the order of the ports.
+    /// A marked output was left unwritten and counts as written, as silence.
+    pub fn audio_outputs_marked_silent(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
+        self.output_silent.iter().copied()
+    }
+
+    /// Whether the node reported rest during the call.
+    #[must_use]
+    pub const fn rest_reported(&self) -> bool {
+        self.rest
     }
 }
 
@@ -335,6 +419,9 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         if frames.is_zero() {
             return Err(EmptyBlock);
         }
+        for port in &mut views.event_muts {
+            port.writer(frames).count_held();
+        }
         Ok(Self {
             views,
             frames,
@@ -359,6 +446,64 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[must_use]
     pub const fn output_frame(&self) -> Frame {
         self.frame
+    }
+
+    /// Whether audio input `port` is silent in this block: every sample reads as exact zero. A
+    /// silent input's planes are the shared silence buffer, so a node that never asks computes what
+    /// it would on zeros.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn audio_input_is_silent(&self, port: AudioInput) -> bool {
+        *entry(
+            &self.views.input_silent,
+            port.position(),
+            PortKind::AudioInput,
+        )
+    }
+
+    /// Whether the input of in-place audio port `port` is silent in this block: the buffer was
+    /// zero-filled for the call.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn audio_mut_is_silent(&self, port: AudioMut) -> bool {
+        *entry(&self.views.mut_silent, port.position(), PortKind::AudioMut)
+    }
+
+    /// Marks audio output `port` silent for this block and leaves it unwritten: it counts as
+    /// written, as exact zeros, and every reader sees the shared silence buffer, never the output's
+    /// memory. A node marks an output only when every sample it would write is `+0.0`; one written
+    /// after the mark is still read as silence.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[track_caller]
+    pub fn mark_audio_output_silent(&mut self, port: AudioOutput) {
+        *entry_mut(
+            &mut self.views.output_silent,
+            port.position(),
+            PortKind::AudioOutput,
+        ) = true;
+    }
+
+    /// Reports, at the end of a call, that the node is at rest: while every audio input stays
+    /// silent and no event arrives at any event input, its outputs stay silent and its state does
+    /// not change.
+    ///
+    /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not at rest.
+    /// The renderer then skips the node, with silent outputs, until a block in which an audio input
+    /// has sound or an event input has an event. A skipped node is not called, so a node that keeps
+    /// time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
+    pub fn report_rest(&mut self) {
+        self.views.rest = true;
     }
 
     /// Every audio input and every audio output, for a node that visits several ports.
@@ -426,21 +571,22 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// The write view of an event output port.
     ///
-    /// A push is refused, and returned in the error, past the block, out of order or past the port's
-    /// capacity. The port is empty on entry.
+    /// A push is refused, and returned in the error, past the block, out of order, past the port's
+    /// buffer or past the port's computed rate: that many events in any window of
+    /// [`MaxBlock`](tutti_buffers::MaxBlock) frames. The port is empty on entry.
     ///
     /// # Panics
     ///
     /// If `port` is out of range for this node.
     #[track_caller]
-    pub fn event_output(&mut self, port: EventOutput) -> EventsMut<'_, Ump> {
+    pub fn event_output(&mut self, port: EventOutput) -> EventWriter<'_> {
         let frames = self.frames;
         entry_mut(
             &mut self.views.event_outputs,
             port.position(),
             PortKind::EventOutput,
         )
-        .events_mut(frames)
+        .writer(frames)
     }
 
     /// The buffer of the in-place audio port `port`, cut to the block: on entry it holds the sum of
@@ -465,21 +611,21 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// The events of the in-place event port `port`: on entry they are the events of the port's
     /// wires, merged in order, and what the node leaves is the port's output. The node edits them
-    /// in place ([`EventsMut::values_mut`], [`EventsMut::retain`]) and may push the events its
-    /// declaration lets it add.
+    /// in place ([`EventWriter::values_mut`], [`EventWriter::retain`]) and may push the events its
+    /// declaration lets it add; a push past the port's rate is refused.
     ///
     /// # Panics
     ///
     /// If the node has no such port, as [`audio_mut`](Self::audio_mut).
     #[track_caller]
-    pub fn event_mut(&mut self, port: EventMut) -> EventsMut<'_, Ump> {
+    pub fn event_mut(&mut self, port: EventMut) -> EventWriter<'_> {
         let frames = self.frames;
         entry_mut(
             &mut self.views.event_muts,
             port.position(),
             PortKind::EventMut,
         )
-        .events_mut(frames)
+        .writer(frames)
     }
 }
 
