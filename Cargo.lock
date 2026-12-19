@@ -492,6 +492,7 @@ dependencies = [
 name = "tutti-graph"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
  "thiserror",
  "thread-priority",
  "tracing",

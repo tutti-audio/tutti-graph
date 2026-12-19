@@ -108,3 +108,13 @@ pub(crate) fn render(renderer: &mut Renderer<f32>, frames: usize, key: u64) -> V
     });
     heard
 }
+
+/// A graph over `f64` for blocks of at most `max_block` frames, with `workers` workers the graph
+/// starts, its renderer and its drain.
+pub(crate) fn graph_f64(workers: usize, max_block: usize) -> (Graph<f64>, Renderer<f64>, LogDrain) {
+    let config = RenderConfig::new(
+        SampleRate::HZ_48000,
+        MaxBlock::new(Samples::new(max_block)).unwrap(),
+    );
+    Graph::<f64>::builder().workers(workers).build(config).unwrap()
+}
