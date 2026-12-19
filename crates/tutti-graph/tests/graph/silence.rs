@@ -264,7 +264,7 @@ fn a_commit_that_lengthens_a_tap_keeps_reading_the_older_samples_and_calls_none_
     h.wire(1, 3);
     h.wire(3, 12);
     h.commit();
-    assert_eq!(h.graph.latency().get(), Samples::new(150));
+    assert_eq!(h.graph.output_latency().get(), Samples::new(150));
     for block in 4..14u64 {
         let got = h.render(64);
         for (i, bits) in got[&10].iter().enumerate() {

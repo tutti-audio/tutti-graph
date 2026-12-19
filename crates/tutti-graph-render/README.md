@@ -11,7 +11,7 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 - **The renderer adopts an instance at the start of a block.** [`Control::send`] hands it over;
   the renderer gives the one it replaces back through [`Control::take_back`], whole, and the
   control side frees its ranges with [`Instance::free`]. Once the renderer runs an instance it
-  publishes the instance's `Generation`, read with [`Metrics::adopted_generation`].
+  publishes the instance's `Generation`, read with [`Metrics::running_generation`].
 - **A delay line outlives the instances that use it.** `LineStorage` keeps each line's ring or list
   on the control side. A line that still fits keeps its ring and its contents; a longer one gets a
   larger ring that reads the frames before the swap from the old ring until no tap reaches them, so
@@ -44,5 +44,5 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 [`LogDrain`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.LogDrain.html
 [`Instance::new`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.new
 [`Instance::free`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.free
-[`Metrics::adopted_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.adopted_generation
+[`Metrics::running_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.running_generation
 [`NodeMetrics::panicked`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.NodeMetrics.html#method.panicked

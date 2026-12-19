@@ -9,11 +9,11 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   a node `add` refuses comes back in the error. [`Graph::commit`] compiles the whole graph, verifies
   the plan and sends it, so every edit between two commits takes effect at one block boundary.
   With no edit it sends nothing.
-- **A commit returns a ticket.** [`Graph::is_adopted`] reads whether the renderer runs that plan
+- **A commit returns a ticket.** [`Graph::is_running`] reads whether the renderer runs that plan
   yet, and [`Graph::latency`] reads the plan's latency at once. Nothing waits: at most one commit is
   on its way, and another before it is adopted is refused by name, its edits kept for the next.
 - **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
-  [`Graph::collect`] frees it, with the delay lines nothing reads and the arenas past the memory
+  [`Graph::reclaim`] frees it, with the delay lines nothing reads and the arenas past the memory
   capacity. An app calls it now and then, as once per frame.
 - **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
   plan does not fit is refused by name and the running plan stays.
@@ -70,11 +70,11 @@ let ticket = graph.commit()?;
 // On the audio thread: each block, the renderer lends every output's frames.
 let mut heard = Vec::new();
 renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
-assert!(graph.is_adopted(ticket));
+assert!(graph.is_running(ticket));
 assert!(heard.iter().all(|&x| x == 0.5));
 
 // Now and then on the control side: free what the renderer let go of.
-graph.collect();
+graph.reclaim();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -82,7 +82,7 @@ graph.collect();
 [`Renderer`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Renderer.html
 [`LogDrain`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.LogDrain.html
 [`Graph::commit`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.commit
-[`Graph::is_adopted`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.is_adopted
+[`Graph::is_running`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.is_running
 [`Graph::latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.latency
-[`Graph::collect`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.collect
+[`Graph::reclaim`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.reclaim
 [`Graph::rebalance`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.rebalance

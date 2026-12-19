@@ -115,12 +115,12 @@
 //! // On the audio thread: the renderer lends each output's frames, block by block.
 //! let mut heard = Vec::new();
 //! renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
-//! assert!(graph.is_adopted(ticket));
+//! assert!(graph.is_running(ticket));
 //! assert_eq!(heard.len(), 64);
 //! assert!(heard.iter().any(|&sample| sample > 0.5));
 //!
 //! // Now and then on the control thread: free what the renderer let go of.
-//! graph.collect();
+//! graph.reclaim();
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -231,7 +231,7 @@
 //! Every value, delay line and buffer of a plan lives in one memory the graph owns, which grows as a
 //! `Vec` does, under an optional limit ([`GraphBuilder::memory_limit`]); a commit whose plan does not
 //! fit is refused by name and the running plan stays. The renderer never frees: it gives back what
-//! it replaced, and [`Graph::collect`] frees it.
+//! it replaced, and [`Graph::reclaim`] frees it.
 #![forbid(unsafe_code)]
 
 mod builder;

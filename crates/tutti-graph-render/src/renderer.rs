@@ -77,7 +77,7 @@ impl Metrics {
 
     /// The ticket of the instance the renderer runs, published after it adopted it.
     #[must_use]
-    pub fn adopted_generation(&self) -> Generation {
+    pub fn running_generation(&self) -> Generation {
         self.adopted.get()
     }
 

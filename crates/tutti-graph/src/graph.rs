@@ -28,7 +28,7 @@ use tutti_rt_seqlock::Generation;
 /// of a block, so every edit made between two commits takes effect at one block boundary.
 ///
 /// Nothing here runs on its own. An app commits when it has edited, and calls
-/// [`collect`](Self::collect) now and then to free the memory the renderer let go of; in a frame
+/// [`reclaim`](Self::reclaim) now and then to free the memory the renderer let go of; in a frame
 /// loop, both go in one step at the end of the frame. The records nodes log are drained apart,
 /// through the [`LogDrain`](crate::LogDrain) the builder returns.
 ///
@@ -53,7 +53,7 @@ pub struct Graph<F: Float> {
     adds: u64,
     wires: Wires,
     threads: Vec<JoinHandle<()>>,
-    priority_refusals: Arc<AtomicUsize>,
+    workers_without_priority: Arc<AtomicUsize>,
 }
 
 /// A node of the graph: its state, which every instance that runs it shares, and its metrics.
@@ -93,7 +93,7 @@ impl<F: Float> Graph<F> {
         memory: Memory,
         memory_capacity: usize,
         threads: Vec<JoinHandle<()>>,
-        priority_refusals: Arc<AtomicUsize>,
+        workers_without_priority: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             topology: Topology::new(),
@@ -113,7 +113,7 @@ impl<F: Float> Graph<F> {
             adds: 0,
             wires: Wires::default(),
             threads,
-            priority_refusals,
+            workers_without_priority,
         }
     }
 
@@ -217,12 +217,12 @@ impl<F: Float> Graph<F> {
     }
 
     /// Sends the graph as it stands to the renderer, and returns the ticket of what was sent:
-    /// once [`is_adopted`](Self::is_adopted) answers `true` for it, every edit made before this
+    /// once [`is_running`](Self::is_running) answers `true` for it, every edit made before this
     /// call is heard.
     ///
     /// With no edit since the last commit it sends nothing and returns the last ticket. It takes
     /// back and frees each instance the renderer replaced, which the next send needs; the rest of
-    /// what the renderer let go of waits for [`collect`](Self::collect).
+    /// what the renderer let go of waits for [`reclaim`](Self::reclaim).
     ///
     /// # Errors
     ///
@@ -257,7 +257,7 @@ impl<F: Float> Graph<F> {
     ///
     /// It sends nothing and waits for nothing. An app calls it now and then, as once per frame;
     /// until it does, the memory stays taken and is not used again.
-    pub fn collect(&mut self) {
+    pub fn reclaim(&mut self) {
         self.take_back();
         self.observe();
         // A line is given back only by the memory that made it, which is the graph's.
@@ -267,17 +267,17 @@ impl<F: Float> Graph<F> {
 
     /// Whether the renderer has adopted the plan of `generation`, or a later one.
     #[must_use]
-    pub fn is_adopted(&self, generation: Generation) -> bool {
+    pub fn is_running(&self, generation: Generation) -> bool {
         self.control
             .metrics()
-            .adopted_generation()
+            .running_generation()
             .has_reached(generation)
     }
 
     /// The latency of the plan last committed: the arrival of its latest output, which every
-    /// output is aligned to. It is heard once that plan [is adopted](Self::is_adopted).
+    /// output is aligned to. It is heard once that plan [is adopted](Self::is_running).
     #[must_use]
-    pub fn latency(&self) -> Alignment {
+    pub fn output_latency(&self) -> Alignment {
         self.committed.alignment
     }
 
@@ -324,8 +324,8 @@ impl<F: Float> Graph<F> {
 
     /// The workers the graph started whose request for real-time priority the system refused.
     #[must_use]
-    pub fn priority_refusals(&self) -> usize {
-        self.priority_refusals.load(Ordering::Relaxed)
+    pub fn workers_without_priority(&self) -> usize {
+        self.workers_without_priority.load(Ordering::Relaxed)
     }
 
     /// Compiles the topology, builds its instance and sends it.
@@ -399,7 +399,7 @@ impl<F: Float> Graph<F> {
     /// Fixes the adoption frame of each draining wire whose replacing plan is adopted.
     fn observe(&mut self) {
         let metrics = self.control.metrics();
-        let adopted = metrics.adopted_generation();
+        let adopted = metrics.running_generation();
         // Read after the generation: the frames are those of the adoption block or later.
         let frames = metrics.frames_rendered();
         self.wires.observe(adopted, frames);

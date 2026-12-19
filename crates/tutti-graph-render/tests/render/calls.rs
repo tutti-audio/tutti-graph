@@ -66,20 +66,20 @@ fn the_renderer_publishes_the_ticket_of_the_instance_it_runs_once_it_runs_it() {
     assert!(
         !rig.control
             .metrics()
-            .adopted_generation()
+            .running_generation()
             .has_reached(first)
     );
     rig.render(BLOCK);
-    assert_eq!(rig.control.metrics().adopted_generation(), first);
+    assert_eq!(rig.control.metrics().running_generation(), first);
     let second = rig.commit();
     assert!(
         !rig.control
             .metrics()
-            .adopted_generation()
+            .running_generation()
             .has_reached(second)
     );
     rig.render(BLOCK);
-    assert_eq!(rig.control.metrics().adopted_generation(), second);
+    assert_eq!(rig.control.metrics().running_generation(), second);
     assert!(second.has_reached(Generation::new(first.get())));
 }
 
@@ -165,13 +165,13 @@ fn a_node_that_panics_is_not_called_again_its_output_reads_silence_and_its_panic
     let output = rig.output(9, ChannelMap::MONO);
     rig.audio(Port::new(node, out), output);
     rig.commit();
-    assert!(!rig.node(node).panicked());
+    assert!(!rig.node(node).has_panicked());
     let seen = rig.render(BLOCK * 3);
     let plane = &seen[&NodeKey::new(9)][0];
     assert!(plane[..BLOCK].iter().all(|&x| x == 1.0));
     assert!(plane[BLOCK..].iter().all(|&x| x.to_bits() == 0));
     assert_eq!(calls.load(Ordering::Relaxed), 2);
-    assert!(rig.node(node).panicked());
+    assert!(rig.node(node).has_panicked());
     let records = rig.records();
     let panics: Vec<_> = records
         .iter()
@@ -317,7 +317,7 @@ fn a_render_after_a_caught_panic_allocates_nothing_and_the_node_reads_silence() 
         // The block of the panic makes its record and keeps the payload, so it is not under the gate.
         let seen = rig.render(BLOCK);
         assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
-        assert!(rig.node(node).panicked(), "{workers} workers");
+        assert!(rig.node(node).has_panicked(), "{workers} workers");
         for block in 0..4 {
             let mut silent = true;
             let renderer = &mut rig.renderer;
@@ -329,7 +329,7 @@ fn a_render_after_a_caught_panic_allocates_nothing_and_the_node_reads_silence() 
             assert!(silent, "block {block}, {workers} workers");
         }
         assert_eq!(calls.load(Ordering::Relaxed), 1, "{workers} workers");
-        assert!(rig.node(node).panicked(), "{workers} workers");
+        assert!(rig.node(node).has_panicked(), "{workers} workers");
     }
 }
 
@@ -445,7 +445,7 @@ fn a_skipped_nodes_outputs_read_silent_even_where_its_buffer_is_shared() {
         rig.commit();
         let seen = rig.render(BLOCK);
         assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
-        assert!(rig.node(NodeKey::new(3)).panicked());
+        assert!(rig.node(NodeKey::new(3)).has_panicked());
         // A new instance has fresh values that read as sound until a node reports them silent: the panicked node is
         // skipped, and its output must read silent.
         rig.commit();

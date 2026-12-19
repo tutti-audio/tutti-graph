@@ -22,7 +22,7 @@ fn commit(c: &mut Criterion) {
                     total += start.elapsed();
                     // The renderer adopts the plan, so the next commit is not in flight.
                     rig.render();
-                    rig.graph.collect();
+                    rig.graph.reclaim();
                 }
                 total
             });

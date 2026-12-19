@@ -182,16 +182,16 @@ fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_
     // The graph sees the adoption at `s`, one block in. The wire from node 1 had no line and the
     // relay no latency, but the relay's events stay 32 frames on its line to the sink and in a
     // window of the largest block: the wire ends at s + 32 + 16, three blocks on.
-    graph.collect();
+    graph.reclaim();
     let draining = graph.memory().allocated();
     counts(&mut renderer, 2);
     graph.rebalance().unwrap();
     counts(&mut renderer, 1);
-    graph.collect();
+    graph.reclaim();
     assert_eq!(graph.memory().allocated(), draining);
     graph.rebalance().unwrap();
     counts(&mut renderer, 1);
-    graph.collect();
+    graph.reclaim();
     assert!(graph.memory().allocated() < draining);
 }
 

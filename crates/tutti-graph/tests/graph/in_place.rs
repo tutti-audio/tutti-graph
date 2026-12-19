@@ -499,7 +499,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     for frames in [64usize, 48, 128, 1] {
         rig.render_without_allocating(frames);
     }
-    rig.graph.collect();
+    rig.graph.reclaim();
     assert!(!seen.lock().unwrap().is_empty());
     // The skipping was active.
     assert!(rig.graph.metrics().skipped_calls() > 0);

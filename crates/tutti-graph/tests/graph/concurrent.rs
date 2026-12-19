@@ -73,17 +73,17 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
         assert!(ticket != last && ticket.has_reached(last));
         last = ticket;
         graph.remove(key(at)).unwrap();
-        graph.collect();
+        graph.reclaim();
     }
     let ticket = commit_when_adopted(&mut graph, &audio);
     for _ in 0..TURNS {
-        if graph.is_adopted(ticket) {
+        if graph.is_running(ticket) {
             break;
         }
         assert!(!audio.is_finished(), "the renderer ended before it adopted");
         std::thread::yield_now();
     }
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     done.store(true, Ordering::Release);
     let (seen, churn) = audio.join().unwrap();
     assert!(seen.len() >= 64);
@@ -136,7 +136,7 @@ fn workers_really_join_a_block() {
 }
 
 /// The bytes the graph holds right after each of `rounds` commits that replace the source by one of the same shape and
-/// are each adopted by one render before the next, with no `collect` between: after the commit that sends an instance, the
+/// are each adopted by one render before the next, with no `reclaim` between: after the commit that sends an instance, the
 /// memory holds the running instance and that one, and the drain before the send has freed the one the renderer gave back.
 fn bytes_after_each_commit(rounds: usize) -> (usize, Vec<usize>) {
     let (mut graph, mut renderer, _log) = crate::rig::graph();
@@ -147,7 +147,7 @@ fn bytes_after_each_commit(rounds: usize) -> (usize, Vec<usize>) {
         .unwrap();
     graph.commit().unwrap();
     crate::rig::render(&mut renderer, crate::rig::BLOCK, 9);
-    graph.collect();
+    graph.reclaim();
     let one = graph.memory().allocated();
     let mut after = Vec::new();
     for _ in 0..rounds {
@@ -184,7 +184,7 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
         .unwrap();
     graph.commit().unwrap();
     crate::rig::render(&mut renderer, crate::rig::BLOCK, 9);
-    graph.collect();
+    graph.reclaim();
     let one = graph.memory().allocated();
     let done = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&done);
@@ -207,18 +207,18 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
         last = ticket;
     }
     for _ in 0..TURNS {
-        if graph.is_adopted(last) {
+        if graph.is_running(last) {
             break;
         }
         assert!(!audio.is_finished(), "the renderer ended before it adopted");
         std::thread::yield_now();
     }
-    assert!(graph.is_adopted(last));
+    assert!(graph.is_running(last));
     done.store(true, Ordering::Release);
     // The renderer stays alive, so the instance it runs is not given back.
     let (_renderer, heard) = audio.join().unwrap();
     assert!(heard.iter().all(|value| *value == 0.5));
-    graph.collect();
+    graph.reclaim();
     assert_eq!(graph.memory().allocated(), one);
 }
 

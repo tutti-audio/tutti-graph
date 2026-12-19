@@ -105,7 +105,7 @@ fn build(spec: &Spec, workers: usize) -> (Graph<f64>, Renderer<f64>, i64) {
         }
     }
     graph.commit().unwrap();
-    let latency = graph.latency().get().get() as i64;
+    let latency = graph.output_latency().get().get() as i64;
     (graph, renderer, latency)
 }
 
@@ -583,7 +583,7 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
         if !dirty {
             continue;
         }
-        graph.collect();
+        graph.reclaim();
         // A commit is adopted at the start of the next block: the nodes it brings start there.
         let ticket = match graph.commit() {
             Ok(ticket) => ticket,
@@ -598,7 +598,7 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
         let adopted_at = frames;
         render_frames(&mut renderer, 1, None);
         frames += 1;
-        assert!(graph.is_adopted(ticket));
+        assert!(graph.is_running(ticket));
         for key in kinds.keys() {
             born.entry(*key).or_insert(adopted_at);
         }
@@ -607,7 +607,7 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
             .values()
             .map(|kind| if let Kind::Latency(l) = kind { *l } else { 0 })
             .sum();
-        let latency = graph.latency().get().get();
+        let latency = graph.output_latency().get().get();
         let warm_up = 2 * (latency + line_frames) + 600;
         render_frames(&mut renderer, warm_up, None);
         let mut seen = BTreeMap::new();

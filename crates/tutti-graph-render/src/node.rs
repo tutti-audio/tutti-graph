@@ -102,7 +102,7 @@ impl NodeMetrics {
     /// Whether the node panicked. A node that panics is not called again: its outputs are silent
     /// from that block on.
     #[must_use]
-    pub fn panicked(&self) -> bool {
+    pub fn has_panicked(&self) -> bool {
         self.panicked.get()
     }
 

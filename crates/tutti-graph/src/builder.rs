@@ -118,7 +118,7 @@ impl<F: Float> GraphBuilder<F> {
     ///
     /// Without one, the graph starts, names and joins its workers, and each asks for real-time
     /// priority when it starts; a request the system refuses is counted
-    /// ([`Graph::priority_refusals`]) and the worker runs at the priority it has.
+    /// ([`Graph::workers_without_priority`]) and the worker runs at the priority it has.
     pub fn spawn_handler<H>(mut self, spawn: H) -> Self
     where
         H: FnMut(ThreadBuilder) -> io::Result<()> + Send + 'static,

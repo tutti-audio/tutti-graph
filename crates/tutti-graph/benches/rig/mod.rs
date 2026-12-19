@@ -291,7 +291,7 @@ impl Rig {
         for _ in 0..4 {
             rig.render();
         }
-        rig.graph.collect();
+        rig.graph.reclaim();
         rig
     }
 

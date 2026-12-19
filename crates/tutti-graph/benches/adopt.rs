@@ -21,7 +21,7 @@ fn adopt(c: &mut Criterion) {
                     let start = Instant::now();
                     rig.render();
                     total += start.elapsed();
-                    rig.graph.collect();
+                    rig.graph.reclaim();
                 }
                 total
             });

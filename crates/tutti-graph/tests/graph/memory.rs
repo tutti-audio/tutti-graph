@@ -1,4 +1,4 @@
-//! The memory: what a commit takes, what `collect` gives back, and the limit.
+//! The memory: what a commit takes, what `reclaim` gives back, and the limit.
 
 use crate::rig::{BLOCK, Prepared, constant, declare, graph, render, speaker};
 use tutti_graph::GraphParts;
@@ -40,14 +40,14 @@ fn audio(from: Port<impl Into<AudioSource>>, to: Port<impl Into<AudioSink>>) -> 
 }
 
 #[test]
-fn collect_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go() {
+fn reclaim_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go() {
     // What the graph that stays takes on its own.
     let (mut alone, mut alone_renderer, _log) = graph();
     let source = constant(&mut alone, 1, 0, 0.5);
     speaker(&mut alone, 9, source);
     alone.commit().unwrap();
     render(&mut alone_renderer, BLOCK, 9);
-    alone.collect();
+    alone.reclaim();
     let kept = alone.memory().allocated();
 
     let (mut graph, mut renderer, _log) = graph();
@@ -62,10 +62,10 @@ fn collect_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go() {
     graph.remove(NodeKey::new(2)).unwrap();
     graph.commit().unwrap();
     // The replaced instance is the renderer's until it adopts the new one.
-    graph.collect();
+    graph.reclaim();
     assert!(graph.memory().allocated() > both);
     render(&mut renderer, BLOCK, 9);
-    graph.collect();
+    graph.reclaim();
     assert_eq!(graph.memory().allocated(), kept);
     assert_eq!(graph.memory().capacity(), alone.memory().capacity());
 }
@@ -103,14 +103,14 @@ fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_pla
     );
     assert!(graph.memory().capacity() <= 64 * 1024);
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     // The edit waits: removing the late source commits.
     graph.remove(NodeKey::new(2)).unwrap();
     assert!(graph.commit().is_ok());
 }
 
 #[test]
-fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
+fn reclaim_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
     let capacity = 1 << 20;
     let GraphParts {
         mut graph,
@@ -123,8 +123,8 @@ fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
         .max_block(crate::rig::BLOCK)
         .build()
         .unwrap();
-    // Nothing is allocated, and `collect` keeps the capacity all the same.
-    graph.collect();
+    // Nothing is allocated, and `reclaim` keeps the capacity all the same.
+    graph.reclaim();
     assert!(graph.memory().capacity() >= capacity);
     let source = constant(&mut graph, 1, 0, 0.5);
     let output = speaker(&mut graph, 9, source);
@@ -140,7 +140,7 @@ fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
     }
     graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
-    graph.collect();
+    graph.reclaim();
     let kept = graph.memory().capacity();
     assert!(kept >= capacity && kept < 2 * capacity, "{kept}");
     graph.reserve(4 * capacity).unwrap();
@@ -166,7 +166,7 @@ fn latencies_that_sum_past_any_memory_are_refused_by_name_and_the_running_plan_s
     graph.connect(Wire::audio(near, output)).unwrap();
     let ticket = graph.commit().unwrap();
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     // Two chained nodes of the largest latency: the wire of the near source waits twice that, past any memory.
     let far = constant(&mut graph, 1, largest, 0.25);
     let (into_relay, from_relay) = relay(&mut graph, 2, largest);
@@ -217,7 +217,7 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
     graph.connect(audio(late, output)).unwrap();
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     // Removing the wire into the relay makes the relay's wire wait 600 frames: more than the limit holds.
     assert!(graph.disconnect(feed).unwrap());
     let refused = graph.commit();
@@ -232,7 +232,7 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
     );
     assert!(graph.memory().capacity() <= LIMIT);
     render(&mut renderer, BLOCK, 9);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     // The wire back brings the graph under the limit again.
     graph.connect(feed).unwrap();
     assert!(graph.commit().is_ok());

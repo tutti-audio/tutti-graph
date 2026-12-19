@@ -197,7 +197,7 @@ fn a_refusal_before_a_panic_is_counted() {
     rig.audio(out, output);
     rig.commit();
     let seen = rig.render(BLOCK);
-    assert!(rig.node(from.node).panicked());
+    assert!(rig.node(from.node).has_panicked());
     assert_eq!(rig.node(from.node).refused_events(), 1);
     // The panic silences the block: the events it pushed do not reach the sink.
     assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x == 0.0));

@@ -155,7 +155,7 @@ fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[us
         seen,
         refused: refused(&graph, 1),
         lost_line_events: graph.metrics().lost_line_events(),
-        panicked: graph.node_metrics(key(1)).unwrap().panicked(),
+        panicked: graph.node_metrics(key(1)).unwrap().has_panicked(),
     }
 }
 
@@ -643,7 +643,7 @@ fn a_node_that_pushes_past_its_computed_rate_is_refused_at_the_push_and_counted_
     assert_eq!(heard(&from_overadd).len(), 5 * blocks as usize);
     // The honest nodes are refused nothing.
     assert_eq!((rig.refused(1), rig.refused(6)), (0, 0));
-    assert!(!rig.graph.node_metrics(key(2)).unwrap().panicked());
+    assert!(!rig.graph.node_metrics(key(2)).unwrap().has_panicked());
 }
 
 /// A chord of `a = u32::MAX` after a source of rate 1000 has the exact rate `1000 × (2³² − 1)`,
@@ -1024,7 +1024,7 @@ fn staggered(i: u64) -> usize {
 /// let it go, and frees what the renderer let go of.
 fn render_and_collect(graph: &mut Graph<f64>, renderer: &mut Renderer<f64>, frames: usize) {
     render_blocks(renderer, &vec![MU; frames.div_ceil(MU)]);
-    graph.collect();
+    graph.reclaim();
 }
 
 /// The bytes of one instance of eight chains: the memory of the same nodes with every latency node of 104 frames, which

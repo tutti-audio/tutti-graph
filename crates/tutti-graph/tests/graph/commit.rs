@@ -14,9 +14,9 @@ fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_
     let source = constant(&mut graph, 1, 0, 0.5);
     speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
-    assert!(!graph.is_adopted(ticket));
+    assert!(!graph.is_running(ticket));
     let heard = render(&mut renderer, BLOCK, 9);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     assert_eq!(heard, [0.5; BLOCK]);
 }
 
@@ -52,9 +52,9 @@ fn the_latency_is_the_alignment_of_the_plan_last_committed_before_it_is_adopted(
     let (mut graph, _renderer, _log) = graph();
     let source = constant(&mut graph, 1, 24, 0.5);
     speaker(&mut graph, 9, source);
-    assert_eq!(graph.latency().get(), Samples::ZERO);
+    assert_eq!(graph.output_latency().get(), Samples::ZERO);
     graph.commit().unwrap();
-    assert_eq!(graph.latency().get(), Samples::new(24));
+    assert_eq!(graph.output_latency().get(), Samples::new(24));
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
         "{refused:?}"
     );
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
 }
 
 #[test]
@@ -304,5 +304,5 @@ fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
     graph.commit().unwrap();
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
     // The graph started no thread, so it asked for no priority.
-    assert_eq!(graph.priority_refusals(), 0);
+    assert_eq!(graph.workers_without_priority(), 0);
 }

@@ -64,7 +64,7 @@ fn a_chain_renders_the_analytic_figure() {
         graph.metrics().frames_rendered(),
         SIZES.iter().sum::<usize>() as u64
     );
-    assert_eq!(graph.latency().get(), Samples::ZERO);
+    assert_eq!(graph.output_latency().get(), Samples::ZERO);
 }
 
 /// 1 -> {2 gain 2, 3 latency 100} -> output 4 (sum); 2 -> output 5.
@@ -91,7 +91,7 @@ fn latency_is_compensated_across_a_diamond_with_unequal_paths() {
     let (mut graph, mut renderer, _log) = graph_f64(0, 128);
     diamond(&mut graph);
     graph.commit().unwrap();
-    assert_eq!(graph.latency().get(), Samples::new(100));
+    assert_eq!(graph.output_latency().get(), Samples::new(100));
     let (mut sum, mut short) = (Vec::new(), Vec::new());
     for size in SIZES {
         renderer.render(Samples::new(size), |_, output, planes| {
@@ -170,13 +170,13 @@ fn an_edit_keeps_node_state_and_delay_contents_across_the_swap() {
     wire(&mut graph, 10, 11);
     let ticket = graph.commit().unwrap();
     let after = render_many(&mut renderer, &[64, 64, 5], 4);
-    assert!(graph.is_adopted(ticket));
+    assert!(graph.is_running(ticket));
     let all: Vec<f64> = before.into_iter().chain(after).collect();
     for (t, v) in all.iter().enumerate() {
         assert_eq!(*v, 3.0 * x(t as i64 - 100), "frame {t} across the swap");
     }
     // The replaced instance is reclaimed on the control side.
-    graph.collect();
+    graph.reclaim();
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn a_delay_line_of_a_new_length_keeps_every_frame_and_a_new_node_starts_new() {
     wire(&mut graph, 1, 3);
     wire(&mut graph, 3, 4);
     graph.commit().unwrap();
-    assert_eq!(graph.latency().get(), Samples::new(140));
+    assert_eq!(graph.output_latency().get(), Samples::new(140));
     let after = render_many(&mut renderer, &[64, 64, 64, 64], 4);
     let all: Vec<f64> = before.into_iter().chain(after).collect();
     for (t, v) in all.iter().enumerate() {
@@ -246,8 +246,8 @@ fn a_panicking_node_goes_silent_and_the_others_keep_rendering() {
         "silent from the block of the panic on"
     );
     assert_eq!(healthy, (1..=30).map(f64::from).collect::<Vec<_>>());
-    assert!(graph.node_metrics(key(2)).unwrap().panicked());
-    assert!(!graph.node_metrics(key(4)).unwrap().panicked());
+    assert!(graph.node_metrics(key(2)).unwrap().has_panicked());
+    assert!(!graph.node_metrics(key(4)).unwrap().has_panicked());
 }
 
 /// A wide graph: 8 counters, each through a gain and a latency node of its own length, into two
