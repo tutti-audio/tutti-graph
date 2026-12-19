@@ -54,6 +54,19 @@ pub struct Topology {
     wires: BTreeSet<Wire>,
     /// What is derived from the wires: updated with them, in `add_wire` and `remove_wire`.
     index: TopologyIndex,
+    /// [`order`](Self::order), made on first use and dropped by every edit.
+    order: OrderCache,
+}
+
+/// The order of a `Topology`, kept until an edit. It is derived from the structure, so it takes no
+/// part in equality.
+#[derive(Clone, Debug, Default)]
+struct OrderCache(std::sync::OnceLock<std::sync::Arc<[NodeKey]>>);
+
+impl PartialEq for OrderCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl Topology {
@@ -141,7 +154,14 @@ impl Topology {
     /// links between nodes, O((V + E) log V).
     #[must_use]
     pub fn order(&self) -> Vec<NodeKey> {
-        self.index.order(self.node_keys())
+        self.ordered().to_vec()
+    }
+
+    /// The cached order, made on first use.
+    fn ordered(&self) -> &[NodeKey] {
+        self.order
+            .0
+            .get_or_init(|| self.index.order(self.node_keys()).into())
     }
 
     /// When the input of each node and output arrives, and when the outputs line up.
@@ -158,7 +178,7 @@ impl Topology {
                 .map_or(Latency::ZERO, Declaration::latency)
         };
         let mut arrival: BTreeMap<NodeKey, u64> = BTreeMap::new();
-        for node in self.order() {
+        for &node in self.ordered() {
             let at = self
                 .index
                 .predecessors(node)
@@ -191,7 +211,7 @@ impl Topology {
     #[must_use]
     pub fn event_rates(&self, lifetimes: &Lifetimes) -> EventRates {
         let mut rates = EventRates::default();
-        for node in self.order() {
+        for &node in self.ordered() {
             let Some(declaration) = self.nodes.get(&node) else {
                 continue;
             };
@@ -228,6 +248,7 @@ impl Topology {
         if self.declaration(node).is_some() {
             return Err(EditError::DuplicateNode(node));
         }
+        self.order = OrderCache::default();
         self.nodes.insert(node, declaration);
         Ok(())
     }
@@ -247,6 +268,7 @@ impl Topology {
             return Err(EditError::DuplicateNode(node));
         }
         let (declaration, input) = ends::output_declaration(map);
+        self.order = OrderCache::default();
         self.outputs.insert(node, declaration);
         Ok(Port::new(node, input))
     }
@@ -260,6 +282,7 @@ impl Topology {
         if self.nodes.remove(&node).is_none() && self.outputs.remove(&node).is_none() {
             return Err(EditError::UnknownNode(node));
         }
+        self.order = OrderCache::default();
         let touching: Vec<Wire> = self
             .wires
             .iter()
@@ -299,6 +322,7 @@ impl Topology {
         if self.index.reaches(target, source) {
             return Err(EditError::Cycle(wire));
         }
+        self.order = OrderCache::default();
         self.index.add_wire(wire);
         self.wires.insert(wire);
         Ok(())
@@ -355,6 +379,7 @@ impl Topology {
     fn remove_wire(&mut self, wire: Wire) -> bool {
         let was_there = self.wires.remove(&wire);
         if was_there {
+            self.order = OrderCache::default();
             self.index.remove_wire(wire);
         }
         was_there

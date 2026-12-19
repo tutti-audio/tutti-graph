@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use tutti_graph_node::{EventSink, EventSource, Rate};
-use tutti_graph_spec::{Lifetimes, NodeKey, Plan, Port, RetiredWire, Site, Topology, Wire};
+use tutti_graph_spec::{Lifetimes, NodeKey, Plan, Port, RetiredWire, Site, Timing, Topology, Wire};
 use tutti_rt_seqlock::Generation;
 use tutti_units::Samples;
 
@@ -107,10 +107,12 @@ impl Wires {
         frames: u64,
         largest: Samples,
     ) -> Next {
+        let timing = topology.timing();
         let plan = NextPlan {
             topology,
             added,
-            down: down(topology),
+            down: down(topology, &timing),
+            timing,
         };
         let mut retiring = self.still_retiring(&plan, frames, largest);
         let kept = self.retire_changed(&plan, last, generation, &mut retiring);
@@ -226,13 +228,15 @@ impl Wires {
 struct NextPlan<'a> {
     topology: &'a Topology,
     added: &'a Added,
+    /// The timing of `topology`, made once for the commit.
+    timing: Timing,
     down: BTreeMap<NodeKey, usize>,
 }
 
 impl NextPlan<'_> {
     /// The length of `wire`: its slack, in frames.
     fn length(&self, wire: Wire) -> Samples {
-        slack(self.topology, wire)
+        slack(&self.timing, wire)
     }
 
     /// The latency of `node`, in frames; 0 for a node the graph does not have.
@@ -281,12 +285,9 @@ fn connect_wires(
     (lifetimes, connected)
 }
 
-/// The slack of `wire` in `topology`; zero for a wire it does not time.
-fn slack(topology: &Topology, wire: Wire) -> Samples {
-    topology
-        .timing()
-        .slack(Site::Wire(wire))
-        .unwrap_or(Samples::ZERO)
+/// The slack of `wire` in `timing`; zero for a wire it does not time.
+fn slack(timing: &Timing, wire: Wire) -> Samples {
+    timing.slack(Site::Wire(wire)).unwrap_or(Samples::ZERO)
 }
 
 /// The latency of `node` in `topology`, in frames; 0 for a node it does not have.
@@ -296,34 +297,32 @@ fn latency(topology: &Topology, node: NodeKey) -> usize {
         .map_or(0, |declaration| declaration.latency().get().get())
 }
 
-/// An event wire with the nodes at its two ends.
+/// An event wire with the node at its sink.
 struct EventWire {
     wire: Wire,
-    from: NodeKey,
     to: NodeKey,
 }
 
 /// For each node of `topology`, the longest path after it of event wires and nodes: each wire's
-/// length and the latency of the node it ends at.
-fn down(topology: &Topology) -> BTreeMap<NodeKey, usize> {
+/// length and the latency of the node it ends at. `timing` is the topology's.
+fn down(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
+    let mut out_of: BTreeMap<NodeKey, Vec<EventWire>> = BTreeMap::new();
+    for wire in topology.wires() {
+        if let Wire::Event { from, to } = wire {
+            out_of
+                .entry(from.node)
+                .or_default()
+                .push(EventWire { wire, to: to.node });
+        }
+    }
     let mut down: BTreeMap<NodeKey, usize> = BTreeMap::new();
-    let wires: Vec<EventWire> = topology
-        .wires()
-        .filter_map(|wire| match wire {
-            Wire::Event { from, to } => Some(EventWire {
-                wire,
-                from: from.node,
-                to: to.node,
-            }),
-            Wire::Audio { .. } => None,
-        })
-        .collect();
     for node in topology.order().into_iter().rev() {
-        let longest = wires
-            .iter()
-            .filter(|out| out.from == node)
+        let longest = out_of
+            .get(&node)
+            .into_iter()
+            .flatten()
             .map(|out| {
-                slack(topology, out.wire)
+                slack(timing, out.wire)
                     .get()
                     .saturating_add(latency(topology, out.to))
                     .saturating_add(down.get(&out.to).copied().unwrap_or(0))
