@@ -68,7 +68,7 @@ let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 
 // Edit, then commit: the edits take effect together at one block boundary.
 let source = NodeKey::new(1);
-let declaration = graph.add(source, Box::new(Constant(0.5))).map_err(|error| error.to_string())?;
+let declaration = graph.add(source, Constant(0.5)).map_err(|error| error.to_string())?;
 let [out] = declaration.audio_outputs().indices()?;
 let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
 graph.connect(Wire::audio(Port::new(source, out), speaker))?;

@@ -11,7 +11,7 @@ pub use graph::{AddError, CommitError, Graph};
 
 // The types the graph's API, the renderer's, the drain's and a node's `Declaration` and `Io` name.
 pub use tutti_buffers::{ChannelMap, Float, MaxBlock, Planes, PlanesMut};
-pub use tutti_events::{Events, Timed};
+pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInput, AudioInputs, AudioMut, AudioOutput, AudioOutputs, AudioSink,
@@ -31,7 +31,7 @@ pub use tutti_graph_spec::{
 pub use tutti_rt_log::{Level, LevelFilter, Lost, Record};
 pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
-pub use tutti_units::{Latency, SampleRate, Samples};
+pub use tutti_units::{Latency, SampleRate, Samples, Seconds};
 
 // The graph is a resource a control thread owns and others read, as an ECS world holds one.
 const _: () = {

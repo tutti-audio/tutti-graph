@@ -24,7 +24,7 @@ impl Rig {
     }
 
     fn add(&mut self, n: u64, node: impl Node<f64> + 'static) {
-        self.graph.add(key(n), Box::new(node)).unwrap();
+        self.graph.add(key(n), node).unwrap();
     }
 
     fn output(&mut self, n: u64) {

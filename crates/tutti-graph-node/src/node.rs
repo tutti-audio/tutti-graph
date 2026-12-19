@@ -28,6 +28,16 @@ pub trait Node<F: Float>: Send {
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
 }
 
+/// A boxed node is a node, so a node chosen at run time is added as any other.
+impl<F: Float, N: Node<F> + ?Sized> Node<F> for Box<N> {
+    fn prepare(
+        &mut self,
+        config: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
+        (**self).prepare(config)
+    }
+}
+
 /// The audio half of a node: renders one block per call.
 pub trait Processor<F: Float>: Send {
     /// Reads `io`'s inputs and events and writes every sample of every audio output, on every call.

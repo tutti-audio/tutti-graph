@@ -665,6 +665,40 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         )
     }
 
+    /// The planes of the audio input `port`, one per channel, each [`block_frames`](Self::block_frames)
+    /// long.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn audio_input(&self, port: AudioInput) -> Planes<'_, F> {
+        let planes = entry(
+            &self.views.audio_inputs,
+            port.position(),
+            PortKind::AudioInput,
+        );
+        read(planes, self.frames)
+    }
+
+    /// The planes of the audio output `port` to write, one per channel, each
+    /// [`block_frames`](Self::block_frames) long.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[track_caller]
+    pub fn audio_output(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
+        let frames = self.frames;
+        let planes = entry_mut(
+            &mut self.views.audio_outputs,
+            port.position(),
+            PortKind::AudioOutput,
+        );
+        write(planes, frames)
+    }
+
     /// One input and one output as a [`Block`], for a node with one of each.
     ///
     /// # Panics

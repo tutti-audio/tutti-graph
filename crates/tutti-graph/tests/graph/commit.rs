@@ -95,7 +95,7 @@ fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
             panic!("the node fails to prepare");
         }
     }
-    let panicked = graph.add(NodeKey::new(3), Box::new(Panics));
+    let panicked = graph.add(NodeKey::new(3), Panics);
     assert!(matches!(
         panicked,
         Err(AddError::Prepare(PrepareError::Panicked, _))

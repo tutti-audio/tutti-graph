@@ -300,9 +300,7 @@ fn build_events(
     for key in &spec.recorders {
         let recorded = log();
         logs.insert(*key, recorded.clone());
-        let declaration = graph
-            .add(NodeKey::new(*key), Box::new(Recorder(recorded)))
-            .unwrap();
+        let declaration = graph.add(NodeKey::new(*key), Recorder(recorded)).unwrap();
         declarations.insert(*key, declaration);
     }
     for (to, from_keys) in &spec.sources {

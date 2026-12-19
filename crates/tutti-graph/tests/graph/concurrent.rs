@@ -42,8 +42,8 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
     const ROUNDS: usize = 40;
     let (mut graph, mut renderer, _log) = graph_f64(2, 128);
     graph.add_output(key(900), ChannelMap::MONO).unwrap();
-    graph.add(key(1), Box::new(Counter(1.0))).unwrap();
-    graph.add(key(2), Box::new(Gain(2.0))).unwrap();
+    graph.add(key(1), Counter(1.0)).unwrap();
+    graph.add(key(2), Gain(2.0)).unwrap();
     let wire = audio_wire(&graph, 1, 2);
     graph.connect(wire).unwrap();
     let [gain_out] = declaration_of(&graph, 2).audio_outputs().indices().unwrap();

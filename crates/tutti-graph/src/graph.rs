@@ -127,11 +127,12 @@ impl<F: Float> Graph<F> {
     /// [`AddError::Prepare`] when `prepare` fails or panics, and [`AddError::Edit`] with
     /// [`EditError::DuplicateNode`] when `key` is taken. Each gives `node` back; the graph is
     /// unchanged.
-    pub fn add(
+    pub fn add<N: Node<F> + 'static>(
         &mut self,
         key: NodeKey,
-        mut node: Box<dyn Node<F>>,
+        node: N,
     ) -> Result<Declaration, AddError<F>> {
+        let mut node: Box<dyn Node<F>> = Box::new(node);
         if self.topology.declaration(key).is_some() || self.topology.is_output(key) {
             return Err(AddError::Edit(EditError::DuplicateNode(key), node));
         }

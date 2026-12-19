@@ -416,3 +416,71 @@ fn events_past_the_block_or_out_of_order_are_refused_by_name() {
         }
     ));
 }
+
+/// Copies its second input into its first output, one port at a time, and pushes an event at
+/// frames 1 and 3.
+struct OnePort {
+    input: tutti_graph_node::AudioInput,
+    output: tutti_graph_node::AudioOutput,
+    events: tutti_graph_node::EventOutput,
+}
+
+impl Processor<f32> for OnePort {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let mut copied = [[0.0_f32; 4]; 2];
+        let input = io.audio_input(self.input);
+        for (channel, plane) in copied.iter_mut().enumerate() {
+            plane.copy_from_slice(input.plane(channel));
+        }
+        let mut output = io.audio_output(self.output);
+        for (channel, plane) in copied.iter().enumerate() {
+            output.plane_mut(channel).copy_from_slice(plane);
+        }
+        let mut writer = io.event_output(self.events);
+        for offset in [1, 3] {
+            writer
+                .push_at(
+                    Samples::new(offset),
+                    tutti_ump::Ump::masked([0x2090_0000 | offset as u32, 0, 0, 0]),
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn one_audio_port_at_a_time_reads_and_writes_that_port_and_push_at_places_an_event() {
+    let declaration = Declaration::builder()
+        .audio_input(ChannelMap::MONO)
+        .audio_input(ChannelMap::STEREO)
+        .audio_output(ChannelMap::STEREO)
+        .event_output(tutti_graph_node::FixedRate::new(2).unwrap())
+        .build()
+        .unwrap();
+    let [_, input] = declaration.audio_inputs().indices().unwrap();
+    let [output] = declaration.audio_outputs().indices().unwrap();
+    let [events] = declaration.event_outputs().indices().unwrap();
+    let mut rig = NodeRig::<f32>::new(
+        declaration,
+        Box::new(OnePort {
+            input,
+            output,
+            events,
+        }),
+        config(RenderMode::Realtime),
+    );
+    let mut planes = rig.audio_input_mut(input);
+    planes.plane_mut(0)[..4].copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+    planes.plane_mut(1)[..4].copy_from_slice(&[-1.0, -2.0, -3.0, -4.0]);
+    rig.run(Samples::new(4), at_zero()).unwrap();
+    let heard = rig.audio_output(output);
+    assert_eq!(heard.plane(0), &[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(heard.plane(1), &[-1.0, -2.0, -3.0, -4.0]);
+    let pushed: Vec<(usize, u32)> = rig
+        .event_output(events)
+        .events(Samples::new(4))
+        .iter()
+        .map(|event| (event.offset.get(), event.value.words()[0]))
+        .collect();
+    assert_eq!(pushed, [(1, 0x2090_0001), (3, 0x2090_0003)]);
+}

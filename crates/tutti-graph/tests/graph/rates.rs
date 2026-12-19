@@ -14,8 +14,8 @@ use crate::rig::{
 use std::sync::{Arc, Mutex};
 use tutti_graph::Lifetimes;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io,
-    Node, Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io, Node,
+    Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
 };
 
 fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {
@@ -134,9 +134,9 @@ fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[us
     let (mut graph, mut renderer, _log) = graph_f64(0, mu);
     let seen: Seen = Arc::new(Mutex::new(Vec::with_capacity(1 << 14)));
     graph.add(key(1), source).unwrap();
-    graph.add(key(2), Box::new(Counter(1.0))).unwrap();
-    graph.add(key(3), Box::new(LatencyDelay(length))).unwrap();
-    graph.add(key(4), Box::new(Sink(seen.clone()))).unwrap();
+    graph.add(key(2), Counter(1.0)).unwrap();
+    graph.add(key(3), LatencyDelay(length)).unwrap();
+    graph.add(key(4), Sink(seen.clone())).unwrap();
     for wire in [
         event_wire(&graph, 1, 4),
         audio_wire(&graph, 2, 3),
@@ -330,7 +330,7 @@ impl Rig {
     }
 
     fn add(&mut self, n: u64, node: impl Node<f64> + 'static) {
-        self.graph.add(key(n), Box::new(node)).unwrap();
+        self.graph.add(key(n), node).unwrap();
     }
 
     fn ewire(&mut self, from: u64, to: u64) {
@@ -995,10 +995,8 @@ fn chains(graph: &mut Graph<f64>, count: u64, latency: impl Fn(u64) -> usize) {
     graph.add_output(key(900), ChannelMap::MONO).unwrap();
     for i in 0..count {
         let c = 10 * (i + 1);
-        graph
-            .add(key(c), Box::new(Counter(1.0 + i as f64)))
-            .unwrap();
-        graph.add(key(c + 1), Box::new(Gain(0.5))).unwrap();
+        graph.add(key(c), Counter(1.0 + i as f64)).unwrap();
+        graph.add(key(c + 1), Gain(0.5)).unwrap();
         latency_node(graph, c + 2, latency(i));
         for wire in [audio_wire(graph, c, c + 1), audio_wire(graph, c + 1, c + 2)] {
             graph.connect(wire).unwrap();
@@ -1008,7 +1006,7 @@ fn chains(graph: &mut Graph<f64>, count: u64, latency: impl Fn(u64) -> usize) {
 }
 
 fn latency_node(graph: &mut Graph<f64>, n: u64, frames: usize) {
-    graph.add(key(n), Box::new(LatencyDelay(frames))).unwrap();
+    graph.add(key(n), LatencyDelay(frames)).unwrap();
 }
 
 fn to_output(graph: &mut Graph<f64>, from: u64) {

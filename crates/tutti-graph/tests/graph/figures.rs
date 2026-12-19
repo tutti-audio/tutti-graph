@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use tutti_graph::{ChannelMap, Graph, Node, Renderer, Samples};
 
 fn add(graph: &mut Graph<f64>, n: u64, node: impl Node<f64> + 'static) {
-    graph.add(key(n), Box::new(node)).unwrap();
+    graph.add(key(n), node).unwrap();
 }
 
 /// Wires the audio of node `from` to the input of node or output `to`.

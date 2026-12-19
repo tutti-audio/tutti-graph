@@ -263,6 +263,18 @@ impl<'a> EventWriter<'a> {
         Ok(())
     }
 
+    /// Pushes `event` at `offset` frames into the block: [`push`](Self::push) of a [`Timed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`push`](Self::push).
+    pub fn push_at(&mut self, offset: Samples, event: Ump) -> Result<(), PushError<Ump>> {
+        self.push(Timed {
+            offset,
+            value: event,
+        })
+    }
+
     /// The room left in the port's buffer. The rate may refuse a push before the room runs out.
     #[must_use]
     pub fn remaining(&self) -> usize {

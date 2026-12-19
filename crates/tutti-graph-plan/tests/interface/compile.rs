@@ -217,7 +217,7 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
 fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     use tutti_graph_node::{Declaration, FixedRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-    
+
     let big = FixedRate::MAX.get();
     let mut topology = Topology::new();
     let sink = Declaration::builder().event_input().build().unwrap();
@@ -254,7 +254,7 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
 fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-    
+
     let source = Declaration::builder()
         .event_output(FixedRate::MAX)
         .build()
