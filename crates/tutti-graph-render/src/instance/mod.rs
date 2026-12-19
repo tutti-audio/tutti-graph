@@ -21,7 +21,7 @@ use self::ops::{Feeds, OpBuilder, event_port_states, schedule};
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
-use crate::run::{Call, Op};
+use crate::run::{ResolvedCall, ResolvedOperation};
 use crate::value::AudioIn;
 use core::alloc::Layout;
 use core::alloc::LayoutError;
@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_events::Timed;
-use tutti_graph_memory::{AllocError, Memory, Region, SharedBuffer};
+use tutti_graph_memory::{AllocError, Allocation, Memory, Region, SharedBuffer};
 use tutti_graph_node::{Alignment, RenderConfig, RingTooLarge};
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
@@ -52,7 +52,7 @@ pub struct Instance<F: Float> {
     generation: Generation,
     pub(crate) schedule: Schedule,
     /// The operations of each task, by task position: the schedule is built from the same list.
-    pub(crate) tasks: Box<[Box<[Op<F>]>]>,
+    pub(crate) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
     /// The audio values, cut at their boundaries, and the silence buffer after them.
     pub(crate) audio: SharedBuffer<F>,
     /// The event values, cut at their boundaries.
@@ -82,7 +82,7 @@ pub(crate) struct Output {
 struct CallSite {
     key: NodeKey,
     task: usize,
-    op: usize,
+    operation: usize,
 }
 
 impl<F: Float> core::fmt::Debug for Instance<F> {
@@ -132,16 +132,17 @@ impl<F: Float> Instance<F> {
         let line_plans = LinePlans::new(&plan, lines, block)?;
         let mut layouts = vec![sizes.audio_layout::<F>()?, sizes.event_layout()?];
         layouts.extend(line_plans.layouts()?);
-        // One range for each layout, in order: the two arenas, then the lines `line_plans` grows.
-        let mut ranges = memory.allocate_all(layouts)?.into_iter();
-        let audio_range = verified(ranges.next());
-        let event_range = verified(ranges.next());
-        let built_lines = line_plans.materialise(draft, &mut ranges);
+        let ArenaRanges {
+            audio: audio_range,
+            events: event_range,
+            lines: mut line_ranges,
+        } = ArenaRanges::split(memory.allocate_all(layouts)?);
+        let built_lines = line_plans.materialise(draft, &mut line_ranges);
 
         let mut values = Values::new(&draft.program, &draft.storage, block);
-        let audio = verified(audio_range.into_buffer::<F>(sizes.audio_len.max(1)).ok())
+        let audio = expect_verified(audio_range.into_buffer::<F>(sizes.audio_len.max(1)).ok())
             .into_shared(values.audio_boundaries(&sizes.silence));
-        let events = verified(
+        let events = expect_verified(
             event_range
                 .into_buffer::<Timed<Ump>>(sizes.event_len.max(1))
                 .ok(),
@@ -191,14 +192,14 @@ impl<F: Float> Instance<F> {
     }
 
     /// The call of `node` in this instance, if it has one.
-    fn call_of(&self, node: NodeKey) -> Option<&Call<F>> {
+    fn call_of(&self, node: NodeKey) -> Option<&ResolvedCall<F>> {
         let at = self
             .calls
             .binary_search_by_key(&node, |site| site.key)
             .ok()?;
         let site = self.calls.get(at)?;
-        match self.tasks.get(site.task)?.get(site.op)? {
-            Op::Call(call) => Some(call),
+        match self.tasks.get(site.task)?.get(site.operation)? {
+            ResolvedOperation::Call(call) => Some(call),
             _ => None,
         }
     }
@@ -285,22 +286,44 @@ pub enum BuildError {
     Alloc(#[from] AllocError),
 }
 
+/// The ranges `memory` gave an instance, one for each layout in the order the layouts were asked: the audio
+/// arena, the event arena, then the lines `LinePlans` grows.
+struct ArenaRanges {
+    audio: Allocation,
+    events: Allocation,
+    lines: std::vec::IntoIter<Allocation>,
+}
+
+impl ArenaRanges {
+    /// Splits `ranges`, which has the two arenas first.
+    fn split(ranges: Vec<Allocation>) -> Self {
+        let mut ranges = ranges.into_iter();
+        let audio = expect_verified(ranges.next());
+        let events = expect_verified(ranges.next());
+        Self {
+            audio,
+            events,
+            lines: ranges,
+        }
+    }
+}
+
 /// Unwraps a lookup a verified plan guarantees.
 #[track_caller]
 #[allow(
     clippy::expect_used,
     reason = "the one place a verified plan's guarantee is unwrapped"
 )]
-fn verified<T>(value: Option<T>) -> T {
+fn expect_verified<T>(value: Option<T>) -> T {
     value.expect("a verified plan names it")
 }
 
-/// `a * b`, or [`BuildError::TooLarge`] past what a `usize` counts.
-fn product(a: usize, b: usize) -> Result<usize, BuildError> {
-    a.checked_mul(b).ok_or(BuildError::TooLarge(None))
+/// `left * right`, or [`BuildError::TooLarge`] past what a `usize` counts.
+fn checked_product(left: usize, right: usize) -> Result<usize, BuildError> {
+    left.checked_mul(right).ok_or(BuildError::TooLarge(None))
 }
 
 /// The layout of `len` values of `T`, or [`BuildError::TooLarge`].
-fn array<T>(len: usize) -> Result<Layout, BuildError> {
+fn array_layout<T>(len: usize) -> Result<Layout, BuildError> {
     Layout::array::<T>(len).map_err(|error| BuildError::TooLarge(Some(error)))
 }

@@ -25,8 +25,8 @@ use tutti_ump::Ump;
 use tutti_units::{Frame, Samples, Seconds};
 
 /// One operation of a task, with everything it touches resolved.
-pub(crate) enum Op<F: Float> {
-    Call(Call<F>),
+pub(crate) enum ResolvedOperation<F: Float> {
+    Call(ResolvedCall<F>),
     SumAudio {
         inputs: Box<[AudioValue]>,
         output: AudioValue,
@@ -72,7 +72,7 @@ pub(crate) enum Op<F: Float> {
 }
 
 /// The call of a node: its state, and the values of its ports in the order of its declaration.
-pub(crate) struct Call<F: Float> {
+pub(crate) struct ResolvedCall<F: Float> {
     pub(crate) key: NodeKey,
     pub(crate) node: NodeHandle<F>,
     pub(crate) arrival: Arrival,
@@ -86,7 +86,7 @@ pub(crate) struct Call<F: Float> {
     pub(crate) state: ExclusiveCell<CallState>,
 }
 
-impl<F: Float> Call<F> {
+impl<F: Float> ResolvedCall<F> {
     /// Whether every input of the call is silent.
     fn inputs_silent(&self) -> bool {
         self.audio_inputs.iter().all(AudioIn::is_silent)
@@ -109,7 +109,7 @@ pub(crate) struct InPlace<V> {
 /// then the in-place ports, and the refusals of those rates already added to the node's metrics.
 pub(crate) struct CallState {
     pub(crate) ports: Box<[EventPortState]>,
-    pub(crate) counted: u64,
+    pub(crate) refused_reported: u64,
 }
 
 /// What one participant keeps across the tasks it runs: the channel its nodes' records go into, and
@@ -117,12 +117,12 @@ pub(crate) struct CallState {
 #[derive(Debug)]
 pub(crate) struct Participant {
     pub(crate) sender: Sender,
-    pub(crate) block: u64,
+    pub(crate) log_level_block: u64,
 }
 
 /// What every task of a block shares.
 #[derive(Clone, Copy)]
-pub(crate) struct Block<'a> {
+pub(crate) struct BlockContext<'a> {
     pub(crate) start: Frame,
     pub(crate) frames: Samples,
     pub(crate) skipped: &'a SharedCounter<u64>,
@@ -252,33 +252,35 @@ impl<F: Float> Instance<F> {
         &self,
         participant: &mut Participant,
         task: TaskIndex,
-        block: Block<'_>,
+        block: BlockContext<'_>,
     ) {
         let Some(ops) = self.tasks.get(task.get() as usize) else {
             return;
         };
         for op in ops {
             match op {
-                Op::Call(call) => self.call(call, participant, block),
-                Op::SumAudio { inputs, output } => self.sum_audio(inputs, output, block.frames),
-                Op::SumEvents { inputs, output } => self.sum_events(inputs, output),
-                Op::CopyAudio { input, output } => {
+                ResolvedOperation::Call(call) => self.call(call, participant, block),
+                ResolvedOperation::SumAudio { inputs, output } => {
+                    self.sum_audio(inputs, output, block.frames)
+                }
+                ResolvedOperation::SumEvents { inputs, output } => self.sum_events(inputs, output),
+                ResolvedOperation::CopyAudio { input, output } => {
                     self.copy_audio(input, output, block.frames);
                 }
-                Op::CopyEvents { input, output } => self.copy_events(input, output),
-                Op::FeedAudio { value, ring } => self.feed_audio(value, ring, block),
-                Op::FeedEvents {
+                ResolvedOperation::CopyEvents { input, output } => self.copy_events(input, output),
+                ResolvedOperation::FeedAudio { value, ring } => self.feed_audio(value, ring, block),
+                ResolvedOperation::FeedEvents {
                     value,
                     list,
                     length,
                     plan,
                 } => self.feed_events(value, list, *length, *plan, block),
-                Op::DelayAudio {
+                ResolvedOperation::DelayAudio {
                     ring,
                     length,
                     output,
                 } => self.delay_audio(ring, *length, output, block),
-                Op::DelayEvents {
+                ResolvedOperation::DelayEvents {
                     list,
                     length,
                     generations,
@@ -289,7 +291,7 @@ impl<F: Float> Instance<F> {
     }
 
     /// Marks every output of `call` silent, without touching its memory.
-    fn silence_outputs(call: &Call<F>) {
+    fn silence_outputs(call: &ResolvedCall<F>) {
         for value in call
             .audio_outputs
             .iter()
@@ -311,7 +313,7 @@ impl<F: Float> Instance<F> {
     ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
-    fn call(&self, call: &Call<F>, participant: &mut Participant, block: Block<'_>) {
+    fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
         let mut node = call.node.lock();
         if node.idle && call.inputs_silent() {
             Self::silence_outputs(call);
@@ -350,7 +352,7 @@ impl<F: Float> Instance<F> {
     /// frame it skips reads as NaN. An in-place port holds its input in its memory: a silent input
     /// was never written, so the memory is zeroed for the call.
     #[inline]
-    fn borrow_ports(&self, call: &Call<F>) -> Borrowed<'_, F> {
+    fn borrow_ports(&self, call: &ResolvedCall<F>) -> Borrowed<'_, F> {
         let mut borrowed = Borrowed::new();
         for read in &call.audio_inputs {
             borrowed.audio_in.push(self.borrow_audio(read));
@@ -393,12 +395,12 @@ impl<F: Float> Instance<F> {
     #[inline]
     fn process(
         &self,
-        call: &Call<F>,
+        call: &ResolvedCall<F>,
         node: &mut NodeState<F>,
         borrowed: &mut Borrowed<'_, F>,
         ports: &mut [EventPortState],
         silence: &[F],
-        block: Block<'_>,
+        block: BlockContext<'_>,
     ) -> Processed {
         let mut views = PortViews::<F>::new();
         for input in &borrowed.audio_in {
@@ -537,7 +539,7 @@ impl<F: Float> Instance<F> {
 
     /// Feeds an audio line the block of `value`, or silence when it is silent: its memory is
     /// unwritten then.
-    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: Block<'_>) {
+    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: BlockContext<'_>) {
         let start = block.start.get();
         if value.is_silent() {
             ring.feed(start, block.frames.get(), None);
@@ -555,7 +557,7 @@ impl<F: Float> Instance<F> {
         list: &EventList,
         length: usize,
         plan: Generation,
-        block: Block<'_>,
+        block: BlockContext<'_>,
     ) {
         let start = block.start.get();
         let lost = block.lost_line_events;
@@ -573,7 +575,7 @@ impl<F: Float> Instance<F> {
         ring: &AudioRing<F>,
         length: usize,
         output: &AudioValue,
-        block: Block<'_>,
+        block: BlockContext<'_>,
     ) {
         let (start, frames) = (block.start.get(), block.frames.get());
         let sound = ring.has_sound(start, frames, length);
@@ -592,7 +594,7 @@ impl<F: Float> Instance<F> {
         length: usize,
         generations: GenerationRange,
         output: &EventValue,
-        block: Block<'_>,
+        block: BlockContext<'_>,
     ) {
         let mut slots = self.events.borrow_mut(&output.slots);
         let (start, frames) = (block.start.get(), block.frames.get());
@@ -629,7 +631,7 @@ impl<F: Float> Instance<F> {
 
 /// The event port states of a call at the start of a block: an output's count is zero and an
 /// in-place port's is the count of its input.
-fn reset_event_ports<F: Float>(ports: &mut [EventPortState], call: &Call<F>) {
+fn reset_event_ports<F: Float>(ports: &mut [EventPortState], call: &ResolvedCall<F>) {
     let outputs = call.event_outputs.len();
     for port in ports.iter_mut().take(outputs) {
         port.set_len(0);
@@ -642,7 +644,7 @@ fn reset_event_ports<F: Float>(ports: &mut [EventPortState], call: &Call<F>) {
 /// Writes what a call reported into its output values, or silences them when the node did not
 /// return; `elapsed` is the time the call took.
 fn publish<F: Float>(
-    call: &Call<F>,
+    call: &ResolvedCall<F>,
     node: &mut NodeState<F>,
     ports: &[EventPortState],
     processed: Processed,
@@ -700,9 +702,11 @@ fn count_refused_events<F: Float>(node: &mut NodeState<F>, state: &mut CallState
         .iter()
         .map(|port| port.rate().refused_count())
         .sum();
-    if refused > state.counted {
-        node.writers.refused_events.add(refused - state.counted);
-        state.counted = refused;
+    if refused > state.refused_reported {
+        node.writers
+            .refused_events
+            .add(refused - state.refused_reported);
+        state.refused_reported = refused;
     }
 }
 

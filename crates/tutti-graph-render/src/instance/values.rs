@@ -1,6 +1,6 @@
 //! The memory of an instance's values: the sizes of the arenas and the resolution of a value id.
 
-use super::{BuildError, array, product, verified};
+use super::{BuildError, array_layout, checked_product, expect_verified};
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
 use core::alloc::Layout;
 use core::ops::Range;
@@ -24,8 +24,8 @@ pub(super) struct ArenaSizes {
 impl ArenaSizes {
     pub(super) fn new(plan: &Plan, block: usize) -> Result<Self, BuildError> {
         let storage = &plan.draft().storage;
-        let values_len = product(storage.audio.len as usize, block)?;
-        let silence_len = product(plan.silence_width().count(), block)?;
+        let values_len = checked_product(storage.audio.len as usize, block)?;
+        let silence_len = checked_product(plan.silence_width().count(), block)?;
         let audio_len = values_len
             .checked_add(silence_len)
             .ok_or(BuildError::TooLarge(None))?;
@@ -37,11 +37,11 @@ impl ArenaSizes {
     }
 
     pub(super) fn audio_layout<F>(&self) -> Result<Layout, BuildError> {
-        array::<F>(self.audio_len.max(1))
+        array_layout::<F>(self.audio_len.max(1))
     }
 
     pub(super) fn event_layout(&self) -> Result<Layout, BuildError> {
-        array::<Timed<Ump>>(self.event_len.max(1))
+        array_layout::<Timed<Ump>>(self.event_len.max(1))
     }
 }
 
@@ -101,21 +101,21 @@ impl<'a> Values<'a> {
     /// The samples of an audio value: whole planes of the largest block.
     pub(super) fn audio_range(&self, id: ValueId<AudioSignal>) -> Range<usize> {
         let start = self.storage.audio.offsets[id.get() as usize] as usize * self.block;
-        let channels = verified(self.program.audio.get(id));
+        let channels = expect_verified(self.program.audio.get(id));
         start..start + channels.count() * self.block
     }
 
     /// The slots of an event value.
     pub(super) fn event_range(&self, id: ValueId<EventSignal>) -> Range<usize> {
         let start = self.storage.events.offsets[id.get() as usize] as usize;
-        let rate = verified(self.program.events.get(id));
-        start..start + verified(usize::try_from(rate.get()).ok())
+        let rate = expect_verified(self.program.events.get(id));
+        start..start + expect_verified(usize::try_from(rate.get()).ok())
     }
 
     pub(super) fn audio(&self, id: ValueId<AudioSignal>) -> AudioValue {
         AudioValue {
             region: self.audio_regions[id.get() as usize].clone(),
-            channels: verified(self.program.audio.get(id)),
+            channels: expect_verified(self.program.audio.get(id)),
             silent: Arc::clone(&self.audio_silent[id.get() as usize]),
         }
     }

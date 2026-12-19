@@ -2,7 +2,7 @@
 
 use crate::instance::Instance;
 use crate::log::LogDrain;
-use crate::run::{Block, Participant};
+use crate::run::{BlockContext, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
 use tutti_graph_node::RenderConfig;
@@ -118,7 +118,7 @@ impl<F: Float> Renderer<F> {
             logs.push(receiver);
             Participant {
                 sender,
-                block: u64::MAX,
+                log_level_block: u64::MAX,
             }
         });
         let (frames_writer, frames) = gauge(0u64);
@@ -187,7 +187,7 @@ impl<F: Float> Renderer<F> {
         self.adopted_writer.set(instance.generation());
         let level = self.max_level.get();
         let blocks = self.blocks;
-        let block = Block {
+        let block = BlockContext {
             start: self.frame,
             frames,
             skipped: &self.skipped,
@@ -197,8 +197,8 @@ impl<F: Float> Renderer<F> {
             &instance.schedule,
             &mut self.participants,
             |participant, task| {
-                if participant.block != blocks {
-                    participant.block = blocks;
+                if participant.log_level_block != blocks {
+                    participant.log_level_block = blocks;
                     tutti_rt_log::set_max_level(level);
                 }
                 instance.run_task(participant, task, block);

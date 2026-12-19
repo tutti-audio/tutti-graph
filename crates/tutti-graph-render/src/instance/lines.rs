@@ -1,8 +1,8 @@
 //! The delay lines of an instance: whether each keeps the ring or list of the instance before it or
 //! grows a new one, and the built lines.
 
-use super::{BuildError, array, product, verified};
-use crate::line::{AudioRing, EventList, Kept, LineStorage};
+use super::{BuildError, array_layout, checked_product, expect_verified};
+use crate::line::{AudioRing, EventList, LineStorage, StoredEvent};
 use core::alloc::Layout;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -142,13 +142,13 @@ impl<F: Float> LinePlans<F> {
         let rings = self.audio.iter().filter_map(|line| {
             let capacity = line.plan.grown_capacity()?;
             Some(
-                product(line.channels.count(), capacity)
-                    .and_then(|samples| array::<F>(samples.max(1))),
+                checked_product(line.channels.count(), capacity)
+                    .and_then(|samples| array_layout::<F>(samples.max(1))),
             )
         });
         let lists = self.events.iter().filter_map(|line| {
             let capacity = line.plan.grown_capacity()?;
-            Some(array::<Kept>(capacity.max(1)))
+            Some(array_layout::<StoredEvent>(capacity.max(1)))
         });
         rings.chain(lists).collect()
     }
@@ -168,7 +168,11 @@ impl<F: Float> LinePlans<F> {
                     LinePlan::Keep(ring) => ring,
                     LinePlan::Grow { capacity, older } => {
                         let samples = (line.channels.count() * capacity).max(1);
-                        let data = verified(verified(ranges.next()).into_buffer::<F>(samples).ok());
+                        let data = expect_verified(
+                            expect_verified(ranges.next())
+                                .into_buffer::<F>(samples)
+                                .ok(),
+                        );
                         AudioRing::new(data, line.channels, capacity, older)
                     }
                 };
@@ -189,9 +193,9 @@ impl<F: Float> LinePlans<F> {
                 let shared = match line.plan {
                     LinePlan::Keep(list) => list,
                     LinePlan::Grow { capacity, older } => {
-                        let kept = verified(
-                            verified(ranges.next())
-                                .into_buffer::<Kept>(capacity.max(1))
+                        let kept = expect_verified(
+                            expect_verified(ranges.next())
+                                .into_buffer::<StoredEvent>(capacity.max(1))
                                 .ok(),
                         );
                         let generations = by_line.get(&line.source).cloned().unwrap_or_default();
@@ -255,7 +259,7 @@ pub(super) fn plan_list(
     block: usize,
     existing: Option<&Arc<EventList>>,
 ) -> Result<LinePlan<EventList>, BuildError> {
-    let capacity = product(rate, length.div_ceil(block) + 1)?;
+    let capacity = checked_product(rate, length.div_ceil(block) + 1)?;
     if let Some(list) = existing.filter(|list| list.fits(capacity)) {
         return Ok(LinePlan::Keep(Arc::clone(list)));
     }

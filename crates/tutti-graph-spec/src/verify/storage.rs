@@ -57,7 +57,7 @@ struct Joined {
 impl Joined {
     /// Joins the input and output of every in-place port of every process, refusing a pair at two
     /// offsets.
-    fn of<K: PerSignal>(draft: &Draft) -> Result<Self, VerifyError> {
+    fn from_draft<K: PerSignal>(draft: &Draft) -> Result<Self, VerifyError> {
         let arena = K::arena(draft);
         let count = arena.offsets.len();
         let mut joined = Self {
@@ -96,7 +96,7 @@ fn occupants<K: PerSignal>(
 ) -> Result<Vec<Occupant<K>>, VerifyError> {
     let arena = K::arena(draft);
     let access = K::access(dataflow);
-    let mut joined = Joined::of::<K>(draft)?;
+    let mut joined = Joined::from_draft::<K>(draft)?;
     let mut occupant_of: Vec<Option<usize>> = vec![None; arena.offsets.len()];
     let mut occupants: Vec<Occupant<K>> = Vec::new();
     for (position, size) in K::sizes(draft).iter().enumerate() {

@@ -3,10 +3,10 @@
 
 use super::lines::{LineRef, Lines};
 use super::values::Values;
-use super::{BuildError, CallSite, verified};
+use super::{BuildError, CallSite, expect_verified};
 use crate::line::{AudioRing, EventList};
 use crate::node::NodeHandle;
-use crate::run::{Call, CallState, InPlace, Op};
+use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
@@ -43,7 +43,7 @@ pub(super) fn event_port_states<F: Float>(
             .outputs
             .iter()
             .chain(events.in_place.iter().map(|tie| &tie.output))
-            .map(|&id| verified(draft.program.events.get(id)));
+            .map(|&id| expect_verified(draft.program.events.get(id)));
         let limits = plan.event_rates(process.node).map(|(_, limit)| limit);
         let ports = limits
             .zip(sizes)
@@ -122,7 +122,7 @@ impl<F: Float> Feeds<F> {
                     .get(port.position())
                     .map(|tie| tie.output),
             };
-            self.audio.insert(verified(value), line.clone());
+            self.audio.insert(expect_verified(value), line.clone());
         }
     }
 
@@ -154,7 +154,7 @@ impl<F: Float> Feeds<F> {
 
 /// The operations of every task and where each node's call is.
 pub(super) struct BuiltOps<F: Float> {
-    pub(super) tasks: Box<[Box<[Op<F>]>]>,
+    pub(super) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
     /// Sorted by key.
     pub(super) calls: Box<[CallSite]>,
 }
@@ -193,14 +193,14 @@ impl<F: Float> OpBuilder<'_, F> {
         position: usize,
         task: &Task,
         calls: &mut Vec<CallSite>,
-    ) -> Box<[Op<F>]> {
+    ) -> Box<[ResolvedOperation<F>]> {
         let mut ops = Vec::new();
         for operation in task.operations.iter() {
             if let Operation::Call(process) = operation {
                 calls.push(CallSite {
                     key: process.node,
                     task: position,
-                    op: ops.len(),
+                    operation: ops.len(),
                 });
             }
             ops.push(self.operation(operation));
@@ -209,33 +209,33 @@ impl<F: Float> OpBuilder<'_, F> {
         ops.into_boxed_slice()
     }
 
-    pub(super) fn operation(&mut self, operation: &Operation) -> Op<F> {
+    pub(super) fn operation(&mut self, operation: &Operation) -> ResolvedOperation<F> {
         let values = self.values;
         match operation {
-            Operation::Call(process) => Op::Call(self.call(process)),
-            Operation::SumAudio(sum) => Op::SumAudio {
+            Operation::Call(process) => ResolvedOperation::Call(self.call(process)),
+            Operation::SumAudio(sum) => ResolvedOperation::SumAudio {
                 inputs: sum.inputs.iter().map(|&id| values.audio(id)).collect(),
                 output: values.audio(sum.output),
             },
-            Operation::SumEvents(sum) => Op::SumEvents {
+            Operation::SumEvents(sum) => ResolvedOperation::SumEvents {
                 inputs: sum.inputs.iter().map(|&id| values.events(id)).collect(),
                 output: values.events(sum.output),
             },
-            Operation::CopyAudio(copy) => Op::CopyAudio {
+            Operation::CopyAudio(copy) => ResolvedOperation::CopyAudio {
                 input: values.audio_read(copy.input),
                 output: values.audio(copy.output),
             },
-            Operation::CopyEvents(copy) => Op::CopyEvents {
+            Operation::CopyEvents(copy) => ResolvedOperation::CopyEvents {
                 input: values.event_read(copy.input),
                 output: values.events(copy.output),
             },
-            Operation::DelayAudio(delay) => Op::DelayAudio {
-                ring: Arc::clone(&verified(self.lines.audio.get(&delay.line)).shared),
+            Operation::DelayAudio(delay) => ResolvedOperation::DelayAudio {
+                ring: Arc::clone(&expect_verified(self.lines.audio.get(&delay.line)).shared),
                 length: delay.length.get(),
                 output: values.audio(delay.output),
             },
-            Operation::DelayEvents(delay) => Op::DelayEvents {
-                list: Arc::clone(&verified(self.lines.events.get(&delay.line)).shared),
+            Operation::DelayEvents(delay) => ResolvedOperation::DelayEvents {
+                list: Arc::clone(&expect_verified(self.lines.events.get(&delay.line)).shared),
                 length: delay.length.get(),
                 generations: delay.generations,
                 output: values.events(delay.output),
@@ -244,13 +244,13 @@ impl<F: Float> OpBuilder<'_, F> {
     }
 
     /// The call of a node over its resolved ports.
-    pub(super) fn call(&mut self, process: &NodeCall) -> Call<F> {
+    pub(super) fn call(&mut self, process: &NodeCall) -> ResolvedCall<F> {
         let values = self.values;
         let (audio, events) = (&process.audio, &process.events);
-        Call {
+        ResolvedCall {
             key: process.node,
-            node: Arc::clone(verified(self.nodes.get(&process.node))),
-            arrival: verified(self.plan.arrival(process.node)),
+            node: Arc::clone(expect_verified(self.nodes.get(&process.node))),
+            arrival: expect_verified(self.plan.arrival(process.node)),
             audio_inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
             audio_outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),
             audio_in_place: audio
@@ -276,8 +276,8 @@ impl<F: Float> OpBuilder<'_, F> {
                 })
                 .collect(),
             state: ExclusiveCell::new(CallState {
-                ports: verified(self.port_states.remove(&process.node)),
-                counted: 0,
+                ports: expect_verified(self.port_states.remove(&process.node)),
+                refused_reported: 0,
             }),
         }
     }
@@ -285,10 +285,10 @@ impl<F: Float> OpBuilder<'_, F> {
     /// Pushes the feed of each line fed by a value `operation` writes. A line is fed right after the
     /// operation that writes its value, so every delay that reads the line this block finds what the
     /// operation wrote.
-    pub(super) fn push_feeds(&self, operation: &Operation, ops: &mut Vec<Op<F>>) {
+    pub(super) fn push_feeds(&self, operation: &Operation, ops: &mut Vec<ResolvedOperation<F>>) {
         for value in operation.writes::<AudioSignal>() {
             if let Some(line) = self.feeds.audio.get(&value) {
-                ops.push(Op::FeedAudio {
+                ops.push(ResolvedOperation::FeedAudio {
                     value: self.values.audio(value),
                     ring: Arc::clone(&line.shared),
                 });
@@ -296,7 +296,7 @@ impl<F: Float> OpBuilder<'_, F> {
         }
         for value in operation.writes::<EventSignal>() {
             if let Some(line) = self.feeds.events.get(&value) {
-                ops.push(Op::FeedEvents {
+                ops.push(ResolvedOperation::FeedEvents {
                     value: self.values.events(value),
                     list: Arc::clone(&line.shared),
                     length: line.length,
@@ -310,7 +310,7 @@ impl<F: Float> OpBuilder<'_, F> {
 /// The schedule of the draft's tasks: each task's priority and the tasks that wait for it.
 pub(super) fn schedule(draft: &Draft) -> Schedule {
     let tasks = draft.tasks.tasks().map(|(id, _)| {
-        let priority = verified(draft.tasks.priority().get(id.index())).get();
+        let priority = expect_verified(draft.tasks.priority().get(id.index())).get();
         let successors = draft
             .tasks
             .successors(id)
@@ -321,5 +321,5 @@ pub(super) fn schedule(draft: &Draft) -> Schedule {
             successors,
         }
     });
-    verified(Schedule::from_successors(tasks).ok())
+    expect_verified(Schedule::from_successors(tasks).ok())
 }

@@ -430,7 +430,7 @@ impl ThreadPool {
         let (cells, work) = (&*per_thread.cells, &work);
         // A participant takes its value once for the block, and gives it up when it leaves.
         self.broadcast(schedule, |participant| {
-            let mut local = PerThread::of(cells, participant);
+            let mut local = PerThread::lock_participant(cells, participant);
             move |task| work(&mut local, task)
         });
     }
@@ -518,7 +518,10 @@ impl<T> PerThread<T> {
         clippy::indexing_slicing,
         reason = "a participant number is below the number of participants, which `for_each_with_thread` checked against the length"
     )]
-    fn of(cells: &[Padded<ExclusiveCell<T>>], participant: usize) -> ExclusiveGuard<'_, T> {
+    fn lock_participant(
+        cells: &[Padded<ExclusiveCell<T>>],
+        participant: usize,
+    ) -> ExclusiveGuard<'_, T> {
         cells[participant].0.lock()
     }
 }

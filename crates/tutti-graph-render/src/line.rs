@@ -155,7 +155,7 @@ impl<F: Float> AudioRing<F> {
     ) {
         let span = Span::new(start, frames, length);
         for plane in target.iter_mut() {
-            fill_zero(plane.get_mut(..span.lead).unwrap_or_default());
+            plane.get_mut(..span.lead).unwrap_or_default().fill(F::ZERO);
         }
         let index = |frame: u64| span.lead + (frame - span.first) as usize;
         self.walk(span.first, span.end, &mut |segment| match segment {
@@ -174,7 +174,10 @@ impl<F: Float> AudioRing<F> {
             }
             Segment::Zero { from, to } => {
                 for plane in target.iter_mut() {
-                    fill_zero(plane.get_mut(index(from)..index(to)).unwrap_or_default());
+                    plane
+                        .get_mut(index(from)..index(to))
+                        .unwrap_or_default()
+                        .fill(F::ZERO);
                 }
             }
         });
@@ -289,8 +292,8 @@ fn write_wrapped<F: Float>(ring: &mut [F], start: u64, frames: usize, source: Op
                 .for_each(|(slot, sample)| *slot = *sample);
         }
         None => {
-            fill_zero(head.get_mut(..now).unwrap_or_default());
-            fill_zero(tail.get_mut(..then).unwrap_or_default());
+            head.get_mut(..now).unwrap_or_default().fill(F::ZERO);
+            tail.get_mut(..then).unwrap_or_default().fill(F::ZERO);
         }
     }
 }
@@ -318,24 +321,20 @@ fn ring_plane<F>(data: &mut [F], channel: usize, capacity: usize) -> &mut [F] {
         .unwrap_or_default()
 }
 
-fn fill_zero<F: Float>(samples: &mut [F]) {
-    samples.fill(F::ZERO);
-}
-
 /// An event a line keeps.
 #[derive(Clone, Copy, Zeroable)]
-pub(crate) struct Kept {
+pub(crate) struct StoredEvent {
     /// The frame it was fed at.
     frame: u64,
-    /// The raw generation of the plan that fed it.
-    plan: u32,
+    /// The raw generation of the plan that fed it: a stored event is zeroable, a `Generation` is not.
+    generation: u32,
     event: Ump,
 }
 
 /// What keeping an event in a block depends on: the block's `start`, the line's `length`, the
 /// `capacity` of the list and where a lost event is counted.
 #[derive(Clone, Copy)]
-struct Intake<'a> {
+struct KeepLimits<'a> {
     start: u64,
     length: u64,
     capacity: usize,
@@ -357,7 +356,7 @@ pub(crate) struct EventList {
 
 struct EventListState {
     /// Each event kept.
-    kept: Buffer<Kept>,
+    kept: Buffer<StoredEvent>,
     head: usize,
     len: usize,
     /// The longest length the line has had: an event is kept this long while there is room, so a
@@ -370,7 +369,7 @@ struct EventListState {
 
 impl EventListState {
     /// The `i`th event kept, oldest first.
-    fn get(&self, i: usize, capacity: usize) -> Option<Kept> {
+    fn nth_oldest(&self, i: usize, capacity: usize) -> Option<StoredEvent> {
         if i >= self.len {
             return None;
         }
@@ -379,7 +378,7 @@ impl EventListState {
     }
 
     /// Keeps an event as the newest; refused when the list is full.
-    fn push(&mut self, event: Kept, capacity: usize) -> bool {
+    fn push(&mut self, event: StoredEvent, capacity: usize) -> bool {
         if self.len >= capacity {
             return false;
         }
@@ -404,22 +403,22 @@ impl EventListState {
 
     /// Keeps `event`. A full list lets its oldest event go when no delay of the line's length reaches
     /// it any more; otherwise the event is lost and counted.
-    fn keep(&mut self, event: Kept, intake: Intake<'_>) {
-        if self.push(event, intake.capacity) {
+    fn push_or_expire(&mut self, event: StoredEvent, limits: KeepLimits<'_>) {
+        if self.push(event, limits.capacity) {
             return;
         }
-        match self.get(0, intake.capacity) {
-            Some(oldest) if oldest.frame.saturating_add(intake.length) < intake.start => {
-                self.pop(intake.capacity);
-                self.push(event, intake.capacity);
+        match self.nth_oldest(0, limits.capacity) {
+            Some(oldest) if oldest.frame.saturating_add(limits.length) < limits.start => {
+                self.pop(limits.capacity);
+                self.push(event, limits.capacity);
             }
-            _ => intake.lost.add(1),
+            _ => limits.lost.add(1),
         }
     }
 
     /// Lets go the events no delay of the horizon reaches any more at block `start`.
     fn drop_expired(&mut self, start: u64, capacity: usize) {
-        while let Some(oldest) = self.get(0, capacity) {
+        while let Some(oldest) = self.nth_oldest(0, capacity) {
             if oldest.frame.saturating_add(self.horizon) >= start {
                 break;
             }
@@ -432,7 +431,7 @@ impl EventList {
     /// A list of `capacity` slots over `kept`, which is zeros and holds them, after `older`, for a
     /// line of `length` whose delays deliver the plans `wire_generations`.
     pub(crate) fn new(
-        kept: Buffer<Kept>,
+        kept: Buffer<StoredEvent>,
         capacity: usize,
         older: Option<Arc<Self>>,
         length: usize,
@@ -456,22 +455,22 @@ impl EventList {
     /// Gives `newer` the events and the horizon this list holds, after those of the lists before it
     /// that this one never took: a list whose instance was never adopted still links to the one
     /// before it, whose events are the ones in flight.
-    fn hand_down(
+    fn pass_to_newer(
         &self,
         newer: &mut EventListState,
-        intake: Intake<'_>,
+        limits: KeepLimits<'_>,
         wire_generations: &[GenerationRange],
     ) {
         let state = self.state.borrow();
         if let Some(older) = &state.older {
-            older.hand_down(newer, intake, wire_generations);
+            older.pass_to_newer(newer, limits, wire_generations);
         }
         newer.horizon = newer.horizon.max(state.horizon);
         for i in 0..state.len {
-            if let Some(kept) = state.get(i, self.capacity)
-                && delivered(wire_generations, kept.plan)
+            if let Some(kept) = state.nth_oldest(i, self.capacity)
+                && delivered(wire_generations, Generation::new(kept.generation))
             {
-                newer.keep(kept, intake);
+                newer.push_or_expire(kept, limits);
             }
         }
     }
@@ -492,18 +491,18 @@ impl EventList {
         let state = &mut *state;
         state.horizon = state.horizon.max(self.length);
         if let Some(older) = state.older.take() {
-            let intake = Intake {
+            let limits = KeepLimits {
                 start,
                 length: self.length,
                 capacity: self.capacity,
                 lost,
             };
-            older.hand_down(state, intake, &self.wire_generations);
+            older.pass_to_newer(state, limits, &self.wire_generations);
             // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
         }
     }
 
-    /// Feeds the events of the block at `start` that the plan `plan` sent, for a line of `length`:
+    /// Feeds the events of the block at `start` that the plan of `generation` sent, for a line of `length`:
     /// events past the horizon go, and each event is kept. An event the list cannot keep is counted
     /// in `lost`.
     ///
@@ -513,7 +512,7 @@ impl EventList {
     pub(crate) fn feed(
         &self,
         start: u64,
-        plan: Generation,
+        generation: Generation,
         length: usize,
         events: &[Timed<Ump>],
         lost: &SharedCounter<u64>,
@@ -521,7 +520,7 @@ impl EventList {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         let length = length as u64;
-        let intake = Intake {
+        let limits = KeepLimits {
             start,
             length,
             capacity: self.capacity,
@@ -530,12 +529,12 @@ impl EventList {
         state.horizon = state.horizon.max(length);
         state.drop_expired(start, self.capacity);
         for event in events {
-            let kept = Kept {
+            let kept = StoredEvent {
                 frame: start + event.offset.get() as u64,
-                plan: plan.get(),
+                generation: generation.get(),
                 event: event.value,
             };
-            state.keep(kept, intake);
+            state.push_or_expire(kept, limits);
         }
     }
 
@@ -553,22 +552,20 @@ impl EventList {
     ) -> usize {
         let state = self.state.borrow();
         let length = length as u64;
-        let (low, high) = (
-            start.saturating_sub(length),
-            (start + frames as u64).saturating_sub(length),
-        );
+        let window = delivery_window(start, frames, length);
         let mut written = 0;
         for i in 0..state.len {
-            let Some(kept) = state.get(i, self.capacity) else {
+            let Some(kept) = state.nth_oldest(i, self.capacity) else {
                 break;
             };
-            if kept.frame >= high {
+            if kept.frame >= window.end {
                 break;
             }
-            if kept.frame < low || !generations.contains(Generation::new(kept.plan)) {
+            if kept.frame < window.start || !generations.contains(Generation::new(kept.generation))
+            {
                 continue;
             }
-            let offset = Samples::new((kept.frame + length - start) as usize);
+            let offset = delay_offset(kept.frame, length, start);
             match slots.get_mut(written) {
                 Some(slot) => {
                     *slot = Timed {
@@ -718,9 +715,20 @@ fn release_replaced<K: Ord, T>(
     }
 }
 
-/// Whether a delay of `wire_generations` delivers an event the plan of raw generation `plan` fed.
-fn delivered(wire_generations: &[GenerationRange], plan: u32) -> bool {
+/// Whether a delay of `wire_generations` delivers an event the plan of `generation` fed.
+fn delivered(wire_generations: &[GenerationRange], generation: Generation) -> bool {
     wire_generations
         .iter()
-        .any(|generations| generations.contains(Generation::new(plan)))
+        .any(|generations| generations.contains(generation))
+}
+
+/// The frames at which the events a delay of `length` frames reads in the block of `frames` frames at `start` were
+/// fed: each leaves the line `length` frames later.
+fn delivery_window(start: u64, frames: usize, length: u64) -> std::ops::Range<u64> {
+    start.saturating_sub(length)..(start + frames as u64).saturating_sub(length)
+}
+
+/// The offset in the block at `start` of an event fed at `frame`, which a delay of `length` frames delivers.
+fn delay_offset(frame: u64, length: u64, start: u64) -> Samples {
+    Samples::new((frame + length - start) as usize)
 }
