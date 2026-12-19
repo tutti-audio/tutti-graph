@@ -78,13 +78,18 @@ pub(crate) struct Call<F: Float> {
     pub(crate) arrival: Arrival,
     pub(crate) audio_inputs: Box<[AudioIn]>,
     pub(crate) audio_outputs: Box<[AudioValue]>,
-    /// Each in-place port's value on entry and after the call: one range of memory.
-    pub(crate) audio_in_place: Box<[(AudioValue, AudioValue)]>,
+    pub(crate) audio_in_place: Box<[InPlace<AudioValue>]>,
     pub(crate) event_inputs: Box<[EventIn]>,
     pub(crate) event_outputs: Box<[EventValue]>,
-    pub(crate) event_in_place: Box<[(EventValue, EventValue)]>,
+    pub(crate) event_in_place: Box<[InPlace<EventValue>]>,
     /// What the call keeps across blocks of this instance: one participant runs it at a time.
     pub(crate) state: ExclusiveCell<CallState>,
+}
+
+/// An in-place port's value on entry and after the call: one range of memory.
+pub(crate) struct InPlace<V> {
+    pub(crate) input: V,
+    pub(crate) output: V,
 }
 
 /// The event ports of a call across blocks: each port's count and rate, the event outputs first and
@@ -212,14 +217,14 @@ impl<F: Float> Instance<F> {
         for value in call
             .audio_outputs
             .iter()
-            .chain(call.audio_in_place.iter().map(|(_, output)| output))
+            .chain(call.audio_in_place.iter().map(|port| &port.output))
         {
             value.set_silent(true);
         }
         for value in call
             .event_outputs
             .iter()
-            .chain(call.event_in_place.iter().map(|(_, output)| output))
+            .chain(call.event_in_place.iter().map(|port| &port.output))
         {
             value.set_len(0);
         }
@@ -233,12 +238,9 @@ impl<F: Float> Instance<F> {
             && call
                 .audio_in_place
                 .iter()
-                .all(|(input, _)| input.is_silent())
+                .all(|port| port.input.is_silent())
             && call.event_inputs.iter().all(EventIn::is_silent)
-            && call
-                .event_in_place
-                .iter()
-                .all(|(input, _)| input.len() == 0);
+            && call.event_in_place.iter().all(|port| port.input.len() == 0);
         if node.at_rest && inputs_silent {
             Self::silence_outputs(call);
             block.skipped.add(1);
@@ -262,11 +264,11 @@ impl<F: Float> Instance<F> {
         // An in-place port holds its input in its memory: a silent input was never written, so the
         // memory is zeroed for the call.
         let mut audio_mut: ArrayVec<(RefMut<'_, F>, bool), MAX_PORTS_PER_KIND> = ArrayVec::new();
-        for (input, output) in &call.audio_in_place {
-            let silent = input.is_silent();
-            let mut samples = self.audio.borrow_mut(output.range.clone());
+        for port in &call.audio_in_place {
+            let silent = port.input.is_silent();
+            let mut samples = self.audio.borrow_mut(port.output.range.clone());
             if silent {
-                planes_mut(&mut samples, output.channels).silence();
+                planes_mut(&mut samples, port.output.channels).silence();
             }
             audio_mut.push((samples, silent));
         }
@@ -280,8 +282,8 @@ impl<F: Float> Instance<F> {
             event_out.push(self.events.borrow_mut(value.slots.clone()));
         }
         let mut event_mut: ArrayVec<RefMut<'_, Timed<Ump>>, MAX_PORTS_PER_KIND> = ArrayVec::new();
-        for (_, output) in &call.event_in_place {
-            event_mut.push(self.events.borrow_mut(output.slots.clone()));
+        for port in &call.event_in_place {
+            event_mut.push(self.events.borrow_mut(port.output.slots.clone()));
         }
         let mut state = call.state.lock();
         let ports = &mut state.ports;
@@ -289,8 +291,8 @@ impl<F: Float> Instance<F> {
         for port in ports.iter_mut().take(outputs) {
             port.set_len(0);
         }
-        for (port, (input, _)) in ports.iter_mut().skip(outputs).zip(&call.event_in_place) {
-            port.set_len(input.len());
+        for (port, in_place) in ports.iter_mut().skip(outputs).zip(&call.event_in_place) {
+            port.set_len(in_place.input.len());
         }
 
         let node = &mut *node;
@@ -304,8 +306,8 @@ impl<F: Float> Instance<F> {
             for (samples, value) in audio_out.iter_mut().zip(&call.audio_outputs) {
                 let _ = views.push_audio_output(planes_mut(samples, value.channels));
             }
-            for ((samples, silent), (_, value)) in audio_mut.iter_mut().zip(&call.audio_in_place) {
-                let _ = views.push_audio_mut(planes_mut(samples, value.channels), *silent);
+            for ((samples, silent), port) in audio_mut.iter_mut().zip(&call.audio_in_place) {
+                let _ = views.push_audio_mut(planes_mut(samples, port.output.channels), *silent);
             }
             for events in &event_in {
                 let _ = views.push_event_input(events.as_deref().unwrap_or_default());
@@ -334,13 +336,13 @@ impl<F: Float> Instance<F> {
                 for (value, marked) in call.audio_outputs.iter().zip(marked) {
                     value.set_silent(marked);
                 }
-                for (_, value) in &call.audio_in_place {
-                    value.set_silent(false);
+                for port in &call.audio_in_place {
+                    port.output.set_silent(false);
                 }
                 let values = call
                     .event_outputs
                     .iter()
-                    .chain(call.event_in_place.iter().map(|(_, output)| output));
+                    .chain(call.event_in_place.iter().map(|port| &port.output));
                 for (value, port) in values.zip(state.ports.iter()) {
                     value.set_len(port.len());
                 }
@@ -558,7 +560,8 @@ impl<F: Float> Instance<F> {
         outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
         let silence = self.audio.borrow(self.silence.clone());
-        for (key, read) in &*self.outputs {
+        for output in &*self.outputs {
+            let (key, read) = (&output.node, &output.read);
             let input = self.borrow_audio(read);
             let planes = self.input_planes(&input, &silence);
             let planes = planes.get_slice(..frames.get()).unwrap_or(planes);
