@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{AudioSink, AudioSource, Declaration, EventSink, EventSource, Rate};
+use tutti_graph_node::{
+    AudioMut, AudioSink, AudioSource, Declaration, EventMut, EventSink, EventSource, Rate,
+};
 use tutti_graph_spec::{
     AudioLineSource, AudioSignal, Delay, Duplicate, EventRates, EventSignal, GraphOutput, InPlace,
     Input, Lifetimes, NodeKey, Operation, Port, PortValues, Process, Sent, Site, Sum, Timing,
@@ -191,59 +193,81 @@ impl Lowerer<'_> {
 
     /// The `Process` of `node`: what each port reads, and a new value for each port it writes.
     fn process(&mut self, group: usize, node: NodeKey, declaration: &Declaration) -> Process {
-        let audio_inputs: Vec<Input<AudioSignal>> = declaration
+        let audio = self.audio_port_values(group, node, declaration);
+        let events = self.event_port_values(group, node, declaration);
+        Process::new(node, audio, events)
+    }
+
+    /// The audio values `node` reads, changes in place and writes. Inputs and in-place ports are
+    /// read before any value of the node's own is made.
+    fn audio_port_values(
+        &mut self,
+        group: usize,
+        node: NodeKey,
+        declaration: &Declaration,
+    ) -> PortValues<AudioSignal> {
+        let inputs: Vec<_> = declaration
             .audio_inputs()
             .iter()
             .map(|(port, map)| {
-                self.audio_reading(
-                    group,
-                    Port::new(node, AudioSink::Input(port)),
-                    map.channels(),
-                )
+                let sink = Port::new(node, AudioSink::Input(port));
+                self.audio_reading(group, sink, map.channels())
             })
             .collect();
-        let audio_in_place: Vec<InPlace<AudioSignal>> = declaration
+        let in_place: Vec<_> = declaration
             .audio_muts()
             .iter()
-            .map(|(port, map)| {
-                let width = map.channels();
-                let reading =
-                    self.audio_reading(group, Port::new(node, AudioSink::Mut(port)), width);
-                let input = self.audio_value_of(group, reading, width);
-                let output = self.new_audio(width);
-                self.audio_source
-                    .insert(Port::new(node, AudioSource::Mut(port)), output);
-                InPlace { input, output }
-            })
+            .map(|(port, map)| self.audio_in_place(group, node, port, map.channels()))
             .collect();
-        let audio_outputs: Vec<ValueId<AudioSignal>> = declaration
+        let outputs: Vec<_> = declaration
             .audio_outputs()
             .iter()
             .map(|(port, map)| {
                 let value = self.new_audio(map.channels());
-                self.audio_source
-                    .insert(Port::new(node, AudioSource::Output(port)), value);
+                let source = Port::new(node, AudioSource::Output(port));
+                self.audio_source.insert(source, value);
                 value
             })
             .collect();
-        let event_inputs: Vec<Input<EventSignal>> = declaration
+        PortValues::new(inputs, outputs, in_place)
+    }
+
+    /// The in-place audio port `port` of `node`: the value it starts from and a new value it ends
+    /// with, which the port's source writes.
+    fn audio_in_place(
+        &mut self,
+        group: usize,
+        node: NodeKey,
+        port: AudioMut,
+        width: ChannelCount,
+    ) -> InPlace<AudioSignal> {
+        let reading = self.audio_reading(group, Port::new(node, AudioSink::Mut(port)), width);
+        let input = self.audio_value_of(group, reading, width);
+        let output = self.new_audio(width);
+        self.audio_source
+            .insert(Port::new(node, AudioSource::Mut(port)), output);
+        InPlace { input, output }
+    }
+
+    /// The event values `node` reads, changes in place and writes, in the order of
+    /// [`Self::audio_port_values`].
+    fn event_port_values(
+        &mut self,
+        group: usize,
+        node: NodeKey,
+        declaration: &Declaration,
+    ) -> PortValues<EventSignal> {
+        let inputs: Vec<_> = declaration
             .event_inputs()
             .iter()
             .map(|(port, ())| self.event_reading(group, Port::new(node, EventSink::Input(port))))
             .collect();
-        let event_in_place: Vec<InPlace<EventSignal>> = declaration
+        let in_place: Vec<_> = declaration
             .event_muts()
             .iter()
-            .map(|(port, _)| {
-                let reading = self.event_reading(group, Port::new(node, EventSink::Mut(port)));
-                let input = self.event_value_of(group, reading);
-                let source = Port::new(node, EventSource::Mut(port));
-                let output = self.new_event(self.source_rate(source));
-                self.event_source.insert(source, output);
-                InPlace { input, output }
-            })
+            .map(|(port, _)| self.event_in_place(group, node, port))
             .collect();
-        let event_outputs: Vec<ValueId<EventSignal>> = declaration
+        let outputs: Vec<_> = declaration
             .event_outputs()
             .iter()
             .map(|(port, _)| {
@@ -253,11 +277,23 @@ impl Lowerer<'_> {
                 value
             })
             .collect();
-        Process::new(
-            node,
-            PortValues::new(audio_inputs, audio_outputs, audio_in_place),
-            PortValues::new(event_inputs, event_outputs, event_in_place),
-        )
+        PortValues::new(inputs, outputs, in_place)
+    }
+
+    /// The in-place event port `port` of `node`: the value it starts from and a new value it ends
+    /// with, which the port's source writes.
+    fn event_in_place(
+        &mut self,
+        group: usize,
+        node: NodeKey,
+        port: EventMut,
+    ) -> InPlace<EventSignal> {
+        let reading = self.event_reading(group, Port::new(node, EventSink::Mut(port)));
+        let input = self.event_value_of(group, reading);
+        let source = Port::new(node, EventSource::Mut(port));
+        let output = self.new_event(self.source_rate(source));
+        self.event_source.insert(source, output);
+        InPlace { input, output }
     }
 
     fn source_rate(&self, source: Port<EventSource>) -> Rate {
@@ -340,46 +376,71 @@ impl Lowerer<'_> {
     /// What the event sink `port` reads: no event, its one wire's value, or the merge of its wires,
     /// made in `group`.
     fn event_reading(&mut self, group: usize, port: Port<EventSink>) -> Input<EventSignal> {
+        let mut values = self.live_event_values(group, port);
+        values.extend(self.retired_event_values(group, port));
+        match values[..] {
+            [] => Input::Silence(()),
+            [value] => Input::Value(value),
+            _ => Input::Value(self.merge_events(group, port, values)),
+        }
+    }
+
+    /// The value each wire into the event sink `port` brings.
+    fn live_event_values(
+        &mut self,
+        group: usize,
+        port: Port<EventSink>,
+    ) -> Vec<ValueId<EventSignal>> {
         let topology = self.topology;
-        let mut values: Vec<ValueId<EventSignal>> = topology
+        topology
             .event_sources(port)
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Event { from, to: port }));
                 let sent = self.lifetimes.sent(from, port);
                 self.event_through(group, from, slack, sent)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The delay of each retired wire into `port` that still delivers.
+    fn retired_event_values(
+        &mut self,
+        group: usize,
+        port: Port<EventSink>,
+    ) -> Vec<ValueId<EventSignal>> {
         let lifetimes = self.lifetimes;
-        for wire in lifetimes
+        lifetimes
             .retired_into(port)
             .filter(|wire| wire.length() > Samples::ZERO)
-        {
-            let value = self.event_tap(
-                group,
-                wire.from(),
-                wire.length().get(),
-                wire.sent(),
-                wire.rate(),
-            );
-            values.push(value);
-        }
-        match values[..] {
-            [] => Input::Silence(()),
-            [value] => Input::Value(value),
-            _ => {
-                let rate = values.iter().fold(Rate::ZERO, |total, value| {
-                    total.saturating_add(self.events[value.get() as usize])
-                });
-                let output = self.new_event(rate);
-                let operation = Operation::SumEvents(Sum {
-                    port,
-                    inputs: values.into(),
-                    output,
-                });
-                self.push(group, operation, Vec::new());
-                Input::Value(output)
-            }
-        }
+            .map(|wire| {
+                let line = EventLine {
+                    from: wire.from(),
+                    length: wire.length().get(),
+                    sent: wire.sent(),
+                };
+                self.event_tap(group, line, wire.rate())
+            })
+            .collect()
+    }
+
+    /// The sum of `values`, made in `group`, whose rate is the sum of their rates.
+    fn merge_events(
+        &mut self,
+        group: usize,
+        port: Port<EventSink>,
+        values: Vec<ValueId<EventSignal>>,
+    ) -> ValueId<EventSignal> {
+        let rate = values.iter().fold(Rate::ZERO, |total, value| {
+            total.saturating_add(self.events[value.get() as usize])
+        });
+        let output = self.new_event(rate);
+        let operation = Operation::SumEvents(Sum {
+            port,
+            inputs: values.into(),
+            output,
+        });
+        self.push(group, operation, Vec::new());
+        output
     }
 
     /// What a wire from `from` brings, `slack` frames late.
@@ -409,50 +470,49 @@ impl Lowerer<'_> {
             return self.event_source[&from];
         }
         let rate = self.rates.source(from).unwrap_or(Rate::ZERO);
-        self.event_tap(group, from, slack, sent, rate)
+        let line = EventLine {
+            from,
+            length: slack,
+            sent,
+        };
+        self.event_tap(group, line, rate)
     }
 
-    /// The delay of `length` frames on the event line of `from`, of the events of the plans `sent`,
-    /// as large as `rate`, the rate of the wire it serves;
-    /// made in `group`, the first reader's, if there is none yet. It runs after the group that feeds
-    /// the line. A retired wire's delay reads only what earlier plans fed, so when the feeder comes
-    /// later in the order, the feeder waits for it instead; a line whose source the graph no longer
-    /// has is fed by nothing.
-    fn event_tap(
-        &mut self,
-        group: usize,
-        from: Port<EventSource>,
-        length: usize,
-        sent: Sent,
-        rate: Rate,
-    ) -> ValueId<EventSignal> {
-        if let Some(&tap) = self.event_taps.get(&(from, length, sent)) {
+    /// The delay on the event line `line`, as large as `rate`, the rate of the wire it serves; made in
+    /// `group`, the first reader's, if there is none yet. It runs after the group that feeds the
+    /// line.
+    fn event_tap(&mut self, group: usize, line: EventLine, rate: Rate) -> ValueId<EventSignal> {
+        let key = (line.from, line.length, line.sent);
+        if let Some(&tap) = self.event_taps.get(&key) {
             return tap;
         }
         let output = self.new_event(rate);
-        self.event_taps.insert((from, length, sent), output);
-        let feeder = match self.event_source.get(&from) {
-            Some(&value) => {
-                self.event_fed.insert(value);
-                after(self.group_of[&from.node], group)
-            }
-            None => {
-                if let Some(&feeder) = self.group_of.get(&from.node)
-                    && feeder > group
-                {
-                    self.waiting_feeds.entry(from.node).or_default().push(group);
-                }
-                Vec::new()
-            }
-        };
+        self.event_taps.insert(key, output);
+        let after = self.event_feeder_after(group, line.from);
         let operation = Operation::DelayEvents(Delay {
-            line: from,
-            length: Samples::new(length),
-            sent,
+            line: line.from,
+            length: Samples::new(line.length),
+            sent: line.sent,
             output,
         });
-        self.push(group, operation, feeder);
+        self.push(group, operation, after);
         output
+    }
+
+    /// The groups a delay in `group` on the event line of `from` waits for. A retired wire's delay
+    /// reads only what earlier plans fed, so when the feeder comes later in the order, the feeder
+    /// waits for the delay instead; a line whose source the graph no longer has is fed by nothing.
+    fn event_feeder_after(&mut self, group: usize, from: Port<EventSource>) -> Vec<usize> {
+        if let Some(&value) = self.event_source.get(&from) {
+            self.event_fed.insert(value);
+            return after(self.group_of[&from.node], group);
+        }
+        if let Some(&feeder) = self.group_of.get(&from.node)
+            && feeder > group
+        {
+            self.waiting_feeds.entry(from.node).or_default().push(group);
+        }
+        Vec::new()
     }
 
     /// The delay of `length` frames on the audio line `line`, which `fed` feeds from the group
@@ -511,42 +571,17 @@ impl Lowerer<'_> {
     /// Moves each delay that several groups read to the end of the group that feeds its line, which is
     /// then the end of its task: that group has an edge to each reader, so no chain goes on past it.
     fn move_shared_taps(&mut self) {
-        let mut audio_readers = vec![BTreeSet::new(); self.audio.len()];
-        let mut event_readers = vec![BTreeSet::new(); self.events.len()];
-        for (index, group) in self.groups.iter().enumerate() {
-            for lowered in &group.operations {
-                for value in lowered.operation.reads::<AudioSignal>() {
-                    audio_readers[value.get() as usize].insert(index);
-                }
-                for value in lowered.operation.reads::<EventSignal>() {
-                    event_readers[value.get() as usize].insert(index);
-                }
-            }
-        }
-        for output in &self.outputs {
-            if let Input::Value(value) = output.value {
-                audio_readers[value.get() as usize].insert(self.group_of[&output.node]);
-            }
-        }
+        let readers = self.readers();
         for index in 0..self.groups.len() {
             let operations = std::mem::take(&mut self.groups[index].operations);
             let mut kept = Vec::with_capacity(operations.len());
             for lowered in operations {
-                let readers = match &lowered.operation {
-                    Operation::DelayAudio(delay) => {
-                        audio_readers[delay.output.get() as usize].len()
-                    }
-                    Operation::DelayEvents(delay) => {
-                        event_readers[delay.output.get() as usize].len()
-                    }
-                    _ => 0,
-                };
                 match lowered.after[..] {
-                    [feeder] if readers > 1 => {
+                    [feeder] if readers.of_delay(&lowered.operation) > 1 => {
                         self.groups[feeder].operations.push(LoweredOperation {
                             operation: lowered.operation,
                             after: Vec::new(),
-                        })
+                        });
                     }
                     _ => kept.push(lowered),
                 }
@@ -555,77 +590,143 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Gives an in-place port a copy of its input when the call cannot change the input itself: when
-    /// something else reads it, an output reads it, or it feeds a line. The copy is made in the call's
-    /// group, just before the call.
-    fn copy_kept_inputs(&mut self) {
-        let mut audio_reads = vec![0usize; self.audio.len()];
-        let mut event_reads = vec![0usize; self.events.len()];
-        for group in &self.groups {
+    /// The groups that read each value; an output counts as a reader in its own group.
+    fn readers(&self) -> Readers {
+        let mut readers = Readers {
+            audio: vec![BTreeSet::new(); self.audio.len()],
+            events: vec![BTreeSet::new(); self.events.len()],
+        };
+        for (index, group) in self.groups.iter().enumerate() {
             for lowered in &group.operations {
                 for value in lowered.operation.reads::<AudioSignal>() {
-                    audio_reads[value.get() as usize] += 1;
+                    readers.audio[value.get() as usize].insert(index);
                 }
                 for value in lowered.operation.reads::<EventSignal>() {
-                    event_reads[value.get() as usize] += 1;
+                    readers.events[value.get() as usize].insert(index);
                 }
             }
         }
         for output in &self.outputs {
             if let Input::Value(value) = output.value {
-                audio_reads[value.get() as usize] += 1;
+                readers.audio[value.get() as usize].insert(self.group_of[&output.node]);
             }
         }
+        readers
+    }
+
+    /// Gives an in-place port a copy of its input when the call cannot change the input itself: when
+    /// something else reads it, an output reads it, or it feeds a line. The copy is made in the call's
+    /// group, just before the call.
+    fn copy_kept_inputs(&mut self) {
+        let reads = self.read_counts();
         for index in 0..self.groups.len() {
-            let Some(at) = self.groups[index]
-                .operations
-                .iter()
-                .position(|lowered| matches!(lowered.operation, Operation::Process(_)))
-            else {
-                continue;
-            };
-            let Operation::Process(mut process) =
-                self.groups[index].operations[at].operation.clone()
-            else {
-                unreachable!("found as a Process");
-            };
-            let mut copies = Vec::new();
-            for port in process.audio.in_place.iter_mut() {
-                let value = port.input;
-                let kept = audio_reads[value.get() as usize] > 1 || self.audio_fed.contains(&value);
-                if kept {
-                    let copy = self.new_audio(self.audio[value.get() as usize]);
-                    copies.push(Operation::DuplicateAudio(Duplicate {
-                        input: Input::Value(value),
-                        output: copy,
-                    }));
-                    port.input = copy;
-                }
-            }
-            for port in process.events.in_place.iter_mut() {
-                let value = port.input;
-                let kept = event_reads[value.get() as usize] > 1 || self.event_fed.contains(&value);
-                if kept {
-                    let copy = self.new_event(self.events[value.get() as usize]);
-                    copies.push(Operation::DuplicateEvents(Duplicate {
-                        input: Input::Value(value),
-                        output: copy,
-                    }));
-                    port.input = copy;
-                }
-            }
-            self.groups[index].operations[at].operation = Operation::Process(process);
-            for (offset, operation) in copies.into_iter().enumerate() {
-                self.groups[index].operations.insert(
-                    at + offset,
-                    LoweredOperation {
-                        operation,
-                        after: Vec::new(),
-                    },
-                );
-            }
+            self.copy_kept_inputs_of(index, &reads);
         }
     }
+
+    /// The number of operations and outputs that read each value.
+    fn read_counts(&self) -> ReadCounts {
+        let mut reads = ReadCounts {
+            audio: vec![0; self.audio.len()],
+            events: vec![0; self.events.len()],
+        };
+        for group in &self.groups {
+            for lowered in &group.operations {
+                for value in lowered.operation.reads::<AudioSignal>() {
+                    reads.audio[value.get() as usize] += 1;
+                }
+                for value in lowered.operation.reads::<EventSignal>() {
+                    reads.events[value.get() as usize] += 1;
+                }
+            }
+        }
+        for output in &self.outputs {
+            if let Input::Value(value) = output.value {
+                reads.audio[value.get() as usize] += 1;
+            }
+        }
+        reads
+    }
+
+    /// Copies the kept inputs of the `Process` of group `index`, if it has one, just before the call.
+    fn copy_kept_inputs_of(&mut self, index: usize, reads: &ReadCounts) {
+        let Some(at) = self.groups[index]
+            .operations
+            .iter()
+            .position(|lowered| matches!(lowered.operation, Operation::Process(_)))
+        else {
+            return;
+        };
+        let Operation::Process(mut process) = self.groups[index].operations[at].operation.clone()
+        else {
+            unreachable!("found as a Process");
+        };
+        let mut copies = Vec::new();
+        for port in process.audio.in_place.iter_mut() {
+            let value = port.input;
+            if reads.audio[value.get() as usize] > 1 || self.audio_fed.contains(&value) {
+                let copy = self.new_audio(self.audio[value.get() as usize]);
+                copies.push(Operation::DuplicateAudio(Duplicate {
+                    input: Input::Value(value),
+                    output: copy,
+                }));
+                port.input = copy;
+            }
+        }
+        for port in process.events.in_place.iter_mut() {
+            let value = port.input;
+            if reads.events[value.get() as usize] > 1 || self.event_fed.contains(&value) {
+                let copy = self.new_event(self.events[value.get() as usize]);
+                copies.push(Operation::DuplicateEvents(Duplicate {
+                    input: Input::Value(value),
+                    output: copy,
+                }));
+                port.input = copy;
+            }
+        }
+        self.groups[index].operations[at].operation = Operation::Process(process);
+        for (offset, operation) in copies.into_iter().enumerate() {
+            self.groups[index].operations.insert(
+                at + offset,
+                LoweredOperation {
+                    operation,
+                    after: Vec::new(),
+                },
+            );
+        }
+    }
+}
+
+/// The groups that read each value, by value id.
+struct Readers {
+    audio: Vec<BTreeSet<usize>>,
+    events: Vec<BTreeSet<usize>>,
+}
+
+impl Readers {
+    /// The number of groups that read the value `operation` makes, when it is a delay; else 0.
+    fn of_delay(&self, operation: &Operation) -> usize {
+        match operation {
+            Operation::DelayAudio(delay) => self.audio[delay.output.get() as usize].len(),
+            Operation::DelayEvents(delay) => self.events[delay.output.get() as usize].len(),
+            _ => 0,
+        }
+    }
+}
+
+/// The number of reads of each value, by value id.
+struct ReadCounts {
+    audio: Vec<usize>,
+    events: Vec<usize>,
+}
+
+/// An event line and the delay on it: the source, the length in frames, and the plans whose events
+/// the delay carries.
+#[derive(Clone, Copy)]
+struct EventLine {
+    from: Port<EventSource>,
+    length: usize,
+    sent: Sent,
 }
 
 /// The groups a delay in `group` waits for: the group `feeder` that feeds its line, unless it is the
