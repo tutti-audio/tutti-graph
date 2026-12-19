@@ -22,7 +22,7 @@ pub(super) struct Reach {
 impl Reach {
     /// The transitive closure of the task graph's edges, walked from the last task back: every edge
     /// leads to a later task.
-    fn of(draft: &Draft) -> Self {
+    fn new(draft: &Draft) -> Self {
         let count = draft.tasks.len();
         let words_per_row = count.div_ceil(64);
         let mut bits = vec![0u64; count * words_per_row];
@@ -64,10 +64,10 @@ pub(super) fn check(
     derived: &Derived,
     dataflow: &Dataflow,
 ) -> Result<Reach, VerifyError> {
-    let reach = Reach::of(draft);
+    let reach = Reach::new(draft);
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
-    let feeds = Feeds::of(graph, draft, derived, dataflow)?;
+    let feeds = Feeds::new(graph, draft, derived, dataflow)?;
     for (&(line, _), tap) in &dataflow.audio_taps {
         let feeder = feeds.audio[&line];
         check_tap(AnyLineSource::Audio(line), tap.at, feeder, &reach)?;
@@ -92,7 +92,7 @@ fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), V
         for &reader in &access.readers[value] {
             if !reach.before(writer, reader) {
                 return Err(VerifyError::ReadBeforeWrite {
-                    value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
+                    value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
                     writer,
                     reader,
                 });
@@ -126,7 +126,7 @@ struct Feeds {
 impl Feeds {
     /// The feeds of the lines the graph needs: a source's line is fed by its node's call, an output's
     /// line by the sum of its wires.
-    fn of(
+    fn new(
         graph: &Graph,
         draft: &Draft,
         derived: &Derived,
@@ -208,7 +208,7 @@ fn check_in_place<K: PerSignal>(
             if still_read {
                 return Err(VerifyError::InPlaceInputStillRead {
                     at,
-                    value: AnyValueId::of(value),
+                    value: AnyValueId::from(value),
                     reader,
                 });
             }
@@ -216,7 +216,7 @@ fn check_in_place<K: PerSignal>(
         if let Some(&line) = feeds.get(&value) {
             return Err(VerifyError::InPlaceOnLine {
                 at,
-                value: AnyValueId::of(value),
+                value: AnyValueId::from(value),
                 line,
             });
         }

@@ -23,7 +23,7 @@ pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
 pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<PlanDerived, VerifyError> {
-    let derived = Derived::of(graph);
+    let derived = Derived::new(graph);
     let dataflow = form::check(graph, draft, &derived)?;
     let reach = order::check(graph, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
@@ -143,7 +143,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
 
     fn reading(input: Input<Self>) -> Reading {
         match input {
-            Input::Value(value) => Reading::Value(AnyValueId::of(value)),
+            Input::Value(value) => Reading::Value(AnyValueId::from(value)),
             Input::Silence(silence) => Reading::Silence(Self::silence_units(silence)),
         }
     }

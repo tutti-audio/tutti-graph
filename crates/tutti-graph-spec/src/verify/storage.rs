@@ -65,8 +65,8 @@ fn occupants<K: PerSignal>(
             let (input, output) = (port.input.get() as usize, port.output.get() as usize);
             if arena.offsets[input] != arena.offsets[output] {
                 return Err(VerifyError::InPlaceOffsets {
-                    input: AnyValueId::of(port.input),
-                    output: AnyValueId::of(port.output),
+                    input: AnyValueId::from(port.input),
+                    output: AnyValueId::from(port.output),
                 });
             }
             is_output[output] = true;
@@ -136,8 +136,8 @@ fn check_signal<K: PerSignal>(
                     (occupant.head, other.head)
                 };
                 return Err(VerifyError::UnorderedOverlap {
-                    first: AnyValueId::of(first),
-                    second: AnyValueId::of(second),
+                    first: AnyValueId::from(first),
+                    second: AnyValueId::from(second),
                 });
             }
         }

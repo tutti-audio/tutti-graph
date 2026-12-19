@@ -46,9 +46,9 @@ pub fn draft(graph: &Graph, weights: &Weights, strategy: &Strategy) -> Result<Dr
             return Err(CompileError::ArenaTooLarge { signal, units });
         }
     }
-    let edges = GroupEdges::of(&lowered);
+    let edges = GroupEdges::new(&lowered);
     let chains = strategy.cluster.chains(&edges);
-    let dependencies = Dependencies::of(&lowered, &edges, &chains);
+    let dependencies = Dependencies::new(&lowered, &edges, &chains);
     let tasks = strategy.order.order(dependencies, weights);
     let storage = strategy.place.place(&PlaceInput {
         lowered: &lowered,

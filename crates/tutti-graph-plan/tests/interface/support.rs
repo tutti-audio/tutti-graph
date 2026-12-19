@@ -233,7 +233,7 @@ pub(crate) struct Readings {
 }
 
 impl Readings {
-    pub(crate) fn of(plan: &Plan) -> Self {
+    pub(crate) fn new(plan: &Plan) -> Self {
         let tasks = &plan.draft().tasks;
         let mut depth = vec![1usize; tasks.len()];
         // Every edge leads to a later task, so one pass from the last task back finds each depth.

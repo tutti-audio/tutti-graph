@@ -9,7 +9,7 @@ use tutti_graph_spec::{Graph, NodeKey, Plan, Port, Wire};
 use tutti_units::{Latency, Samples};
 
 fn stats_of(graph: &Graph, strategy: &Strategy) -> Readings {
-    Readings::of(&compile(graph, &Weights::default(), strategy).unwrap())
+    Readings::new(&compile(graph, &Weights::default(), strategy).unwrap())
 }
 
 fn stats(graph: &Graph) -> Readings {

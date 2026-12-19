@@ -1,6 +1,6 @@
 //! The two signals of a graph, audio and events, and what differs between them in a program.
 
-use crate::program::{Delay, Duplicate, InPlace, Operation, Process, Sum};
+use crate::program::{InPlace, Process};
 use crate::wire::{NodeKey, Port};
 use core::fmt;
 use core::hash::Hash;
@@ -56,18 +56,6 @@ pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'st
 
     /// The units the silence a port reads takes.
     fn silence_units(silence: Self::Silence) -> u64;
-
-    /// The ports of `process` of this signal.
-    fn ports(process: &Process) -> &crate::program::PortValues<Self>;
-
-    /// `operation` as a sum of this signal.
-    fn sum_of(operation: &Operation) -> Option<&Sum<Self>>;
-
-    /// `operation` as a delay of this signal.
-    fn delay_of(operation: &Operation) -> Option<&Delay<Self>>;
-
-    /// `operation` as a copy of this signal.
-    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>>;
 }
 
 /// What feeds an audio delay line: an audio source port, or the sum of the wires into a graph output.
@@ -118,31 +106,6 @@ impl SignalKind for AudioSignal {
     fn silence_units(silence: ChannelCount) -> u64 {
         silence.count() as u64
     }
-
-    fn ports(process: &Process) -> &crate::program::PortValues<Self> {
-        &process.audio
-    }
-
-    fn sum_of(operation: &Operation) -> Option<&Sum<Self>> {
-        match operation {
-            Operation::SumAudio(sum) => Some(sum),
-            _ => None,
-        }
-    }
-
-    fn delay_of(operation: &Operation) -> Option<&Delay<Self>> {
-        match operation {
-            Operation::DelayAudio(delay) => Some(delay),
-            _ => None,
-        }
-    }
-
-    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>> {
-        match operation {
-            Operation::DuplicateAudio(copy) => Some(copy),
-            _ => None,
-        }
-    }
 }
 
 impl SignalKind for EventSignal {
@@ -159,34 +122,9 @@ impl SignalKind for EventSignal {
     fn silence_units((): ()) -> u64 {
         0
     }
-
-    fn ports(process: &Process) -> &crate::program::PortValues<Self> {
-        &process.events
-    }
-
-    fn sum_of(operation: &Operation) -> Option<&Sum<Self>> {
-        match operation {
-            Operation::SumEvents(sum) => Some(sum),
-            _ => None,
-        }
-    }
-
-    fn delay_of(operation: &Operation) -> Option<&Delay<Self>> {
-        match operation {
-            Operation::DelayEvents(delay) => Some(delay),
-            _ => None,
-        }
-    }
-
-    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>> {
-        match operation {
-            Operation::DuplicateEvents(copy) => Some(copy),
-            _ => None,
-        }
-    }
 }
 
 /// The in-place ports of `process` of signal `K`: each with the value it holds on entry and after.
 pub(crate) fn in_place<K: SignalKind>(process: &Process) -> &[InPlace<K>] {
-    &K::ports(process).in_place
+    &process.ports::<K>().in_place
 }

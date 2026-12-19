@@ -61,7 +61,7 @@ struct Chains {
 
 impl Chains {
     /// The chains of the `count` values of signal `K` in `tasks`.
-    fn of<K: SignalKind>(tasks: &TaskGraph, count: usize) -> Self {
+    fn new<K: SignalKind>(tasks: &TaskGraph, count: usize) -> Self {
         let mut chains = Self {
             parent: (0..count).collect(),
             in_place_output: vec![false; count],
@@ -70,7 +70,7 @@ impl Chains {
             let Operation::Process(process) = operation else {
                 continue;
             };
-            for port in K::ports(process).in_place.iter() {
+            for port in process.ports::<K>().in_place.iter() {
                 let (input, output) = (port.input.get() as usize, port.output.get() as usize);
                 chains.in_place_output[output] = true;
                 let (a, b) = (
@@ -119,7 +119,7 @@ fn occupants_of<K: SignalKind>(tasks: &TaskGraph, values: Vec<Value>) -> (Vec<Va
     let Chains {
         mut parent,
         in_place_output,
-    } = Chains::of::<K>(tasks, count);
+    } = Chains::new::<K>(tasks, count);
     let mut slot_of_root: Vec<Option<usize>> = vec![None; count];
     let mut occupant_of = vec![0usize; count];
     let mut occupants: Vec<Value> = Vec::new();
@@ -348,7 +348,7 @@ pub struct BestFit;
 impl Place for BestFit {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
         let (audio, events, pinned) = lengths(input);
-        let reach = Reach::of_tasks(input.tasks);
+        let reach = Reach::from_tasks(input.tasks);
         let (audio_offsets, audio_len) = place_values::<AudioSignal>(
             input.tasks,
             values_of::<AudioSignal>(input.tasks, &audio, &pinned),
@@ -440,7 +440,7 @@ fn colour_chains<K: SignalKind>(
     lengths: &[usize],
     intervals: &[(usize, usize)],
 ) -> (Vec<usize>, Vec<usize>) {
-    let (chain_of, chains) = Chains::of::<K>(tasks, lengths.len()).indices();
+    let (chain_of, chains) = Chains::new::<K>(tasks, lengths.len()).indices();
     let mut chain_lengths = vec![0usize; chains];
     let mut chain_intervals = vec![(usize::MAX, 0usize); chains];
     for (value, &chain) in chain_of.iter().enumerate() {

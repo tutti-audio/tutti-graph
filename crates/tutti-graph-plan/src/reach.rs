@@ -57,7 +57,7 @@ impl Reach {
     }
 
     /// The reachability of the edges of `tasks`, walked from the last task back.
-    pub(crate) fn of_tasks(tasks: &TaskGraph) -> Self {
+    pub(crate) fn from_tasks(tasks: &TaskGraph) -> Self {
         Self::walk(tasks.len(), (0..tasks.len()).rev(), |task| {
             successors(tasks, task)
         })

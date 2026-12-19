@@ -25,7 +25,7 @@ pub(super) struct Derived {
 }
 
 impl Derived {
-    pub(super) fn of(graph: &Graph) -> Self {
+    pub(super) fn new(graph: &Graph) -> Self {
         let latency: BTreeMap<NodeKey, Latency> = graph
             .nodes()
             .chain(graph.outputs())

@@ -12,6 +12,7 @@
 
 use crate::signal::{AudioSignal, EventSignal, SignalKind};
 use crate::wire::NodeKey;
+use core::any::Any;
 use core::fmt;
 use core::marker::PhantomData;
 use tutti_units::Samples;
@@ -176,6 +177,18 @@ pub struct Process {
 }
 
 impl Process {
+    /// The ports of signal `K`.
+    ///
+    /// # Panics
+    ///
+    /// Never: [`SignalKind`] is sealed, so `K` is audio or events.
+    #[must_use]
+    pub fn ports<K: SignalKind>(&self) -> &PortValues<K> {
+        downcast(&self.audio)
+            .or_else(|| downcast(&self.events))
+            .expect("a signal is audio or events")
+    }
+
     /// A call of `node` over `audio` and `events`.
     #[must_use]
     pub const fn new(
@@ -242,11 +255,41 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// The operation as a sum of signal `K`, if it is one.
+    #[must_use]
+    pub fn as_sum<K: SignalKind>(&self) -> Option<&Sum<K>> {
+        match self {
+            Self::SumAudio(sum) => downcast(sum),
+            Self::SumEvents(sum) => downcast(sum),
+            _ => None,
+        }
+    }
+
+    /// The operation as a delay of signal `K`, if it is one.
+    #[must_use]
+    pub fn as_delay<K: SignalKind>(&self) -> Option<&Delay<K>> {
+        match self {
+            Self::DelayAudio(delay) => downcast(delay),
+            Self::DelayEvents(delay) => downcast(delay),
+            _ => None,
+        }
+    }
+
+    /// The operation as a copy of signal `K`, if it is one.
+    #[must_use]
+    pub fn as_duplicate<K: SignalKind>(&self) -> Option<&Duplicate<K>> {
+        match self {
+            Self::DuplicateAudio(copy) => downcast(copy),
+            Self::DuplicateEvents(copy) => downcast(copy),
+            _ => None,
+        }
+    }
+
     /// The values of signal `K` the operation reads, before it writes any. The input of an in-place
     /// port is read.
     pub fn reads<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Process(process) => Some(K::ports(process)),
+            Self::Process(process) => Some(process.ports::<K>()),
             _ => None,
         };
         let inputs = ports.into_iter().flat_map(|ports| {
@@ -256,10 +299,11 @@ impl Operation {
             });
             plain.chain(ports.in_place.iter().map(|port| port.input))
         });
-        let summed = K::sum_of(self)
+        let summed = self
+            .as_sum::<K>()
             .into_iter()
             .flat_map(|sum| sum.inputs.iter().copied());
-        let copied = K::duplicate_of(self).and_then(|copy| match copy.input {
+        let copied = self.as_duplicate::<K>().and_then(|copy| match copy.input {
             Input::Value(value) => Some(value),
             Input::Silence(_) => None,
         });
@@ -269,16 +313,16 @@ impl Operation {
     /// The values of signal `K` the operation writes. The output of an in-place port is written.
     pub fn writes<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Process(process) => Some(K::ports(process)),
+            Self::Process(process) => Some(process.ports::<K>()),
             _ => None,
         };
         let outputs = ports.into_iter().flat_map(|ports| {
             let plain = ports.outputs.iter().copied();
             plain.chain(ports.in_place.iter().map(|port| port.output))
         });
-        let summed = K::sum_of(self).map(|sum| sum.output);
-        let delayed = K::delay_of(self).map(|delay| delay.output);
-        let copied = K::duplicate_of(self).map(|copy| copy.output);
+        let summed = self.as_sum::<K>().map(|sum| sum.output);
+        let delayed = self.as_delay::<K>().map(|delay| delay.output);
+        let copied = self.as_duplicate::<K>().map(|copy| copy.output);
         outputs.chain(summed).chain(delayed).chain(copied)
     }
 }
@@ -368,4 +412,10 @@ impl<K: SignalKind> DelayLines<K> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+/// `value` as a `T`, when it is one: how an operation of a concrete signal is read as one of the
+/// generic signal `K`.
+fn downcast<S: Any, T: Any>(value: &S) -> Option<&T> {
+    (value as &dyn Any).downcast_ref()
 }

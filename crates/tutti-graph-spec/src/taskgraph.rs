@@ -111,7 +111,7 @@ impl Successors {
     }
 
     /// The successors of `task`: empty for a task past the last.
-    fn of(&self, task: TaskId) -> &[TaskId] {
+    fn get(&self, task: TaskId) -> &[TaskId] {
         let row = task.index();
         let (Some(&start), Some(&end)) = (self.offsets.get(row), self.offsets.get(row + 1)) else {
             return &[];
@@ -269,7 +269,7 @@ impl TaskGraph {
     /// The tasks that wait for `task`, in task order: empty for a task past the last.
     #[must_use]
     pub fn successors(&self, task: TaskId) -> &[TaskId] {
-        self.successors.of(task)
+        self.successors.get(task)
     }
 
     /// The in-degree of each task: how many tasks it waits for.

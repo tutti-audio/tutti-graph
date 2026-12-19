@@ -47,17 +47,20 @@ fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operat
         .cloned()
         .collect();
     assert_eq!(taps_and_sum.len(), 3);
-    assert_eq!(weights.of_task(&Task::new(M, taps_and_sum)), Duration::ZERO);
-    assert_eq!(weights.of_task(&task), micros(40));
+    assert_eq!(
+        weights.task_weight(&Task::new(M, taps_and_sum)),
+        Duration::ZERO
+    );
+    assert_eq!(weights.task_weight(&task), micros(40));
     // B was never measured, so its task is unmeasured.
-    assert_eq!(weights.of_task(&task_of(B)), Weights::UNMEASURED);
+    assert_eq!(weights.task_weight(&task_of(B)), Weights::UNMEASURED);
     let weights = Weights::from_iter([
         (S, micros(10)),
         (A, micros(20)),
         (M, micros(40)),
         (B, micros(7)),
     ]);
-    assert_eq!(weights.of_task(&task_of(B)), micros(7));
+    assert_eq!(weights.task_weight(&task_of(B)), micros(7));
 }
 
 #[test]
@@ -71,12 +74,12 @@ fn a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add
             .cloned(),
     );
     let weights = Weights::from_iter([(S, micros(10)), (A, micros(20))]);
-    assert_eq!(weights.of_task(&chain), micros(30));
+    assert_eq!(weights.task_weight(&chain), micros(30));
     // A sum past `Duration::MAX` saturates to the unmeasured weight and never wraps or panics.
     let weights = Weights::from_iter([(S, Duration::MAX), (A, micros(1))]);
-    assert_eq!(weights.of_task(&chain), Weights::UNMEASURED);
+    assert_eq!(weights.task_weight(&chain), Weights::UNMEASURED);
     let weights = Weights::from_iter([(S, micros(10))]);
-    assert_eq!(weights.of_task(&chain), Weights::UNMEASURED);
+    assert_eq!(weights.task_weight(&chain), Weights::UNMEASURED);
 }
 
 #[test]

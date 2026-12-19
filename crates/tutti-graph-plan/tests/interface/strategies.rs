@@ -10,7 +10,7 @@ use tutti_graph_spec::{
 };
 
 fn stats(graph: &Graph, strategy: &Strategy) -> Readings {
-    Readings::of(&compile(graph, &Weights::default(), strategy).unwrap())
+    Readings::new(&compile(graph, &Weights::default(), strategy).unwrap())
 }
 
 fn random_weights(graph: &Graph, seed: u64) -> Weights {
@@ -170,7 +170,7 @@ fn task_weights(plan: &Plan, weights: &Weights) -> Vec<u128> {
     plan.draft()
         .tasks
         .tasks()
-        .map(|(_, task)| weights.nanos_of_task(task))
+        .map(|(_, task)| weights.task_weight_nanos(task))
         .collect()
 }
 

@@ -36,9 +36,8 @@ pub enum AnyValueId {
     Event(ValueId<EventSignal>),
 }
 
-impl AnyValueId {
-    /// The value `value` of signal `K`.
-    pub(crate) const fn of<K: SignalKind>(value: ValueId<K>) -> Self {
+impl<K: SignalKind> From<ValueId<K>> for AnyValueId {
+    fn from(value: ValueId<K>) -> Self {
         match K::SIGNAL {
             Signal::Audio => Self::Audio(ValueId::new(value.get())),
             Signal::Event => Self::Event(ValueId::new(value.get())),

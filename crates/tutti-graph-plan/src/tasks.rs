@@ -31,7 +31,7 @@ struct Writers {
 }
 
 impl Writers {
-    fn of(lowered: &Lowered) -> Self {
+    fn new(lowered: &Lowered) -> Self {
         let mut writers = Self {
             audio: vec![usize::MAX; lowered.audio.len()],
             events: vec![usize::MAX; lowered.events.len()],
@@ -80,9 +80,9 @@ fn reads_of(group: &Group) -> Vec<AnyValue> {
 impl GroupEdges {
     /// The edges of `lowered`.
     #[must_use]
-    pub fn of(lowered: &Lowered) -> Self {
+    pub fn new(lowered: &Lowered) -> Self {
         let groups = lowered.groups.len();
-        let writers = Writers::of(lowered);
+        let writers = Writers::new(lowered);
         let group_of_node: BTreeMap<NodeKey, usize> = lowered
             .groups
             .iter()
@@ -139,7 +139,7 @@ impl Dependencies {
     /// The tasks of `chains`, which partition the groups of `lowered`, and the edges `edges` induces between them.
     /// A cluster that holds no operation (an output with no tap and no sum) is dropped.
     #[must_use]
-    pub fn of(lowered: &Lowered, edges: &GroupEdges, chains: &[Vec<usize>]) -> Self {
+    pub fn new(lowered: &Lowered, edges: &GroupEdges, chains: &[Vec<usize>]) -> Self {
         let mut task_of_group = vec![usize::MAX; lowered.groups.len()];
         let mut tasks = Vec::new();
         for chain in chains {

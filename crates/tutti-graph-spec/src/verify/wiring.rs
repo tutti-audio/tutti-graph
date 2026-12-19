@@ -111,7 +111,7 @@ impl Wiring<'_> {
             let Some(Operation::Process(process)) = self.draft.tasks.operation(at) else {
                 unreachable!("process_of names a Process");
             };
-            return Ok(source_value(K::ports(process), from.index)
+            return Ok(source_value(process.ports::<K>(), from.index)
                 .expect("the form check counted the ports"));
         }
         let line = K::wire_line(from);
@@ -125,7 +125,7 @@ impl Wiring<'_> {
     }
 
     /// The sum of the sink `port`, whose wires bring `sources`: it adds their values in source order.
-    fn sum_of<K: PerSignal>(
+    fn sum_value<K: PerSignal>(
         &mut self,
         port: Port<K::SinkEnd>,
         sources: &[Port<K::SourceEnd>],
@@ -142,7 +142,7 @@ impl Wiring<'_> {
             .draft
             .tasks
             .operation(at)
-            .and_then(K::sum_of)
+            .and_then(Operation::as_sum::<K>)
             .expect("sums names a sum of this signal");
         let expected: Vec<ValueId<K>> = sources
             .iter()
@@ -151,8 +151,8 @@ impl Wiring<'_> {
         if *sum.inputs != *expected {
             return Err(VerifyError::WrongSumInputs {
                 at,
-                expected: expected.iter().copied().map(AnyValueId::of).collect(),
-                found: sum.inputs.iter().copied().map(AnyValueId::of).collect(),
+                expected: expected.iter().copied().map(AnyValueId::from).collect(),
+                found: sum.inputs.iter().copied().map(AnyValueId::from).collect(),
             });
         }
         self.claimed.insert(at);
@@ -169,7 +169,7 @@ impl Wiring<'_> {
         Ok(match sources.as_slice() {
             [] => Input::Silence(silence),
             &[from] => Input::Value(self.value_of::<K>(from, port)?),
-            _ => Input::Value(self.sum_of::<K>(port, &sources)?),
+            _ => Input::Value(self.sum_value::<K>(port, &sources)?),
         })
     }
 
@@ -196,7 +196,7 @@ impl Wiring<'_> {
                 .draft
                 .tasks
                 .operation(copy_at)
-                .and_then(K::duplicate_of)
+                .and_then(Operation::as_duplicate::<K>)
                 .expect("copies names a copy");
             self.claimed.insert(copy_at);
             found = copy.input;
@@ -232,7 +232,7 @@ impl Wiring<'_> {
             Some(line) if slack > 0 => {
                 if let AudioLineSource::Output(_) = line {
                     let sources = AudioSignal::sources(self.graph, port);
-                    self.sum_of::<AudioSignal>(port, &sources)?;
+                    self.sum_value::<AudioSignal>(port, &sources)?;
                 }
                 let tap = self.dataflow.audio_taps.get(&(line, slack)).ok_or(
                     VerifyError::MissingDelay {

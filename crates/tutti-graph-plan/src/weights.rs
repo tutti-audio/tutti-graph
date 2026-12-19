@@ -33,7 +33,7 @@ impl Weights {
 
     /// The weight of `task`: the saturating sum of the weights of its operations.
     #[must_use]
-    pub fn of_task(&self, task: &Task) -> Duration {
+    pub fn task_weight(&self, task: &Task) -> Duration {
         task.operations
             .iter()
             .map(|operation| match operation {
@@ -49,7 +49,7 @@ impl Weights {
     /// number wide enough that the sum over a whole graph of unmeasured nodes does not wrap. The priorities and
     /// the critical path are computed from it.
     #[must_use]
-    pub fn nanos_of_task(&self, task: &Task) -> u128 {
+    pub fn task_weight_nanos(&self, task: &Task) -> u128 {
         task.operations
             .iter()
             .map(|operation| match operation {

@@ -107,7 +107,7 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
             .is_some_and(|end| end <= u64::from(arena.len));
         if !inside {
             return Err(VerifyError::ValueOutsideArena {
-                value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
+                value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
                 offset,
                 length,
                 arena_len: arena.len,
@@ -157,7 +157,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
     let mut readers: Vec<Vec<OperationId>> = vec![Vec::new(); count];
     let unknown = |at, value: ValueId<K>| VerifyError::UnknownValue {
         at,
-        value: AnyValueId::of(value),
+        value: AnyValueId::from(value),
     };
     for (at, operation) in draft.tasks.operations() {
         for value in operation.reads::<K>() {
@@ -172,7 +172,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
                 .ok_or_else(|| unknown(at, value))?;
             if let Some(first) = slot.replace(at) {
                 return Err(VerifyError::DuplicateWriter {
-                    value: AnyValueId::of(value),
+                    value: AnyValueId::from(value),
                     first,
                     second: at,
                 });
@@ -184,7 +184,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
         .enumerate()
         .map(|(value, at)| {
             at.ok_or(VerifyError::MissingWriter {
-                value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
+                value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -389,7 +389,7 @@ fn operation_size<K: PerSignal>(
 fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, OperationId>, VerifyError> {
     let mut sums = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Some(sum) = K::sum_of(operation) else {
+        let Some(sum) = operation.as_sum::<K>() else {
             continue;
         };
         let found = K::size(draft, sum.output);
@@ -422,7 +422,7 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
 fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>, VerifyError> {
     let mut taps: Taps<K> = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Some(delay) = K::delay_of(operation) else {
+        let Some(delay) = operation.as_delay::<K>() else {
             continue;
         };
         let line = K::lines(derived)
@@ -462,7 +462,7 @@ fn check_copies<K: PerSignal>(
 ) -> Result<BTreeMap<ValueId<K>, OperationId>, VerifyError> {
     let mut copies = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Some(copy) = K::duplicate_of(operation) else {
+        let Some(copy) = operation.as_duplicate::<K>() else {
             continue;
         };
         operation_size::<K>(

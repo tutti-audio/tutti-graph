@@ -51,7 +51,7 @@ pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
             .map(|to| b_level[to])
             .max()
             .unwrap_or(0);
-        b_level[task] = weights.nanos_of_task(&tasks.task_list()[task]) + after;
+        b_level[task] = weights.task_weight_nanos(&tasks.task_list()[task]) + after;
     }
     b_level
 }
@@ -102,7 +102,7 @@ impl Order for CriticalPath {
                 .map(|&to| b_level[to])
                 .max()
                 .unwrap_or(0);
-            b_level[task] = weights.nanos_of_task(&tasks[task]) + after;
+            b_level[task] = weights.task_weight_nanos(&tasks[task]) + after;
         }
         let priority = dense_ranks(&b_level);
         assemble(tasks, &reduced, priority)
@@ -134,8 +134,8 @@ impl Order for StageLayers {
                 .cmp(&layer[b])
                 .then(
                     weights
-                        .nanos_of_task(&tasks[b])
-                        .cmp(&weights.nanos_of_task(&tasks[a])),
+                        .task_weight_nanos(&tasks[b])
+                        .cmp(&weights.task_weight_nanos(&tasks[a])),
                 )
                 .then(tasks[a].head.cmp(&tasks[b].head))
         });
