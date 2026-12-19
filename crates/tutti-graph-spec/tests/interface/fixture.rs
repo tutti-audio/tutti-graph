@@ -10,7 +10,7 @@
 //! Arrivals: `S`, `A` and `B` 0, `M` and `Out` 256, so the alignment is 256. The wire from `A` waits
 //! 192 frames and the event wire from `S` 256. The maximum block is 128 frames, so the event line
 //! holds `16 * (ceil(256 / 128) + 1) = 48` events; the draft records its size as the capacity of `S`, 16, which is also
-//! the size of its tap. The tasks are the chains `S`, `A`, `B` and `M` with `Out`.
+//! the size of its delay. The tasks are the chains `S`, `A`, `B` and `M` with `Out`.
 
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
@@ -196,9 +196,9 @@ fn process(
 
 /// The draft of the diamond, as `model.md` part 2c lists it.
 ///
-/// Audio values: `a0` the output of `S`, `a1` of `A`, `a2` of `B`, `a3` the tap of 192 frames on the line
+/// Audio values: `a0` the output of `S`, `a1` of `A`, `a2` of `B`, `a3` the delay of 192 frames on the line
 /// of `A`, `a4` the sum of `a3` and `a2`, `a5` the output of `M`. Event values: `e0` the events of `S`,
-/// `e1` the tap of 256 frames on the line of `S`.
+/// `e1` the delay of 256 frames on the line of `S`.
 pub(crate) fn diamond() -> (Topology, Draft) {
     let (topology, ports) = diamond_graph();
     let v = |id| Input::Value(audio_value(id));
@@ -339,7 +339,7 @@ pub(crate) struct OutputLines {
 /// ```
 ///
 /// The alignment is 200. Audio values: `a0` of `P`, `a1` of `Q`, `a2` of `L`, `a3` the sum of `a0`
-/// and `a1`, `a4` the tap of 200 frames on the line of that sum, `a5` the tap of 200 on the line of `P`.
+/// and `a1`, `a4` the delay of 200 frames on the line of that sum, `a5` the delay of 200 on the line of `P`.
 pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;

@@ -497,7 +497,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     let s_line = AudioLineSource::Source(s_port.end());
     let n_line = AudioLineSource::Source(Port::new(N, n_audio).end());
     let none = || PortValues::<EventSignal>::new([], [], []);
-    // Values: a0 S, a1 L, a2 N's output, a3 and a4 the taps on the lines of S and N, a5 the sum into
+    // Values: a0 S, a1 L, a2 N's output, a3 and a4 the delays on the lines of S and N, a5 the sum into
     // M (of S, N and L, in key order), a6 the copy N changes. N's chain a6 -> a2 is at offset 10. N's event port has no wire: it
     // changes e1, a copy of silence, into e2.
     let tasks = layered(vec![

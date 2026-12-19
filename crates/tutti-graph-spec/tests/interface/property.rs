@@ -3,7 +3,7 @@
 //! The simulator holds the arena as a row of numbers and a delay line as one number. A value writes every
 //! number of its range and reads them all back, so a clobber of any part shows. `NodeCall` is a
 //! deterministic function of its input values and feeds the line of each output port that has one,
-//! `Sum` wraps-adds, a tap is a function of its line's cell and its length. It runs the tasks in every order
+//! `Sum` wraps-adds, a delay is a function of its line's cell and its length. It runs the tasks in every order
 //! the task graph allows (every linear extension, for a graph this small) over an arena that starts as
 //! garbage, and compares what every operation read and what the outputs hold with the serial run, which
 //! gives every value a place of its own.
@@ -372,13 +372,13 @@ fn the_simulator_sees_a_clobber() {
 }
 
 #[test]
-fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
-    // The tap on the line of A moves into the task of S, before A's `NodeCall` feeds the line.
+fn the_simulator_sees_a_delay_that_runs_before_its_line_is_fed() {
+    // The delay on the line of A moves into the task of S, before A's `NodeCall` feeds the line.
     let (topology, mut draft) = diamond();
     let lines = lines_of(&topology, &draft);
     edit_stages(&mut draft, |stages| {
-        let tap = stages[2][0].1.remove(0);
-        stages[0][0].1.push(tap);
+        let delay = stages[2][0].1.remove(0);
+        stages[0][0].1.push(delay);
     });
     assert!(
         Plan::verify(

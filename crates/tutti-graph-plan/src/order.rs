@@ -6,7 +6,7 @@ use crate::tasks::Dependencies;
 use crate::weights::Weights;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use tutti_graph_spec::{Priority, Task, TaskGraph, TaskHandle};
+use tutti_graph_spec::{BitMatrix, Priority, Task, TaskGraph, TaskHandle};
 
 /// A task graph of `tasks` whose edges are `successors` (indices into `tasks`, every edge leading to a higher index)
 /// and whose priority is `priority`. The tasks keep their numbers.
@@ -81,18 +81,16 @@ impl Order for CriticalPath {
         // An edge is implied when another successor of its source leads to its target. A successor that
         // another leads to has a higher number, so one pass in that order finds them.
         let mut reduced: Vec<Vec<usize>> = Vec::with_capacity(count);
-        let mut covered = vec![0u64; reach.words()];
+        let mut covered = BitMatrix::new(1, count);
         for list in &successors {
-            covered.fill(0);
+            covered.clear_row(0);
             let mut kept = Vec::new();
             for &to in list {
-                if covered[to / 64] >> (to % 64) & 1 == 1 {
+                if covered.contains(0, to) {
                     continue;
                 }
                 kept.push(to);
-                for (word, bits) in covered.iter_mut().zip(reach.row(to)) {
-                    *word |= bits;
-                }
+                covered.union_row_from(0, reach.table(), to);
             }
             reduced.push(kept);
         }

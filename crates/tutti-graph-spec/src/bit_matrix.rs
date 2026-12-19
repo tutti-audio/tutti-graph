@@ -1,0 +1,158 @@
+//! [`BitMatrix`], a table of bits for the relations a compile and its verifier compute over tasks and values.
+
+/// The number of bits in one word of a row.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// A table of `rows` by `columns` bits: one relation over small integers, such as "task `row` leads to task
+/// `column`".
+///
+/// A row is a run of `u64` words, so combining two rows costs one pass over the words. The table is built on the
+/// control side and never grows.
+///
+/// A method that takes a `row` or a `column` panics when it is out of range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BitMatrix {
+    columns: usize,
+    words_per_row: usize,
+    words: Vec<u64>,
+}
+
+impl BitMatrix {
+    /// A table of `rows` by `columns` bits, all clear.
+    #[must_use]
+    pub fn new(rows: usize, columns: usize) -> Self {
+        let words_per_row = columns.div_ceil(WORD_BITS);
+        Self {
+            columns,
+            words_per_row,
+            words: vec![0; rows * words_per_row],
+        }
+    }
+
+    /// The number of rows.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.words
+            .len()
+            .checked_div(self.words_per_row)
+            .unwrap_or(0)
+    }
+
+    /// The number of columns.
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// Whether the bit at `row` and `column` is set.
+    ///
+    /// # Panics
+    ///
+    /// If `row` or `column` is out of range.
+    #[must_use]
+    pub fn contains(&self, row: usize, column: usize) -> bool {
+        assert!(column < self.columns, "the column is in range");
+        self.words[row * self.words_per_row + column / WORD_BITS] >> (column % WORD_BITS) & 1 == 1
+    }
+
+    /// Sets the bit at `row` and `column`.
+    ///
+    /// # Panics
+    ///
+    /// If `row` or `column` is out of range.
+    pub fn insert(&mut self, row: usize, column: usize) {
+        assert!(column < self.columns, "the column is in range");
+        self.words[row * self.words_per_row + column / WORD_BITS] |= 1 << (column % WORD_BITS);
+    }
+
+    /// Clears every bit of `row`.
+    pub fn clear_row(&mut self, row: usize) {
+        self.row_mut(row).fill(0);
+    }
+
+    /// Sets every bit of `row`, in every column.
+    pub fn fill_row(&mut self, row: usize) {
+        let last_bits = self.columns % WORD_BITS;
+        let words = self.row_mut(row);
+        words.fill(u64::MAX);
+        if last_bits != 0
+            && let Some(last) = words.last_mut()
+        {
+            *last = (1 << last_bits) - 1;
+        }
+    }
+
+    /// Sets in `into` every bit that is set in row `from`: the union of the two rows.
+    pub fn union_row(&mut self, into: usize, from: usize) {
+        for word in 0..self.words_per_row {
+            let bits = self.words[from * self.words_per_row + word];
+            self.words[into * self.words_per_row + word] |= bits;
+        }
+    }
+
+    /// Sets in row `into` of `self` every bit that is set in row `from` of `other`, a table of the same columns.
+    ///
+    /// # Panics
+    ///
+    /// If the tables have different columns, or a row is out of range.
+    pub fn union_row_from(&mut self, into: usize, other: &Self, from: usize) {
+        assert_eq!(
+            self.columns, other.columns,
+            "the tables have the same columns"
+        );
+        for (word, &bits) in self.row_mut(into).iter_mut().zip(other.row(from)) {
+            *word |= bits;
+        }
+    }
+
+    /// Keeps in row `into` of `self` only the bits that are set in row `from` of `other`, a table of the same
+    /// columns: the intersection of the two rows.
+    ///
+    /// # Panics
+    ///
+    /// If the tables have different columns, or a row is out of range.
+    pub fn intersect_row_from(&mut self, into: usize, other: &Self, from: usize) {
+        assert_eq!(
+            self.columns, other.columns,
+            "the tables have the same columns"
+        );
+        for (word, &bits) in self.row_mut(into).iter_mut().zip(other.row(from)) {
+            *word &= bits;
+        }
+    }
+
+    /// The columns set in `row`, in increasing order.
+    pub fn iter_ones(&self, row: usize) -> impl Iterator<Item = usize> + '_ {
+        self.row(row)
+            .iter()
+            .enumerate()
+            .flat_map(|(at, &word)| OnesInWord { word }.map(move |bit| at * WORD_BITS + bit))
+    }
+
+    fn row(&self, row: usize) -> &[u64] {
+        &self.words[row * self.words_per_row..(row + 1) * self.words_per_row]
+    }
+
+    fn row_mut(&mut self, row: usize) -> &mut [u64] {
+        &mut self.words[row * self.words_per_row..(row + 1) * self.words_per_row]
+    }
+}
+
+/// The positions of the set bits of one word, lowest first.
+struct OnesInWord {
+    word: u64,
+}
+
+impl Iterator for OnesInWord {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.word == 0 {
+            return None;
+        }
+        let bit = self.word.trailing_zeros() as usize;
+        // Clears the lowest set bit.
+        self.word &= self.word - 1;
+        Some(bit)
+    }
+}

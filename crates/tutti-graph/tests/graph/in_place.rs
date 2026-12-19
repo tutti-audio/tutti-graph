@@ -275,7 +275,7 @@ fn event_values_that_are_not_live_together_pass_through_a_chain_unchanged() {
 }
 
 #[test]
-fn an_event_delay_tap_is_exact() {
+fn an_event_delay_is_exact() {
     let mut rig = Rig::new(0, 32);
     let seen = log();
     rig.add(1, EventList(vec![(3, 0x2090_0001), (20, 0x2090_0002)]));
@@ -295,7 +295,7 @@ fn an_event_delay_tap_is_exact() {
     for _ in 0..4 {
         rig.render(32);
     }
-    // Each event of block `b` is heard 40 frames later, twice: from the tap, then from the latency
+    // Each event of block `b` is heard 40 frames later, twice: from the delay, then from the latency
     // node. Events due after the last block have not come out yet.
     let mut want = Vec::new();
     for b in 0..4u64 {
@@ -368,7 +368,7 @@ fn events_merged_into_an_in_place_port_all_arrive_with_the_input_consumed_or_cop
 }
 
 #[test]
-fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skipping_even_across_an_adoption()
+fn a_render_allocates_nothing_with_in_place_ports_event_sums_delays_and_skipping_even_across_an_adoption()
  {
     let mut rig = Rig::new(0, 128);
     let seen = log();
@@ -415,7 +415,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     rig.event_wire(206, 207);
     rig.event_wire(206, 208);
     rig.event_wire(207, 208);
-    // A gated source feeds a tap (a delay ring) and a chain of nodes that idle; an event source wakes a synth.
+    // A gated source feeds a delay (a delay ring) and a chain of nodes that idle; an event source wakes a synth.
     rig.add(
         301,
         Gated {

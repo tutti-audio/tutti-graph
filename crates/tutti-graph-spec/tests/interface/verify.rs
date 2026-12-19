@@ -201,12 +201,12 @@ fn an_operation_that_reads_its_own_output_is_refused() {
 }
 
 #[test]
-fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
-    // The tap on the line of A moves into the task of S, in the stage before A's `NodeCall`.
+fn a_delay_before_the_process_that_feeds_its_line_is_refused() {
+    // The delay on the line of A moves into the task of S, in the stage before A's `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
-        let tap = stages[2][0].1.remove(0);
-        stages[0][0].1.push(tap);
+        let delay = stages[2][0].1.remove(0);
+        stages[0][0].1.push(delay);
     });
     let error = Plan::verify(
         &topology,
@@ -216,32 +216,32 @@ fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
     .unwrap_err();
     assert_eq!(
         error,
-        VerifyError::TapBeforeFeeder {
+        VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(audio_line_a()),
-            tap: at(&draft, 0, 0, 1),
+            delay: at(&draft, 0, 0, 1),
             feeder: at(&draft, 1, 0, 0),
         }
     );
 }
 
 #[test]
-fn a_tap_after_its_feeder_in_the_feeders_own_task_is_accepted() {
-    // A tap in the stage of the feeder but later in the same task is after it; in another task of
+fn a_delay_after_its_feeder_in_the_feeders_own_task_is_accepted() {
+    // A delay in the stage of the feeder but later in the same task is after it; in another task of
     // that stage it is not. Here the line of S's events is tapped inside the task of S after its `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
-        let tap = stages[2][0].1.remove(1);
-        stages[0][0].1.push(tap);
+        let delay = stages[2][0].1.remove(1);
+        stages[0][0].1.push(delay);
     });
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
 }
 
 #[test]
-fn a_tap_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
+fn a_delay_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
-        let tap = stages[2][0].1.remove(1);
-        stages[0].push((NodeKey::new(99), vec![tap]));
+        let delay = stages[2][0].1.remove(1);
+        stages[0].push((NodeKey::new(99), vec![delay]));
     });
     // The new task has an unknown source: the form check refuses it first.
     assert!(matches!(
@@ -332,12 +332,12 @@ fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
 }
 
 #[test]
-fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
-    // The tap on the line of A moves into the task of B, which A's task does not lead to.
+fn a_delay_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
+    // The delay on the line of A moves into the task of B, which A's task does not lead to.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
-        let tap = stages[2][0].1.remove(0);
-        stages[1][1].1.push(tap);
+        let delay = stages[2][0].1.remove(0);
+        stages[1][1].1.push(delay);
     });
     let error = Plan::verify(
         &topology,
@@ -347,13 +347,13 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
     .unwrap_err();
     assert_eq!(
         error,
-        VerifyError::TapBeforeFeeder {
+        VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(audio_line_a()),
-            tap: op_at(&draft, 2, 1),
+            delay: op_at(&draft, 2, 1),
             feeder: op_at(&draft, 1, 0),
         }
     );
-    // In a task that A leads to by a path of two edges, the tap is after its feeder.
+    // In a task that A leads to by a path of two edges, the delay is after its feeder.
     let (topology, mut draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
     let mut tasks: Vec<Task> = draft
         .tasks
@@ -361,10 +361,10 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
         .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     let mut m = tasks[3].operations.to_vec();
-    let tap = m.remove(0);
+    let delay = m.remove(0);
     tasks[3] = Task::new(M, m);
     let mut b = tasks[2].operations.to_vec();
-    b.push(tap);
+    b.push(delay);
     tasks[2] = Task::new(B, b);
     draft.tasks = crate::fixture::task_graph(tasks, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
@@ -419,7 +419,7 @@ fn place_before(a: (u32, u32, usize), b: (u32, u32, usize)) -> bool {
     a.0 < b.0 || (a.0 == b.0 && a.1 == b.1 && a.2 < b.2)
 }
 
-/// `x ⊲ y` by the definition: `x` is not read after the render, and its writer and its readers are before the
+/// Whether `x` is freed before `y` is written, by the definition: `x` is not read after the render, and its writer and its readers are before the
 /// writer of `y`.
 fn freed_before(x: usize, y: usize) -> bool {
     !USES[x].output
@@ -473,9 +473,9 @@ fn an_operation_never_writes_over_a_value_it_reads() {
 
 #[test]
 fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
-    // A tap in a task after M writes a6. At the place of a5, the output value of M, it is refused; at the place
-    // of a4, which is free once M has run, it passes V3 (and the draft is refused later for the tap nobody needs).
-    let refuse_late_tap = |offset: u32| {
+    // A delay in a task after M writes a6. At the place of a5, the output value of M, it is refused; at the place
+    // of a4, which is free once M has run, it passes V3 (and the draft is refused later for the delay nobody needs).
+    let refuse_late_delay = |offset: u32| {
         let (topology, mut draft) = diamond();
         add_audio_value(&mut draft);
         draft.storage.audio.offsets[6] = offset;
@@ -493,14 +493,14 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err()
     };
     assert_eq!(
-        refuse_late_tap(6),
+        refuse_late_delay(6),
         VerifyError::UnorderedOverlap {
             first: any_audio(5),
             second: any_audio(6),
         }
     );
     assert!(!matches!(
-        refuse_late_tap(2),
+        refuse_late_delay(2),
         VerifyError::UnorderedOverlap { .. }
     ));
 }
@@ -698,7 +698,7 @@ fn a_second_process_of_a_node_is_refused() {
 
 #[test]
 fn a_value_nobody_writes_is_refused() {
-    // The tap that writes a3 is gone.
+    // The delay that writes a3 is gone.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             stages[2][0].1.remove(0);
@@ -942,7 +942,7 @@ fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
     );
 }
 
-// V1, form: sums, taps and lines.
+// V1, form: sums, delays and lines.
 
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
 fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
@@ -1049,15 +1049,15 @@ fn a_sum_of_audio_values_of_one_width_is_the_rule_for_audio() {
 }
 
 #[test]
-fn a_tap_on_a_line_the_graph_does_not_need_is_refused() {
+fn a_delay_on_a_line_the_graph_does_not_need_is_refused() {
     // S's audio output has no wire that waits, so the graph has no line at it.
     let (_, ports) = diamond_graph();
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.line = AudioLineSource::Source(Port::new(S, ports.s_audio).end());
+            delay.line = AudioLineSource::Source(Port::new(S, ports.s_audio).end());
         });
     });
     assert_eq!(
@@ -1070,19 +1070,19 @@ fn a_tap_on_a_line_the_graph_does_not_need_is_refused() {
 }
 
 #[test]
-fn a_tap_longer_than_its_line_is_refused() {
-    // The line of A's output is as long as its longest needed tap, 192 frames.
+fn a_delay_longer_than_its_line_is_refused() {
+    // The line of A's output is as long as its longest needed delay, 192 frames.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.length = Samples::new(200);
+            delay.length = Samples::new(200);
         });
     });
     assert_eq!(
         error,
-        VerifyError::TapPastLine {
+        VerifyError::DelayPastLine {
             at: diamond_at(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(200),
@@ -1092,7 +1092,7 @@ fn a_tap_longer_than_its_line_is_refused() {
 }
 
 #[test]
-fn two_taps_of_one_line_and_length_are_refused() {
+fn two_delays_of_one_line_and_length_are_refused() {
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let second = Operation::DelayAudio(Delay {
@@ -1112,7 +1112,7 @@ fn two_taps_of_one_line_and_length_are_refused() {
     .unwrap_err();
     assert_eq!(
         error,
-        VerifyError::DuplicateTap {
+        VerifyError::DuplicateDelay {
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(192),
             first: at(&draft, 2, 0, 0),
@@ -1152,13 +1152,13 @@ fn the_plan_derives_the_arrivals_the_alignment_and_the_lines_of_the_graph() {
 }
 
 #[test]
-fn a_tap_of_the_wrong_length_leaves_the_needed_tap_missing() {
+fn a_delay_of_the_wrong_length_leaves_the_needed_delay_missing() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.length = Samples::new(191);
+            delay.length = Samples::new(191);
         });
     });
     assert_eq!(
@@ -1171,19 +1171,19 @@ fn a_tap_of_the_wrong_length_leaves_the_needed_tap_missing() {
 }
 
 #[test]
-fn a_tap_on_a_wire_leaves_out_the_latency_of_its_source() {
+fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     // w3 leaves A, whose latency is 64: its slack is 256 - 0 - 64 = 192 and not 256.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.length = Samples::new(256);
+            delay.length = Samples::new(256);
         });
     });
     assert_eq!(
         error,
-        VerifyError::TapPastLine {
+        VerifyError::DelayPastLine {
             at: diamond_at(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(256),
@@ -1193,7 +1193,7 @@ fn a_tap_on_a_wire_leaves_out_the_latency_of_its_source() {
 }
 
 #[test]
-fn a_tap_nobody_needs_is_refused() {
+fn a_delay_nobody_needs_is_refused() {
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         stages[2][0].1.insert(
@@ -1220,13 +1220,13 @@ fn a_tap_nobody_needs_is_refused() {
 
 #[test]
 fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output() {
-    // O1 arrives at 0 and the alignment is 200: its one tap is 200 frames, on the line of its sum.
+    // O1 arrives at 0 and the alignment is 200: its one delay is 200 frames, on the line of its sum.
     let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| {
-        let Operation::DelayAudio(tap) = &mut stages[1][1].1[1] else {
-            panic!("the tap")
+        let Operation::DelayAudio(delay) = &mut stages[1][1].1[1] else {
+            panic!("the delay")
         };
-        tap.length = Samples::new(199);
+        delay.length = Samples::new(199);
     });
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
@@ -1239,7 +1239,7 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
 
 #[test]
 fn an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it() {
-    // O3's tap is on the line of P, whose other wire has no slack: the line is 200 long for it alone.
+    // O3's delay is on the line of P, whose other wire has no slack: the line is 200 long for it alone.
     let (topology, draft, lines) = outputs();
     let plan = Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     let line = plan.audio_lines().get(lines.after_p).unwrap();
@@ -1281,13 +1281,13 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
 }
 
 #[test]
-fn a_tap_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_line() {
+fn a_delay_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_line() {
     let budget = crate::fixture::LONG;
     let (topology, draft) = budget_draft(budget);
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     let (topology, draft) = budget_draft(budget + 1);
     assert!(
-        matches!(Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
+        matches!(Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(), VerifyError::DelayPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
     );
 }
 
@@ -1295,7 +1295,7 @@ fn a_tap_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_
 
 #[test]
 fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
-    // M's event input reads e0 (the events of S, in stage 0) and not the tap e1 its wire needs.
+    // M's event input reads e0 (the events of S, in stage 0) and not the delay e1 its wire needs.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             let Operation::Call(process) = &mut stages[2][0].1[3] else {
@@ -1318,8 +1318,8 @@ fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
 }
 
 #[test]
-fn a_wire_that_waits_reads_the_tap_and_not_the_value_of_its_source() {
-    // The sum of M adds the value a1 of A itself and not the tap of 192 frames.
+fn a_wire_that_waits_reads_the_delay_and_not_the_value_of_its_source() {
+    // The sum of M adds the value a1 of A itself and not the delay of 192 frames.
     let error = refuse(|draft| {
         isolate(draft, 1);
         edit_stages(draft, |stages| {
@@ -1341,7 +1341,7 @@ fn a_wire_that_waits_reads_the_tap_and_not_the_value_of_its_source() {
 
 #[test]
 fn a_sum_in_the_wrong_order_is_refused() {
-    // The order is by source port: A before B, so the tap of A's wire and then B's value.
+    // The order is by source port: A before B, so the delay of A's wire and then B's value.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             let Operation::SumAudio(sum) = &mut stages[2][0].1[2] else {
@@ -1358,8 +1358,8 @@ fn a_sum_in_the_wrong_order_is_refused() {
 }
 
 #[test]
-fn a_tap_of_another_wire_in_a_sum_is_refused() {
-    // The sum adds a0 (the value of S) in place of the tap a3.
+fn a_delay_of_another_wire_in_a_sum_is_refused() {
+    // The sum adds a0 (the value of S) in place of the delay a3.
     let error = refuse(|draft| {
         isolate(draft, 0);
         edit_stages(draft, |stages| {
@@ -1378,7 +1378,7 @@ fn a_tap_of_another_wire_in_a_sum_is_refused() {
 
 #[test]
 fn a_port_with_several_wires_that_reads_no_sum_is_refused() {
-    // M's audio input reads the tap a3 directly.
+    // M's audio input reads the delay a3 directly.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             let Operation::Call(process) = &mut stages[2][0].1[3] else {
@@ -1444,8 +1444,8 @@ fn an_output_that_reads_another_value_than_its_wire_gives_is_refused() {
 }
 
 #[test]
-fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
-    // O1 waits 200 frames after its sum: it reads a4, the tap, and not a3, the sum.
+fn an_output_after_a_wait_reads_the_delay_and_not_the_value_it_delays() {
+    // O1 waits 200 frames after its sum: it reads a4, the delay, and not a3, the sum.
     let (topology, mut draft, _) = outputs();
     draft.program.outputs = [
         GraphOutput {
@@ -1490,8 +1490,8 @@ fn a_sum_that_no_port_has_is_refused() {
 }
 
 #[test]
-fn the_sum_of_an_output_feeds_its_line_and_each_tap_comes_after_it() {
-    // The tap on the line of O1's sum runs before the sum in their task.
+fn the_sum_of_an_output_feeds_its_line_and_each_delay_comes_after_it() {
+    // The delay on the line of O1's sum runs before the sum in their task.
     let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| stages[1][1].1.reverse());
     let sum = at(&draft, 1, 1, 1);
@@ -1503,9 +1503,9 @@ fn the_sum_of_an_output_feeds_its_line_and_each_tap_comes_after_it() {
     .unwrap_err();
     assert_eq!(
         error,
-        VerifyError::TapBeforeFeeder {
+        VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(lines.after_sum),
-            tap: at(&draft, 1, 1, 0),
+            delay: at(&draft, 1, 1, 0),
             feeder: sum,
         }
     );
@@ -1589,18 +1589,18 @@ fn a_task_with_no_operation_is_refused() {
 
 #[test]
 fn the_first_failing_check_is_the_error() {
-    // A tap of the wrong length is a fault of timing, and the first of the checks below that finds a fault is the error.
-    let wrong_tap = |draft: &mut Draft| {
+    // A delay of the wrong length is a fault of timing, and the first of the checks below that finds a fault is the error.
+    let wrong_delay = |draft: &mut Draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.length = Samples::new(191);
+            delay.length = Samples::new(191);
         });
     };
-    // Both a value out of range (form) and a wrong tap (timing): the form check comes first.
+    // Both a value out of range (form) and a wrong delay (timing): the form check comes first.
     let error = refuse(|draft| {
-        wrong_tap(draft);
+        wrong_delay(draft);
         edit_stages(draft, |stages| {
             let Operation::SumAudio(sum) = &mut stages[2][0].1[2] else {
                 panic!("the sum")
@@ -1618,22 +1618,22 @@ fn the_first_failing_check_is_the_error() {
         matches!(error, VerifyError::ReadBeforeWrite { .. }),
         "{error}"
     );
-    // An overlap (storage) and a wrong tap (timing): storage first.
+    // An overlap (storage) and a wrong delay (timing): storage first.
     let error = refuse(|draft| {
         draft.storage.audio.offsets[3] = 4;
-        wrong_tap(draft);
+        wrong_delay(draft);
     });
     assert!(
         matches!(error, VerifyError::UnorderedOverlap { .. }),
         "{error}"
     );
-    // A wrong tap (timing) and a wrong read (lowering): timing first.
+    // A wrong delay (timing) and a wrong read (lowering): timing first.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayAudio(tap) = &mut stages[2][0].1[0] else {
-                panic!("the tap")
+            let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
+                panic!("the delay")
             };
-            tap.length = Samples::new(191);
+            delay.length = Samples::new(191);
         });
         draft.program.outputs = [GraphOutput {
             node: OUT,
@@ -1741,8 +1741,8 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
 }
 
 #[test]
-fn a_tap_writes_a_value_of_the_size_of_its_line() {
-    // The value of the event tap, e1, takes the capacity 8 and its line is of 16.
+fn a_delay_writes_a_value_of_the_size_of_its_line() {
+    // The value of the event delay, e1, takes the capacity 8 and its line is of 16.
     let error = refuse(|draft| {
         let mut sizes: Vec<_> = draft.program.events.iter().collect();
         sizes[1] = Rate::new(8);
@@ -1760,13 +1760,13 @@ fn a_tap_writes_a_value_of_the_size_of_its_line() {
 }
 
 #[test]
-fn an_event_tap_of_the_wrong_length_leaves_the_needed_tap_missing() {
+fn an_event_delay_of_the_wrong_length_leaves_the_needed_delay_missing() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::DelayEvents(tap) = &mut stages[2][0].1[1] else {
-                panic!("the event tap")
+            let Operation::DelayEvents(delay) = &mut stages[2][0].1[1] else {
+                panic!("the event delay")
             };
-            tap.length = Samples::new(255);
+            delay.length = Samples::new(255);
         });
     });
     assert_eq!(

@@ -206,7 +206,7 @@ fn induced_task_edges(plan: &Plan, data: &Data) -> Vec<Vec<usize>> {
     induced
 }
 
-/// No edge is added for the sake of memory, and a tap several tasks read is at the end of its feeder's task, so no
+/// No edge is added for the sake of memory, and a delay several tasks read is at the end of its feeder's task, so no
 /// reader waits for more than the feeder: the critical path of the task graph is the critical path of the data
 /// edges between its tasks, whatever the transitive reduction dropped, and it is the critical path of the operations
 /// themselves.
@@ -488,7 +488,7 @@ fn closure(lists: &[Vec<usize>]) -> Vec<Vec<bool>> {
     reach
 }
 
-/// The most memory that values pairwise unordered by `⊲` take together: the lower bound of any placement under the
+/// The most memory that values take together when none is freed before another is written: the lower bound of any placement under the
 /// task graph of `plan`. Exact, by branch and bound over the conflict graph: for small graphs.
 fn heaviest_antichain(plan: &Plan) -> usize {
     let values = live_values(plan);

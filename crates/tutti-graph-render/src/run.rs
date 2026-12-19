@@ -56,13 +56,13 @@ pub(crate) enum Op<F: Float> {
         length: usize,
         plan: Generation,
     },
-    /// A tap of an audio line, `length` frames back.
+    /// A delay of an audio line, `length` frames back.
     DelayAudio {
         ring: Arc<AudioRing<F>>,
         length: usize,
         output: AudioValue,
     },
-    /// A tap of an event line, `length` frames back, of the events of the plans `sent`.
+    /// A delay of an event line, `length` frames back, of the events of the plans `sent`.
     DelayEvents {
         list: Arc<EventList>,
         length: usize,
@@ -567,7 +567,7 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// A tap of an audio line: silent, and unwritten, when no frame it reads may hold sound.
+    /// A delay of an audio line: silent, and unwritten, when no frame it reads may hold sound.
     fn delay_audio(
         &self,
         ring: &AudioRing<F>,
@@ -585,7 +585,7 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// A tap of an event line: the events fed `length` frames before this block's frames.
+    /// A delay of an event line: the events fed `length` frames before this block's frames.
     fn delay_events(
         &self,
         list: &EventList,

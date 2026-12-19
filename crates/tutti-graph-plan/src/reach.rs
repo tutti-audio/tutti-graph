@@ -1,6 +1,6 @@
 //! Which tasks lead to which: topological order and reachability in bitsets.
 
-use tutti_graph_spec::{TaskGraph, TaskId};
+use tutti_graph_spec::{BitMatrix, TaskGraph, TaskId};
 
 /// The successors of task `task` of `tasks`, as indices.
 ///
@@ -53,8 +53,7 @@ pub(crate) fn topological_order(successors: &[Vec<usize>]) -> Vec<usize> {
 /// another when it adds edges of its own. The [`Place`](crate::Place) strategy reads that one.
 #[derive(Clone, Debug)]
 pub struct Reach {
-    words_per_row: usize,
-    bits: Vec<u64>,
+    leads_to: BitMatrix,
 }
 
 impl Reach {
@@ -66,45 +65,31 @@ impl Reach {
     #[must_use]
     pub fn new(successors: &[Vec<usize>]) -> Self {
         let count = successors.len();
-        let words_per_row = count.div_ceil(64);
-        let mut reach = Self {
-            words_per_row,
-            bits: vec![0; count * words_per_row],
-        };
+        let mut leads_to = BitMatrix::new(count, count);
         for task in (0..count).rev() {
-            let row = task * words_per_row;
             for &to in &successors[task] {
                 assert!(to > task, "the task edges lead forward");
-                let other = to * words_per_row;
-                for word in 0..words_per_row {
-                    let bits = reach.bits[other + word];
-                    reach.bits[row + word] |= bits;
-                }
-                reach.bits[row + to / 64] |= 1 << (to % 64);
+                leads_to.union_row(task, to);
+                leads_to.insert(task, to);
             }
         }
-        reach
+        Self { leads_to }
     }
 
     /// Whether task `to` is reachable from task `from`.
     #[must_use]
     pub fn leads_to(&self, from: usize, to: usize) -> bool {
-        self.bits[from * self.words_per_row + to / 64] >> (to % 64) & 1 == 1
+        self.leads_to.contains(from, to)
     }
 
     /// The number of tasks.
     #[must_use]
     pub fn rows(&self) -> usize {
-        self.bits.len().checked_div(self.words_per_row).unwrap_or(0)
+        self.leads_to.rows()
     }
 
-    /// The words of a row.
-    pub(crate) fn words(&self) -> usize {
-        self.words_per_row
-    }
-
-    /// The row of `task` as words.
-    pub(crate) fn row(&self, task: usize) -> &[u64] {
-        &self.bits[task * self.words_per_row..(task + 1) * self.words_per_row]
+    /// The table of the pairs: row `from` has the column of each task reachable from `from`.
+    pub(crate) const fn table(&self) -> &BitMatrix {
+        &self.leads_to
     }
 }

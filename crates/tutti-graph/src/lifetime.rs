@@ -1,4 +1,4 @@
-//! [`Wires`]: the event wires of the plan last sent, and the draining wires whose events may still be
+//! [`WireHistory`]: the event wires of the plan last sent, and the draining wires whose events may still be
 //! in the graph.
 
 use std::collections::BTreeMap;
@@ -11,11 +11,11 @@ use tutti_units::Samples;
 
 /// A node as the graph added it: its key and the number of its add. A node removed and added again
 /// under its key is another node.
-pub(crate) type Added = BTreeMap<NodeKey, u64>;
+pub(crate) type AddCounts = BTreeMap<NodeKey, u64>;
 
 /// The adds of the two nodes of a wire.
 #[derive(Clone, Copy, Debug)]
-struct Adds {
+struct WireAddCounts {
     source: u64,
     sink: u64,
 }
@@ -25,7 +25,7 @@ struct Adds {
 struct Connected {
     from: Port<EventSource>,
     to: Port<EventSink>,
-    adds: Adds,
+    adds: WireAddCounts,
     length: Samples,
     /// The rate of its source in that plan: the most events its sink got over it in a window.
     rate: Rate,
@@ -45,47 +45,47 @@ struct Draining {
     adopted_at: Option<u64>,
     /// The longest path after its sink, of event-wire lengths and node latencies, in any plan since
     /// the last one that had the wire.
-    down: usize,
+    downstream_frames: usize,
     /// The frame from which no event of the wire, or made from one, is in a line or a window: 0
     /// until `adopted_at` is known.
-    end: u64,
+    last_frame: u64,
 }
 
 /// The event wires of the plan last sent, and the draining wires.
 ///
 /// A wire drains when a plan no longer has it as it was: disconnected, its length changed, or one
 /// of its nodes removed or added again. It delivers the events sent over it until then, and its
-/// rate counts at its sink, until `s + L + ℓ + D + μ`: `s` the frame the plan without it was
-/// adopted at, `L` its sink's latency, `ℓ` its length, `D` the longest path after the sink of line
-/// lengths and latencies in the last plan that had it and every plan since, and `μ` the largest
-/// block. A wire whose sink is removed leaves at once: nothing reads it.
+/// rate counts at its sink, until its `last_frame`: the frame the plan without it was adopted at
+/// (`adopted_at`), plus its sink's latency, its length, the longest path after the sink of line
+/// lengths and latencies in the last plan that had it and every plan since (`downstream_frames`),
+/// and the largest block. A wire whose sink is removed leaves at once: nothing reads it.
 #[derive(Debug, Default)]
-pub(crate) struct Wires {
+pub(crate) struct WireHistory {
     connected: Vec<Connected>,
     draining: Vec<Draining>,
     /// The longest path after each node in the plan last sent.
-    down: BTreeMap<NodeKey, usize>,
+    downstream_frames: BTreeMap<NodeKey, usize>,
 }
 
-/// The wires of the plan to send, made by [`Wires::next`]: kept apart until the plan is sent.
-pub(crate) struct Next {
+/// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is sent.
+pub(crate) struct PendingWires {
     lifetimes: Lifetimes,
     connected: Vec<Connected>,
     draining: Vec<Draining>,
-    down: BTreeMap<NodeKey, usize>,
+    downstream_frames: BTreeMap<NodeKey, usize>,
 }
 
-impl Next {
+impl PendingWires {
     /// What the plan is compiled with.
     pub(crate) const fn lifetimes(&self) -> &Lifetimes {
         &self.lifetimes
     }
 }
 
-impl Wires {
+impl WireHistory {
     /// Fixes the adoption frame of each draining wire whose replacing plan `adopted` has reached,
     /// `frames` being the frames rendered when the adoption was seen.
-    pub(crate) fn observe(&mut self, adopted: Generation, frames: u64) {
+    pub(crate) fn record_adoption(&mut self, adopted: Generation, frames: u64) {
         for draining in &mut self.draining {
             if draining.adopted_at.is_none() && adopted.has_reached(draining.replaced_by) {
                 draining.adopted_at = Some(frames);
@@ -100,38 +100,38 @@ impl Wires {
     /// stay draining ([`Self::still_draining`]); the connected wires that stay as they were keep
     /// their `since`, and the rest start draining ([`Self::drain_changed`]); the wires of the new plan are
     /// connected ([`connect_wires`]).
-    pub(crate) fn next(
+    pub(crate) fn prepare(
         &self,
         topology: &Topology,
-        added: &Added,
+        added: &AddCounts,
         last: Generation,
         generation: Generation,
         frames: u64,
         largest: Samples,
-    ) -> Next {
+    ) -> PendingWires {
         let timing = topology.timing();
         let plan = NextPlan {
             topology,
             added,
-            down: down(topology, &timing),
+            downstream_frames: downstream_frames_by_node(topology, &timing),
             timing,
         };
         let mut draining = self.still_draining(&plan, frames, largest);
         let kept = self.drain_changed(&plan, last, generation, &mut draining);
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
-        Next {
+        PendingWires {
             lifetimes,
             connected,
             draining,
-            down: plan.down,
+            downstream_frames: plan.downstream_frames,
         }
     }
 
-    /// The draining wires that can still have an event in the graph at `frames`, each with its `down`
-    /// and `end` brought up to date.
+    /// The draining wires that can still have an event in the graph at `frames`, each with its `downstream_frames`
+    /// and `last_frame` brought up to date.
     ///
     /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
-    /// has not been adopted yet stays; one that has stays until `end`, which only ever grows.
+    /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever grows.
     fn still_draining(&self, plan: &NextPlan, frames: u64, largest: Samples) -> Vec<Draining> {
         let mut draining = Vec::new();
         for old in &self.draining {
@@ -140,15 +140,17 @@ impl Wires {
             if plan.added.get(&node) != Some(&old.sink) {
                 continue;
             }
-            old.down = old.down.max(plan.down_of(node));
+            old.downstream_frames = old.downstream_frames.max(plan.downstream_frames_of(node));
             if let Some(adopted_at) = old.adopted_at {
-                let end = adopted_at
-                    .saturating_add(as_u64(plan.latency(node)))
-                    .saturating_add(as_u64(old.wire.length().get()))
-                    .saturating_add(as_u64(old.down))
-                    .saturating_add(as_u64(largest.get()));
-                old.end = old.end.max(end);
-                if frames >= old.end {
+                let last_frame = last_frame(
+                    adopted_at,
+                    plan.latency(node),
+                    old.wire.length().get(),
+                    old.downstream_frames,
+                    largest.get(),
+                );
+                old.last_frame = old.last_frame.max(last_frame);
+                if frames >= old.last_frame {
                     continue;
                 }
             }
@@ -186,7 +188,7 @@ impl Wires {
         kept
     }
 
-    /// `wire` as a draining wire of the plan last sent, `last`, replaced by `generation`. Its `down`
+    /// `wire` as a draining wire of the plan last sent, `last`, replaced by `generation`. Its `downstream_frames`
     /// is the longer of its path in the plan last sent and in the new one.
     fn start_draining(
         &self,
@@ -196,7 +198,7 @@ impl Wires {
         generation: Generation,
     ) -> Draining {
         let node = wire.to.node;
-        let before = self.down.get(&node).copied().unwrap_or(0);
+        let before = self.downstream_frames.get(&node).copied().unwrap_or(0);
         Draining {
             wire: DrainingWire::new(
                 wire.from,
@@ -209,30 +211,48 @@ impl Wires {
             sink: wire.adds.sink,
             replaced_by: generation,
             adopted_at: None,
-            down: before.max(plan.down_of(node)),
-            end: 0,
+            downstream_frames: before.max(plan.downstream_frames_of(node)),
+            last_frame: 0,
         }
     }
 
     /// Takes the wires of `next` once its plan, `plan`, is sent.
-    pub(crate) fn sent(&mut self, mut next: Next, plan: &Plan) {
+    pub(crate) fn commit(&mut self, mut next: PendingWires, plan: &Plan) {
         for wire in &mut next.connected {
             wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
         }
         self.connected = next.connected;
         self.draining = next.draining;
-        self.down = next.down;
+        self.downstream_frames = next.downstream_frames;
     }
 }
 
-/// The plan being made by [`Wires::next`]: its topology, the adds of its nodes and the longest path
+/// The frame from which no event of a draining wire is in the graph: the wire was replaced by a plan adopted at
+/// frame `adopted_at`, and its last event leaves its line `wire_length` frames after, crosses its sink
+/// (`sink_latency` frames), the nodes after it (`downstream_frames`) and a block of at most `largest_block`
+/// frames. Every term saturates.
+fn last_frame(
+    adopted_at: u64,
+    sink_latency: usize,
+    wire_length: usize,
+    downstream_frames: usize,
+    largest_block: usize,
+) -> u64 {
+    adopted_at
+        .saturating_add(as_u64(sink_latency))
+        .saturating_add(as_u64(wire_length))
+        .saturating_add(as_u64(downstream_frames))
+        .saturating_add(as_u64(largest_block))
+}
+
+/// The plan being made by [`WireHistory::prepare`]: its topology, the adds of its nodes and the longest path
 /// after each node.
 struct NextPlan<'a> {
     topology: &'a Topology,
-    added: &'a Added,
+    added: &'a AddCounts,
     /// The timing of `topology`, made once for the commit.
     timing: Timing,
-    down: BTreeMap<NodeKey, usize>,
+    downstream_frames: BTreeMap<NodeKey, usize>,
 }
 
 impl NextPlan<'_> {
@@ -247,8 +267,8 @@ impl NextPlan<'_> {
     }
 
     /// The longest path after `node`; 0 for a node with no event wire out.
-    fn down_of(&self, node: NodeKey) -> usize {
-        self.down.get(&node).copied().unwrap_or(0)
+    fn downstream_frames_of(&self, node: NodeKey) -> usize {
+        self.downstream_frames.get(&node).copied().unwrap_or(0)
     }
 }
 
@@ -272,7 +292,7 @@ fn connect_wires(
         connected.push(Connected {
             from,
             to,
-            adds: Adds {
+            adds: WireAddCounts {
                 source: add(from.node),
                 sink: add(to.node),
             },
@@ -307,7 +327,7 @@ struct EventWire {
 
 /// For each node of `topology`, the longest path after it of event wires and nodes: each wire's
 /// length and the latency of the node it ends at. `timing` is the topology's.
-fn down(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
+fn downstream_frames_by_node(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
     let mut out_of: BTreeMap<NodeKey, Vec<EventWire>> = BTreeMap::new();
     for wire in topology.wires() {
         if let Wire::Event { from, to } = wire {
@@ -317,7 +337,7 @@ fn down(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
                 .push(EventWire { wire, to: to.node });
         }
     }
-    let mut down: BTreeMap<NodeKey, usize> = BTreeMap::new();
+    let mut downstream_frames: BTreeMap<NodeKey, usize> = BTreeMap::new();
     for node in topology.topological_order().into_iter().rev() {
         let longest = out_of
             .get(&node)
@@ -327,13 +347,13 @@ fn down(topology: &Topology, timing: &Timing) -> BTreeMap<NodeKey, usize> {
                 slack(timing, out.wire)
                     .get()
                     .saturating_add(latency(topology, out.to))
-                    .saturating_add(down.get(&out.to).copied().unwrap_or(0))
+                    .saturating_add(downstream_frames.get(&out.to).copied().unwrap_or(0))
             })
             .max()
             .unwrap_or(0);
-        down.insert(node, longest);
+        downstream_frames.insert(node, longest);
     }
-    down
+    downstream_frames
 }
 
 /// A frame count as a `u64`; one past `u64::MAX` frames is never rendered.

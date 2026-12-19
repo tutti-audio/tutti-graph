@@ -3,7 +3,7 @@
 
 use super::AnyValueId;
 use super::derive::{Derived, output_line, output_port};
-use super::{AnyLineSource, Dataflow, PerSignal, TapKey, VerifyError, sink_input, source_value};
+use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, sink_input, source_value};
 use crate::plan::Draft;
 use crate::program::{Input, NodeCall, Operation, PortValues, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
@@ -26,16 +26,20 @@ fn check_delays_of<K: PerSignal>(
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
     let needed = K::needed(derived);
-    let taps = K::taps(dataflow);
-    if let Some(&(line, length, _)) = needed.iter().find(|key| !taps.contains_key(*key)) {
+    let delays = K::delays(dataflow);
+    if let Some(&DelayKey { line, length, .. }) =
+        needed.iter().find(|key| !delays.contains_key(*key))
+    {
         return Err(VerifyError::MissingDelay {
             line: K::any_source(line),
             length: Samples::new(length),
         });
     }
-    if let Some((&(line, length, _), tap)) = taps.iter().find(|(key, _)| !needed.contains(*key)) {
+    if let Some((&DelayKey { line, length, .. }, delay)) =
+        delays.iter().find(|(key, _)| !needed.contains(*key))
+    {
         return Err(VerifyError::ExtraDelay {
-            at: tap.at,
+            at: delay.at,
             line: K::any_source(line),
             length: Samples::new(length),
         });
@@ -126,19 +130,19 @@ impl Wiring<'_> {
             return Ok(source_value(process.ports::<K>(), from.index)
                 .expect("the form check counted the ports"));
         }
-        self.tap_value::<K>((
-            K::wire_line(from),
-            slack,
-            K::wire_generations(self.derived, from, to),
-        ))
+        self.delay_value::<K>(DelayKey {
+            line: K::wire_line(from),
+            length: slack,
+            generations: K::wire_generations(self.derived, from, to),
+        })
     }
 
     /// The value of the delay `key`.
-    fn tap_value<K: PerSignal>(&self, key: TapKey<K>) -> Result<ValueId<K>, VerifyError> {
-        let (line, length, _) = key;
-        K::taps(self.dataflow)
+    fn delay_value<K: PerSignal>(&self, key: DelayKey<K>) -> Result<ValueId<K>, VerifyError> {
+        let DelayKey { line, length, .. } = key;
+        K::delays(self.dataflow)
             .get(&key)
-            .map(|tap| tap.output)
+            .map(|delay| delay.output)
             .ok_or(VerifyError::MissingDelay {
                 line: K::any_source(line),
                 length: Samples::new(length),
@@ -187,8 +191,8 @@ impl Wiring<'_> {
             .into_iter()
             .map(|from| self.value_of::<K>(from, port))
             .collect::<Result<_, _>>()?;
-        for key in K::draining_taps(self.topology, self.derived, port) {
-            values.push(self.tap_value::<K>(key)?);
+        for key in K::draining_delays(self.topology, self.derived, port) {
+            values.push(self.delay_value::<K>(key)?);
         }
         Ok(match values.as_slice() {
             [] => Input::Silence(silence),
@@ -293,14 +297,18 @@ impl Wiring<'_> {
                 .collect::<Result<_, _>>()?;
             self.sum_value::<AudioSignal>(port, &values)?;
         }
-        let tap =
-            self.dataflow
-                .audio_taps
-                .get(&(line, slack, ()))
-                .ok_or(VerifyError::MissingDelay {
-                    line: AnyLineSource::Audio(line),
-                    length: Samples::new(slack),
-                })?;
-        Ok(Input::Value(tap.output))
+        let delay = self
+            .dataflow
+            .audio_delays
+            .get(&DelayKey {
+                line,
+                length: slack,
+                generations: (),
+            })
+            .ok_or(VerifyError::MissingDelay {
+                line: AnyLineSource::Audio(line),
+                length: Samples::new(slack),
+            })?;
+        Ok(Input::Value(delay.output))
     }
 }

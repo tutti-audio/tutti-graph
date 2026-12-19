@@ -1,4 +1,4 @@
-//! Delay lines (D59, D60, R106 to R108): a tap reads its source a length back, a line that fits keeps
+//! Delay lines (D59, D60, R106 to R108): a delay reads its source a length back, a line that fits keeps
 //! its ring across a swap, a longer line reads the frames before the swap from the old ring, the
 //! control side frees an old ring once the audio side lets it go, and the events of a line come out
 //! a length later, across a swap too.
@@ -136,7 +136,7 @@ fn expected(from: u64, to: u64, length: u64, kept: core::ops::Range<u64>) -> Vec
 }
 
 #[test]
-fn a_tap_reads_its_source_its_length_back_and_silence_before_frame_0() {
+fn a_delay_reads_its_source_its_length_back_and_silence_before_frame_0() {
     let mut rig = Rig::new(0);
     delayed(&mut rig, 24, always, false);
     rig.commit();
@@ -184,7 +184,7 @@ fn a_ring_kept_by_a_shorter_line_still_reads_the_old_ring_when_the_line_grows_ba
     relengthen(&mut rig, &mut graph, 10);
     rig.commit();
     output(&mut rig, 16);
-    // A line of 40 again keeps it too, and its tap at 80 reads 40..56: 40..48 are the first ring's.
+    // A line of 40 again keeps it too, and its delay at 80 reads 40..56: 40..48 are the first ring's.
     relengthen(&mut rig, &mut graph, 40);
     rig.commit();
     assert_eq!(output(&mut rig, 16), expected(80, 96, 40, 0..u64::MAX));
@@ -196,7 +196,7 @@ fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
     let mut graph = delayed(&mut rig, 24, always, false);
     rig.commit();
     output(&mut rig, 48);
-    // At the swap the old ring holds frames 8..48: a tap of 50 finds 8 on, and silence before.
+    // At the swap the old ring holds frames 8..48: a delay of 50 finds 8 on, and silence before.
     relengthen(&mut rig, &mut graph, 50);
     rig.commit();
     assert_eq!(output(&mut rig, 64), expected(48, 112, 50, 8..u64::MAX));
@@ -211,14 +211,14 @@ fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() 
     relengthen(&mut rig, &mut graph, 30);
     rig.commit();
     let before = rig.memory().allocated();
-    // The new ring holds 30 + 16 frames, so a tap of it can reach back to the swap at 48 until the
+    // The new ring holds 30 + 16 frames, so a delay of it can reach back to the swap at 48 until the
     // block that starts at 48 + 46: it keeps the old ring through the block at 80.
     output(&mut rig, 48);
     rig.free_returned();
     assert_eq!(
         rig.lines().unused_len(),
         1,
-        "a tap can still reach the old ring"
+        "a delay can still reach the old ring"
     );
     output(&mut rig, 16);
     rig.free_returned();
@@ -257,9 +257,9 @@ fn lines_render_the_same_bits_at_any_participant_count() {
 }
 
 #[test]
-fn a_tap_is_silent_exactly_when_every_frame_it_reads_was_fed_as_silence() {
+fn a_delay_is_silent_exactly_when_every_frame_it_reads_was_fed_as_silence() {
     let mut rig = Rig::new(0);
-    // The source sounds in frames 0..16 only; the tap of 24 reads them in the blocks at 16 and 32.
+    // The source sounds in frames 0..16 only; the delay of 24 reads them in the blocks at 16 and 32.
     delayed(&mut rig, 24, |start| start == 0, true);
     rig.commit();
     let flags: Vec<f32> = output(&mut rig, 5 * BLOCK)

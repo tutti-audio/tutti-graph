@@ -229,7 +229,7 @@ pub(crate) struct Readings {
     /// The frames of the audio lines over their channels: the sum of length times width.
     pub(crate) audio_line_frames: usize,
     /// The `Delay` operations.
-    pub(crate) taps: usize,
+    pub(crate) delays: usize,
     /// The most tasks on one path of the task graph.
     pub(crate) depth: usize,
 }
@@ -256,7 +256,7 @@ impl Readings {
                 .iter()
                 .map(|line| line.length.get() * line.size.count())
                 .sum(),
-            taps: tasks
+            delays: tasks
                 .operations()
                 .filter(|(_, operation)| {
                     matches!(

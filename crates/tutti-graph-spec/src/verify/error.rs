@@ -270,7 +270,7 @@ pub enum VerifyError {
     },
     /// A delay reads further back than its line holds.
     #[error("{at} reads {length} frames back on {line}, which holds {line_length}")]
-    TapPastLine {
+    DelayPastLine {
         /// The operation.
         at: OperationId,
         /// The line.
@@ -282,7 +282,7 @@ pub enum VerifyError {
     },
     /// Two delays read one line the same length back.
     #[error("{first} and {second} both read {length} frames back on {line}")]
-    DuplicateTap {
+    DuplicateDelay {
         /// The line.
         line: AnyLineSource,
         /// How far back.
@@ -313,23 +313,23 @@ pub enum VerifyError {
         reader: OperationId,
     },
     /// A delay may run before what feeds its line.
-    #[error("{tap} reads {line}, which {feeder} feeds and is not ordered before it")]
-    TapBeforeFeeder {
+    #[error("{delay} reads {line}, which {feeder} feeds and is not ordered before it")]
+    DelayBeforeFeeder {
         /// The line.
         line: AnyLineSource,
         /// The delay.
-        tap: OperationId,
+        delay: OperationId,
         /// What feeds the line.
         feeder: OperationId,
     },
     /// A delay of a draining wire may run at the same time as what feeds its line. Every event it
     /// delivers was fed by an earlier plan, so it may run before or after the feed, but not beside it.
-    #[error("{tap} reads {line}, which {feeder} feeds, and no edge orders them")]
-    DrainingTapUnordered {
+    #[error("{delay} reads {line}, which {feeder} feeds, and no edge orders them")]
+    DrainingDelayUnordered {
         /// The line.
         line: AnyLineSource,
         /// The delay.
-        tap: OperationId,
+        delay: OperationId,
         /// What feeds the line.
         feeder: OperationId,
     },

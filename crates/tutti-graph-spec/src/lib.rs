@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod bit_matrix;
 mod lifetime;
 mod plan;
 mod program;
@@ -13,6 +14,7 @@ mod topology;
 mod verify;
 mod wire;
 
+pub use bit_matrix::BitMatrix;
 pub use lifetime::{DrainingWire, GenerationRange, Lifetimes};
 pub use plan::{Draft, Plan, Storage, ValueLayout};
 pub use program::{

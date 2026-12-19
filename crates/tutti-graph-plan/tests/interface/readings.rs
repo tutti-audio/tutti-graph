@@ -32,7 +32,7 @@ fn the_diamond_needs_three_places_for_its_audio_values() {
     assert_eq!(s.audio_arena_planes, 3 * 2);
     let staged = stats_of(&diamond(), &Strategy::staged());
     assert_eq!(staged.audio_arena_planes, 4 * 2);
-    assert_eq!((s.lines, s.audio_line_frames, s.taps), (2, 384, 2));
+    assert_eq!((s.lines, s.audio_line_frames, s.delays), (2, 384, 2));
 }
 
 /// Point 1, a source that two nodes in two tasks need delayed, the shape where sharing matters: `S` fans out
@@ -67,25 +67,25 @@ fn fan_out_graph(slow: usize) -> Topology {
     topology
 }
 
-/// A source whose line two tasks tap is one line with one tap, at the end of the source's task; neither reader's task
+/// A source whose line two tasks delay is one line with one delay, at the end of the source's task; neither reader's task
 /// waits for the other's, so the longest path is three tasks.
 #[test]
-fn a_line_that_two_tasks_tap_is_one_line_and_one_tap() {
+fn a_line_that_two_tasks_delay_is_one_line_and_one_delay() {
     let topology = fan_out_graph(1000);
     let s = stats(&topology);
     assert_eq!(
-        (s.lines, s.audio_line_frames, s.taps, s.depth),
+        (s.lines, s.audio_line_frames, s.delays, s.depth),
         (1, 1000, 1, 3)
     );
 }
 
-/// An output of 16 wires that waits 1000 frames has one line after the sum and one tap.
+/// An output of 16 wires that waits 1000 frames has one line after the sum and one delay.
 #[test]
 fn an_output_after_a_sum_costs_one_line() {
     let (wires, slack) = (16u64, 1000usize);
     let topology = wide_output_graph(wires, slack);
     let s = stats(&topology);
-    assert_eq!((s.lines, s.audio_line_frames, s.taps), (1, slack, 1));
+    assert_eq!((s.lines, s.audio_line_frames, s.delays), (1, slack, 1));
 }
 
 /// Point 2: one output of `wires` wires of latency-0 sources, and a second output that waits for a node of latency
@@ -256,10 +256,10 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
     );
 }
 
-/// Decided: a tap that several readers share is the last operation of the task of its feeder, and the readers' tasks
+/// Decided: a delay that several readers share is the last operation of the task of its feeder, and the readers' tasks
 /// come after that task and not after each other.
 #[test]
-fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
+fn a_shared_delay_is_at_the_end_of_the_task_of_its_feeder() {
     use tutti_graph_spec::{Operation, TaskId};
     let topology = fan_out_graph(1000);
     let plan = compile(
@@ -270,7 +270,7 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
     )
     .unwrap();
     let tasks = &plan.draft().tasks;
-    let taps: Vec<(u64, bool)> = tasks
+    let delays: Vec<(u64, bool)> = tasks
         .operations()
         .filter(|(_, operation)| matches!(operation, Operation::DelayAudio(_)))
         .map(|(id, _)| {
@@ -281,8 +281,8 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
             )
         })
         .collect();
-    // One tap, in the task headed by the source 1 that feeds the line, as its last operation.
-    assert_eq!(taps, [(1, true)]);
+    // One delay, in the task headed by the source 1 that feeds the line, as its last operation.
+    assert_eq!(delays, [(1, true)]);
     let task_of = |source: u64| -> TaskId {
         tasks
             .tasks()

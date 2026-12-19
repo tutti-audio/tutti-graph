@@ -1,7 +1,8 @@
 //! What the verifier derives from the graph by its own walk: arrivals, rates, the delays the timing
 //! and the draining wires need and the lines they read.
 
-use crate::lifetime::{DrainingWire, GenerationRange, Lifetimes};
+use super::DelayKey;
+use crate::lifetime::{DrainingWire, Lifetimes};
 use crate::program::{DelayLine, DelayLines};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::timing::{length, through};
@@ -19,8 +20,8 @@ pub(super) struct Derived {
     arrival: BTreeMap<NodeKey, u64>,
     alignment: u64,
     pub(super) source_rates: BTreeMap<Port<EventSource>, Rate>,
-    pub(super) audio_taps: BTreeSet<(AudioLineSource, usize, ())>,
-    pub(super) event_taps: BTreeSet<(Port<EventSource>, usize, GenerationRange)>,
+    pub(super) audio_delays: BTreeSet<DelayKey<AudioSignal>>,
+    pub(super) event_delays: BTreeSet<DelayKey<EventSignal>>,
     /// The generations of the wires and the draining wires.
     pub(super) lifetimes: Lifetimes,
     pub(super) audio_lines: DelayLines<AudioSignal>,
@@ -95,58 +96,80 @@ impl Derived {
             arrival,
             alignment,
             source_rates,
-            audio_taps: BTreeSet::new(),
-            event_taps: BTreeSet::new(),
+            audio_delays: BTreeSet::new(),
+            event_delays: BTreeSet::new(),
             lifetimes: lifetimes.clone(),
             audio_lines: DelayLines::new([]),
             event_lines: DelayLines::new([]),
         };
-        derived.add_taps(topology);
+        derived.add_delays(topology);
         derived.add_lines(topology);
         derived
     }
 
     /// The delays the timing and the draining wires need: one for each wire and output with slack,
     /// and one for each draining wire that still delivers.
-    fn add_taps(&mut self, topology: &Topology) {
+    fn add_delays(&mut self, topology: &Topology) {
         for wire in topology.wires() {
             let slack = self.wire_slack(wire);
             if slack == 0 {
                 continue;
             }
             match wire {
-                Wire::Audio { from, .. } => {
-                    self.audio_taps
-                        .insert((AudioLineSource::Source(from), slack, ()))
-                }
+                Wire::Audio { from, .. } => self.audio_delays.insert(DelayKey {
+                    line: AudioLineSource::Source(from),
+                    length: slack,
+                    generations: (),
+                }),
                 Wire::Event { from, to } => {
                     let generations = self.lifetimes.generations(from, to);
-                    self.event_taps.insert((from, slack, generations))
+                    self.event_delays.insert(DelayKey {
+                        line: from,
+                        length: slack,
+                        generations,
+                    })
                 }
             };
         }
         for wire in delivering(topology, &self.lifetimes) {
-            self.event_taps
-                .insert((wire.source(), wire.length().get(), wire.generations()));
+            self.event_delays.insert(DelayKey {
+                line: wire.source(),
+                length: wire.length().get(),
+                generations: wire.generations(),
+            });
         }
         for (output, _) in topology.outputs() {
             let slack = self.output_slack(output);
             if let (true, Some(line)) = (slack > 0, output_line(topology, output)) {
-                self.audio_taps.insert((line, slack, ()));
+                self.audio_delays.insert(DelayKey {
+                    line,
+                    length: slack,
+                    generations: (),
+                });
             }
         }
     }
 
-    /// The lines that hold the delays of `add_taps`: one for each source, as long as its longest
+    /// The lines that hold the delays of `add_delays`: one for each source, as long as its longest
     /// delay.
     fn add_lines(&mut self, topology: &Topology) {
         let mut audio: BTreeMap<AudioLineSource, usize> = BTreeMap::new();
-        for &(source, slack, ()) in &self.audio_taps {
+        for &DelayKey {
+            line: source,
+            length: slack,
+            ..
+        } in &self.audio_delays
+        {
             let longest = audio.entry(source).or_default();
             *longest = (*longest).max(slack);
         }
         let mut events: BTreeMap<Port<EventSource>, usize> = BTreeMap::new();
-        for &(source, slack, _) in &self.event_taps {
+        for &DelayKey {
+            line: source,
+            length: slack,
+            ..
+        } in &self.event_delays
+        {
             let longest = events.entry(source).or_default();
             *longest = (*longest).max(slack);
         }

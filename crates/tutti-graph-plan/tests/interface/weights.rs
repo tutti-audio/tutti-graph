@@ -46,15 +46,15 @@ fn task_of(head: NodeKey) -> Task {
 fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operations() {
     let weights = Weights::from_iter([(S, micros(10)), (A, micros(20)), (M, micros(40))]);
     let task = task_of(M);
-    let taps_and_sum: Vec<Operation> = task
+    let delays_and_sum: Vec<Operation> = task
         .operations
         .iter()
         .filter(|operation| !matches!(operation, Operation::Call(_)))
         .cloned()
         .collect();
-    assert_eq!(taps_and_sum.len(), 3);
+    assert_eq!(delays_and_sum.len(), 3);
     assert_eq!(
-        weights.task_weight(&Task::new(M, taps_and_sum)),
+        weights.task_weight(&Task::new(M, delays_and_sum)),
         Duration::ZERO
     );
     assert_eq!(weights.task_weight(&task), micros(40));

@@ -1,5 +1,5 @@
 //! Silence and idling: a marked output reads as zeros, a silent addend adds nothing, a node idle is skipped only when
-//! its inputs are silent, and delay taps read the right frames across sound and silence.
+//! its inputs are silent, and delays read the right frames across sound and silence.
 
 #[cfg(debug_assertions)]
 use crate::nodes::Sloppy;
@@ -133,7 +133,7 @@ fn a_marked_output_is_read_as_zeros_by_every_reader() {
     h.wire(2, 10); // through a node that is called: it reads zeros and writes zeros
     h.wire(1, 3);
     h.wire(3, 11); // through a latency node that is called
-    h.wire(1, 12); // straight to an output that waits 40 frames: a delay tap
+    h.wire(1, 12); // straight to an output that waits 40 frames: a delayed wire
     h.wire(1, 13);
     h.wire(4, 13); // a sum with a sound input
     h.commit();
@@ -236,7 +236,7 @@ fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly(
     assert_eq!(h.skipped(), 7);
 }
 
-/// A source `2 * (frame + 1)` in blocks 0 to 3 and silent after, reaching an output through a tap of 100 frames (the
+/// A source `2 * (frame + 1)` in blocks 0 to 3 and silent after, reaching an output through a delay of 100 frames (the
 /// other output has a node of latency 100, which sets the alignment).
 fn ring_graph() -> Harness {
     let mut h = Harness::new(0, 64);
@@ -244,7 +244,7 @@ fn ring_graph() -> Harness {
     h.add(2, LatencyDelay(100));
     h.output(10);
     h.output(11);
-    h.wire(1, 10); // the tap
+    h.wire(1, 10); // the delay
     h.wire(1, 2);
     h.wire(2, 11);
     h.commit();
@@ -252,8 +252,8 @@ fn ring_graph() -> Harness {
 }
 
 #[test]
-fn a_commit_that_lengthens_a_tap_keeps_reading_the_older_samples_and_calls_none_of_them_silent() {
-    // The source is sound in blocks 0 to 3 and silent from block 4. A commit at block 4 lengthens the tap to 150 frames, so a
+fn a_commit_that_lengthens_a_delay_keeps_reading_the_older_samples_and_calls_none_of_them_silent() {
+    // The source is sound in blocks 0 to 3 and silent from block 4. A commit at block 4 lengthens the delay to 150 frames, so a
     // larger ring takes over and reads the older ring until its own frames suffice.
     let mut h = ring_graph();
     for _ in 0..4 {
@@ -269,7 +269,7 @@ fn a_commit_that_lengthens_a_tap_keeps_reading_the_older_samples_and_calls_none_
         let got = h.render(64);
         for (i, bits) in got[&10].iter().enumerate() {
             let t = block * 64 + i as u64;
-            // The tap reads the source's frame `t - 150`; the source sounded in frames 0..256, stamping its frame plus 100
+            // The delay reads the source's frame `t - 150`; the source sounded in frames 0..256, stamping its frame plus 100
             // (the alignment then).
             let want = match t.checked_sub(150) {
                 Some(s) if s < 256 => 2.0 * ((s + 100) as f64 + 1.0),

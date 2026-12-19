@@ -181,7 +181,7 @@ impl<F: Float> LinePlans<F> {
                 )
             })
             .collect();
-        let taps = delay_taps(draft);
+        let by_line = generations_by_line(draft);
         let events = self
             .events
             .into_iter()
@@ -194,7 +194,7 @@ impl<F: Float> LinePlans<F> {
                                 .into_buffer::<Kept>(capacity.max(1))
                                 .ok(),
                         );
-                        let generations = taps.get(&line.source).cloned().unwrap_or_default();
+                        let generations = by_line.get(&line.source).cloned().unwrap_or_default();
                         EventList::new(
                             kept,
                             capacity,
@@ -267,12 +267,17 @@ pub(super) fn plan_list(
 
 /// For each event line, the plans whose events the delays reading it deliver: a grown list takes
 /// only those events of the list it replaces.
-pub(super) fn delay_taps(draft: &Draft) -> BTreeMap<Port<EventSource>, Vec<GenerationRange>> {
-    let mut taps: BTreeMap<Port<EventSource>, Vec<GenerationRange>> = BTreeMap::new();
+pub(super) fn generations_by_line(
+    draft: &Draft,
+) -> BTreeMap<Port<EventSource>, Vec<GenerationRange>> {
+    let mut by_line: BTreeMap<Port<EventSource>, Vec<GenerationRange>> = BTreeMap::new();
     for (_, operation) in draft.tasks.operations() {
         if let Operation::DelayEvents(delay) = operation {
-            taps.entry(delay.line).or_default().push(delay.generations);
+            by_line
+                .entry(delay.line)
+                .or_default()
+                .push(delay.generations);
         }
     }
-    taps
+    by_line
 }

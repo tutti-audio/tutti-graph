@@ -1,6 +1,6 @@
-//! Event rates: an event output's rate is at most `κ` events in any `μ` consecutive frames, `μ`
-//! being the largest block. A source states its own (`FixedRate`); a node that passes events on
-//! states `b + Σ aᵢ × rate(inputᵢ)` (`RelativeRate`), and the graph computes every port's rate
+//! Event rates: an event output's rate is at most `rate` events in any `max_block` consecutive frames,
+//! `max_block` being the largest block. A source states its own (`FixedRate`); a node that passes events on
+//! states a constant plus a factor times the rate of each input (`RelativeRate`), and the graph computes every port's rate
 //! from the wiring. A push past a port's rate is refused and counted for the node; a line loses
 //! nothing for an honest source.
 
@@ -465,8 +465,8 @@ fn an_event_input_read_by_two_nodes_gives_each_every_event() {
     assert_eq!((rig.refused(1), rig.refused(2)), (0, 0));
 }
 
-/// A chord generator (`a = 3`, `b = 0`) after a source of rate κ has rate 3κ, a delay after it is
-/// sized from 3κ, and every event arrives at its frame after the wait.
+/// A chord generator (factor 3, constant 0) after a source of rate `rate` has rate `3 * rate`, a delay after it is
+/// sized from `3 * rate`, and every event arrives at its frame after the wait.
 #[test]
 fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delayed_wire_loses_nothing()
  {
@@ -478,7 +478,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
     rig.add(3, EventLatency(wait));
     rig.add(4, Recorder(seen.clone()));
     rig.align(wait);
-    // The recorder hears the chord through a tap of `wait` frames, and through a node of that latency.
+    // The recorder hears the chord through a delay of `wait` frames, and through a node of that latency.
     rig.ewire(1, 2);
     rig.ewire(2, 4);
     rig.ewire(2, 3);
@@ -493,7 +493,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
     for block in 0..blocks {
         for (frame, word) in burst(kappa, mu, block) {
             for step in 0..3 {
-                // Twice: from the tap and through the latency node.
+                // Twice: from the delay and through the latency node.
                 want.push((frame + wait as u64, word + step));
                 want.push((frame + wait as u64, word + step));
             }
@@ -541,7 +541,7 @@ fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_
     let mut want = Vec::new();
     for block in 0..blocks {
         for (frame, word) in burst(5, mu, block).into_iter().chain(burst(7, mu, block)) {
-            // Twice: from the tap and through the latency node.
+            // Twice: from the delay and through the latency node.
             want.push((frame + wait as u64, word));
             want.push((frame + wait as u64, word));
         }
@@ -1047,8 +1047,8 @@ fn an_edit_takes_only_what_the_old_instance_cannot_give() {
     graph.commit().unwrap();
     render_and_collect(&mut graph, &mut renderer, 2 * MU);
     let before = graph.memory().allocated();
-    // The seven shorter chains wait ℓ = 91, 78, 65, 52, 39, 26 and 13 frames for the longest. A ring holds ℓ + μ frames
-    // (μ = 128) of 8 B, rounded up to 64 B:
+    // The seven shorter chains wait `length` = 91, 78, 65, 52, 39, 26 and 13 frames for the longest. A ring holds `length + max_block` frames
+    // (`max_block` = 128) of 8 B, rounded up to 64 B:
     // 219 × 8 = 1752 → 1792; 206 × 8 = 1648 → 1664; 193 × 8 = 1544 → 1600; 180 × 8 = 1440 → 1472;
     // 167 × 8 = 1336 → 1344; 154 × 8 = 1232 → 1280; 141 × 8 = 1128 → 1152. Together 10304 B.
     let rings = 10304;
@@ -1074,7 +1074,7 @@ fn an_edit_takes_only_what_the_old_instance_cannot_give() {
 }
 
 /// An edit that raises the alignment lengthens the wait of every shorter path, so every line has a
-/// new length no ring of its own can hold: each takes a new ring, `ℓ + μ` frames, the old ones are
+/// new length no ring of its own can hold: each takes a new ring, `length + max_block` frames, the old ones are
 /// freed once the new ones no longer read them, and the memory holds the new rings and one instance.
 #[test]
 fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
@@ -1086,7 +1086,7 @@ fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
     let instance = instance_bytes();
 
     // The longest chain's latency node goes from 104 to 117 frames: the alignment is 117, and the
-    // seven lines are 13 frames longer, ℓ = 104, 91, 78, 65, 52, 39 and 26. With μ = 128 and 8 B a frame:
+    // seven lines are 13 frames longer, `length` = 104, 91, 78, 65, 52, 39 and 26. With `max_block` = 128 and 8 B a frame:
     // 232 × 8 = 1856 → 1856; 219 × 8 = 1752 → 1792; 206 × 8 = 1648 → 1664; 193 × 8 = 1544 → 1600;
     // 180 × 8 = 1440 → 1472; 167 × 8 = 1336 → 1344; 154 × 8 = 1232 → 1280, each rounded up to 64 B.
     // Together 11008 B.
@@ -1102,7 +1102,7 @@ fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
         instance + longer,
         "the commit takes a new instance and a ring for each line"
     );
-    // The old rings stay while a tap of the new ones can reach the frames before the swap: up to
+    // The old rings stay while a delay of the new ones can reach the frames before the swap: up to
     // 104 + 128 = 232 frames past it, so through the second block and not the third.
     render_and_collect(&mut graph, &mut renderer, 3 * MU);
     assert_eq!(graph.memory().allocated(), instance + longer);

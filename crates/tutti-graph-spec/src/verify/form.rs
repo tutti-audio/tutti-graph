@@ -2,7 +2,8 @@
 
 use super::derive::Derived;
 use super::{
-    AnyValueId, Dataflow, PerSignal, Tap, TapKey, Taps, ValueAccess, VerifyError, id_number,
+    AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, ValueAccess, VerifyError,
+    id_number,
 };
 use crate::plan::Draft;
 use crate::program::{InPlace, Input, NodeCall, Operation, PortValues, ValueId};
@@ -30,8 +31,8 @@ pub(super) fn check(
     check_process_ports(topology, draft, derived)?;
     let audio_sums = check_sums::<AudioSignal>(draft)?;
     let event_sums = check_sums::<EventSignal>(draft)?;
-    let audio_taps = check_taps::<AudioSignal>(draft, derived)?;
-    let event_taps = check_taps::<EventSignal>(draft, derived)?;
+    let audio_delays = check_delay_form::<AudioSignal>(draft, derived)?;
+    let event_delays = check_delay_form::<EventSignal>(draft, derived)?;
     let audio_copies = check_copies::<AudioSignal>(draft)?;
     let event_copies = check_copies::<EventSignal>(draft)?;
     let output_values = check_outputs(topology, draft)?;
@@ -39,8 +40,8 @@ pub(super) fn check(
         audio,
         events,
         process_of,
-        audio_taps,
-        event_taps,
+        audio_delays,
+        event_delays,
         audio_sums,
         event_sums,
         audio_copies,
@@ -460,8 +461,11 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
 
 /// Every delay reads a line the graph needs, within its length, writes the size of what it delivers,
 /// and no two read one line the same length back for the same plans.
-fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>, VerifyError> {
-    let mut taps: Taps<K> = BTreeMap::new();
+fn check_delay_form<K: PerSignal>(
+    draft: &Draft,
+    derived: &Derived,
+) -> Result<Delays<K>, VerifyError> {
+    let mut delays: Delays<K> = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
         let Some(delay) = operation.as_delay::<K>() else {
             continue;
@@ -473,21 +477,29 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
                 line: K::any_source(delay.line),
             })?;
         if delay.length > line.length {
-            return Err(VerifyError::TapPastLine {
+            return Err(VerifyError::DelayPastLine {
                 at,
                 line: K::any_source(delay.line),
                 length: delay.length,
                 line_length: line.length,
             });
         }
-        let key: TapKey<K> = (delay.line, delay.length.get(), delay.generations);
-        operation_size::<K>(at, K::tap_size(derived, key), K::size(draft, delay.output))?;
-        let tap = Tap {
+        let key = DelayKey {
+            line: delay.line,
+            length: delay.length.get(),
+            generations: delay.generations,
+        };
+        operation_size::<K>(
+            at,
+            K::delay_size(derived, key),
+            K::size(draft, delay.output),
+        )?;
+        let record = DelayRecord {
             at,
             output: delay.output,
         };
-        if let Some(first) = taps.insert(key, tap) {
-            return Err(VerifyError::DuplicateTap {
+        if let Some(first) = delays.insert(key, record) {
+            return Err(VerifyError::DuplicateDelay {
                 line: K::any_source(delay.line),
                 length: delay.length,
                 first: first.at,
@@ -495,7 +507,7 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
             });
         }
     }
-    Ok(taps)
+    Ok(delays)
 }
 
 /// Every copy writes the size of what it copies.

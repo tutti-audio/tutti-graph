@@ -4,18 +4,36 @@ use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
-    AudioSignal, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph, ValueLayout,
+    AudioSignal, BitMatrix, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph,
+    ValueLayout,
 };
+
+/// A place in the task graph: a task and a position in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TaskPosition {
+    task: usize,
+    position: usize,
+}
 
 /// What placement needs of one value: how long it is, where its writer is, where its readers are, and whether an
 /// output reads it after the last task.
 struct Value {
     len: usize,
-    /// The place of the writer: the task and the position in it.
-    writer: (usize, usize),
+    /// The place of the writer.
+    writer: Option<TaskPosition>,
     /// The places of the writer and the readers, the last position of each task once.
-    uses: Vec<(usize, usize)>,
+    uses: Vec<TaskPosition>,
     pinned: bool,
+}
+
+impl Value {
+    /// Notes a use at `at`: the last position of a task is the one kept.
+    fn note_use(&mut self, at: TaskPosition) {
+        match self.uses.iter_mut().find(|used| used.task == at.task) {
+            Some(used) => used.position = used.position.max(at.position),
+            None => self.uses.push(at),
+        }
+    }
 }
 
 /// The values of signal `K`, by id: their lengths, from `sizes`, and their places in `tasks`.
@@ -25,28 +43,23 @@ fn values_of<K: SignalKind>(tasks: &TaskGraph, lengths: &[usize], pinned: &[bool
         .zip(pinned)
         .map(|(&len, &pinned)| Value {
             len,
-            writer: (usize::MAX, 0),
+            writer: None,
             uses: Vec::new(),
             pinned,
         })
         .collect();
-    let touch = |value: &mut Value, task: usize, position: usize| match value
-        .uses
-        .iter_mut()
-        .find(|(other, _)| *other == task)
-    {
-        Some(use_) => use_.1 = use_.1.max(position),
-        None => value.uses.push((task, position)),
-    };
     for (at, operation) in tasks.operations() {
-        let (task, position) = (at.task.index(), at.index() as usize);
+        let place = TaskPosition {
+            task: at.task.index(),
+            position: at.index() as usize,
+        };
         for value in operation.writes::<K>() {
             let value = &mut values[value.get() as usize];
-            value.writer = (task, position);
-            touch(value, task, position);
+            value.writer = Some(place);
+            value.note_use(place);
         }
         for value in operation.reads::<K>() {
-            touch(&mut values[value.get() as usize], task, position);
+            values[value.get() as usize].note_use(place);
         }
     }
     values
@@ -141,11 +154,8 @@ fn occupants_of<K: SignalKind>(tasks: &TaskGraph, values: Vec<Value>) -> (Vec<Va
         if !in_place_output[index] {
             occupant.writer = value.writer;
         }
-        for (task, position) in value.uses {
-            match occupant.uses.iter_mut().find(|(other, _)| *other == task) {
-                Some(use_) => use_.1 = use_.1.max(position),
-                None => occupant.uses.push((task, position)),
-            }
+        for used in value.uses {
+            occupant.note_use(used);
         }
     }
     (occupants, occupant_of)
@@ -162,153 +172,169 @@ fn place_values<K: SignalKind>(
     (occupant_of.iter().map(|&at| offsets[at]).collect(), len)
 }
 
-/// The tasks that every use of a value leads to, as a bitset: a value is free before a task writes only if the
-/// task is in it, or is one of the tasks the value is used in.
-fn after_every_use(reach: &Reach, value: &Value, words: usize) -> Vec<u64> {
-    let mut after = vec![u64::MAX; words];
-    for &(task, _) in &value.uses {
-        for (word, bits) in after.iter_mut().zip(reach.row(task)) {
-            *word &= bits;
-        }
+/// The tasks that every use of a value leads to, as a one-row bit matrix: a value is free before a task writes
+/// only if the task is in it, or is one of the tasks the value is used in.
+fn tasks_after_all_uses(reach: &Reach, value: &Value) -> BitMatrix {
+    let table = reach.table();
+    let mut after = BitMatrix::new(1, table.columns());
+    after.fill_row(0);
+    for used in &value.uses {
+        after.intersect_row_from(0, table, used.task);
     }
     after
 }
 
 /// Whether the memory of `earlier` is free before `later` is written, under the order of `reach`. `after` is
-/// [`after_every_use`] of `earlier`.
-fn freed_before(reach: &Reach, earlier: &Value, after: &[u64], later: &Value) -> bool {
+/// [`tasks_after_all_uses`] of `earlier`.
+fn freed_before(reach: &Reach, earlier: &Value, after: &BitMatrix, later: &Value) -> bool {
     if earlier.pinned {
         return false;
     }
-    let (target_task, target_position) = later.writer;
-    if after[target_task / 64] >> (target_task % 64) & 1 == 1 {
+    let target = later.writer.expect("a value that is placed has a writer");
+    if after.contains(0, target.task) {
         return true;
     }
     // Not reached from every use: it is still free if the uses in the target's own task come before the writer
     // and the others lead to that task.
-    earlier.uses.iter().any(|&(task, _)| task == target_task)
-        && earlier.uses.iter().all(|&(task, position)| {
-            if task == target_task {
-                position < target_position
+    earlier.uses.iter().any(|used| used.task == target.task)
+        && earlier.uses.iter().all(|used| {
+            if used.task == target.task {
+                used.position < target.position
             } else {
-                reach.leads_to(task, target_task)
+                reach.leads_to(used.task, target.task)
             }
         })
 }
 
-/// For each value, the set of values ordered with it (`⊲` one way or the other), as a row of a bit matrix.
+/// For each value, the set of values it may share memory with, as a row of a bit matrix: the values that one of
+/// the two is free before the other is written.
 ///
-/// A value `v` is ordered after `w` (`w ⊲ v`) when `w` is free before `v` is written: the task that writes `v` is in
-/// [`after_every_use`] of `w`, or `w` is used in that task and the rule of [`freed_before`] holds. One pass over the
-/// tasks in `after_every_use` of each `w` sets the first case for every value written there, and the second case is
-/// tested only for the values `w` is used with in a task, so no pair of unrelated values is tested.
+/// A value `v` may share with `w` when `w` is free before `v` is written (see [`freed_before`]): the task that
+/// writes `v` is in [`tasks_after_all_uses`] of `w`, or `w` is used in that task and the rule of [`freed_before`]
+/// holds. One pass over the tasks in `tasks_after_all_uses` of each `w` sets the first case for every value written
+/// there, and the second case is tested only for the values `w` is used with in a task, so no pair of unrelated
+/// values is tested. The relation is symmetric: the matrix has both bits of a pair.
 struct Sharing {
-    words: usize,
-    bits: Vec<u64>,
+    may_share: BitMatrix,
 }
 
 impl Sharing {
     fn new(values: &[Value], reach: &Reach) -> Self {
         let count = values.len();
-        let words = count.div_ceil(64);
-        let mut ordered = Self {
-            words,
-            bits: vec![0; count * words],
-        };
+        let mut may_share = BitMatrix::new(count, count);
         let tasks = reach.rows();
         let mut written_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
         let mut used_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
         for (index, value) in values.iter().enumerate() {
-            written_in[value.writer.0].push(index);
-            for &(task, _) in &value.uses {
-                used_in[task].push(index);
+            if let Some(writer) = value.writer {
+                written_in[writer.task].push(index);
+            }
+            for used in &value.uses {
+                used_in[used.task].push(index);
             }
         }
+        let mut link = |earlier: usize, later: usize| {
+            may_share.insert(earlier, later);
+            may_share.insert(later, earlier);
+        };
         for (earlier, value) in values.iter().enumerate() {
             if value.pinned {
                 continue;
             }
-            let after = after_every_use(reach, value, reach.words());
-            for (word_at, &word) in after.iter().enumerate() {
-                let mut bits = word;
-                while bits != 0 {
-                    let task = word_at * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    for &later in &written_in[task] {
-                        ordered.link(earlier, later);
-                    }
+            let after = tasks_after_all_uses(reach, value);
+            for task in after.iter_ones(0) {
+                for &later in &written_in[task] {
+                    link(earlier, later);
                 }
             }
-            for &(task, _) in &value.uses {
-                for &later in &written_in[task] {
+            for used in &value.uses {
+                for &later in &written_in[used.task] {
                     if freed_before(reach, value, &after, &values[later]) {
-                        ordered.link(earlier, later);
+                        link(earlier, later);
                     }
                 }
             }
         }
-        ordered
+        Self { may_share }
     }
 
-    /// Records that `earlier` and `later` are ordered with each other, in either direction.
-    fn link(&mut self, earlier: usize, later: usize) {
-        self.bits[earlier * self.words + later / 64] |= 1 << (later % 64);
-        self.bits[later * self.words + earlier / 64] |= 1 << (earlier % 64);
+    /// Whether `value` and `other` may share memory.
+    fn may_share(&self, value: usize, other: usize) -> bool {
+        self.may_share.contains(value, other)
     }
+}
 
-    fn row(&self, value: usize) -> &[u64] {
-        &self.bits[value * self.words..(value + 1) * self.words]
+/// A placed value: the range of the arena it takes.
+#[derive(Clone, Copy)]
+struct PlacedRange {
+    start: usize,
+    end: usize,
+    value: usize,
+}
+
+/// The offset for a value of `len` among `placed`, which is sorted by start: the start of the smallest gap that is
+/// long enough between the ranges it may not share with, or the end of those ranges. A value in `may_share` takes
+/// no room from it.
+fn smallest_gap(placed: &[PlacedRange], sharing: &Sharing, value: usize, len: usize) -> usize {
+    let mut cursor = 0;
+    // The size of the best gap so far and where it starts.
+    let mut best: Option<(usize, usize)> = None;
+    for range in placed {
+        if sharing.may_share(value, range.value) {
+            continue;
+        }
+        if range.start > cursor {
+            let gap = range.start - cursor;
+            if gap >= len && best.is_none_or(|(smallest, _)| gap < smallest) {
+                best = Some((gap, cursor));
+                if gap == len {
+                    // No later gap is smaller, and an equal one does not replace it.
+                    break;
+                }
+            }
+        }
+        cursor = cursor.max(range.end);
     }
+    best.map_or(cursor, |(_, start)| start)
 }
 
 /// Greedy by size, best fit: the offset of each value and the length of the arena.
 ///
-/// The values are placed longest first. A value takes the smallest gap among the ranges of the placed values it is
-/// not ordered with (`⊲`) that is long enough, or the end of those ranges. Values it is ordered with take no room
+/// The values are placed longest first. A value takes the smallest gap among the ranges of the placed values it may
+/// not share memory with that is long enough, or the end of those ranges. Values it may share with take no room
 /// from it, so memory is reused along the order of the task graph and no edge is added for it.
 ///
-/// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it, where the pairwise rule of `⊲` was
-/// tested before: the rule is evaluated once for each value and the task it is used in, never for each pair.
+/// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it: the rule of [`freed_before`] is
+/// evaluated once for each value and the task it is used in, never for each pair.
 fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
     let mut by_size: Vec<usize> = (0..values.len()).collect();
     by_size.sort_by_key(|&value| {
         (
             std::cmp::Reverse(values[value].len),
+            values[value].writer.is_none(),
             values[value].writer,
             value,
         )
     });
-    let ordered = Sharing::new(values, reach);
+    let sharing = Sharing::new(values, reach);
     let mut offsets = vec![0usize; values.len()];
-    // The placed values by offset: (start, end, value).
-    let mut placed: Vec<(usize, usize, usize)> = Vec::with_capacity(values.len());
+    // The placed values, sorted by start and then by end.
+    let mut placed: Vec<PlacedRange> = Vec::with_capacity(values.len());
     let mut top = 0;
     for &value in &by_size {
         let len = values[value].len;
-        let row = ordered.row(value);
-        let mut cursor = 0;
-        let mut best: Option<(usize, usize)> = None;
-        for &(start, end, other) in &placed {
-            if row[other / 64] >> (other % 64) & 1 == 1 {
-                continue;
-            }
-            if start > cursor {
-                let gap = start - cursor;
-                if gap >= len && best.is_none_or(|(smallest, _)| gap < smallest) {
-                    best = Some((gap, cursor));
-                    if gap == len {
-                        // No later gap is smaller, and an equal one does not replace it.
-                        break;
-                    }
-                }
-            }
-            cursor = cursor.max(end);
-        }
-        let offset = best.map_or(cursor, |(_, start)| start);
+        let offset = smallest_gap(&placed, &sharing, value, len);
         offsets[value] = offset;
         top = top.max(offset + len);
-        let at = placed.partition_point(|&(start, end, _)| (start, end) < (offset, offset + len));
-        placed.insert(at, (offset, offset + len, value));
+        let at = placed.partition_point(|range| (range.start, range.end) < (offset, offset + len));
+        placed.insert(
+            at,
+            PlacedRange {
+                start: offset,
+                end: offset + len,
+                value,
+            },
+        );
     }
     (offsets, top)
 }
@@ -340,7 +366,7 @@ fn lengths(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
 
 /// The dataflow strategy: greedy by size, best fit, with the reuse of memory decided by the order of the task graph.
 ///
-/// Two values share memory only when one of them is free before the other is written (`⊲`): its writer and every
+/// Two values share memory only when one of them is free before the other is written : its writer and every
 /// reader come before the writer of the other, by a path between their tasks or by position within one task.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BestFit;
@@ -367,48 +393,73 @@ impl Place for BestFit {
     }
 }
 
-/// The stage interval `[first, last]` of each value: from the stage of its writer to the stage of its last reader,
-/// and for an output's value to one past the last stage.
-fn intervals<K: SignalKind>(
+/// The stages a value is live in, from `first` to `last`.
+#[derive(Clone, Copy)]
+struct StageSpan {
+    first: usize,
+    last: usize,
+}
+
+impl StageSpan {
+    /// The span of a value no operation touched: it starts after every stage and ends before every one.
+    const EMPTY: Self = Self {
+        first: usize::MAX,
+        last: 0,
+    };
+
+    /// The span that holds both `self` and `other`.
+    fn merge(&mut self, other: Self) {
+        self.first = self.first.min(other.first);
+        self.last = self.last.max(other.last);
+    }
+
+    /// The span that also holds `stage`.
+    fn include(&mut self, stage: usize) {
+        self.first = self.first.min(stage);
+        self.last = self.last.max(stage);
+    }
+}
+
+/// The stage span of each value: from the stage of its writer to the stage of its last reader, and for an output's
+/// value to one past the last stage.
+fn stage_spans<K: SignalKind>(
     tasks: &TaskGraph,
     stage_of_task: &[usize],
     count: usize,
     pinned: &[bool],
     after_last: usize,
-) -> Vec<(usize, usize)> {
-    let mut intervals = vec![(usize::MAX, 0usize); count];
+) -> Vec<StageSpan> {
+    let mut spans = vec![StageSpan::EMPTY; count];
     for (at, operation) in tasks.operations() {
         let stage = stage_of_task[at.task.index()];
         for value in operation.writes::<K>() {
-            let interval = &mut intervals[value.get() as usize];
-            interval.0 = interval.0.min(stage);
-            interval.1 = interval.1.max(stage);
+            spans[value.get() as usize].include(stage);
         }
         for value in operation.reads::<K>() {
-            let interval = &mut intervals[value.get() as usize];
-            interval.1 = interval.1.max(stage);
+            let span = &mut spans[value.get() as usize];
+            span.last = span.last.max(stage);
         }
     }
-    for (interval, &pinned) in intervals.iter_mut().zip(pinned) {
+    for (span, &pinned) in spans.iter_mut().zip(pinned) {
         if pinned {
-            interval.1 = after_last;
+            span.last = after_last;
         }
     }
-    intervals
+    spans
 }
 
-/// Left-edge colouring of values of `lengths` with stage `intervals`: a value takes the lowest buffer of its length
-/// that is free when it starts. Returns the buffer of each value and the length of each buffer.
-fn colour(lengths: &[usize], intervals: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) {
+/// Left-edge assignment of buffers to values of `lengths` with stage `spans`: a value takes the lowest buffer of its
+/// length that is free when it starts. Returns the buffer of each value and the length of each buffer.
+fn assign_buffers(lengths: &[usize], spans: &[StageSpan]) -> (Vec<usize>, Vec<usize>) {
     let mut order: Vec<usize> = (0..lengths.len()).collect();
-    order.sort_by_key(|&value| (intervals[value].0, value));
+    order.sort_by_key(|&value| (spans[value].first, value));
     let mut buffer_of = vec![0usize; lengths.len()];
     let mut buffer_lengths: Vec<usize> = Vec::new();
     let mut free: BTreeMap<usize, std::collections::BTreeSet<usize>> = BTreeMap::new();
     let mut busy: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
     for value in order {
         let length = lengths[value];
-        let (first, last) = intervals[value];
+        let StageSpan { first, last } = spans[value];
         let busy_of_length = busy.entry(length).or_default();
         let released: Vec<usize> = busy_of_length.range(..first).map(|(&end, _)| end).collect();
         for end in released {
@@ -432,24 +483,22 @@ fn colour(lengths: &[usize], intervals: &[(usize, usize)]) -> (Vec<usize>, Vec<u
     (buffer_of, buffer_lengths)
 }
 
-/// [`colour`] over the in-place chains of `tasks`: a chain takes one buffer, as long as its longest
-/// value, for the union of its values' intervals. Returns the buffer of each value and the length of
+/// [`assign_buffers`] over the in-place chains of `tasks`: a chain takes one buffer, as long as its longest
+/// value, for the union of its values' spans. Returns the buffer of each value and the length of
 /// each buffer.
-fn colour_chains<K: SignalKind>(
+fn assign_chain_buffers<K: SignalKind>(
     tasks: &TaskGraph,
     lengths: &[usize],
-    intervals: &[(usize, usize)],
+    spans: &[StageSpan],
 ) -> (Vec<usize>, Vec<usize>) {
     let (chain_of, chains) = Chains::new::<K>(tasks, lengths.len()).indices();
     let mut chain_lengths = vec![0usize; chains];
-    let mut chain_intervals = vec![(usize::MAX, 0usize); chains];
+    let mut chain_spans = vec![StageSpan::EMPTY; chains];
     for (value, &chain) in chain_of.iter().enumerate() {
         chain_lengths[chain] = chain_lengths[chain].max(lengths[value]);
-        let (first, last) = intervals[value];
-        let interval = &mut chain_intervals[chain];
-        *interval = (interval.0.min(first), interval.1.max(last));
+        chain_spans[chain].merge(spans[value]);
     }
-    let (buffer_of_chain, buffers) = colour(&chain_lengths, &chain_intervals);
+    let (buffer_of_chain, buffers) = assign_buffers(&chain_lengths, &chain_spans);
     (
         chain_of
             .iter()
@@ -488,10 +537,10 @@ fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
     ValueLayout::new(unit(len), offsets.into_iter().map(unit))
 }
 
-/// The placement of the stage design: values of the same length share a buffer only when their stage intervals are
-/// disjoint (left-edge colouring, optimal for equal lengths), and the buffers lie one after another in the arena.
+/// The placement of the staged strategy: values of the same length share a buffer only when their stage spans are
+/// disjoint (left-edge assignment, optimal for equal lengths), and the buffers lie one after another in the arena.
 ///
-/// A stage is a level of the task graph, and the colouring is safe only when every task of a level precedes every
+/// A stage is a level of the task graph, and the assignment is safe only when every task of a level precedes every
 /// task of the next, as [`StageLayers`](crate::StageLayers) makes it. Against any other order the verifier refuses
 /// the draft.
 #[derive(Clone, Copy, Debug, Default)]
@@ -508,15 +557,15 @@ impl Place for SizeClasses {
             }
         }
         let after_last = level.iter().max().map_or(0, |top| top + 1);
-        let audio_intervals =
-            intervals::<AudioSignal>(input.tasks, &level, audio.len(), &pinned, after_last);
+        let audio_spans =
+            stage_spans::<AudioSignal>(input.tasks, &level, audio.len(), &pinned, after_last);
         let none = vec![false; events.len()];
-        let event_intervals =
-            intervals::<EventSignal>(input.tasks, &level, events.len(), &none, after_last);
+        let event_spans =
+            stage_spans::<EventSignal>(input.tasks, &level, events.len(), &none, after_last);
         let (audio_buffer, audio_buffers) =
-            colour_chains::<AudioSignal>(input.tasks, &audio, &audio_intervals);
+            assign_chain_buffers::<AudioSignal>(input.tasks, &audio, &audio_spans);
         let (event_buffer, event_buffers) =
-            colour_chains::<EventSignal>(input.tasks, &events, &event_intervals);
+            assign_chain_buffers::<EventSignal>(input.tasks, &events, &event_spans);
         Storage::new(
             arena_of_buffers(&audio_buffer, &audio_buffers),
             arena_of_buffers(&event_buffer, &event_buffers),

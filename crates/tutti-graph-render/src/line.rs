@@ -1,8 +1,8 @@
 //! The delay lines: an audio ring and an event list for each line source, which outlive the
 //! instances that use them, and [`LineStorage`], which keeps them on the control side.
 //!
-//! A line is fed once per block by the operation right after its feeder, and read by its taps after
-//! that. Its state is in an `AtomicRefCell`: the feed borrows it to write, a tap to read, and the
+//! A line is fed once per block by the operation right after its feeder, and read by its delays after
+//! that. Its state is in an `AtomicRefCell`: the feed borrows it to write, a delay to read, and the
 //! plan proves the two never meet.
 
 use atomic_refcell::AtomicRefCell;
@@ -23,8 +23,8 @@ use tutti_units::Samples;
 /// slot `u % capacity`.
 ///
 /// One ring serves every instance of its line while it is wide and long enough, so a plan that only
-/// moves a tap keeps the line's contents. A line that must be longer gets a larger ring that reads
-/// the frames before its first feed from the ring before it, until its taps no longer reach them.
+/// moves a delay keeps the line's contents. A line that must be longer gets a larger ring that reads
+/// the frames before its first feed from the ring before it, until its delays no longer reach them.
 pub(crate) struct AudioRing<F: Float> {
     capacity: usize,
     channels: ChannelCount,
@@ -86,7 +86,7 @@ impl<F: Float> AudioRing<F> {
     }
 
     /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The link
-    /// to the older ring is let go once no tap of this ring can reach before `switch`.
+    /// to the older ring is let go once no delay of this ring can reach before `switch`.
     pub(crate) fn feed(&self, start: u64, frames: usize, source: Option<Planes<'_, F>>) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -94,7 +94,7 @@ impl<F: Float> AudioRing<F> {
             state.link_past_unfed_rings();
         }
         let switch = *state.switch.get_or_insert(start);
-        // A tap of this ring reaches back at most its capacity: once it is fed that far past the
+        // A delay of this ring reaches back at most its capacity: once it is fed that far past the
         // switch, no plan that keeps the ring reads before the switch, however long its line.
         if state.older.is_some() && start >= switch.saturating_add(self.capacity as u64) {
             // `LineStorage` keeps a clone of every replaced ring, so this drop never frees it.
@@ -132,7 +132,7 @@ impl<F: Float> AudioRing<F> {
         }
     }
 
-    /// Whether the `frames` frames that a tap of `length` reads at block start `start` may hold sound.
+    /// Whether the `frames` frames that a delay of `length` reads at block start `start` may hold sound.
     pub(crate) fn has_sound(&self, start: u64, frames: usize, length: usize) -> bool {
         let span = Span::new(start, frames, length);
         let mut sound = false;
@@ -144,7 +144,7 @@ impl<F: Float> AudioRing<F> {
         sound
     }
 
-    /// Writes into `target` the `frames` frames that a tap of `length` reads at block start `start`:
+    /// Writes into `target` the `frames` frames that a delay of `length` reads at block start `start`:
     /// frame `start + i - length` of the stream, or silence where no ring has it.
     pub(crate) fn read(
         &self,
@@ -183,7 +183,7 @@ impl<F: Float> AudioRing<F> {
     /// Visits the frames `from..to` of the stream, newest ring first: what this ring holds, then
     /// silence for what it has let go, then the older ring for the frames before its first feed. The
     /// chain holds only rings that were fed, as a first feed links past the rest; each link goes once
-    /// no tap of its ring reaches past it. Every ring of a chain has the width of the newest.
+    /// no delay of its ring reaches past it. Every ring of a chain has the width of the newest.
     fn walk(&self, from: u64, to: u64, visit: &mut impl FnMut(Segment<'_, F>)) {
         if from >= to {
             return;
@@ -197,7 +197,7 @@ impl<F: Float> AudioRing<F> {
             return;
         };
         let kept = switch.max(state.fed_end.saturating_sub(self.capacity as u64));
-        // Frames this ring holds. A tap reads no frame past the frames fed, as its feeder comes first.
+        // Frames this ring holds. A delay reads no frame past the frames fed, as its feeder comes first.
         let (low, high) = (from.max(kept), to.min(state.fed_end));
         if low < high {
             visit(Segment::Copy {
@@ -231,7 +231,7 @@ impl<F: Float> AudioRing<F> {
     }
 }
 
-/// The frames of the stream a tap reads in one block: the first `lead` frames of the block are
+/// The frames of the stream a delay reads in one block: the first `lead` frames of the block are
 /// before frame 0 and silent, and the rest are frames `first..end`.
 struct Span {
     lead: usize,
@@ -251,7 +251,7 @@ impl Span {
     }
 }
 
-/// A span of frames a tap reads: from one ring, or silence.
+/// A span of frames a delay reads: from one ring, or silence.
 enum Segment<'a, F: Float> {
     Copy {
         from: u64,
@@ -351,7 +351,7 @@ pub(crate) struct EventList {
     length: u64,
     /// The plans whose events the delays of that plan deliver: of the older list, the list takes
     /// only those.
-    taps: Box<[GenerationRange]>,
+    wire_generations: Box<[GenerationRange]>,
     state: AtomicRefCell<EventListState>,
 }
 
@@ -361,7 +361,7 @@ struct EventListState {
     head: usize,
     len: usize,
     /// The longest length the line has had: an event is kept this long while there is room, so a
-    /// longer tap finds it. A full list lets go first of the events no tap of the line's present
+    /// longer delay finds it. A full list lets go first of the events no delay of the line's present
     /// length reaches.
     horizon: u64,
     /// The list this one replaced, whose events and horizon the adoption of its instance takes.
@@ -402,7 +402,7 @@ impl EventListState {
         }
     }
 
-    /// Keeps `event`. A full list lets its oldest event go when no tap of the line's length reaches
+    /// Keeps `event`. A full list lets its oldest event go when no delay of the line's length reaches
     /// it any more; otherwise the event is lost and counted.
     fn keep(&mut self, event: Kept, intake: Intake<'_>) {
         if self.push(event, intake.capacity) {
@@ -417,7 +417,7 @@ impl EventListState {
         }
     }
 
-    /// Lets go the events no tap of the horizon reaches any more at block `start`.
+    /// Lets go the events no delay of the horizon reaches any more at block `start`.
     fn drop_expired(&mut self, start: u64, capacity: usize) {
         while let Some(oldest) = self.get(0, capacity) {
             if oldest.frame.saturating_add(self.horizon) >= start {
@@ -430,19 +430,19 @@ impl EventListState {
 
 impl EventList {
     /// A list of `capacity` slots over `kept`, which is zeros and holds them, after `older`, for a
-    /// line of `length` whose delays deliver the plans `taps`.
+    /// line of `length` whose delays deliver the plans `wire_generations`.
     pub(crate) fn new(
         kept: Buffer<Kept>,
         capacity: usize,
         older: Option<Arc<Self>>,
         length: usize,
-        taps: Box<[GenerationRange]>,
+        wire_generations: Box<[GenerationRange]>,
     ) -> Arc<Self> {
         let capacity = capacity.max(1);
         Arc::new(Self {
             capacity,
             length: length as u64,
-            taps,
+            wire_generations,
             state: AtomicRefCell::new(EventListState {
                 kept,
                 head: 0,
@@ -456,15 +456,20 @@ impl EventList {
     /// Gives `newer` the events and the horizon this list holds, after those of the lists before it
     /// that this one never took: a list whose instance was never adopted still links to the one
     /// before it, whose events are the ones in flight.
-    fn hand_down(&self, newer: &mut EventListState, intake: Intake<'_>, taps: &[GenerationRange]) {
+    fn hand_down(
+        &self,
+        newer: &mut EventListState,
+        intake: Intake<'_>,
+        wire_generations: &[GenerationRange],
+    ) {
         let state = self.state.borrow();
         if let Some(older) = &state.older {
-            older.hand_down(newer, intake, taps);
+            older.hand_down(newer, intake, wire_generations);
         }
         newer.horizon = newer.horizon.max(state.horizon);
         for i in 0..state.len {
             if let Some(kept) = state.get(i, self.capacity)
-                && delivered(taps, kept.plan)
+                && delivered(wire_generations, kept.plan)
             {
                 newer.keep(kept, intake);
             }
@@ -493,7 +498,7 @@ impl EventList {
                 capacity: self.capacity,
                 lost,
             };
-            older.hand_down(state, intake, &self.taps);
+            older.hand_down(state, intake, &self.wire_generations);
             // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
         }
     }
@@ -534,7 +539,7 @@ impl EventList {
         }
     }
 
-    /// Writes into `slots` the events of the plans `sent` that a tap of `length` reads in the
+    /// Writes into `slots` the events of the plans `sent` that a delay of `length` reads in the
     /// `frames` frames of the block at `start`, in order, and returns how many. An event past the
     /// slots is counted in `lost`.
     pub(crate) fn read(
@@ -713,8 +718,9 @@ fn release_replaced<K: Ord, T>(
     }
 }
 
-/// Whether a delay of `taps` delivers an event the plan of raw generation `plan` fed.
-fn delivered(taps: &[GenerationRange], plan: u32) -> bool {
-    taps.iter()
+/// Whether a delay of `wire_generations` delivers an event the plan of raw generation `plan` fed.
+fn delivered(wire_generations: &[GenerationRange], plan: u32) -> bool {
+    wire_generations
+        .iter()
         .any(|generations| generations.contains(Generation::new(plan)))
 }

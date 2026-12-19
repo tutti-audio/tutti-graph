@@ -14,8 +14,8 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   publishes the instance's `Generation`, read with [`Metrics::running_generation`].
 - **A delay line outlives the instances that use it.** `LineStorage` keeps each line's ring or list
   on the control side. A line that still fits keeps its ring and its contents; a longer one gets a
-  larger ring that reads the frames before the swap from the old ring until no tap reaches them, so
-  a tap returns its source's stream exactly for every frame the old ring had. A new line, or an
+  larger ring that reads the frames before the swap from the old ring until no delay reaches them, so
+  a delay returns its source's stream exactly for every frame the old ring had. A new line, or an
   audio line of a new width, starts silent. A replaced ring is freed by `LineStorage::reclaim` once
   nothing holds it, never on the audio thread.
 - **An event port's rate spans the swap.** Each event source's ring is checked against the plan's

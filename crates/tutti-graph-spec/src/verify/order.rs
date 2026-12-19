@@ -3,7 +3,8 @@
 
 use super::AnyValueId;
 use super::derive::{Derived, output_port};
-use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, id_number, source_value};
+use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, id_number, source_value};
+use crate::bit_matrix::BitMatrix;
 use crate::plan::Draft;
 use crate::program::{NodeCall, Operation, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
@@ -15,8 +16,7 @@ use tutti_graph_node::{EventSource, PortIndex, PortKind};
 
 /// Which tasks each task leads to, by the edges of the task graph: one bit per pair.
 pub(super) struct Reach {
-    words_per_row: usize,
-    bits: Vec<u64>,
+    leads_to: BitMatrix,
 }
 
 impl Reach {
@@ -24,27 +24,18 @@ impl Reach {
     /// leads to a later task.
     fn new(draft: &Draft) -> Self {
         let count = draft.tasks.len();
-        let words_per_row = count.div_ceil(64);
-        let mut bits = vec![0u64; count * words_per_row];
+        let mut leads_to = BitMatrix::new(count, count);
         for index in (0..count).rev() {
-            let row = index * words_per_row;
             for &next in draft.tasks.successors(TaskId::new(id_number(index))) {
-                let other = next.index() * words_per_row;
-                for word in 0..words_per_row {
-                    bits[row + word] |= bits[other + word];
-                }
-                bits[row + next.index() / 64] |= 1 << (next.index() % 64);
+                leads_to.union_row(index, next.index());
+                leads_to.insert(index, next.index());
             }
         }
-        Self {
-            words_per_row,
-            bits,
-        }
+        Self { leads_to }
     }
 
     fn leads_to(&self, from: TaskId, to: TaskId) -> bool {
-        let word = from.index() * self.words_per_row + to.index() / 64;
-        self.bits[word] >> (to.index() % 64) & 1 == 1
+        self.leads_to.contains(from.index(), to.index())
     }
 
     /// Whether `first` ends before `second` starts, on any number of threads: earlier in one task, or
@@ -68,8 +59,8 @@ pub(super) fn check(
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
     let feeds = Feeds::new(topology, draft, derived, dataflow)?;
-    check_audio_taps(dataflow, &feeds, &reach)?;
-    check_event_taps(dataflow, &feeds, &reach)?;
+    check_audio_delays(dataflow, &feeds, &reach)?;
+    check_event_delays(dataflow, &feeds, &reach)?;
     for (at, operation) in draft.tasks.operations() {
         if let Operation::Call(process) = operation {
             check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
@@ -80,10 +71,14 @@ pub(super) fn check(
 }
 
 /// Every audio delay runs after the operation that feeds its line.
-fn check_audio_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result<(), VerifyError> {
-    for (&(line, _, ()), tap) in &dataflow.audio_taps {
+fn check_audio_delays(
+    dataflow: &Dataflow,
+    feeds: &Feeds,
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    for (&DelayKey { line, .. }, delay) in &dataflow.audio_delays {
         let feeder = feeds.audio[&line];
-        check_tap(AnyLineSource::Audio(line), tap.at, feeder, reach)?;
+        check_delay(AnyLineSource::Audio(line), delay.at, feeder, reach)?;
     }
     Ok(())
 }
@@ -94,18 +89,28 @@ fn check_audio_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result
 /// An event line whose source the graph no longer has is fed by nothing: its draining wires deliver
 /// what it holds. A draining wire's delay delivers only what earlier plans fed, so it needs only an
 /// order with the feed.
-fn check_event_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result<(), VerifyError> {
-    for (&(line, _, generations), tap) in &dataflow.event_taps {
+fn check_event_delays(
+    dataflow: &Dataflow,
+    feeds: &Feeds,
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    for (
+        &DelayKey {
+            line, generations, ..
+        },
+        delay,
+    ) in &dataflow.event_delays
+    {
         let feeder = feeds.events.get(&line).copied();
         if generations.end().is_none() {
             let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
-            check_tap(AnyLineSource::Event(line), tap.at, feeder, reach)?;
+            check_delay(AnyLineSource::Event(line), delay.at, feeder, reach)?;
         } else if let Some(feeder) = feeder
-            && !(reach.before(feeder, tap.at) || reach.before(tap.at, feeder))
+            && !(reach.before(feeder, delay.at) || reach.before(delay.at, feeder))
         {
-            return Err(VerifyError::DrainingTapUnordered {
+            return Err(VerifyError::DrainingDelayUnordered {
                 line: AnyLineSource::Event(line),
-                tap: tap.at,
+                delay: delay.at,
                 feeder,
             });
         }
@@ -130,16 +135,20 @@ fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), V
     Ok(())
 }
 
-fn check_tap(
+fn check_delay(
     line: AnyLineSource,
-    tap: OperationId,
+    delay: OperationId,
     feeder: OperationId,
     reach: &Reach,
 ) -> Result<(), VerifyError> {
-    if reach.before(feeder, tap) {
+    if reach.before(feeder, delay) {
         Ok(())
     } else {
-        Err(VerifyError::TapBeforeFeeder { line, tap, feeder })
+        Err(VerifyError::DelayBeforeFeeder {
+            line,
+            delay,
+            feeder,
+        })
     }
 }
 

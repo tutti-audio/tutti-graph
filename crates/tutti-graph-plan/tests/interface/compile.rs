@@ -35,19 +35,19 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
         .collect();
     assert_eq!(successors, [vec![1, 2], vec![3], vec![3], vec![]]);
     assert_eq!(draft.tasks.in_degrees(), [0, 1, 1, 2]);
-    // Seven operations: four NodeCall, two taps and one sum.
-    let (mut processes, mut taps, mut sums) = (0, 0, 0);
+    // Seven operations: four NodeCall, two delays and one sum.
+    let (mut processes, mut delays, mut sums) = (0, 0, 0);
     for (_, operation) in draft.tasks.operations() {
         match operation {
             Operation::Call(_) => processes += 1,
-            Operation::DelayAudio(_) | Operation::DelayEvents(_) => taps += 1,
+            Operation::DelayAudio(_) | Operation::DelayEvents(_) => delays += 1,
             Operation::SumAudio(_) | Operation::SumEvents(_) => sums += 1,
             Operation::CopyAudio(_) | Operation::CopyEvents(_) => {
                 unreachable!("no in-place port")
             }
         }
     }
-    assert_eq!((processes, taps, sums), (4, 2, 1));
+    assert_eq!((processes, delays, sums), (4, 2, 1));
     // The line of A's output is 192 frames and 2 wide, the line of S's events 256 frames, of the rate of S, 16 events.
     let audio: Vec<_> = plan
         .audio_lines()
@@ -68,7 +68,7 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
         AudioLineSource::Source(_)
     ));
     // Six stereo values of two planes in three places of the audio arena, and two event values of 16
-    // slots that one task orders (the tap is written after the writer's task has run), so they share their slots.
+    // slots that one task orders (the delay is written after the writer's task has run), so they share their slots.
     assert_eq!(draft.storage.audio.len, 3 * 2);
     assert_eq!(draft.storage.events.len, 16);
     assert_eq!(plan.silence_width().count(), 2);
@@ -99,7 +99,7 @@ fn the_compiler_is_deterministic() {
 
 #[test]
 fn every_random_graph_compiles_to_a_plan() {
-    let mut taps = 0;
+    let mut delays = 0;
     for seed in 1..=300u64 {
         let nodes = 3 + seed % 40;
         let topology = random_graph(seed, nodes, 1 + seed % 3);
@@ -118,7 +118,7 @@ fn every_random_graph_compiles_to_a_plan() {
             &Strategy::default(),
         )
         .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-        taps += plan
+        delays += plan
             .draft()
             .tasks
             .operations()
@@ -131,7 +131,7 @@ fn every_random_graph_compiles_to_a_plan() {
             .count();
     }
     // The graphs have delays: the property is not about graphs that need none.
-    assert!(taps > 300, "{taps} taps");
+    assert!(delays > 300, "{delays} delays");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! [`Graph`], the control half of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::lifetime::{Added, Wires};
+use crate::lifetime::{AddCounts, WireHistory};
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,10 +48,10 @@ pub struct Graph<F: Float> {
     /// Whether an edit waits for a commit.
     edited: bool,
     /// The number of each node's add.
-    added: Added,
+    added: AddCounts,
     /// How many nodes were added.
     adds: u64,
-    wires: Wires,
+    wires: WireHistory,
     threads: Vec<JoinHandle<()>>,
     workers_without_priority: Arc<AtomicUsize>,
 }
@@ -109,9 +109,9 @@ impl<F: Float> Graph<F> {
             },
             generation: 0,
             edited: false,
-            added: Added::new(),
+            added: AddCounts::new(),
             adds: 0,
-            wires: Wires::default(),
+            wires: WireHistory::default(),
             threads,
             workers_without_priority,
         }
@@ -161,7 +161,7 @@ impl<F: Float> Graph<F> {
         Ok(declaration)
     }
 
-    /// Adds a graph output under `key`, of the channels `map`, and returns the port wires reach it
+    /// WireAddCounts a graph output under `key`, of the channels `map`, and returns the port wires reach it
     /// through. The renderer lends each output's frames after every block.
     ///
     /// # Errors
@@ -192,7 +192,7 @@ impl<F: Float> Graph<F> {
         Ok(())
     }
 
-    /// Adds `wire`. Wires into one input sum.
+    /// WireAddCounts `wire`. WireHistory into one input sum.
     ///
     /// # Errors
     ///
@@ -311,7 +311,7 @@ impl<F: Float> Graph<F> {
         &self.memory
     }
 
-    /// Adds room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
+    /// WireAddCounts room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
     /// that needs it does not grow the memory.
     ///
     /// # Errors
@@ -337,7 +337,7 @@ impl<F: Float> Graph<F> {
         self.observe();
         let frames = self.control.metrics().frames_rendered();
         let generation = Generation::new(self.generation.wrapping_add(1));
-        let next = self.wires.next(
+        let next = self.wires.prepare(
             &self.topology,
             &self.added,
             self.committed.generation,
@@ -379,7 +379,7 @@ impl<F: Float> Graph<F> {
             return Err(CommitError::Disconnected);
         }
         self.generation = generation.get();
-        self.wires.sent(next, &plan);
+        self.wires.commit(next, &plan);
         self.committed = Committed {
             generation,
             alignment: plan.alignment(),
@@ -402,7 +402,7 @@ impl<F: Float> Graph<F> {
         let adopted = metrics.running_generation();
         // Read after the generation: the frames are those of the adoption block or later.
         let frames = metrics.frames_rendered();
-        self.wires.observe(adopted, frames);
+        self.wires.record_adoption(adopted, frames);
     }
 }
 

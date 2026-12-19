@@ -12,7 +12,6 @@
 
 use crate::signal::{AudioSignal, EventSignal, SignalKind};
 use crate::wire::NodeKey;
-use core::any::Any;
 use core::fmt;
 use core::marker::PhantomData;
 use tutti_units::Samples;
@@ -178,15 +177,9 @@ pub struct NodeCall {
 
 impl NodeCall {
     /// The ports of signal `K`.
-    ///
-    /// # Panics
-    ///
-    /// Never: [`SignalKind`] is sealed, so `K` is audio or events.
     #[must_use]
     pub fn ports<K: SignalKind>(&self) -> &PortValues<K> {
-        downcast(&self.audio)
-            .or_else(|| downcast(&self.events))
-            .expect("a signal is audio or events")
+        K::ports(self)
     }
 
     /// A call of `node` over `audio` and `events`.
@@ -260,31 +253,19 @@ impl Operation {
     /// The operation as a sum of signal `K`, if it is one.
     #[must_use]
     pub fn as_sum<K: SignalKind>(&self) -> Option<&Sum<K>> {
-        match self {
-            Self::SumAudio(sum) => downcast(sum),
-            Self::SumEvents(sum) => downcast(sum),
-            _ => None,
-        }
+        K::sum(self)
     }
 
     /// The operation as a delay of signal `K`, if it is one.
     #[must_use]
     pub fn as_delay<K: SignalKind>(&self) -> Option<&Delay<K>> {
-        match self {
-            Self::DelayAudio(delay) => downcast(delay),
-            Self::DelayEvents(delay) => downcast(delay),
-            _ => None,
-        }
+        K::delay(self)
     }
 
     /// The operation as a copy of signal `K`, if it is one.
     #[must_use]
     pub fn as_copy<K: SignalKind>(&self) -> Option<&ValueCopy<K>> {
-        match self {
-            Self::CopyAudio(copy) => downcast(copy),
-            Self::CopyEvents(copy) => downcast(copy),
-            _ => None,
-        }
+        K::copy(self)
     }
 
     /// The values of signal `K` the operation reads, before it writes any. The input of an in-place
@@ -414,10 +395,4 @@ impl<K: SignalKind> DelayLines<K> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
-
-/// `value` as a `T`, when it is one: how an operation of a concrete signal is read as one of the
-/// generic signal `K`.
-fn downcast<S: Any, T: Any>(value: &S) -> Option<&T> {
-    (value as &dyn Any).downcast_ref()
 }
