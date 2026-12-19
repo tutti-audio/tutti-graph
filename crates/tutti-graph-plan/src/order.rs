@@ -44,19 +44,14 @@ fn dense_ranks<T: Ord + Copy>(values: &[T]) -> Vec<Priority> {
 /// nanoseconds. A task with a higher b-level is more urgent: the priority of version 1 is its rank among them.
 #[must_use]
 pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
-    let lists = crate::reach::lists_of(tasks);
-    let topological = topological_order(&lists);
-    b_levels_of(&lists, &topological, |task| {
-        weights.nanos_of_task(&tasks.task_list()[task])
-    })
-}
-
-/// The b-levels of the tasks with successors `lists`, in a topological `order`, of tasks that weigh `own`.
-fn b_levels_of(lists: &[Vec<usize>], order: &[usize], own: impl Fn(usize) -> u128) -> Vec<u128> {
-    let mut b_level = vec![0u128; lists.len()];
-    for &task in order.iter().rev() {
-        let after = lists[task].iter().map(|&to| b_level[to]).max().unwrap_or(0);
-        b_level[task] = own(task) + after;
+    // Every edge leads to a later task, so one pass from the last task back finds each b-level.
+    let mut b_level = vec![0u128; tasks.len()];
+    for task in (0..tasks.len()).rev() {
+        let after = crate::reach::successors(tasks, task)
+            .map(|to| b_level[to])
+            .max()
+            .unwrap_or(0);
+        b_level[task] = weights.nanos_of_task(&tasks.task_list()[task]) + after;
     }
     b_level
 }

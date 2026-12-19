@@ -2,20 +2,13 @@
 
 use tutti_graph_spec::{TaskGraph, TaskId};
 
-/// The successors of each task of `tasks`, as lists of indices.
-pub(crate) fn lists_of(tasks: &TaskGraph) -> Vec<Vec<usize>> {
-    (0..tasks.len())
-        .map(|task| {
-            tasks
-                .successors()
-                .of(TaskId::new(
-                    u32::try_from(task).expect("fewer than u32::MAX tasks"),
-                ))
-                .iter()
-                .map(|successor| successor.index())
-                .collect()
-        })
-        .collect()
+/// The successors of task `task` of `tasks`, as indices.
+///
+/// [`TaskGraph::build`] makes every edge lead to a later task, so the task order is a topological
+/// order and a walk over a task graph needs no other.
+pub(crate) fn successors(tasks: &TaskGraph, task: usize) -> impl Iterator<Item = usize> + '_ {
+    let id = TaskId::new(u32::try_from(task).expect("fewer than u32::MAX tasks"));
+    tasks.successors().of(id).iter().map(|next| next.index())
 }
 
 /// An order of the tasks in which every task follows the tasks that lead to it directly: Kahn's algorithm, ties by
@@ -58,15 +51,32 @@ pub(crate) struct Reach {
 impl Reach {
     /// The reachability of `successors`, given a topological `order` of them.
     pub(crate) fn new(successors: &[Vec<usize>], order: &[usize]) -> Self {
-        let count = successors.len();
+        Self::walk(successors.len(), order.iter().rev().copied(), |task| {
+            successors[task].iter().copied()
+        })
+    }
+
+    /// The reachability of the edges of `tasks`, walked from the last task back.
+    pub(crate) fn of_tasks(tasks: &TaskGraph) -> Self {
+        Self::walk(tasks.len(), (0..tasks.len()).rev(), |task| {
+            successors(tasks, task)
+        })
+    }
+
+    /// The reachability of `count` tasks, taken so that each comes after every task it leads to.
+    fn walk<I: Iterator<Item = usize>>(
+        count: usize,
+        last_first: impl Iterator<Item = usize>,
+        successors: impl Fn(usize) -> I,
+    ) -> Self {
         let words_per_row = count.div_ceil(64);
         let mut reach = Self {
             words_per_row,
             bits: vec![0; count * words_per_row],
         };
-        for &task in order.iter().rev() {
+        for task in last_first {
             let row = task * words_per_row;
-            for &to in &successors[task] {
+            for to in successors(task) {
                 let other = to * words_per_row;
                 for word in 0..words_per_row {
                     let bits = reach.bits[other + word];

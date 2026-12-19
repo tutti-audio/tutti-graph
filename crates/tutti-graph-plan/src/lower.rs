@@ -289,11 +289,9 @@ impl Lowerer<'_> {
         port: Port<AudioSink>,
         width: ChannelCount,
     ) -> Input<AudioSignal> {
-        let values: Vec<ValueId<AudioSignal>> = self
-            .graph
+        let graph = self.graph;
+        let values: Vec<ValueId<AudioSignal>> = graph
             .audio_sources(port)
-            .collect::<Vec<_>>()
-            .into_iter()
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Audio { from, to: port }));
                 self.audio_through(group, from, slack)
@@ -318,11 +316,9 @@ impl Lowerer<'_> {
     /// What the event sink `port` reads: no event, its one wire's value, or the merge of its wires,
     /// made in `group`.
     fn event_reading(&mut self, group: usize, port: Port<EventSink>) -> Input<EventSignal> {
-        let values: Vec<ValueId<EventSignal>> = self
-            .graph
+        let graph = self.graph;
+        let values: Vec<ValueId<EventSignal>> = graph
             .event_sources(port)
-            .collect::<Vec<_>>()
-            .into_iter()
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Event { from, to: port }));
                 self.event_through(group, from, slack)

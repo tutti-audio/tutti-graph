@@ -1,6 +1,6 @@
 //! Placement: offsets in the audio arena and the event arena.
 
-use crate::reach::{Reach, lists_of, topological_order};
+use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
@@ -348,9 +348,7 @@ pub struct BestFit;
 impl Place for BestFit {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
         let (audio, events, pinned) = lengths(input);
-        let lists = lists_of(input.tasks);
-        let order = topological_order(&lists);
-        let reach = Reach::new(&lists, &order);
+        let reach = Reach::of_tasks(input.tasks);
         let (audio_offsets, audio_len) = place_values::<AudioSignal>(
             input.tasks,
             values_of::<AudioSignal>(input.tasks, &audio, &pinned),
@@ -484,11 +482,10 @@ pub struct SizeClasses;
 impl Place for SizeClasses {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
         let (audio, events, pinned) = lengths(input);
-        let lists = lists_of(input.tasks);
-        let order = topological_order(&lists);
-        let mut level = vec![0usize; lists.len()];
-        for &task in &order {
-            for &to in &lists[task] {
+        // Every edge leads to a later task, so one pass in task order finds each level.
+        let mut level = vec![0usize; input.tasks.len()];
+        for task in 0..input.tasks.len() {
+            for to in successors(input.tasks, task) {
                 level[to] = level[to].max(level[task] + 1);
             }
         }

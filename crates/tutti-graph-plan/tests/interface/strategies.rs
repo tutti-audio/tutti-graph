@@ -4,7 +4,7 @@
 use crate::support::{Readings, Rng, diamond, mixed_graph, random_graph};
 use core::time::Duration;
 use std::collections::BTreeMap;
-use tutti_graph_plan::{Strategy, Weights, compile};
+use tutti_graph_plan::{BestFit, MaximalChains, StageLayers, Strategy, Weights, b_levels, compile};
 use tutti_graph_spec::{
     AudioLineSource, Graph, Operation, OperationId, Plan, SignalKind, TaskGraph, TaskId,
 };
@@ -317,6 +317,7 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
         let levels: Vec<u128> = (0..lists.len())
             .map(|node| level(node, &own, &lists, &mut b_level))
             .collect();
+        assert_eq!(b_levels(tasks, &weights), levels, "seed {seed}");
         for a in 0..levels.len() {
             for b in 0..levels.len() {
                 assert_eq!(
@@ -536,4 +537,20 @@ fn where_the_baseline_uses_less_memory_it_has_paid_with_ordering() {
     }
     // The memory is bought with ordering that the data does not need: on almost all of them the path is longer.
     assert!(paid > free && free + paid == less);
+}
+
+/// Best-fit placement assumes only that the task graph is a task graph, so it makes a plan over the stage
+/// design's order too.
+#[test]
+fn best_fit_makes_a_plan_over_the_stage_order() {
+    for seed in 1..=120u64 {
+        let graph = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
+        let weights = random_weights(&graph, seed);
+        compile(
+            &graph,
+            &weights,
+            &Strategy::new(MaximalChains, StageLayers, BestFit),
+        )
+        .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+    }
 }

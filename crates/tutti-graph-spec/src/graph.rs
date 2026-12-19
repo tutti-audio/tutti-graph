@@ -92,14 +92,14 @@ impl Graph {
 
     /// The keys of the nodes and of the outputs together, in key order.
     pub fn node_keys(&self) -> impl Iterator<Item = NodeKey> {
-        let mut keys: Vec<NodeKey> = self
-            .nodes
-            .keys()
-            .chain(self.outputs.keys())
-            .copied()
-            .collect();
-        keys.sort_unstable();
-        keys.into_iter()
+        // Two sorted maps of distinct keys: merging them keeps the order.
+        let mut nodes = self.nodes.keys().copied().peekable();
+        let mut outputs = self.outputs.keys().copied().peekable();
+        std::iter::from_fn(move || match (nodes.peek(), outputs.peek()) {
+            (Some(node), Some(output)) if output < node => outputs.next(),
+            (Some(_), _) => nodes.next(),
+            (None, _) => outputs.next(),
+        })
     }
 
     /// The wires, audio first and then events, each ordered by `(from, to)`.

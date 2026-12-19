@@ -122,7 +122,9 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     /// The sources wired to `sink`, in source order.
     fn sources(graph: &Graph, sink: Port<Self::SinkEnd>) -> Vec<Port<Self::SourceEnd>>;
     /// The sinks of a node.
-    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<Self::SinkEnd>;
+    fn sinks(
+        declaration: &tutti_graph_node::Declaration,
+    ) -> impl Iterator<Item = Self::SinkEnd> + '_;
     /// The silence the sink `sink` of a node reads with no wire.
     fn silence(declaration: &tutti_graph_node::Declaration, sink: Self::SinkEnd) -> Self::Silence;
 
@@ -189,10 +191,8 @@ impl PerSignal for AudioSignal {
     fn sources(graph: &Graph, sink: Port<AudioSink>) -> Vec<Port<AudioSource>> {
         graph.audio_sources(sink).collect()
     }
-    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<AudioSink> {
-        ends::audio_sinks(declaration)
-            .map(|(sink, _)| sink)
-            .collect()
+    fn sinks(declaration: &tutti_graph_node::Declaration) -> impl Iterator<Item = AudioSink> + '_ {
+        ends::audio_sinks(declaration).map(|(sink, _)| sink)
     }
     fn silence(declaration: &tutti_graph_node::Declaration, sink: AudioSink) -> ChannelCount {
         ends::audio_sink_map(declaration, sink).map_or(ChannelCount::EMPTY, |map| map.channels())
@@ -239,8 +239,8 @@ impl PerSignal for EventSignal {
     fn sources(graph: &Graph, sink: Port<EventSink>) -> Vec<Port<EventSource>> {
         graph.event_sources(sink).collect()
     }
-    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<EventSink> {
-        ends::event_sinks(declaration).collect()
+    fn sinks(declaration: &tutti_graph_node::Declaration) -> impl Iterator<Item = EventSink> + '_ {
+        ends::event_sinks(declaration)
     }
     fn silence(_: &tutti_graph_node::Declaration, _: EventSink) {}
 }
