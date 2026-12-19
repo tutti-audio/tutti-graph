@@ -1,11 +1,11 @@
 # tutti-graph-plan
 
-The compiler of the tutti graph: it turns a `Graph` into a `Plan` that the verifier of
+The compiler of the tutti graph: it turns a `Topology` into a `Plan` that the verifier of
 `tutti-graph-spec` accepted.
 
 `compile(&graph, &weights, &strategy)` runs these steps, and `draft` stops before the last:
 
-1. `lower`: one group of operations for each node and output, in `Graph::order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum. A delay several groups read sits at the end of the group that feeds its line. An in-place port changes its input when nothing else reads it, and a copy otherwise.
+1. `lower`: one group of operations for each node and output, in `Topology::order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum. A delay several groups read sits at the end of the group that feeds its line. An in-place port changes its input when nothing else reads it, and a copy otherwise.
 2. A `Cluster` cuts the groups into tasks. Version 1's `MaximalChains` joins `u` to `v` where `u` has one edge out and `v` one edge in.
 3. An `Order` makes the `TaskGraph`. Version 1's `CriticalPath` keeps the transitive reduction of the edges the data needs, and ranks each task by its b-level under the `Weights`: the weight of the heaviest path from it to the end.
 4. A `Place` gives every value an offset. Version 1's `BestFit` places the longest first in the smallest gap among the values it may be live with, so memory is reused along the order of the task graph and no edge is added for it.

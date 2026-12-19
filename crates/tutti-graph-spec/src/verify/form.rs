@@ -2,11 +2,11 @@
 
 use super::derive::Derived;
 use super::{AnyValueId, Dataflow, PerSignal, Tap, Taps, ValueAccess, VerifyError, id_number};
-use crate::graph::Graph;
 use crate::plan::Draft;
 use crate::program::{Input, Operation, PortValues, Process, ValueId};
 use crate::signal::{AudioSignal, EventSignal, Signal};
 use crate::taskgraph::OperationId;
+use crate::topology::Topology;
 use crate::wire::{NodeKey, Port};
 use core::marker::PhantomData;
 use std::collections::BTreeMap;
@@ -14,20 +14,20 @@ use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Declaration, EventSource, PortKind};
 
 pub(super) fn check(
-    graph: &Graph,
+    topology: &Topology,
     draft: &Draft,
     derived: &Derived,
 ) -> Result<Dataflow, VerifyError> {
-    check_tasks(graph, draft)?;
-    check_output_keys(graph, draft)?;
+    check_tasks(topology, draft)?;
+    check_output_keys(topology, draft)?;
     check_arena::<AudioSignal>(draft)?;
     check_arena::<EventSignal>(draft)?;
-    let process_of = check_processes(graph, draft)?;
+    let process_of = check_processes(topology, draft)?;
     let audio = accesses::<AudioSignal>(draft)?;
     let events = accesses::<EventSignal>(draft)?;
     for (at, operation) in draft.tasks.operations() {
         if let Operation::Process(process) = operation {
-            let declaration = graph
+            let declaration = topology
                 .declaration(process.node)
                 .expect("a node, checked above");
             check_audio_ports(draft, at, process, declaration)?;
@@ -40,7 +40,7 @@ pub(super) fn check(
     let event_taps = check_taps::<EventSignal>(draft, derived)?;
     let audio_copies = check_copies::<AudioSignal>(draft)?;
     let event_copies = check_copies::<EventSignal>(draft)?;
-    let output_values = check_outputs(graph, draft)?;
+    let output_values = check_outputs(topology, draft)?;
     Ok(Dataflow {
         audio,
         events,
@@ -56,13 +56,13 @@ pub(super) fn check(
 }
 
 /// Every task has an operation and a source of its own in the graph.
-fn check_tasks(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
+fn check_tasks(topology: &Topology, draft: &Draft) -> Result<(), VerifyError> {
     let mut task_of = BTreeMap::new();
     for (task, items) in draft.tasks.tasks() {
         if items.operations.is_empty() {
             return Err(VerifyError::EmptyTask { task });
         }
-        if graph.declaration(items.head).is_none() {
+        if topology.declaration(items.head).is_none() {
             return Err(VerifyError::UnknownTaskHead {
                 task,
                 node: items.head,
@@ -80,9 +80,9 @@ fn check_tasks(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
 }
 
 /// The program has one entry per output of the graph, in key order.
-fn check_output_keys(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
+fn check_output_keys(topology: &Topology, draft: &Draft) -> Result<(), VerifyError> {
     let program = draft.program.outputs.iter().map(|output| output.node);
-    if program.eq(graph.outputs().map(|(node, _)| node)) {
+    if program.eq(topology.outputs().map(|(node, _)| node)) {
         Ok(())
     } else {
         Err(VerifyError::OutputKeyMismatch)
@@ -119,7 +119,7 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
 
 /// Every node of the graph has one `Process`, and no `Process` calls anything else.
 fn check_processes(
-    graph: &Graph,
+    topology: &Topology,
     draft: &Draft,
 ) -> Result<BTreeMap<NodeKey, OperationId>, VerifyError> {
     let mut process_of = BTreeMap::new();
@@ -127,7 +127,7 @@ fn check_processes(
         let Operation::Process(process) = operation else {
             continue;
         };
-        if graph.declaration(process.node).is_none() || graph.is_output(process.node) {
+        if topology.declaration(process.node).is_none() || topology.is_output(process.node) {
             return Err(VerifyError::UnknownNode {
                 at,
                 node: process.node,
@@ -141,7 +141,7 @@ fn check_processes(
             });
         }
     }
-    if let Some((node, _)) = graph
+    if let Some((node, _)) = topology
         .nodes()
         .find(|(node, _)| !process_of.contains_key(node))
     {
@@ -476,10 +476,13 @@ fn check_copies<K: PerSignal>(
 }
 
 /// Every output reads a value, or silence, of its port's width.
-fn check_outputs(graph: &Graph, draft: &Draft) -> Result<Vec<ValueId<AudioSignal>>, VerifyError> {
+fn check_outputs(
+    topology: &Topology,
+    draft: &Draft,
+) -> Result<Vec<ValueId<AudioSignal>>, VerifyError> {
     let mut values = Vec::new();
     for output in &draft.program.outputs {
-        let declaration = graph
+        let declaration = topology
             .declaration(output.node)
             .expect("an output, checked above");
         let expected = declaration

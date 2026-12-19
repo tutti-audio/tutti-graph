@@ -21,7 +21,7 @@ pub use strategy::{Cluster, Order, Place, PlaceInput, Strategy};
 pub use tasks::{Dependencies, GroupEdges};
 pub use weights::Weights;
 
-use tutti_graph_spec::{Draft, Graph, Plan, Program, Signal, ValueSizes};
+use tutti_graph_spec::{Draft, Plan, Program, Signal, Topology, ValueSizes};
 
 /// The draft of `graph`, made by `strategy`, with `weights` for the priorities. It holds for blocks of
 /// any length.
@@ -30,13 +30,17 @@ use tutti_graph_spec::{Draft, Graph, Plan, Program, Signal, ValueSizes};
 ///
 /// [`CompileError::EventRateSaturated`] when an event port's rate saturated, and
 /// [`CompileError::ArenaTooLarge`] when the values of a signal together pass what an arena counts.
-pub fn draft(graph: &Graph, weights: &Weights, strategy: &Strategy) -> Result<Draft, CompileError> {
-    let timing = graph.timing();
-    let rates = graph.event_rates();
+pub fn draft(
+    topology: &Topology,
+    weights: &Weights,
+    strategy: &Strategy,
+) -> Result<Draft, CompileError> {
+    let timing = topology.timing();
+    let rates = topology.event_rates();
     if let Some(node) = rates.first_saturated() {
         return Err(CompileError::EventRateSaturated { node });
     }
-    let lowered = lower(graph, &timing, &rates, &graph.order());
+    let lowered = lower(topology, &timing, &rates, &topology.order());
     // An arena is never longer than its values side by side, so values that fit side by side fit any
     // placement.
     let audio = total(lowered.audio.iter().map(|width| width.count() as u64));
@@ -76,9 +80,9 @@ fn total(units: impl Iterator<Item = u64>) -> u64 {
 /// What [`draft`] refuses, and [`CompileError::Verify`] when the verifier refuses the compiler's own
 /// draft.
 pub fn compile(
-    graph: &Graph,
+    topology: &Topology,
     weights: &Weights,
     strategy: &Strategy,
 ) -> Result<Plan, CompileError> {
-    Ok(Plan::verify(graph, draft(graph, weights, strategy)?)?)
+    Ok(Plan::verify(topology, draft(topology, weights, strategy)?)?)
 }

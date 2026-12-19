@@ -17,12 +17,12 @@ fn assemble(tasks: Vec<Task>, successors: &[Vec<usize>], priority: Vec<Priority>
             before[to].push(from);
         }
     }
-    TaskGraph::build(|graph| {
+    TaskGraph::build(|topology| {
         let mut placed: Vec<Option<Placed<'_>>> = vec![None; tasks.len()];
         for &task in &order {
             // Every predecessor comes earlier in a topological order, so it is placed.
             let after = before[task].iter().filter_map(|&from| placed[from]);
-            placed[task] = Some(graph.push(tasks[task].clone(), priority[task], after));
+            placed[task] = Some(topology.push(tasks[task].clone(), priority[task], after));
         }
     })
 }

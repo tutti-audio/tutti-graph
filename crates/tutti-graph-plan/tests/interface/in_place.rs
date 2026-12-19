@@ -6,7 +6,7 @@ use tutti_graph_node::{
     AudioSink, AudioSource, Declaration, EventSink, EventSource, FixedRate, RelativeRate,
 };
 use tutti_graph_plan::{Strategy, Weights, compile, draft};
-use tutti_graph_spec::{Graph, Input, NodeKey, Operation, Plan, Port, Wire};
+use tutti_graph_spec::{Input, NodeKey, Operation, Plan, Port, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
 /// The sources and sinks of one node of a random graph.
@@ -107,20 +107,20 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
 
 /// A seeded random graph of `nodes` nodes (keys 1..) with plain and in-place ports, each sink wired
 /// from up to three earlier sources, and `outputs` outputs (keys 1000..).
-fn in_place_graph(seed: u64, nodes: u64, outputs: u64) -> Graph {
+fn in_place_graph(seed: u64, nodes: u64, outputs: u64) -> Topology {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let mut graph = new_graph();
+    let mut topology = new_graph();
     let mut all: Vec<Ends> = Vec::new();
     for key in 1..=nodes {
         let (declaration, ends) = node(&mut rng);
-        graph.add_node(NodeKey::new(key), declaration).unwrap();
+        topology.add_node(NodeKey::new(key), declaration).unwrap();
         if key > 1 {
             for &sink in &ends.audio_sinks {
                 for _ in 0..rng.below(4) {
                     let from = 1 + rng.below(key - 1);
                     let sources = &all[from as usize - 1].audio_sources;
                     let source = sources[rng.below(sources.len() as u64) as usize];
-                    let _ = graph.connect(Wire::audio(
+                    let _ = topology.connect(Wire::audio(
                         Port::new(NodeKey::new(from), source),
                         Port::new(NodeKey::new(key), sink),
                     ));
@@ -131,7 +131,7 @@ fn in_place_graph(seed: u64, nodes: u64, outputs: u64) -> Graph {
                     let from = 1 + rng.below(key - 1);
                     let sources = &all[from as usize - 1].event_sources;
                     let source = sources[rng.below(sources.len() as u64) as usize];
-                    let _ = graph.connect(Wire::event(
+                    let _ = topology.connect(Wire::event(
                         Port::new(NodeKey::new(from), source),
                         Port::new(NodeKey::new(key), sink),
                     ));
@@ -141,17 +141,17 @@ fn in_place_graph(seed: u64, nodes: u64, outputs: u64) -> Graph {
         all.push(ends);
     }
     for o in 0..outputs {
-        let input = graph
+        let input = topology
             .add_output(NodeKey::new(1000 + o), ChannelMap::MONO)
             .unwrap();
         for _ in 0..rng.below(3) {
             let from = 1 + rng.below(nodes);
             let sources = &all[from as usize - 1].audio_sources;
             let source = sources[rng.below(sources.len() as u64) as usize];
-            let _ = graph.connect(Wire::audio(Port::new(NodeKey::new(from), source), input));
+            let _ = topology.connect(Wire::audio(Port::new(NodeKey::new(from), source), input));
         }
     }
-    graph
+    topology
 }
 
 /// `(changed, copied)`: the in-place ports of `plan` that change their input itself, and those that
@@ -194,17 +194,17 @@ fn in_place_counts(plan: &Plan) -> (usize, usize) {
 fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_copies() {
     let (mut changed, mut copied) = (0, 0);
     for seed in 1..=300u64 {
-        let graph = in_place_graph(seed, 3 + seed % 30, 1 + seed % 3);
-        compile(&graph, &Weights::default(), &Strategy::baseline())
+        let topology = in_place_graph(seed, 3 + seed % 30, 1 + seed % 3);
+        compile(&topology, &Weights::default(), &Strategy::baseline())
             .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
-        let plan = compile(&graph, &Weights::default(), &Strategy::default())
+        let plan = compile(&topology, &Weights::default(), &Strategy::default())
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         let (c, d) = in_place_counts(&plan);
         changed += c;
         copied += d;
         assert_eq!(
             plan.draft(),
-            &draft(&graph, &Weights::default(), &Strategy::default()).unwrap(),
+            &draft(&topology, &Weights::default(), &Strategy::default()).unwrap(),
             "seed {seed}: the compiler is deterministic"
         );
     }
@@ -216,7 +216,7 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
 }
 
 /// `S` (a mono source) wired into the in-place port of `N`, and `extra` more wires from `S`.
-fn source_into_changer(extra: impl FnOnce(&mut Graph, Port<AudioSource>)) -> Plan {
+fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> Plan {
     let source = Declaration::new(Latency::ZERO)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -227,15 +227,15 @@ fn source_into_changer(extra: impl FnOnce(&mut Graph, Port<AudioSource>)) -> Pla
         .build()
         .unwrap();
     let [both] = changer.audio_muts().indices().unwrap();
-    let mut graph = new_graph();
-    graph.add_node(NodeKey::new(1), source).unwrap();
-    graph.add_node(NodeKey::new(2), changer).unwrap();
+    let mut topology = new_graph();
+    topology.add_node(NodeKey::new(1), source).unwrap();
+    topology.add_node(NodeKey::new(2), changer).unwrap();
     let from = Port::new(NodeKey::new(1), AudioSource::from(out));
-    graph
+    topology
         .connect(Wire::audio(from, Port::new(NodeKey::new(2), both)))
         .unwrap();
-    extra(&mut graph, from);
-    compile(&graph, &Weights::default(), &Strategy::default()).unwrap()
+    extra(&mut topology, from);
+    compile(&topology, &Weights::default(), &Strategy::default()).unwrap()
 }
 
 #[test]
@@ -248,21 +248,23 @@ fn a_port_that_is_its_inputs_only_reader_changes_it_and_shares_its_place() {
 
 #[test]
 fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
-    let read_elsewhere = source_into_changer(|graph, from| {
+    let read_elsewhere = source_into_changer(|topology, from| {
         let reader = Declaration::new(Latency::ZERO)
             .audio_input(ChannelMap::MONO)
             .build()
             .unwrap();
         let [input] = reader.audio_inputs().indices().unwrap();
-        graph.add_node(NodeKey::new(3), reader).unwrap();
-        graph
+        topology.add_node(NodeKey::new(3), reader).unwrap();
+        topology
             .connect(Wire::audio(from, Port::new(NodeKey::new(3), input)))
             .unwrap();
     });
     assert_eq!(in_place_counts(&read_elsewhere), (0, 1));
-    let read_by_output = source_into_changer(|graph, from| {
-        let input = graph.add_output(NodeKey::new(3), ChannelMap::MONO).unwrap();
-        graph.connect(Wire::audio(from, input)).unwrap();
+    let read_by_output = source_into_changer(|topology, from| {
+        let input = topology
+            .add_output(NodeKey::new(3), ChannelMap::MONO)
+            .unwrap();
+        topology.connect(Wire::audio(from, input)).unwrap();
     });
     assert_eq!(in_place_counts(&read_by_output), (0, 1));
 }
@@ -274,9 +276,9 @@ fn a_port_with_no_wire_changes_a_copy_of_silence() {
         .event_mut(FixedRate::new(3).unwrap())
         .build()
         .unwrap();
-    let mut graph = new_graph();
-    graph.add_node(NodeKey::new(1), changer).unwrap();
-    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let mut topology = new_graph();
+    topology.add_node(NodeKey::new(1), changer).unwrap();
+    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     let copied: Vec<_> = plan
         .draft()
         .tasks

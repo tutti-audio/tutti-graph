@@ -1,9 +1,9 @@
 //! A [`Draft`], what a compiler makes of a graph, and a [`Plan`], a draft the verifier accepted.
 
-use crate::graph::Graph;
 use crate::program::{DelayLines, Program};
 use crate::signal::{AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::TaskGraph;
+use crate::topology::Topology;
 use crate::verify::{self, VerifyError};
 use crate::wire::NodeKey;
 use core::marker::PhantomData;
@@ -57,7 +57,7 @@ impl Storage {
     }
 }
 
-/// What a compiler makes of a [`Graph`]: the program, its task graph and its storage. Unchecked.
+/// What a compiler makes of a [`Topology`]: the program, its task graph and its storage. Unchecked.
 ///
 /// A draft states only what a compiler chooses. What follows from the graph (the arrivals, the
 /// alignment, the delay lines and the width of the silence buffer) is not in it: the verifier derives
@@ -84,7 +84,7 @@ impl Draft {
     }
 }
 
-/// A [`Draft`] that [`Plan::verify`] accepted for one [`Graph`], with what the verifier derived.
+/// A [`Draft`] that [`Plan::verify`] accepted for one [`Topology`], with what the verifier derived.
 ///
 /// `verify` is the only way to make a `Plan`, so a renderer that takes a `Plan` runs only drafts that
 /// compute what the graph's wires say, in an order every thread count agrees on.
@@ -126,8 +126,8 @@ impl Plan {
     /// # Errors
     ///
     /// The [`VerifyError`] of the first check that fails.
-    pub fn verify(graph: &Graph, draft: Draft) -> Result<Self, VerifyError> {
-        let derived = verify::check(graph, &draft)?;
+    pub fn verify(topology: &Topology, draft: Draft) -> Result<Self, VerifyError> {
+        let derived = verify::check(topology, &draft)?;
         Ok(Self { draft, derived })
     }
 

@@ -4,11 +4,11 @@
 use super::AnyValueId;
 use super::derive::{Derived, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, id_number, source_value};
-use crate::graph::Graph;
 use crate::plan::Draft;
 use crate::program::{Operation, Process, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::taskgraph::{OperationId, TaskId};
+use crate::topology::Topology;
 use crate::wire::{NodeKey, Port};
 use std::collections::BTreeMap;
 use tutti_graph_node::{EventSource, PortIndex, PortKind};
@@ -59,7 +59,7 @@ impl Reach {
 }
 
 pub(super) fn check(
-    graph: &Graph,
+    topology: &Topology,
     draft: &Draft,
     derived: &Derived,
     dataflow: &Dataflow,
@@ -67,7 +67,7 @@ pub(super) fn check(
     let reach = Reach::new(draft);
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
-    let feeds = Feeds::new(graph, draft, derived, dataflow)?;
+    let feeds = Feeds::new(topology, draft, derived, dataflow)?;
     for (&(line, _), tap) in &dataflow.audio_taps {
         let feeder = feeds.audio[&line];
         check_tap(AnyLineSource::Audio(line), tap.at, feeder, &reach)?;
@@ -127,7 +127,7 @@ impl Feeds {
     /// The feeds of the lines the graph needs: a source's line is fed by its node's call, an output's
     /// line by the sum of its wires.
     fn new(
-        graph: &Graph,
+        topology: &Topology,
         draft: &Draft,
         derived: &Derived,
         dataflow: &Dataflow,
@@ -147,11 +147,12 @@ impl Feeds {
                     (at, value)
                 }
                 AudioLineSource::Output(output) => {
-                    let sink: Port<tutti_graph_node::AudioSink> = output_port(graph, output).end();
+                    let sink: Port<tutti_graph_node::AudioSink> =
+                        output_port(topology, output).end();
                     let at = *dataflow
                         .audio_sums
                         .get(&sink)
-                        .ok_or_else(|| missing_output_sum(graph, output))?;
+                        .ok_or_else(|| missing_output_sum(topology, output))?;
                     match draft.tasks.operation(at) {
                         Some(Operation::SumAudio(sum)) => (at, sum.output),
                         _ => unreachable!("audio_sums names a SumAudio"),
@@ -236,8 +237,8 @@ fn check_in_place<K: PerSignal>(
 }
 
 /// The error for an output whose line is its sum, and which has no sum.
-fn missing_output_sum(graph: &Graph, output: NodeKey) -> VerifyError {
-    let port = output_port(graph, output);
+fn missing_output_sum(topology: &Topology, output: NodeKey) -> VerifyError {
+    let port = output_port(topology, output);
     VerifyError::MissingSum {
         node: output,
         port_kind: PortKind::AudioInput,

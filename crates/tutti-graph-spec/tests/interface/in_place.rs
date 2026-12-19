@@ -13,8 +13,9 @@ use tutti_graph_node::{
 };
 use tutti_graph_spec::{
     AnyLineSource, Arena, AudioLineSource, AudioSignal, Delay, Draft, Duplicate, EditError,
-    EventSignal, Graph, GraphOutput, InPlace, Input, NodeKey, Operation, OperationId, Plan, Port,
-    PortValues, Process, Program, Reading, Storage, Sum, Task, ValueSizes, VerifyError, Wire,
+    EventSignal, GraphOutput, InPlace, Input, NodeKey, Operation, OperationId, Plan, Port,
+    PortValues, Process, Program, Reading, Storage, Sum, Task, Topology, ValueSizes, VerifyError,
+    Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -45,23 +46,23 @@ fn changer() -> (Declaration, AudioMut, EventMut) {
     (declaration, audio, events)
 }
 
-fn chain_graph() -> Graph {
+fn chain_graph() -> Topology {
     let (s, s_audio, s_events) = source();
     let (n, n_audio, n_events) = changer();
-    let mut graph = Graph::new();
-    graph.add_node(S, s).unwrap();
-    graph.add_node(N, n).unwrap();
-    let out = graph.add_output(OUT, ChannelMap::STEREO).unwrap();
-    graph
+    let mut topology = Topology::new();
+    topology.add_node(S, s).unwrap();
+    topology.add_node(N, n).unwrap();
+    let out = topology.add_output(OUT, ChannelMap::STEREO).unwrap();
+    topology
         .connect(Wire::audio(Port::new(S, s_audio), Port::new(N, n_audio)))
         .unwrap();
-    graph
+    topology
         .connect(Wire::event(Port::new(S, s_events), Port::new(N, n_events)))
         .unwrap();
-    graph
+    topology
         .connect(Wire::audio(Port::new(N, n_audio), out))
         .unwrap();
-    graph
+    topology
 }
 
 fn process(
@@ -81,7 +82,7 @@ fn in_place<K: tutti_graph_spec::SignalKind>(input: u32, output: u32) -> InPlace
 
 /// The draft of `chain`: `S` in the first stage, `N` in the second, each value of `N` at the offset
 /// of the value it changes.
-fn chain() -> (Graph, Draft) {
+fn chain() -> (Topology, Draft) {
     let s = process(
         S,
         PortValues::new([], [audio_value(0)], []),
@@ -144,12 +145,12 @@ fn process_of(list: &mut [Operation]) -> &mut Process {
 
 #[test]
 fn a_wire_runs_into_and_out_of_an_in_place_port() {
-    let graph = chain_graph();
+    let topology = chain_graph();
     let (_, n_audio, n_events) = changer();
-    let sources: Vec<_> = graph.audio_sources(Port::new(N, n_audio)).collect();
+    let sources: Vec<_> = topology.audio_sources(Port::new(N, n_audio)).collect();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].node, S);
-    let out_input = graph
+    let out_input = topology
         .declaration(OUT)
         .unwrap()
         .audio_inputs()
@@ -157,28 +158,30 @@ fn a_wire_runs_into_and_out_of_an_in_place_port() {
         .next()
         .unwrap()
         .0;
-    let into_out: Vec<_> = graph.audio_sources(Port::new(OUT, out_input)).collect();
+    let into_out: Vec<_> = topology.audio_sources(Port::new(OUT, out_input)).collect();
     assert_eq!(into_out, [Port::new(N, AudioSource::Mut(n_audio))]);
     // The in-place event port adds 2 to the 4 events that arrive.
-    let rates = graph.event_rates();
+    let rates = topology.event_rates();
     assert_eq!(rates.sink(Port::new(N, n_events)), Some(Rate::new(4)));
     assert_eq!(rates.source(Port::new(N, n_events)), Some(Rate::new(6)));
 }
 
 #[test]
 fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
-    let mut graph = chain_graph();
+    let mut topology = chain_graph();
     let (_, n_audio, n_events) = changer();
     let back = Wire::audio(Port::new(N, n_audio), Port::new(N, n_audio));
-    assert_eq!(graph.connect(back), Err(EditError::Cycle(back)));
+    assert_eq!(topology.connect(back), Err(EditError::Cycle(back)));
     let events_back = Wire::event(Port::new(N, n_events), Port::new(N, n_events));
     assert_eq!(
-        graph.connect(events_back),
+        topology.connect(events_back),
         Err(EditError::Cycle(events_back))
     );
-    let mono = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+    let mono = topology
+        .add_output(NodeKey::new(9), ChannelMap::MONO)
+        .unwrap();
     assert!(matches!(
-        graph.connect(Wire::audio(Port::new(N, n_audio), mono)),
+        topology.connect(Wire::audio(Port::new(N, n_audio), mono)),
         Err(EditError::ChannelMismatch { .. })
     ));
     // A port the node does not have is named by its kind.
@@ -192,7 +195,7 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
         .indices()
         .unwrap();
     assert_eq!(
-        graph.connect(Wire::audio(Port::new(S, s_audio), Port::new(N, other))),
+        topology.connect(Wire::audio(Port::new(S, s_audio), Port::new(N, other))),
         Err(EditError::UnknownPort {
             node: N,
             port_kind: PortKind::AudioMut,
@@ -204,17 +207,17 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
 
 #[test]
 fn a_draft_that_changes_its_wires_values_in_place_is_accepted() {
-    let (graph, draft) = chain();
-    let plan = Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = chain();
+    let plan = Plan::verify(&topology, draft).unwrap();
     assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 }
 
 #[test]
 fn the_in_place_event_output_holds_the_added_events_and_its_input() {
-    let (graph, mut draft) = chain();
+    let (topology, mut draft) = chain();
     draft.program.events = ValueSizes::new([Rate::new(4), Rate::new(5)]);
     assert_eq!(
-        Plan::verify(&graph, draft.clone()).unwrap_err(),
+        Plan::verify(&topology, draft.clone()).unwrap_err(),
         VerifyError::ProcessPortSize {
             at: op(&draft, N, 0),
             node: N,
@@ -228,14 +231,14 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
 
 #[test]
 fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
-    let (graph, mut draft) = chain();
+    let (topology, mut draft) = chain();
     draft.program.outputs = [GraphOutput {
         node: OUT,
         value: Input::Value(audio_value(0)),
     }]
     .into();
     assert_eq!(
-        Plan::verify(&graph, draft.clone()).unwrap_err(),
+        Plan::verify(&topology, draft.clone()).unwrap_err(),
         VerifyError::InPlaceOnOutput {
             at: op(&draft, N, 0),
             value: tutti_graph_spec::ValueId::new(0),
@@ -245,10 +248,10 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
 
 #[test]
 fn an_in_place_input_and_output_at_different_offsets_are_refused() {
-    let (graph, mut draft) = chain();
+    let (topology, mut draft) = chain();
     draft.storage.audio = Arena::new(4, [0, 2]);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::InPlaceOffsets {
             input: any_audio(0),
             output: any_audio(1),
@@ -259,12 +262,12 @@ fn an_in_place_input_and_output_at_different_offsets_are_refused() {
 #[test]
 fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first() {
     // T reads S's audio too. With T in a task no edge orders before N, N may change a0 under it.
-    let (mut graph, draft) = chain();
+    let (mut topology, draft) = chain();
     let (t, t_in, _) = crate::fixture::pass(ChannelMap::STEREO);
     let t_key = NodeKey::new(4);
-    graph.add_node(t_key, t).unwrap();
+    topology.add_node(t_key, t).unwrap();
     let (_, s_audio, _) = source();
-    graph
+    topology
         .connect(Wire::audio(Port::new(S, s_audio), Port::new(t_key, t_in)))
         .unwrap();
     let with_t = |draft: &Draft, before_n: bool| {
@@ -288,14 +291,14 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     };
     let unordered = with_t(&draft, false);
     assert_eq!(
-        Plan::verify(&graph, unordered.clone()).unwrap_err(),
+        Plan::verify(&topology, unordered.clone()).unwrap_err(),
         VerifyError::InPlaceInputStillRead {
             at: op(&unordered, N, 0),
             value: any_audio(0),
             reader: op(&unordered, t_key, 0),
         }
     );
-    Plan::verify(&graph, with_t(&draft, true)).unwrap();
+    Plan::verify(&topology, with_t(&draft, true)).unwrap();
     // Or N changes a copy, and T reads a0 whenever it likes.
     let mut copied = with_t(&draft, false);
     copied.program.audio = ValueSizes::new([ChannelCount::STEREO; 4]);
@@ -310,14 +313,14 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
             }),
         );
     });
-    Plan::verify(&graph, copied).unwrap();
+    Plan::verify(&topology, copied).unwrap();
 }
 
 #[test]
 fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     let (n, _, _) = changer();
-    let mut graph = Graph::new();
-    graph.add_node(N, n).unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(N, n).unwrap();
     let n_op = process(
         N,
         PortValues::new([], [], [in_place(0, 1)]),
@@ -346,7 +349,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
             Storage::new(Arena::new(2, [0, 0]), Arena::new(2, [0, 0])),
         )
     };
-    Plan::verify(&graph, draft(copies.to_vec(), ChannelCount::STEREO)).unwrap();
+    Plan::verify(&topology, draft(copies.to_vec(), ChannelCount::STEREO)).unwrap();
     // A copy of silence narrower than the port does not fit the port's buffer.
     let mut narrow = copies.to_vec();
     narrow[0] = Operation::DuplicateAudio(Duplicate {
@@ -355,7 +358,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     });
     let narrow = draft(narrow, ChannelCount::MONO);
     assert_eq!(
-        Plan::verify(&graph, narrow.clone()).unwrap_err(),
+        Plan::verify(&topology, narrow.clone()).unwrap_err(),
         VerifyError::InPlaceSize {
             at: op(&narrow, N, 2),
             node: N,
@@ -383,7 +386,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         });
     });
     assert_eq!(
-        Plan::verify(&graph, wrong.clone()).unwrap_err(),
+        Plan::verify(&topology, wrong.clone()).unwrap_err(),
         VerifyError::WrongInput {
             at: op(&wrong, N, 3),
             node: N,
@@ -397,7 +400,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
 
 #[test]
 fn a_copy_no_in_place_port_reads_is_refused() {
-    let (graph, mut draft) = chain();
+    let (topology, mut draft) = chain();
     draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
     draft.storage.audio = Arena::new(4, [0, 0, 2]);
     edit(&mut draft, N, |list| {
@@ -407,7 +410,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
         }));
     });
     assert_eq!(
-        Plan::verify(&graph, draft.clone()).unwrap_err(),
+        Plan::verify(&topology, draft.clone()).unwrap_err(),
         VerifyError::UnclaimedCopy {
             at: op(&draft, N, 1)
         }
@@ -436,11 +439,11 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         let [m_in] = m.audio_inputs().indices().unwrap();
         (m, m_in)
     };
-    let mut graph = Graph::new();
-    graph.add_node(S, s).unwrap();
-    graph.add_node(N, n).unwrap();
-    graph.add_node(l_key, l).unwrap();
-    graph.add_node(m_key, m).unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(S, s).unwrap();
+    topology.add_node(N, n).unwrap();
+    topology.add_node(l_key, l).unwrap();
+    topology.add_node(m_key, m).unwrap();
     let s_port = Port::new(S, s_audio);
     for wire in [
         Wire::audio(s_port, Port::new(l_key, l_in)),
@@ -449,7 +452,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         Wire::audio(Port::new(l_key, l_out), Port::new(m_key, m_in)),
         Wire::audio(Port::new(N, n_audio), Port::new(m_key, m_in)),
     ] {
-        graph.connect(wire).unwrap();
+        topology.connect(wire).unwrap();
     }
     let s_line = AudioLineSource::Source(s_port.end());
     let n_line = AudioLineSource::Source(Port::new(N, n_audio).end());
@@ -535,14 +538,14 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     edit(&mut draft, S, |list| {
         process_of(list).events = PortValues::new([], [event_value(0)], [])
     });
-    Plan::verify(&graph, draft.clone()).unwrap();
+    Plan::verify(&topology, draft.clone()).unwrap();
     // Changing a0 itself in place would change what S's line holds.
     let mut direct = draft.clone();
     edit(&mut direct, N, |list| {
         process_of(list).audio.in_place = [in_place(0, 2)].into()
     });
     assert_eq!(
-        Plan::verify(&graph, direct.clone()).unwrap_err(),
+        Plan::verify(&topology, direct.clone()).unwrap_err(),
         VerifyError::InPlaceOnLine {
             at: op(&direct, N, 2),
             value: any_audio(0),
@@ -553,16 +556,16 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
 
 /// `S` writes 4 events and `Z`, in a task no edge orders with `S`'s, has an unwired in-place event port
 /// that adds `added`: it changes a copy of no event. Both values sit at offset 0.
-fn beside(added: u32) -> (Graph, Draft) {
+fn beside(added: u32) -> (Topology, Draft) {
     let (s, _, _) = source();
     let z = Declaration::new(Latency::ZERO)
         .event_mut(FixedRate::new(added).unwrap())
         .build()
         .unwrap();
     let z_key = NodeKey::new(4);
-    let mut graph = Graph::new();
-    graph.add_node(S, s).unwrap();
-    graph.add_node(z_key, z).unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(S, s).unwrap();
+    topology.add_node(z_key, z).unwrap();
     let s_op = process(
         S,
         PortValues::new([], [audio_value(0)], []),
@@ -588,17 +591,17 @@ fn beside(added: u32) -> (Graph, Draft) {
         layered(vec![vec![Task::new(S, [s_op]), Task::new(z_key, z_ops)]]),
         Storage::new(Arena::new(2, [0]), Arena::new(4, [0, 0, 0])),
     );
-    (graph, draft)
+    (topology, draft)
 }
 
 #[test]
 fn a_value_of_no_units_overlaps_nothing() {
-    let (graph, draft) = beside(0);
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = beside(0);
+    Plan::verify(&topology, draft).unwrap();
     // The same place for a value of one slot is an overlap.
-    let (graph, draft) = beside(1);
+    let (topology, draft) = beside(1);
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }
     ));
 }

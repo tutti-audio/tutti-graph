@@ -1,9 +1,9 @@
-//! The names a `Graph` is built from: node keys, ports and wires.
+//! The names a `Topology` is built from: node keys, ports and wires.
 
 use core::fmt;
 use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource};
 
-/// The key of a node or an output: a `u64` the caller supplies, unique in a [`Graph`](crate::Graph).
+/// The key of a node or an output: a `u64` the caller supplies, unique in a [`Topology`](crate::Topology).
 ///
 /// The numeric order of the keys is the canonical order of the graph: it orders the sum of several
 /// wires into one port, the merge of events and the index of a node.
@@ -40,7 +40,7 @@ impl fmt::Display for NodeKey {
 /// A port of a node: the node's key and a port of that node's declaration.
 ///
 /// `P` is a port index (`AudioInput`, ...) or a wire end that holds one (`AudioSource`, ...).
-/// Ports are ordered by node, then by port. A [`Graph`](crate::Graph) checks that the port is one
+/// Ports are ordered by node, then by port. A [`Topology`](crate::Topology) checks that the port is one
 /// of the node's declaration when a wire that holds it is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Port<P> {

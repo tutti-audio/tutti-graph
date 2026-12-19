@@ -4,12 +4,12 @@
 use super::AnyValueId;
 use super::derive::{Derived, output_line, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, sink_input, source_value};
-use crate::graph::Graph;
-use crate::graph::ends::End;
 use crate::plan::Draft;
 use crate::program::{Input, Operation, PortValues, Process, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::taskgraph::OperationId;
+use crate::topology::Topology;
+use crate::topology::ends::End;
 use crate::wire::{NodeKey, Port};
 use std::collections::BTreeSet;
 use tutti_units::Samples;
@@ -45,19 +45,19 @@ fn check_delays_of<K: PerSignal>(
 /// Every sink of every node and every output reads what its wires give, and every sum and copy is
 /// one that some port reads.
 pub(super) fn check(
-    graph: &Graph,
+    topology: &Topology,
     draft: &Draft,
     derived: &Derived,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
     let mut wiring = Wiring {
-        graph,
+        topology,
         draft,
         derived,
         dataflow,
         claimed: BTreeSet::new(),
     };
-    for (node, declaration) in graph.nodes() {
+    for (node, declaration) in topology.nodes() {
         let at = dataflow.process_of[&node];
         let Some(Operation::Process(process)) = draft.tasks.operation(at) else {
             unreachable!("process_of names a Process");
@@ -89,7 +89,7 @@ pub(super) fn check(
 }
 
 struct Wiring<'a> {
-    graph: &'a Graph,
+    topology: &'a Topology,
     draft: &'a Draft,
     derived: &'a Derived,
     dataflow: &'a Dataflow,
@@ -165,7 +165,7 @@ impl Wiring<'_> {
         port: Port<K::SinkEnd>,
         silence: K::Silence,
     ) -> Result<Input<K>, VerifyError> {
-        let sources = K::sources(self.graph, port);
+        let sources = K::sources(self.topology, port);
         Ok(match sources.as_slice() {
             [] => Input::Silence(silence),
             &[from] => Input::Value(self.value_of::<K>(from, port)?),
@@ -221,17 +221,17 @@ impl Wiring<'_> {
         output: NodeKey,
         found: Input<AudioSignal>,
     ) -> Result<(), VerifyError> {
-        let port: Port<tutti_graph_node::AudioSink> = output_port(self.graph, output).end();
+        let port: Port<tutti_graph_node::AudioSink> = output_port(self.topology, output).end();
         let width = self
-            .graph
+            .topology
             .declaration(output)
             .map(|declaration| AudioSignal::silence(declaration, port.index))
             .expect("an output of the graph");
         let slack = self.derived.output_slack(output);
-        let expected = match output_line(self.graph, output) {
+        let expected = match output_line(self.topology, output) {
             Some(line) if slack > 0 => {
                 if let AudioLineSource::Output(_) = line {
-                    let sources = AudioSignal::sources(self.graph, port);
+                    let sources = AudioSignal::sources(self.topology, port);
                     self.sum_value::<AudioSignal>(port, &sources)?;
                 }
                 let tap = self.dataflow.audio_taps.get(&(line, slack)).ok_or(

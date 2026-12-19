@@ -1,11 +1,11 @@
 //! What the verifier derives from the graph by its own walk: arrivals, rates, the delays the timing
 //! needs and the lines they read.
 
-use crate::graph::Graph;
-use crate::graph::ends;
 use crate::program::{DelayLine, DelayLines};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::timing::{length, through};
+use crate::topology::Topology;
+use crate::topology::ends;
 use crate::wire::{NodeKey, Port, Wire};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tutti_buffers::ChannelCount;
@@ -25,15 +25,15 @@ pub(super) struct Derived {
 }
 
 impl Derived {
-    pub(super) fn new(graph: &Graph) -> Self {
-        let latency: BTreeMap<NodeKey, Latency> = graph
+    pub(super) fn new(topology: &Topology) -> Self {
+        let latency: BTreeMap<NodeKey, Latency> = topology
             .nodes()
-            .chain(graph.outputs())
+            .chain(topology.outputs())
             .map(|(node, declaration)| (node, declaration.latency()))
             .collect();
         let mut waiting: BTreeMap<NodeKey, usize> = latency.keys().map(|&node| (node, 0)).collect();
         let mut targets: BTreeMap<NodeKey, Vec<NodeKey>> = BTreeMap::new();
-        for wire in graph.wires() {
+        for wire in topology.wires() {
             let (source, target) = wire.endpoints();
             targets.entry(source).or_default().push(target);
             *waiting.entry(target).or_default() += 1;
@@ -46,7 +46,7 @@ impl Derived {
         let mut arrival: BTreeMap<NodeKey, u64> = latency.keys().map(|&node| (node, 0)).collect();
         let mut source_rates = BTreeMap::new();
         while let Some(node) = ready.pop_front() {
-            add_source_rates(graph, node, &mut source_rates);
+            add_source_rates(topology, node, &mut source_rates);
             let after = through(arrival[&node], latency[&node]);
             for &target in targets.get(&node).into_iter().flatten() {
                 let at = arrival.entry(target).or_default();
@@ -58,7 +58,7 @@ impl Derived {
                 }
             }
         }
-        let alignment = graph
+        let alignment = topology
             .outputs()
             .map(|(output, _)| arrival[&output])
             .max()
@@ -73,13 +73,13 @@ impl Derived {
             audio_lines: DelayLines::new([]),
             event_lines: DelayLines::new([]),
         };
-        derived.add_taps(graph);
+        derived.add_taps(topology);
         derived
     }
 
     /// The delays the timing needs, and the lines that hold them.
-    fn add_taps(&mut self, graph: &Graph) {
-        for wire in graph.wires() {
+    fn add_taps(&mut self, topology: &Topology) {
+        for wire in topology.wires() {
             let slack = self.wire_slack(wire);
             if slack == 0 {
                 continue;
@@ -91,9 +91,9 @@ impl Derived {
                 Wire::Event { from, .. } => self.event_taps.insert((from, slack)),
             };
         }
-        for (output, _) in graph.outputs() {
+        for (output, _) in topology.outputs() {
             let slack = self.output_slack(output);
-            if let (true, Some(line)) = (slack > 0, output_line(graph, output)) {
+            if let (true, Some(line)) = (slack > 0, output_line(topology, output)) {
                 self.audio_taps.insert((line, slack));
             }
         }
@@ -110,7 +110,7 @@ impl Derived {
         self.audio_lines = DelayLines::new(audio.into_iter().map(|(source, longest)| DelayLine {
             source,
             length: Samples::new(longest),
-            size: audio_line_width(graph, source),
+            size: audio_line_width(topology, source),
         }));
         self.event_lines = DelayLines::new(events.into_iter().map(|(source, longest)| DelayLine {
             source,
@@ -149,12 +149,16 @@ impl Derived {
 }
 
 /// Adds the rates of the event sources of `node`, whose predecessors are all walked.
-fn add_source_rates(graph: &Graph, node: NodeKey, rates: &mut BTreeMap<Port<EventSource>, Rate>) {
-    let Some(declaration) = graph.declaration(node) else {
+fn add_source_rates(
+    topology: &Topology,
+    node: NodeKey,
+    rates: &mut BTreeMap<Port<EventSource>, Rate>,
+) {
+    let Some(declaration) = topology.declaration(node) else {
         return;
     };
     let sink_rate = |sink: EventSink| {
-        graph
+        topology
             .event_sources(Port::new(node, sink))
             .map(|source| rates.get(&source).copied().unwrap_or(Rate::ZERO))
             .fold(Rate::ZERO, Rate::saturating_add)
@@ -171,8 +175,10 @@ fn add_source_rates(graph: &Graph, node: NodeKey, rates: &mut BTreeMap<Port<Even
 }
 
 /// The input port of the output `output`.
-pub(super) fn output_port(graph: &Graph, output: NodeKey) -> Port<AudioInput> {
-    let declaration = graph.declaration(output).expect("an output of the graph");
+pub(super) fn output_port(topology: &Topology, output: NodeKey) -> Port<AudioInput> {
+    let declaration = topology
+        .declaration(output)
+        .expect("an output of the graph");
     let (input, _) = declaration
         .audio_inputs()
         .iter()
@@ -183,8 +189,8 @@ pub(super) fn output_port(graph: &Graph, output: NodeKey) -> Port<AudioInput> {
 
 /// The line a delay before the output `output` reads: its one source's, or the sum's when it has
 /// several wires. `None` with no wire.
-pub(super) fn output_line(graph: &Graph, output: NodeKey) -> Option<AudioLineSource> {
-    let mut sources = graph.audio_sources(output_port(graph, output));
+pub(super) fn output_line(topology: &Topology, output: NodeKey) -> Option<AudioLineSource> {
+    let mut sources = topology.audio_sources(output_port(topology, output));
     let first = sources.next()?;
     Some(if sources.next().is_some() {
         AudioLineSource::Output(output)
@@ -194,10 +200,10 @@ pub(super) fn output_line(graph: &Graph, output: NodeKey) -> Option<AudioLineSou
 }
 
 /// The channels of what feeds the audio line `source`.
-fn audio_line_width(graph: &Graph, source: AudioLineSource) -> ChannelCount {
+fn audio_line_width(topology: &Topology, source: AudioLineSource) -> ChannelCount {
     match source {
         AudioLineSource::Source(port) => {
-            let declaration = graph
+            let declaration = topology
                 .declaration(port.node)
                 .expect("a line of a node of the graph");
             ends::audio_source_map(declaration, port.index)
@@ -205,7 +211,7 @@ fn audio_line_width(graph: &Graph, source: AudioLineSource) -> ChannelCount {
                 .channels()
         }
         AudioLineSource::Output(output) => {
-            let declaration = graph
+            let declaration = topology
                 .declaration(output)
                 .expect("a line of an output of the graph");
             let (_, map) = declaration

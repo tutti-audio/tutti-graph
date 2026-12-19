@@ -67,7 +67,7 @@ fn the_tasks_edges_and_priorities_of_a_task_graph_rebuild_it() {
                 .map(move |to| (from.get(), to.get()))
         })
         .collect();
-    let rebuilt = TaskGraph::build(|graph| {
+    let rebuilt = TaskGraph::build(|topology| {
         let mut placed = Vec::new();
         for (id, task) in tasks.tasks() {
             let after: Vec<_> = edges
@@ -76,7 +76,7 @@ fn the_tasks_edges_and_priorities_of_a_task_graph_rebuild_it() {
                 .map(|&(from, _)| placed[from as usize])
                 .collect();
             let priority = tasks.priority()[id.index()];
-            placed.push(graph.push(
+            placed.push(topology.push(
                 Task::new(task.head, task.operations.to_vec()),
                 priority,
                 after,
@@ -95,24 +95,24 @@ fn the_tables_of_a_task_graph_are_derived_from_its_edges() {
         .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     // 0 leads to 1 and to 2, 1 and 2 lead to 3, and 0 leads to 3 twice: the edge named twice is one edge.
-    let graph = TaskGraph::build(|graph| {
-        let first = graph.push(tasks[0].clone(), Priority::new(4), []);
-        let second = graph.push(tasks[1].clone(), Priority::new(3), [first]);
-        let third = graph.push(tasks[2].clone(), Priority::new(2), [first]);
-        graph.push(
+    let topology = TaskGraph::build(|topology| {
+        let first = topology.push(tasks[0].clone(), Priority::new(4), []);
+        let second = topology.push(tasks[1].clone(), Priority::new(3), [first]);
+        let third = topology.push(tasks[2].clone(), Priority::new(2), [first]);
+        topology.push(
             tasks[3].clone(),
             Priority::new(1),
             [second, third, first, first],
         );
     });
-    let successors: Vec<Vec<u32>> = graph
+    let successors: Vec<Vec<u32>> = topology
         .tasks()
-        .map(|(id, _)| graph.successors(id).iter().map(|t| t.get()).collect())
+        .map(|(id, _)| topology.successors(id).iter().map(|t| t.get()).collect())
         .collect();
     assert_eq!(successors, [vec![1, 2, 3], vec![3], vec![3], vec![]]);
-    assert_eq!(graph.in_degrees(), [0, 1, 1, 3]);
-    assert_eq!(graph.priority().len(), graph.len());
-    assert_eq!(graph.roots().collect::<Vec<_>>(), [TaskId::new(0)]);
+    assert_eq!(topology.in_degrees(), [0, 1, 1, 3]);
+    assert_eq!(topology.priority().len(), topology.len());
+    assert_eq!(topology.roots().collect::<Vec<_>>(), [TaskId::new(0)]);
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn a_task_graph_counts_each_edge_into_a_task() {
         .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     // A chain with a shortcut edge: 0 to 1, 1 to 2 and 0 to 2.
-    let graph = task_graph(tasks[..3].to_vec(), &[(0, 1), (1, 2), (0, 2)]);
-    assert_eq!(graph.in_degrees(), [0, 1, 2]);
-    assert_eq!(graph.priority()[0], Priority::new(3));
+    let topology = task_graph(tasks[..3].to_vec(), &[(0, 1), (1, 2), (0, 2)]);
+    assert_eq!(topology.in_degrees(), [0, 1, 2]);
+    assert_eq!(topology.priority()[0], Priority::new(3));
 }

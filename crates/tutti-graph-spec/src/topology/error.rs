@@ -1,10 +1,10 @@
-//! [`EditError`], the refusal of an edit of a [`Graph`](crate::Graph).
+//! [`EditError`], the refusal of an edit of a [`Topology`](crate::Topology).
 
 use crate::wire::{NodeKey, Wire};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::PortKind;
 
-/// Why an edit of a [`Graph`](crate::Graph) was refused. A refused edit changes nothing.
+/// Why an edit of a [`Topology`](crate::Topology) was refused. A refused edit changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EditError {

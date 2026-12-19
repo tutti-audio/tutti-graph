@@ -1,4 +1,4 @@
-//! The interface of the graph crate: the edits of a `Graph` and their errors, and the verifier
+//! The interface of the graph crate: the edits of a `Topology` and their errors, and the verifier
 //! over plans built by hand.
 
 mod edits;

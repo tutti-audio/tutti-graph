@@ -7,9 +7,9 @@ use crate::fixture::{
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{FixedRate, PortKind, Rate};
 use tutti_graph_spec::{
-    AnyLineSource, Arena, AudioLineSource, Delay, Draft, EventSignal, Graph, GraphOutput, Input,
-    NodeKey, Operation, OperationId, Plan, Port, Priority, Reading, Signal, Sum, Task, TaskGraph,
-    TaskId, ValueId, VerifyError,
+    AnyLineSource, Arena, AudioLineSource, Delay, Draft, EventSignal, GraphOutput, Input, NodeKey,
+    Operation, OperationId, Plan, Port, Priority, Reading, Signal, Sum, Task, TaskGraph, TaskId,
+    Topology, ValueId, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -73,23 +73,23 @@ fn event_line_s() -> Port<tutti_graph_node::EventSource> {
 
 #[test]
 fn a_correct_plan_is_accepted() {
-    let (graph, draft) = diamond();
-    let plan = Plan::verify(&graph, draft.clone()).unwrap();
+    let (topology, draft) = diamond();
+    let plan = Plan::verify(&topology, draft.clone()).unwrap();
     assert_eq!(plan.draft(), &draft);
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| stages[1].reverse());
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn the_outputs_of_every_kind_are_accepted() {
-    let (graph, draft, _) = outputs();
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft, _) = outputs();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
@@ -126,12 +126,12 @@ fn a_read_in_an_earlier_stage_than_its_write_is_refused() {
 #[test]
 fn a_read_in_the_same_stage_as_its_write_is_refused() {
     // The tasks of A and B join the stage of S, whose value a0 they read.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let second = stages.remove(1);
         stages[0].extend(second);
     });
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
@@ -145,9 +145,9 @@ fn a_read_in_the_same_stage_as_its_write_is_refused() {
 #[test]
 fn a_read_before_its_write_in_one_task_is_refused() {
     // The `Process` of M runs before the sum that writes the value it reads.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| stages[2][0].1.reverse());
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert!(
         matches!(
             error,
@@ -183,12 +183,12 @@ fn an_operation_that_reads_its_own_output_is_refused() {
 #[test]
 fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
     // The tap on the line of A moves into the task of S, in the stage before A's `Process`.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(0);
         stages[0][0].1.push(tap);
     });
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -203,57 +203,57 @@ fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
 fn a_tap_after_its_feeder_in_the_feeders_own_task_is_accepted() {
     // A tap in the stage of the feeder but later in the same task is after it; in another task of
     // that stage it is not. Here the line of S's events is tapped inside the task of S after its `Process`.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(1);
         stages[0][0].1.push(tap);
     });
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn a_tap_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(1);
         stages[0].push((NodeKey::new(99), vec![tap]));
     });
     // The new task has an unknown source: the form check refuses it first.
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnknownTaskHead { .. }
     ));
 }
 
 #[test]
 fn the_priority_is_a_hint_and_any_ranks_are_accepted() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     let ranks = [7, 7, 0, u32::MAX];
     draft.tasks = crate::fixture::rebuild(&draft.tasks, |id, task, _| {
         (task, Priority::new(ranks[id.index()]))
     });
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 // V2, order, over a task graph that is not layered.
 
 /// The diamond's four tasks in the order S, A, B, M with the edges `edges`.
-fn diamond_with_edges(edges: &[(u32, u32)]) -> (Graph, Draft) {
-    let (graph, mut draft) = diamond();
+fn diamond_with_edges(edges: &[(u32, u32)]) -> (Topology, Draft) {
+    let (topology, mut draft) = diamond();
     let tasks: Vec<Task> = draft
         .tasks
         .tasks()
         .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     draft.tasks = crate::fixture::task_graph(tasks, edges);
-    (graph, draft)
+    (topology, draft)
 }
 
 #[test]
 fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
     // Without S before B, B reads a0 with nothing that puts it after S's task.
-    let (graph, draft) = diamond_with_edges(&[(0, 1), (1, 3), (2, 3)]);
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let (topology, draft) = diamond_with_edges(&[(0, 1), (1, 3), (2, 3)]);
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
@@ -267,27 +267,27 @@ fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
 #[test]
 fn a_path_through_other_tasks_orders_a_data_edge() {
     // S leads to M only by way of A and by way of B: the reads of M need no edge of their own.
-    let (graph, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3)]);
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3)]);
+    Plan::verify(&topology, draft).unwrap();
     // A chain through all four: every pair is ordered by reachability, and the verifier accepts the tasks in a line.
-    let (graph, draft) = diamond_with_edges(&[(0, 1), (1, 2), (2, 3)]);
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = diamond_with_edges(&[(0, 1), (1, 2), (2, 3)]);
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn edges_that_a_transitive_reduction_would_drop_are_accepted() {
     // 0 to 3 is implied by the paths through A and B; it is not a rule of a plan that it be left out.
-    let (graph, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]);
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]);
+    Plan::verify(&topology, draft).unwrap();
     // The same edge twice is two entries of `required`, which the table counts.
-    let (graph, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (1, 3)]);
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (1, 3)]);
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
     // The tasks run M, then A and B, then S: every read comes before its write.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     let mut reversed: Vec<Task> = draft
         .tasks
         .tasks()
@@ -296,7 +296,7 @@ fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
     reversed.reverse();
     draft.tasks = crate::fixture::task_graph(reversed, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::ReadBeforeWrite { .. }
     ));
 }
@@ -304,12 +304,12 @@ fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
 #[test]
 fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
     // The tap on the line of A moves into the task of B, which A's task does not lead to.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(0);
         stages[1][1].1.push(tap);
     });
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -319,7 +319,7 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
         }
     );
     // In a task that A leads to by a path of two edges, the tap is after its feeder.
-    let (graph, mut draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
+    let (topology, mut draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
     let mut tasks: Vec<Task> = draft
         .tasks
         .tasks()
@@ -332,7 +332,7 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
     b.push(tap);
     tasks[2] = Task::new(B, b);
     draft.tasks = crate::fixture::task_graph(tasks, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 // V3, storage.
@@ -441,7 +441,7 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
     // A tap in a task after M writes a6. At the place of a5, the output value of M, it is refused; at the place
     // of a4, which is free once M has run, it passes V3 (and the draft is refused later for the tap nobody needs).
     let refuse_late_tap = |offset: u32| {
-        let (graph, mut draft) = diamond();
+        let (topology, mut draft) = diamond();
         add_audio_value(&mut draft);
         draft.storage.audio.offsets[6] = offset;
         edit_stages(&mut draft, |stages| {
@@ -454,7 +454,7 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
                 })],
             )]);
         });
-        Plan::verify(&graph, draft).unwrap_err()
+        Plan::verify(&topology, draft).unwrap_err()
     };
     assert_eq!(
         refuse_late_tap(6),
@@ -472,14 +472,14 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
 #[test]
 fn an_output_value_may_take_the_place_of_values_freed_before_it_is_written() {
     // a5 at 0, over a0 (read by A and B) and a3 (read by the sum that precedes M's `Process`).
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[5] = 0;
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() {
-    let (graph, draft) = diamond();
+    let (topology, draft) = diamond();
     let mut accepted = 0;
     for value in 0..6 {
         for place in 0..4u32 {
@@ -493,7 +493,7 @@ fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() 
                     || freed_before(other, value)
             });
             assert_eq!(
-                Plan::verify(&graph, moved).is_ok(),
+                Plan::verify(&topology, moved).is_ok(),
                 safe,
                 "value {value} to place {place}"
             );
@@ -506,10 +506,10 @@ fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() 
 #[test]
 fn values_may_share_memory_exactly_when_the_edges_of_the_task_graph_order_them() {
     // A and B run in parallel in the diamond, so the value of A and the value of B may not share memory.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnorderedOverlap {
             first: any_audio(1),
             second: any_audio(2),
@@ -517,11 +517,11 @@ fn values_may_share_memory_exactly_when_the_edges_of_the_task_graph_order_them()
     );
     // With the edge A to B added, A's value is free before B writes: they may share, though S, A, B and M
     // are one chain whose tasks are ordered only by reachability.
-    let (graph, mut draft) = diamond_with_edges(&[(0, 1), (1, 2), (2, 3)]);
+    let (topology, mut draft) = diamond_with_edges(&[(0, 1), (1, 2), (2, 3)]);
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     draft.storage.audio.offsets[4] = 8;
     draft.storage.audio.len = 10;
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
@@ -536,11 +536,11 @@ fn overlapping_ranges_that_start_at_different_offsets_are_checked() {
         "{error}"
     );
     // Touching ranges do not overlap: a3 right after a2.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[3] = 6;
     draft.storage.audio.offsets[5] = 8;
     draft.storage.audio.len = 10;
-    Plan::verify(&graph, draft).unwrap();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
@@ -556,10 +556,10 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
         }
     );
     // The last value to end exactly at the end of the arena is inside it.
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     draft.storage.audio.len = 7;
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::ValueOutsideArena { value, .. } if value == any_audio(5)
     ));
     let error = refuse(|draft| draft.storage.audio.offsets[0] = u32::MAX);
@@ -586,22 +586,22 @@ fn an_event_value_is_as_long_as_its_capacity() {
 #[test]
 fn the_event_values_are_checked_for_overlap_too() {
     // The two sources are in tasks no edge orders: their values may not share slots, whatever their capacities.
-    let (graph, draft) = event_sum_draft(12);
-    Plan::verify(&graph, draft.clone()).unwrap();
+    let (topology, draft) = event_sum_draft(12);
+    Plan::verify(&topology, draft.clone()).unwrap();
     let mut shared = draft;
     shared.storage.events.offsets[1] = 0;
     assert_eq!(
-        Plan::verify(&graph, shared).unwrap_err(),
+        Plan::verify(&topology, shared).unwrap_err(),
         VerifyError::UnorderedOverlap {
             first: any_event(0),
             second: any_event(1),
         }
     );
     // The sum's value over the slots of the first value it reads: an operation never writes over what it reads.
-    let (graph, mut draft) = event_sum_draft(12);
+    let (topology, mut draft) = event_sum_draft(12);
     draft.storage.events.offsets[2] = 0;
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }
     ));
 }
@@ -611,15 +611,15 @@ fn the_event_values_are_checked_for_overlap_too() {
 #[test]
 fn the_silence_width_is_the_widest_port_or_value_of_the_graph() {
     // The outputs fixture is mono, an output reads silence of width 1, and its values are mono.
-    let (graph, draft, _) = outputs();
+    let (topology, draft, _) = outputs();
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap().silence_width(),
+        Plan::verify(&topology, draft).unwrap().silence_width(),
         ChannelCount::MONO
     );
     // The diamond is stereo.
-    let (graph, draft) = diamond();
+    let (topology, draft) = diamond();
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap().silence_width(),
+        Plan::verify(&topology, draft).unwrap().silence_width(),
         ChannelCount::STEREO
     );
 }
@@ -900,7 +900,7 @@ fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
 // V1, form: sums, taps and lines.
 
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
-fn event_sum_graph() -> (Graph, tutti_graph_node::EventInput) {
+fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
     let source = |capacity: u32| {
         tutti_graph_node::Declaration::new(tutti_units::Latency::ZERO)
             .event_output(FixedRate::new(capacity).unwrap())
@@ -912,30 +912,30 @@ fn event_sum_graph() -> (Graph, tutti_graph_node::EventInput) {
         .build()
         .unwrap();
     let [input] = sink.event_inputs().indices().unwrap();
-    let mut graph = crate::fixture::new_graph();
-    graph.add_node(NodeKey::new(1), source(8)).unwrap();
-    graph.add_node(NodeKey::new(2), source(4)).unwrap();
-    graph.add_node(NodeKey::new(3), sink).unwrap();
+    let mut topology = crate::fixture::new_graph();
+    topology.add_node(NodeKey::new(1), source(8)).unwrap();
+    topology.add_node(NodeKey::new(2), source(4)).unwrap();
+    topology.add_node(NodeKey::new(3), sink).unwrap();
     for key in [1, 2] {
-        let [out] = graph
+        let [out] = topology
             .declaration(NodeKey::new(key))
             .unwrap()
             .event_outputs()
             .indices()
             .unwrap();
-        graph
+        topology
             .connect(tutti_graph_spec::Wire::event(
                 Port::new(NodeKey::new(key), out),
                 Port::new(NodeKey::new(3), input),
             ))
             .unwrap();
     }
-    (graph, input)
+    (topology, input)
 }
 
 /// The draft of [`event_sum_graph`], with the sum's output of `sum_capacity` events.
-fn event_sum_draft(sum_capacity: u64) -> (Graph, Draft) {
-    let (graph, _) = event_sum_graph();
+fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
+    let (topology, _) = event_sum_graph();
     let process = |node: u64, outputs: Vec<u32>, inputs: Vec<Input<EventSignal>>| {
         Operation::Process(tutti_graph_spec::Process::new(
             NodeKey::new(node),
@@ -970,17 +970,17 @@ fn event_sum_draft(sum_capacity: u64) -> (Graph, Draft) {
         Arena::new(0, []),
         Arena::new(12 + u32::try_from(sum_capacity).unwrap(), [0, 8, 12]),
     );
-    (graph, Draft::new(program, tasks, storage))
+    (topology, Draft::new(program, tasks, storage))
 }
 
 #[test]
 fn a_sum_of_events_holds_the_sum_of_its_inputs() {
-    let (graph, draft) = event_sum_draft(12);
-    Plan::verify(&graph, draft).unwrap();
-    let (graph, draft) = event_sum_draft(8);
+    let (topology, draft) = event_sum_draft(12);
+    Plan::verify(&topology, draft).unwrap();
+    let (topology, draft) = event_sum_draft(8);
     let operation = at(&draft, 1, 0, 0);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::OperationSize {
             at: operation,
             signal: Signal::Event,
@@ -1048,7 +1048,7 @@ fn a_tap_longer_than_its_line_is_refused() {
 
 #[test]
 fn two_taps_of_one_line_and_length_are_refused() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         let second = Operation::DelayAudio(Delay {
             line: audio_line_a(),
@@ -1058,7 +1058,7 @@ fn two_taps_of_one_line_and_length_are_refused() {
         stages[2][0].1.insert(1, second);
     });
     add_audio_value(&mut draft);
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::DuplicateTap {
@@ -1076,8 +1076,8 @@ fn two_taps_of_one_line_and_length_are_refused() {
 /// none of them.
 #[test]
 fn the_plan_derives_the_arrivals_the_alignment_and_the_lines_of_the_graph() {
-    let (graph, draft) = diamond();
-    let plan = Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = diamond();
+    let plan = Plan::verify(&topology, draft).unwrap();
     assert_eq!(plan.alignment().get(), Samples::new(256));
     let arrivals: Vec<(u64, usize)> = [S, A, B, M, OUT]
         .into_iter()
@@ -1143,7 +1143,7 @@ fn a_tap_on_a_wire_leaves_out_the_latency_of_its_source() {
 
 #[test]
 fn a_tap_nobody_needs_is_refused() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         stages[2][0].1.insert(
             0,
@@ -1157,7 +1157,7 @@ fn a_tap_nobody_needs_is_refused() {
     add_audio_value(&mut draft);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::ExtraDelay {
             at: operation,
             line: AnyLineSource::Audio(audio_line_a()),
@@ -1169,7 +1169,7 @@ fn a_tap_nobody_needs_is_refused() {
 #[test]
 fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output() {
     // O1 arrives at 0 and the alignment is 200: its one tap is 200 frames, on the line of its sum.
-    let (graph, mut draft, lines) = outputs();
+    let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| {
         let Operation::DelayAudio(tap) = &mut stages[1][1].1[1] else {
             panic!("the tap")
@@ -1177,7 +1177,7 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
         tap.length = Samples::new(199);
     });
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::MissingDelay {
             line: AnyLineSource::Audio(lines.after_sum),
             length: Samples::new(200)
@@ -1188,8 +1188,8 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
 #[test]
 fn an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it() {
     // O3's tap is on the line of P, whose other wire has no slack: the line is 200 long for it alone.
-    let (graph, draft, lines) = outputs();
-    let plan = Plan::verify(&graph, draft).unwrap();
+    let (topology, draft, lines) = outputs();
+    let plan = Plan::verify(&topology, draft).unwrap();
     let line = plan.audio_lines().get(lines.after_p).unwrap();
     assert_eq!(line.length, Samples::new(200));
     assert_eq!(line.size, ChannelCount::MONO);
@@ -1197,7 +1197,7 @@ fn an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it() 
 
 #[test]
 fn an_output_with_no_wire_has_no_site_and_reads_silence() {
-    let (graph, draft, _) = outputs();
+    let (topology, draft, _) = outputs();
     let mut wrong = draft.clone();
     wrong.program.outputs = [
         GraphOutput {
@@ -1219,7 +1219,7 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
     ]
     .into();
     assert_eq!(
-        Plan::verify(&graph, wrong).unwrap_err(),
+        Plan::verify(&topology, wrong).unwrap_err(),
         VerifyError::WrongOutput {
             output: O4,
             expected: Reading::Silence(1),
@@ -1231,11 +1231,11 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
 #[test]
 fn a_tap_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_line() {
     let budget = crate::fixture::LONG;
-    let (graph, draft) = budget_draft(budget);
-    Plan::verify(&graph, draft).unwrap();
-    let (graph, draft) = budget_draft(budget + 1);
+    let (topology, draft) = budget_draft(budget);
+    Plan::verify(&topology, draft).unwrap();
+    let (topology, draft) = budget_draft(budget + 1);
     assert!(
-        matches!(Plan::verify(&graph, draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
+        matches!(Plan::verify(&topology, draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
     );
 }
 
@@ -1394,7 +1394,7 @@ fn an_output_that_reads_another_value_than_its_wire_gives_is_refused() {
 #[test]
 fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
     // O1 waits 200 frames after its sum: it reads a4, the tap, and not a3, the sum.
-    let (graph, mut draft, _) = outputs();
+    let (topology, mut draft, _) = outputs();
     draft.program.outputs = [
         GraphOutput {
             node: O1,
@@ -1406,7 +1406,7 @@ fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
     ]
     .into();
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::WrongOutput {
             output: O1,
             expected: Reading::Value(any_audio(4)),
@@ -1417,7 +1417,7 @@ fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
 
 #[test]
 fn a_sum_that_no_port_has_is_refused() {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
         stages[2][0].1.insert(
             0,
@@ -1432,7 +1432,7 @@ fn a_sum_that_no_port_has_is_refused() {
     isolate(&mut draft, 0);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
     );
 }
@@ -1440,10 +1440,10 @@ fn a_sum_that_no_port_has_is_refused() {
 #[test]
 fn the_sum_of_an_output_feeds_its_line_and_each_tap_comes_after_it() {
     // The tap on the line of O1's sum runs before the sum in their task.
-    let (graph, mut draft, lines) = outputs();
+    let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| stages[1][1].1.reverse());
     let sum = at(&draft, 1, 1, 1);
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -1457,7 +1457,7 @@ fn the_sum_of_an_output_feeds_its_line_and_each_tap_comes_after_it() {
 #[test]
 fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
     // O1's sum adds Q's value twice: it is the sum of no port of the graph, and it feeds O1's line.
-    let (graph, mut draft, _) = outputs();
+    let (topology, mut draft, _) = outputs();
     edit_stages(&mut draft, |stages| {
         let Operation::SumAudio(sum) = &mut stages[1][1].1[0] else {
             panic!("the sum")
@@ -1466,7 +1466,7 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
     });
     let operation = at(&draft, 1, 1, 0);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::WrongSumInputs {
             at: operation,
             expected: [0, 1].map(any_audio).into(),
@@ -1478,7 +1478,7 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
 #[test]
 fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
     // The only sum of the outputs fixture fills O2's port instead of O1's: the line of O1's sum has no sum to feed it.
-    let (graph, mut draft, _) = outputs();
+    let (topology, mut draft, _) = outputs();
     edit_stages(&mut draft, |stages| {
         let Operation::SumAudio(sum) = &mut stages[1][1].1[0] else {
             panic!("the sum")
@@ -1486,7 +1486,7 @@ fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
         sum.port = Port::new(O2, sum.port.index);
     });
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::MissingSum {
             node: O1,
             port_kind: PortKind::AudioInput,
@@ -1497,7 +1497,7 @@ fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
 
 #[test]
 fn two_sums_of_one_port_are_refused_and_a_sum_of_a_port_with_one_wire_has_no_port_to_serve() {
-    let (graph, mut draft) = crate::fixture::twin_sums();
+    let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
         let first_port = match &stages[1][0].1[0] {
             Operation::SumAudio(first) => first.port,
@@ -1509,7 +1509,7 @@ fn two_sums_of_one_port_are_refused_and_a_sum_of_a_port_with_one_wire_has_no_por
         second.port = first_port;
     });
     assert!(matches!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::DuplicateSum {
             signal: Signal::Audio,
             ..
@@ -1589,14 +1589,14 @@ fn the_first_failing_check_is_the_error() {
 
 #[test]
 fn two_ports_with_the_same_wires_have_a_sum_each() {
-    let (graph, draft) = crate::fixture::twin_sums();
-    Plan::verify(&graph, draft).unwrap();
+    let (topology, draft) = crate::fixture::twin_sums();
+    Plan::verify(&topology, draft).unwrap();
 }
 
 #[test]
 fn a_port_that_reads_the_sum_of_another_port_is_refused() {
     // Both inputs of the node read the first sum; the second port reads a value that is not its sum.
-    let (graph, mut draft) = crate::fixture::twin_sums();
+    let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
         let Operation::Process(process) = &mut stages[1][0].1[2] else {
             panic!("the node")
@@ -1609,7 +1609,7 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
         .find(|(_, operation)| matches!(operation, Operation::Process(process) if process.node == crate::fixture::TWIN))
         .unwrap();
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::WrongInput {
             at,
             node: crate::fixture::TWIN,
@@ -1624,8 +1624,8 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
 // The sum of events is a count of slots, with no ceiling of its own.
 
 /// The diamond with a further event sum of `sources` copies of `e0` (capacity 16) that writes a value of capacity `out`.
-fn with_wide_event_sum(sources: usize, out: u64) -> (Graph, Draft) {
-    let (graph, mut draft) = diamond();
+fn with_wide_event_sum(sources: usize, out: u64) -> (Topology, Draft) {
+    let (topology, mut draft) = diamond();
     let mut sizes: Vec<_> = draft.program.events.iter().collect();
     sizes.push(Rate::new(out));
     draft.program.events = tutti_graph_spec::ValueSizes::new(sizes);
@@ -1644,17 +1644,17 @@ fn with_wide_event_sum(sources: usize, out: u64) -> (Graph, Draft) {
             }),
         );
     });
-    (graph, draft)
+    (topology, draft)
 }
 
 #[test]
 fn a_wide_sum_of_events_passes_the_form_check() {
     // 65 536 inputs of capacity 16 sum to 1 048 576 slots. The form check takes the sum, and the lowering check refuses
     // the draft for another reason: no port of the graph has it.
-    let (graph, draft) = with_wide_event_sum(65_536, 65_536 * 16);
+    let (topology, draft) = with_wide_event_sum(65_536, 65_536 * 16);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&graph, draft).unwrap_err(),
+        Plan::verify(&topology, draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
     );
 }
@@ -1662,12 +1662,12 @@ fn a_wide_sum_of_events_passes_the_form_check() {
 /// A node with one input and no output runs, and runs once: a draft with two operations for it is refused.
 #[test]
 fn a_node_with_no_outputs_has_exactly_one_process() {
-    let (graph, mut draft) = crate::fixture::twin_sums();
+    let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
         let again = stages[1][0].1[2].clone();
         stages[1][0].1.push(again);
     });
-    let error = Plan::verify(&graph, draft.clone()).unwrap_err();
+    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
     assert_eq!(
         error,
         VerifyError::DuplicateProcess {

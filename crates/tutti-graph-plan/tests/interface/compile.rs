@@ -7,8 +7,8 @@ use tutti_graph_spec::{AudioLineSource, Operation, Plan};
 
 #[test]
 fn the_diamond_compiles_to_the_numbers_of_the_model() {
-    let graph = diamond();
-    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let topology = diamond();
+    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     let draft = plan.draft();
     // Four tasks, whose sources are S, A, B, M, and the edges of the diamond: S to A and B, A and B to M.
     let sources: Vec<u64> = draft
@@ -71,11 +71,11 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
 
 #[test]
 fn the_compiler_is_deterministic() {
-    let graph = random_graph(5, 20, 2);
-    let first = draft(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let topology = random_graph(5, 20, 2);
+    let first = draft(&topology, &Weights::default(), &Strategy::default()).unwrap();
     assert_eq!(
         first,
-        draft(&graph, &Weights::default(), &Strategy::default()).unwrap()
+        draft(&topology, &Weights::default(), &Strategy::default()).unwrap()
     );
 }
 
@@ -84,11 +84,11 @@ fn every_random_graph_compiles_to_a_plan() {
     let mut taps = 0;
     for seed in 1..=300u64 {
         let nodes = 3 + seed % 40;
-        let graph = random_graph(seed, nodes, 1 + seed % 3);
+        let topology = random_graph(seed, nodes, 1 + seed % 3);
         // The baseline's draft is a plan too: the verifier checks every strategy's output.
-        compile(&graph, &Weights::default(), &Strategy::baseline())
+        compile(&topology, &Weights::default(), &Strategy::baseline())
             .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
-        let plan = compile(&graph, &Weights::default(), &Strategy::default())
+        let plan = compile(&topology, &Weights::default(), &Strategy::default())
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         taps += plan
             .draft()
@@ -112,7 +112,7 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
     let mut compiled = 0;
     for seed in 1..=30u64 {
         let mut rng = Rng(seed * 7919 + 1);
-        let mut graph = crate::support::new_graph();
+        let mut topology = crate::support::new_graph();
         let mut ports = std::collections::BTreeMap::new();
         for key in 1..=12u64 {
             let latency = if rng.below(2) == 0 {
@@ -122,14 +122,14 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
             };
             let (declaration, p) =
                 crate::support::declaration(latency, tutti_buffers::ChannelMap::MONO, 2);
-            graph.add_node(NodeKey::new(key), declaration).unwrap();
+            topology.add_node(NodeKey::new(key), declaration).unwrap();
             ports.insert(key, p);
         }
         let mut outputs = Vec::new();
         for o in 0..2u64 {
             outputs.push((
                 100 + o,
-                graph
+                topology
                     .add_output(NodeKey::new(100 + o), tutti_buffers::ChannelMap::MONO)
                     .unwrap(),
             ));
@@ -138,35 +138,35 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
             let (a, b) = (1 + rng.below(12), 1 + rng.below(12));
             match rng.below(8) {
                 0..=3 => {
-                    let _ = graph.connect(Wire::audio(
+                    let _ = topology.connect(Wire::audio(
                         Port::new(NodeKey::new(a), ports[&a].audio_out),
                         Port::new(NodeKey::new(b), ports[&b].audio_in),
                     ));
                 }
                 4 => {
-                    let _ = graph.connect(Wire::event(
+                    let _ = topology.connect(Wire::event(
                         Port::new(NodeKey::new(a), ports[&a].event_out),
                         Port::new(NodeKey::new(b), ports[&b].event_in),
                     ));
                 }
                 5 => {
                     let (_, input) = outputs[rng.below(2) as usize];
-                    let _ = graph.connect(Wire::audio(
+                    let _ = topology.connect(Wire::audio(
                         Port::new(NodeKey::new(a), ports[&a].audio_out),
                         input,
                     ));
                 }
                 _ => {
-                    let wires: Vec<_> = graph.wires().collect();
+                    let wires: Vec<_> = topology.wires().collect();
                     if !wires.is_empty() {
-                        let _ = graph.disconnect(wires[rng.below(wires.len() as u64) as usize]);
+                        let _ = topology.disconnect(wires[rng.below(wires.len() as u64) as usize]);
                     }
                 }
             }
             for strategy in [Strategy::default(), Strategy::baseline()] {
                 Plan::verify(
-                    &graph,
-                    tutti_graph_plan::draft(&graph, &Weights::default(), &strategy).unwrap(),
+                    &topology,
+                    tutti_graph_plan::draft(&topology, &Weights::default(), &strategy).unwrap(),
                 )
                 .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
             }
@@ -181,31 +181,31 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
 #[test]
 fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     use tutti_graph_node::{Declaration, FixedRate};
-    use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+    use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
     use tutti_units::Latency;
     let big = FixedRate::MAX.get();
-    let mut graph = Graph::new();
+    let mut topology = Topology::new();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
         .build()
         .unwrap();
     let [input] = sink.event_inputs().indices().unwrap();
-    graph.add_node(NodeKey::new(100), sink).unwrap();
+    topology.add_node(NodeKey::new(100), sink).unwrap();
     for n in 0..3u64 {
         let source = Declaration::new(Latency::ZERO)
             .event_output(FixedRate::new(big).unwrap())
             .build()
             .unwrap();
         let [output] = source.event_outputs().indices().unwrap();
-        graph.add_node(NodeKey::new(n), source).unwrap();
-        graph
+        topology.add_node(NodeKey::new(n), source).unwrap();
+        topology
             .connect(Wire::event(
                 Port::new(NodeKey::new(n), output),
                 Port::new(NodeKey::new(100), input),
             ))
             .unwrap();
     }
-    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     let mut sizes: Vec<u64> = plan.draft().program.events.iter().map(Rate::get).collect();
     sizes.sort_unstable();
     let big = u64::from(big);
@@ -213,9 +213,9 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
 }
 
 /// `S` emits [`FixedRate::MAX`] events and `M` emits `factor` events for each of them.
-fn multiplied(factor: u32) -> tutti_graph_spec::Graph {
+fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
-    use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+    use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
     use tutti_units::Latency;
     let source = Declaration::new(Latency::ZERO)
         .event_output(FixedRate::MAX)
@@ -232,16 +232,16 @@ fn multiplied(factor: u32) -> tutti_graph_spec::Graph {
         .event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor))
         .build()
         .unwrap();
-    let mut graph = Graph::new();
-    graph.add_node(NodeKey::new(1), source).unwrap();
-    graph.add_node(NodeKey::new(2), multiplier).unwrap();
-    graph
+    let mut topology = Topology::new();
+    topology.add_node(NodeKey::new(1), source).unwrap();
+    topology.add_node(NodeKey::new(2), multiplier).unwrap();
+    topology
         .connect(Wire::event(
             Port::new(NodeKey::new(1), EventSource::from(output)),
             Port::new(NodeKey::new(2), EventSink::from(input)),
         ))
         .unwrap();
-    graph
+    topology
 }
 
 #[test]

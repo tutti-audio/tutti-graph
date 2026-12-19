@@ -262,8 +262,8 @@ fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
 }
 
 /// The audio delay lines of the graph, which the plan derives: the same for every mutant of `draft`.
-fn lines_of(graph: &tutti_graph_spec::Graph, draft: &Draft) -> DelayLines<AudioSignal> {
-    Plan::verify(graph, draft.clone())
+fn lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<AudioSignal> {
+    Plan::verify(topology, draft.clone())
         .unwrap()
         .audio_lines()
         .clone()
@@ -326,8 +326,8 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
 
 #[test]
 fn what_verify_accepts_simulates_like_the_serial_run() {
-    let (graph, base) = diamond();
-    let lines = lines_of(&graph, &base);
+    let (topology, base) = diamond();
+    let lines = lines_of(&topology, &base);
     let mut rng = Rng(0x7_7357);
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..4000 {
@@ -335,7 +335,7 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
         for _ in 0..=rng.below(3) {
             mutate(&mut draft, &mut rng);
         }
-        match Plan::verify(&graph, draft.clone()) {
+        match Plan::verify(&topology, draft.clone()) {
             Ok(_) => {
                 accepted += 1;
                 assert!(
@@ -354,22 +354,22 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
 #[test]
 fn the_simulator_sees_a_clobber() {
     // a1 and a2 are written by two tasks no edge orders; in one execution, whichever writes second wins.
-    let (graph, mut draft) = diamond();
-    let lines = lines_of(&graph, &draft);
+    let (topology, mut draft) = diamond();
+    let lines = lines_of(&topology, &draft);
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
-    assert!(Plan::verify(&graph, draft.clone()).is_err());
+    assert!(Plan::verify(&topology, draft.clone()).is_err());
     assert!(!agrees(&draft, &lines));
 }
 
 #[test]
 fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
     // The tap on the line of A moves into the task of S, before A's `Process` feeds the line.
-    let (graph, mut draft) = diamond();
-    let lines = lines_of(&graph, &draft);
+    let (topology, mut draft) = diamond();
+    let lines = lines_of(&topology, &draft);
     edit_stages(&mut draft, |stages| {
         let tap = stages[2][0].1.remove(0);
         stages[0][0].1.push(tap);
     });
-    assert!(Plan::verify(&graph, draft.clone()).is_err());
+    assert!(Plan::verify(&topology, draft.clone()).is_err());
     assert!(!agrees(&draft, &lines));
 }

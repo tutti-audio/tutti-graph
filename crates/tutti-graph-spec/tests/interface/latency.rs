@@ -4,7 +4,7 @@
 use crate::fixture::LONG;
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, FixedRate};
-use tutti_graph_spec::{EditError, Graph, NodeKey, Port, Wire};
+use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
 pub(crate) fn key(n: u64) -> NodeKey {
@@ -25,14 +25,14 @@ pub(crate) fn pass(frames: usize) -> Declaration {
 }
 
 /// The wire from the one output port of `from` to the one input port of `to`.
-pub(crate) fn wire(graph: &Graph, from: u64, to: u64) -> Wire {
-    let [out] = graph
+pub(crate) fn wire(topology: &Topology, from: u64, to: u64) -> Wire {
+    let [out] = topology
         .declaration(key(from))
         .unwrap()
         .audio_outputs()
         .indices()
         .unwrap();
-    let [input] = graph
+    let [input] = topology
         .declaration(key(to))
         .unwrap()
         .audio_inputs()
@@ -41,24 +41,24 @@ pub(crate) fn wire(graph: &Graph, from: u64, to: u64) -> Wire {
     Wire::audio(Port::new(key(from), out), Port::new(key(to), input))
 }
 
-fn link(graph: &mut Graph, from: u64, to: u64) -> Result<(), EditError> {
-    let wire = wire(graph, from, to);
-    graph.connect(wire)
+fn link(topology: &mut Topology, from: u64, to: u64) -> Result<(), EditError> {
+    let wire = wire(topology, from, to);
+    topology.connect(wire)
 }
 
-/// A `Graph` of the nodes `1..=latencies.len()` with those latencies and the output `100`.
-fn nodes(latencies: &[usize]) -> Graph {
-    let mut graph = crate::fixture::new_graph();
+/// A `Topology` of the nodes `1..=latencies.len()` with those latencies and the output `100`.
+fn nodes(latencies: &[usize]) -> Topology {
+    let mut topology = crate::fixture::new_graph();
     for (i, &frames) in latencies.iter().enumerate() {
-        graph.add_node(key(i as u64 + 1), pass(frames)).unwrap();
+        topology.add_node(key(i as u64 + 1), pass(frames)).unwrap();
     }
-    graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    graph
+    topology.add_output(key(100), ChannelMap::MONO).unwrap();
+    topology
 }
 
 /// The arrivals of every node and output of `graph`, in key order.
-fn arrivals(graph: &Graph) -> Vec<(u64, usize)> {
-    graph
+fn arrivals(topology: &Topology) -> Vec<(u64, usize)> {
+    topology
         .timing()
         .arrivals()
         .map(|(k, a)| (k.get(), a.get().get()))
@@ -68,17 +68,17 @@ fn arrivals(graph: &Graph) -> Vec<(u64, usize)> {
 #[test]
 fn the_arrival_follows_the_largest_of_many_paths_through_a_wide_sum() {
     // Paths of every length into one node: the longest alone decides.
-    let mut graph = nodes(&[10, 20, 30, 40, LONG - 40, 0]);
+    let mut topology = nodes(&[10, 20, 30, 40, LONG - 40, 0]);
     for source in 1..=4 {
-        link(&mut graph, source, 6).unwrap();
+        link(&mut topology, source, 6).unwrap();
     }
-    link(&mut graph, 6, 100).unwrap();
+    link(&mut topology, 6, 100).unwrap();
     // Node 5 has no wire in: the longest path into 6 is the one through 4, at 40.
-    link(&mut graph, 4, 5).unwrap();
-    link(&mut graph, 5, 6).unwrap();
+    link(&mut topology, 4, 5).unwrap();
+    link(&mut topology, 5, 6).unwrap();
     // Chaining 4 into 5 makes 5 arrive at 40, so 6 arrives at 40 + (LONG - 40).
     assert_eq!(
-        arrivals(&graph),
+        arrivals(&topology),
         [
             (1, 0),
             (2, 0),
@@ -94,25 +94,25 @@ fn the_arrival_follows_the_largest_of_many_paths_through_a_wide_sum() {
 #[test]
 fn a_path_longer_than_ten_seconds_at_192_khz_is_added_and_arrives_when_it_says() {
     // Nothing refuses a latency or a path by its length: this is the old budget, twice over.
-    let mut graph = nodes(&[LONG, LONG]);
-    link(&mut graph, 1, 2).unwrap();
-    link(&mut graph, 2, 100).unwrap();
-    assert_eq!(arrivals(&graph), [(1, 0), (2, LONG), (100, 2 * LONG)]);
+    let mut topology = nodes(&[LONG, LONG]);
+    link(&mut topology, 1, 2).unwrap();
+    link(&mut topology, 2, 100).unwrap();
+    assert_eq!(arrivals(&topology), [(1, 0), (2, LONG), (100, 2 * LONG)]);
 }
 
 #[test]
 fn removing_a_wire_or_a_node_shortens_the_arrivals() {
-    let mut graph = nodes(&[1_000_000, 0, 920_001]);
-    link(&mut graph, 1, 2).unwrap();
-    link(&mut graph, 2, 3).unwrap();
-    link(&mut graph, 3, 100).unwrap();
+    let mut topology = nodes(&[1_000_000, 0, 920_001]);
+    link(&mut topology, 1, 2).unwrap();
+    link(&mut topology, 2, 3).unwrap();
+    link(&mut topology, 3, 100).unwrap();
     assert_eq!(
-        arrivals(&graph),
+        arrivals(&topology),
         [(1, 0), (2, 1_000_000), (3, 1_000_000), (100, 1_920_001)]
     );
-    assert!(graph.disconnect(wire(&graph, 1, 2)).unwrap());
-    assert_eq!(arrivals(&graph)[1], (2, 0));
-    assert_eq!(arrivals(&graph)[3], (100, 920_001));
+    assert!(topology.disconnect(wire(&topology, 1, 2)).unwrap());
+    assert_eq!(arrivals(&topology)[1], (2, 0));
+    assert_eq!(arrivals(&topology)[3], (100, 920_001));
 }
 
 #[test]
@@ -128,26 +128,26 @@ fn an_event_wire_counts_in_the_arrival() {
         .unwrap();
     let [events_out] = events.event_outputs().indices().unwrap();
     let [events_in] = sink.event_inputs().indices().unwrap();
-    let mut graph = crate::fixture::new_graph();
-    graph.add_node(key(1), events).unwrap();
-    graph.add_node(key(2), sink).unwrap();
-    let out = graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    let [sink_out] = graph
+    let mut topology = crate::fixture::new_graph();
+    topology.add_node(key(1), events).unwrap();
+    topology.add_node(key(2), sink).unwrap();
+    let out = topology.add_output(key(100), ChannelMap::MONO).unwrap();
+    let [sink_out] = topology
         .declaration(key(2))
         .unwrap()
         .audio_outputs()
         .indices()
         .unwrap();
-    graph
+    topology
         .connect(Wire::event(
             Port::new(key(1), events_out),
             Port::new(key(2), events_in),
         ))
         .unwrap();
-    graph
+    topology
         .connect(Wire::audio(Port::new(key(2), sink_out), out))
         .unwrap();
-    assert_eq!(arrivals(&graph), [(1, 0), (2, LONG), (100, LONG + 1)]);
+    assert_eq!(arrivals(&topology), [(1, 0), (2, LONG), (100, LONG + 1)]);
 }
 
 /// A latency cannot be declared past `Latency::MAX`, so a path sums to at most `(nodes - 1) * Latency::MAX` frames: three nodes of the
@@ -159,29 +159,29 @@ fn the_largest_latencies_chained_sum_exactly() {
     let largest = u32::MAX as usize;
     assert_eq!(Latency::new(Samples::new(largest + 1)), None);
     assert_eq!(Latency::new(Samples::new(largest)), Some(Latency::MAX));
-    let mut graph = nodes(&[largest, largest, largest]);
-    link(&mut graph, 1, 2).unwrap();
-    link(&mut graph, 2, 3).unwrap();
-    link(&mut graph, 3, 100).unwrap();
+    let mut topology = nodes(&[largest, largest, largest]);
+    link(&mut topology, 1, 2).unwrap();
+    link(&mut topology, 2, 3).unwrap();
+    link(&mut topology, 3, 100).unwrap();
     assert_eq!(
-        arrivals(&graph),
+        arrivals(&topology),
         [(1, 0), (2, largest), (3, 2 * largest), (100, 3 * largest)]
     );
-    let timing = graph.timing();
+    let timing = topology.timing();
     assert_eq!(timing.alignment().get(), Samples::new(3 * largest));
-    let slack = timing.slack(tutti_graph_spec::Site::Wire(wire(&graph, 2, 3)));
+    let slack = timing.slack(tutti_graph_spec::Site::Wire(wire(&topology, 2, 3)));
     assert_eq!(slack, Some(Samples::ZERO));
 }
 
 #[test]
 fn arrivals_name_every_node_and_output_with_the_largest_latency_into_it() {
     // 1 (10 frames) and 2 (5 frames) feed 3, which feeds the output 100; 4 has no wire.
-    let mut graph = nodes(&[10, 5, 7, 3]);
-    link(&mut graph, 1, 3).unwrap();
-    link(&mut graph, 2, 3).unwrap();
-    link(&mut graph, 3, 100).unwrap();
+    let mut topology = nodes(&[10, 5, 7, 3]);
+    link(&mut topology, 1, 3).unwrap();
+    link(&mut topology, 2, 3).unwrap();
+    link(&mut topology, 3, 100).unwrap();
     assert_eq!(
-        arrivals(&graph),
+        arrivals(&topology),
         [(1, 0), (2, 0), (3, 10), (4, 0), (100, 17)]
     );
 }
@@ -189,22 +189,22 @@ fn arrivals_name_every_node_and_output_with_the_largest_latency_into_it() {
 #[test]
 fn the_order_runs_every_wire_forward_and_takes_the_smallest_ready_key_first() {
     // 5 and 4 feed 2, which feeds the output 100; 1 and 3 have no wire.
-    let mut graph = nodes(&[0, 0, 0, 0, 0]);
-    link(&mut graph, 5, 2).unwrap();
-    link(&mut graph, 4, 2).unwrap();
-    link(&mut graph, 2, 100).unwrap();
-    let order: Vec<u64> = graph.order().into_iter().map(NodeKey::get).collect();
+    let mut topology = nodes(&[0, 0, 0, 0, 0]);
+    link(&mut topology, 5, 2).unwrap();
+    link(&mut topology, 4, 2).unwrap();
+    link(&mut topology, 2, 100).unwrap();
+    let order: Vec<u64> = topology.order().into_iter().map(NodeKey::get).collect();
     assert_eq!(order, [1, 3, 4, 5, 2, 100]);
 }
 
 #[test]
 fn an_output_that_arrives_early_waits_for_the_alignment() {
     // 1 (10 frames) feeds the output 100 and 2 (3 frames) the output 101: the outputs line up at 10.
-    let mut graph = nodes(&[10, 3]);
-    graph.add_output(key(101), ChannelMap::MONO).unwrap();
-    link(&mut graph, 1, 100).unwrap();
-    link(&mut graph, 2, 101).unwrap();
-    let timing = graph.timing();
+    let mut topology = nodes(&[10, 3]);
+    topology.add_output(key(101), ChannelMap::MONO).unwrap();
+    link(&mut topology, 1, 100).unwrap();
+    link(&mut topology, 2, 101).unwrap();
+    let timing = topology.timing();
     assert_eq!(timing.alignment().get(), Samples::new(10));
     let slack = |output| timing.slack(tutti_graph_spec::Site::Output(key(output)));
     assert_eq!(slack(100), Some(Samples::ZERO));

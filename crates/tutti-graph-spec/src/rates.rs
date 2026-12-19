@@ -6,7 +6,7 @@ use tutti_graph_node::{EventSink, EventSource, Rate};
 
 /// The rate of every event port of a graph: what arrives at each sink and what leaves each source.
 ///
-/// Made by [`Graph::event_rates`](crate::Graph::event_rates). A rate is the most events in any window
+/// Made by [`Topology::event_rates`](crate::Topology::event_rates). A rate is the most events in any window
 /// of the largest block; every event value, line and buffer of a plan is sized from it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventRates {

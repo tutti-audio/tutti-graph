@@ -1,4 +1,4 @@
-//! [`GraphIndex`]: what a `Graph` derives from its wires, kept in step with them.
+//! [`TopologyIndex`]: what a `Topology` derives from its wires, kept in step with them.
 
 use crate::wire::{NodeKey, Port, Wire};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,14 +9,14 @@ type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
 /// The sources of each sink, and the links between nodes in both directions.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct GraphIndex {
+pub(super) struct TopologyIndex {
     audio_sources: BTreeMap<Port<AudioSink>, BTreeSet<Port<AudioSource>>>,
     event_sources: BTreeMap<Port<EventSink>, BTreeSet<Port<EventSource>>>,
     successors: Links,
     predecessors: Links,
 }
 
-impl GraphIndex {
+impl TopologyIndex {
     /// Adds the entries of `wire`.
     pub(super) fn add_wire(&mut self, wire: Wire) {
         match wire {

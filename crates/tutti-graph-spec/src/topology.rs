@@ -1,4 +1,4 @@
-//! The `Graph`: the structure of a graph, valid by construction.
+//! The `Topology`: the structure of a graph, valid by construction.
 
 pub(crate) mod ends;
 mod error;
@@ -7,7 +7,7 @@ mod index;
 use crate::rates::EventRates;
 use crate::timing::Timing;
 use crate::wire::{NodeKey, Port, Wire};
-use index::GraphIndex;
+use index::TopologyIndex;
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{AudioInput, AudioSink, AudioSource, Declaration, EventSink, EventSource};
@@ -18,9 +18,9 @@ pub use error::EditError;
 /// The structure of a graph: the nodes with their declarations, the outputs with their channel
 /// maps and the audio and event wires.
 ///
-/// Its fields are private and only its edits change it, so every `Graph` is valid: every wire joins
+/// Its fields are private and only its edits change it, so every `Topology` is valid: every wire joins
 /// two existing ports of equal channel maps, every key is unique and the wires form no cycle. An
-/// edit that fails changes nothing. A `Graph` holds structure only: no gain, range, fade, mode, mix,
+/// edit that fails changes nothing. A `Topology` holds structure only: no gain, range, fade, mode, mix,
 /// smoothing, delay or limit.
 ///
 /// An *output* is the boundary of the graph: a key with one audio input port of a channel map, no
@@ -34,30 +34,30 @@ pub use error::EditError;
 /// ```
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
-/// use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+/// use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 /// use tutti_units::Latency;
 ///
-/// let mut graph = Graph::new();
+/// let mut topology = Topology::new();
 /// let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 /// let [from] = source.audio_outputs().indices()?;
-/// graph.add_node(NodeKey::new(1), source)?;
-/// let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
-/// graph.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
-/// assert_eq!(graph.wires().count(), 1);
+/// topology.add_node(NodeKey::new(1), source)?;
+/// let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+/// topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
+/// assert_eq!(topology.wires().count(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Graph {
+pub struct Topology {
     nodes: BTreeMap<NodeKey, Declaration>,
     /// The declaration of an output: one audio input of its map.
     outputs: BTreeMap<NodeKey, Declaration>,
     wires: BTreeSet<Wire>,
     /// What is derived from the wires: updated with them, in `add_wire` and `remove_wire`.
-    index: GraphIndex,
+    index: TopologyIndex,
 }
 
-impl Graph {
-    /// An empty `Graph`.
+impl Topology {
+    /// An empty `Topology`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -107,7 +107,7 @@ impl Graph {
         self.wires.iter().copied()
     }
 
-    /// Whether the `Graph` holds `wire`.
+    /// Whether the `Topology` holds `wire`.
     #[must_use]
     pub fn contains_wire(&self, wire: Wire) -> bool {
         self.wires.contains(&wire)
@@ -219,7 +219,7 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Graph` is
+    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Topology` is
     /// unchanged on an error.
     pub fn add_node(&mut self, node: NodeKey, declaration: Declaration) -> Result<(), EditError> {
         if self.declaration(node).is_some() {
@@ -233,7 +233,7 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Graph` is
+    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Topology` is
     /// unchanged on an error.
     pub fn add_output(
         &mut self,
@@ -252,7 +252,7 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// [`EditError::UnknownNode`] when `node` is neither. The `Graph` is unchanged on an error.
+    /// [`EditError::UnknownNode`] when `node` is neither. The `Topology` is unchanged on an error.
     pub fn remove(&mut self, node: NodeKey) -> Result<(), EditError> {
         if self.nodes.remove(&node).is_none() && self.outputs.remove(&node).is_none() {
             return Err(EditError::UnknownNode(node));
@@ -286,7 +286,7 @@ impl Graph {
     /// # Errors
     ///
     /// [`EditError::UnknownNode`], [`EditError::UnknownPort`], [`EditError::ChannelMismatch`],
-    /// [`EditError::DuplicateWire`] or [`EditError::Cycle`]. The `Graph` is unchanged on an error.
+    /// [`EditError::DuplicateWire`] or [`EditError::Cycle`]. The `Topology` is unchanged on an error.
     pub fn connect(&mut self, wire: Wire) -> Result<(), EditError> {
         self.check_ports(wire)?;
         if self.contains_wire(wire) {

@@ -7,12 +7,12 @@ mod order;
 mod storage;
 mod wiring;
 
-use crate::graph::Graph;
-use crate::graph::ends::{self, End};
 use crate::plan::{Arena, Derived as PlanDerived, Draft};
 use crate::program::{DelayLines, Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
+use crate::topology::Topology;
+use crate::topology::ends::{self, End};
 use crate::wire::{NodeKey, Port};
 use derive::Derived;
 use std::collections::BTreeMap;
@@ -22,15 +22,15 @@ use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind}
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
-pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<PlanDerived, VerifyError> {
-    let derived = Derived::new(graph);
-    let dataflow = form::check(graph, draft, &derived)?;
-    let reach = order::check(graph, draft, &derived, &dataflow)?;
+pub(crate) fn check(topology: &Topology, draft: &Draft) -> Result<PlanDerived, VerifyError> {
+    let derived = Derived::new(topology);
+    let dataflow = form::check(topology, draft, &derived)?;
+    let reach = order::check(topology, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
     wiring::check_delays(&derived, &dataflow)?;
-    wiring::check(graph, draft, &derived, &dataflow)?;
+    wiring::check(topology, draft, &derived, &dataflow)?;
     Ok(PlanDerived {
-        silence_width: silence_width(graph, draft),
+        silence_width: silence_width(topology, draft),
         alignment: derived.alignment(),
         arrivals: derived.arrivals(),
         audio_lines: derived.audio_lines,
@@ -40,7 +40,7 @@ pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<PlanDerived, VerifyE
 
 /// The widest of the audio sinks with no wire, the outputs and the audio values: a silent value is
 /// read through the silence buffer too.
-fn silence_width(graph: &Graph, draft: &Draft) -> ChannelCount {
+fn silence_width(topology: &Topology, draft: &Draft) -> ChannelCount {
     let mut widest = draft
         .program
         .audio
@@ -48,10 +48,13 @@ fn silence_width(graph: &Graph, draft: &Draft) -> ChannelCount {
         .map(ChannelCount::count)
         .max()
         .unwrap_or(0);
-    for (node, declaration) in graph.nodes().chain(graph.outputs()) {
+    for (node, declaration) in topology.nodes().chain(topology.outputs()) {
         for (sink, map) in ends::audio_sinks(declaration) {
-            let unwired = graph.audio_sources(Port::new(node, sink)).next().is_none();
-            if unwired || graph.is_output(node) {
+            let unwired = topology
+                .audio_sources(Port::new(node, sink))
+                .next()
+                .is_none();
+            if unwired || topology.is_output(node) {
                 widest = widest.max(map.channels().count());
             }
         }
@@ -120,7 +123,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     /// The wire from `from` to `to`.
     fn wire(from: Port<Self::SourceEnd>, to: Port<Self::SinkEnd>) -> crate::wire::Wire;
     /// The sources wired to `sink`, in source order.
-    fn sources(graph: &Graph, sink: Port<Self::SinkEnd>) -> Vec<Port<Self::SourceEnd>>;
+    fn sources(topology: &Topology, sink: Port<Self::SinkEnd>) -> Vec<Port<Self::SourceEnd>>;
     /// The sinks of a node.
     fn sinks(
         declaration: &tutti_graph_node::Declaration,
@@ -186,8 +189,8 @@ impl PerSignal for AudioSignal {
     fn wire(from: Port<AudioSource>, to: Port<AudioSink>) -> crate::wire::Wire {
         crate::wire::Wire::Audio { from, to }
     }
-    fn sources(graph: &Graph, sink: Port<AudioSink>) -> Vec<Port<AudioSource>> {
-        graph.audio_sources(sink).collect()
+    fn sources(topology: &Topology, sink: Port<AudioSink>) -> Vec<Port<AudioSource>> {
+        topology.audio_sources(sink).collect()
     }
     fn sinks(declaration: &tutti_graph_node::Declaration) -> impl Iterator<Item = AudioSink> + '_ {
         ends::audio_sinks(declaration).map(|(sink, _)| sink)
@@ -234,8 +237,8 @@ impl PerSignal for EventSignal {
     fn wire(from: Port<EventSource>, to: Port<EventSink>) -> crate::wire::Wire {
         crate::wire::Wire::Event { from, to }
     }
-    fn sources(graph: &Graph, sink: Port<EventSink>) -> Vec<Port<EventSource>> {
-        graph.event_sources(sink).collect()
+    fn sources(topology: &Topology, sink: Port<EventSink>) -> Vec<Port<EventSource>> {
+        topology.event_sources(sink).collect()
     }
     fn sinks(declaration: &tutti_graph_node::Declaration) -> impl Iterator<Item = EventSink> + '_ {
         ends::event_sinks(declaration)

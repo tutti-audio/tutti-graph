@@ -6,21 +6,21 @@ The crate has three objects:
 
 | Object | Is | Made by |
 |---|---|---|
-| `Graph` | the nodes, the outputs and the wires between their ports | the caller, through its edits |
+| `Topology` | the nodes, the outputs and the wires between their ports | the caller, through its edits |
 | `Draft` | what one block does: a `Program` of values, a `TaskGraph` of operations and the `Storage` of the values | a compiler |
-| `Plan` | a `Draft` the verifier accepted for one `Graph` | `Plan::verify` only |
+| `Plan` | a `Draft` the verifier accepted for one `Topology` | `Plan::verify` only |
 
 ## The graph
 
-A `Graph` holds the nodes with the `Declaration` each one's `prepare` returned, the outputs with their channel maps, and the wires. A `Wire` runs from a *source* (an output port or an in-place port) to a *sink* (an input port or an in-place port) of one signal: `Wire::audio` and `Wire::event` take the port indices of the node crate, so an audio port cannot be wired to an event port and a wire cannot start at an input.
+A `Topology` holds the nodes with the `Declaration` each one's `prepare` returned, the outputs with their channel maps, and the wires. A `Wire` runs from a *source* (an output port or an in-place port) to a *sink* (an input port or an in-place port) of one signal: `Wire::audio` and `Wire::event` take the port indices of the node crate, so an audio port cannot be wired to an event port and a wire cannot start at an input.
 
-The fields are private and only the edits (`add_node`, `add_output`, `remove`, `connect`, `disconnect`) change a graph, so every `Graph` is valid: keys are unique, every wire joins two existing ports of equal channel maps, and the wires form no cycle. A refused edit changes nothing and names what it refused (`EditError`). The graph checks no limit: memory and the length of a delay are the editor's to bound.
+The fields are private and only the edits (`add_node`, `add_output`, `remove`, `connect`, `disconnect`) change a graph, so every `Topology` is valid: keys are unique, every wire joins two existing ports of equal channel maps, and the wires form no cycle. A refused edit changes nothing and names what it refused (`EditError`). The graph checks no limit: memory and the length of a delay are the editor's to bound.
 
 What follows from the structure is derived, never stored beside it:
 
-- `Graph::order` is the one topological order: the smallest key first among the nodes whose wires in all come from earlier ones.
-- `Graph::timing` gives the *arrival* of every node (the largest latency summed over the paths into it), the *alignment* of the outputs (their largest arrival) and the *slack* of each wire and output: the delay it needs so that every path lines up. A `Latency` is at most `2^32 − 1` frames and paths are summed in `u64`, so no sum overflows.
-- `Graph::event_rates` gives the rate of every event port: the most events in any window of the largest block. A sink's rate is the sum of the rates wired into it; a source's is what its node states, fixed or relative to its sinks (`Declaration::event_rate`).
+- `Topology::order` is the one topological order: the smallest key first among the nodes whose wires in all come from earlier ones.
+- `Topology::timing` gives the *arrival* of every node (the largest latency summed over the paths into it), the *alignment* of the outputs (their largest arrival) and the *slack* of each wire and output: the delay it needs so that every path lines up. A `Latency` is at most `2^32 − 1` frames and paths are summed in `u64`, so no sum overflows.
+- `Topology::event_rates` gives the rate of every event port: the most events in any window of the largest block. A sink's rate is the sum of the rates wired into it; a source's is what its node states, fixed or relative to its sinks (`Declaration::event_rate`).
 
 ## The program
 
@@ -49,13 +49,13 @@ So a renderer that runs only a `Plan` computes what the graph's wires say, and t
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::Declaration;
 use tutti_graph_spec::{
-    Arena, Draft, Graph, GraphOutput, Input, NodeKey, Operation, Plan, Port, PortValues, Priority,
-    Process, Program, Storage, Task, TaskGraph, ValueId, ValueSizes, Wire,
+    Arena, Draft, GraphOutput, Input, NodeKey, Operation, Plan, Port, PortValues, Priority, Process,
+    Program, Storage, Task, TaskGraph, Topology, ValueId, ValueSizes, Wire,
 };
 use tutti_units::Latency;
 
 // A stereo source wired to an output.
-let mut graph = Graph::new();
+let mut graph = Topology::new();
 let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
 let [from] = source.audio_outputs().indices()?;
 graph.add_node(NodeKey::new(1), source)?;

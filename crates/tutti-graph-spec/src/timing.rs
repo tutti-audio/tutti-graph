@@ -30,7 +30,7 @@ pub enum Site {
 
 /// When the input of each node and output arrives, and when the outputs line up.
 ///
-/// Made by [`Graph::timing`](crate::Graph::timing). The *slack* of a site is the delay it needs so
+/// Made by [`Topology::timing`](crate::Topology::timing). The *slack* of a site is the delay it needs so
 /// that every path into a node, and every output, lines up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timing {

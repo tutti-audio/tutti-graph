@@ -2,7 +2,7 @@
 //! an in-place port as the relative rate `a = 1` over its own input.
 
 use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate, RelativeRate};
-use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 use tutti_units::Latency;
 
 fn key(n: u64) -> NodeKey {
@@ -33,8 +33,8 @@ fn relative(a: u32, b: u32) -> Declaration {
 }
 
 /// The first event source of node `n`: its first output, else its first in-place port.
-fn out(graph: &Graph, n: u64) -> Port<EventSource> {
-    let declaration = graph.declaration(key(n)).unwrap();
+fn out(topology: &Topology, n: u64) -> Port<EventSource> {
+    let declaration = topology.declaration(key(n)).unwrap();
     let outputs = declaration
         .event_outputs()
         .iter()
@@ -47,8 +47,8 @@ fn out(graph: &Graph, n: u64) -> Port<EventSource> {
 }
 
 /// The first event sink of node `n`: its first input, else its first in-place port.
-fn input(graph: &Graph, n: u64) -> Port<EventSink> {
-    let declaration = graph.declaration(key(n)).unwrap();
+fn input(topology: &Topology, n: u64) -> Port<EventSink> {
+    let declaration = topology.declaration(key(n)).unwrap();
     let inputs = declaration
         .event_inputs()
         .iter()
@@ -60,21 +60,21 @@ fn input(graph: &Graph, n: u64) -> Port<EventSink> {
     Port::new(key(n), inputs.chain(muts).next().unwrap())
 }
 
-fn wire(graph: &mut Graph, from: u64, to: u64) {
-    let wire = Wire::event(out(graph, from), input(graph, to));
-    graph.connect(wire).unwrap();
+fn wire(topology: &mut Topology, from: u64, to: u64) {
+    let wire = Wire::event(out(topology, from), input(topology, to));
+    topology.connect(wire).unwrap();
 }
 
 /// Sources of 5 and 7 into a node of `a = 2, b = 1` (12 in, 25 out), which feeds a node of `a = 3, b = 0` (75 out) and an
 /// in-place port that adds 4 (25 in, 29 out); a node of `a = 2, b = 6` with no wire in has rate 6.
 #[test]
 fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
-    let mut graph = Graph::new();
-    graph.add_node(key(1), source(5)).unwrap();
-    graph.add_node(key(2), source(7)).unwrap();
-    graph.add_node(key(3), relative(2, 1)).unwrap();
-    graph.add_node(key(4), relative(3, 0)).unwrap();
-    graph
+    let mut topology = Topology::new();
+    topology.add_node(key(1), source(5)).unwrap();
+    topology.add_node(key(2), source(7)).unwrap();
+    topology.add_node(key(3), relative(2, 1)).unwrap();
+    topology.add_node(key(4), relative(3, 0)).unwrap();
+    topology
         .add_node(
             key(5),
             Declaration::new(Latency::ZERO)
@@ -83,49 +83,49 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
                 .unwrap(),
         )
         .unwrap();
-    graph.add_node(key(6), relative(2, 6)).unwrap();
+    topology.add_node(key(6), relative(2, 6)).unwrap();
     for (from, to) in [(1, 3), (2, 3), (3, 4), (3, 5)] {
-        wire(&mut graph, from, to);
+        wire(&mut topology, from, to);
     }
-    let rates = graph.event_rates();
-    let at = |n| rates.source(out(&graph, n)).unwrap();
+    let rates = topology.event_rates();
+    let at = |n| rates.source(out(&topology, n)).unwrap();
     assert_eq!(at(1), Rate::new(5));
     assert_eq!(at(2), Rate::new(7));
-    assert_eq!(rates.sink(input(&graph, 3)), Some(Rate::new(12)));
+    assert_eq!(rates.sink(input(&topology, 3)), Some(Rate::new(12)));
     assert_eq!(at(3), Rate::new(25));
     assert_eq!(at(4), Rate::new(75));
-    assert_eq!(rates.sink(input(&graph, 5)), Some(Rate::new(25)));
+    assert_eq!(rates.sink(input(&topology, 5)), Some(Rate::new(25)));
     assert_eq!(at(5), Rate::new(29));
     assert_eq!(at(6), Rate::new(6));
     assert_eq!(rates.first_saturated(), None);
     // An edit changes the answer of the next call, not of the one made.
     let before = rates.clone();
     assert!(
-        graph
-            .disconnect(Wire::event(out(&graph, 2), input(&graph, 3)))
+        topology
+            .disconnect(Wire::event(out(&topology, 2), input(&topology, 3)))
             .unwrap()
     );
-    let after = graph.event_rates();
-    assert_eq!(after.source(out(&graph, 3)), Some(Rate::new(11)));
-    assert_eq!(after.source(out(&graph, 5)), Some(Rate::new(15)));
-    assert_eq!(before.source(out(&graph, 3)), Some(Rate::new(25)));
+    let after = topology.event_rates();
+    assert_eq!(after.source(out(&topology, 3)), Some(Rate::new(11)));
+    assert_eq!(after.source(out(&topology, 5)), Some(Rate::new(15)));
+    assert_eq!(before.source(out(&topology, 3)), Some(Rate::new(25)));
 }
 
 /// A product past `usize` stays at the top and is named; a sum of two such rates does too.
 #[test]
 fn a_rate_that_passes_usize_saturates_and_is_named() {
-    let mut graph = Graph::new();
-    graph.add_node(key(1), source(1 << 20)).unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(key(1), source(1 << 20)).unwrap();
     for n in 2..=4 {
-        graph.add_node(key(n), relative(u32::MAX, 0)).unwrap();
+        topology.add_node(key(n), relative(u32::MAX, 0)).unwrap();
     }
     for (from, to) in [(1, 2), (2, 3), (3, 4)] {
-        wire(&mut graph, from, to);
+        wire(&mut topology, from, to);
     }
-    let rates = graph.event_rates();
-    assert!(!rates.source(out(&graph, 2)).unwrap().is_saturated());
-    assert!(rates.source(out(&graph, 3)).unwrap().is_saturated());
-    assert!(rates.source(out(&graph, 4)).unwrap().is_saturated());
+    let rates = topology.event_rates();
+    assert!(!rates.source(out(&topology, 2)).unwrap().is_saturated());
+    assert!(rates.source(out(&topology, 3)).unwrap().is_saturated());
+    assert!(rates.source(out(&topology, 4)).unwrap().is_saturated());
     assert_eq!(rates.first_saturated(), Some(key(3)));
 }
 
@@ -149,31 +149,31 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
         )
         .build()
         .unwrap();
-    let mut graph = Graph::new();
-    graph.add_node(key(1), source(10)).unwrap();
-    graph.add_node(key(2), source(100)).unwrap();
-    graph.add_node(key(3), weighted).unwrap();
-    graph.add_node(key(4), relative(2, 0)).unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(key(1), source(10)).unwrap();
+    topology.add_node(key(2), source(100)).unwrap();
+    topology.add_node(key(3), weighted).unwrap();
+    topology.add_node(key(4), relative(2, 0)).unwrap();
     for (from, to) in [(1, first), (2, second)] {
-        graph
-            .connect(Wire::event(out(&graph, from), Port::new(key(3), to)))
+        topology
+            .connect(Wire::event(out(&topology, from), Port::new(key(3), to)))
             .unwrap();
     }
-    wire(&mut graph, 3, 4);
-    let rates = graph.event_rates();
+    wire(&mut topology, 3, 4);
+    let rates = topology.event_rates();
     assert_eq!(rates.sink(Port::new(key(3), first)), Some(Rate::new(10)));
     assert_eq!(rates.sink(Port::new(key(3), second)), Some(Rate::new(100)));
     assert_eq!(
-        rates.source(out(&graph, 3)),
+        rates.source(out(&topology, 3)),
         Some(Rate::new(2 * 10 + 3 * 100 + 1))
     );
-    assert_eq!(rates.source(out(&graph, 4)), Some(Rate::new(2 * 321)));
+    assert_eq!(rates.source(out(&topology, 4)), Some(Rate::new(2 * 321)));
     // An input with no wire is rate 0: only `b` and the wired term remain.
-    graph
-        .disconnect(Wire::event(out(&graph, 2), Port::new(key(3), second)))
+    topology
+        .disconnect(Wire::event(out(&topology, 2), Port::new(key(3), second)))
         .unwrap();
     assert_eq!(
-        graph.event_rates().source(out(&graph, 3)),
+        topology.event_rates().source(out(&topology, 3)),
         Some(Rate::new(2 * 10 + 1))
     );
 }

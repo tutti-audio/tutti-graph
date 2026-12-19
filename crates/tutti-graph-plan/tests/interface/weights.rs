@@ -84,8 +84,8 @@ fn a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add
 
 #[test]
 fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
-    let graph = diamond();
-    let base = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let topology = diamond();
+    let base = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     let heavy_b = Weights::from_iter([
         (S, micros(1)),
         (A, micros(1)),
@@ -98,8 +98,8 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
         (B, micros(1)),
         (M, micros(1)),
     ]);
-    let plan_b = compile(&graph, &heavy_b, &Strategy::default()).unwrap();
-    let plan_a = compile(&graph, &heavy_a, &Strategy::default()).unwrap();
+    let plan_b = compile(&topology, &heavy_b, &Strategy::default()).unwrap();
+    let plan_a = compile(&topology, &heavy_a, &Strategy::default()).unwrap();
     // The tasks are S, A, B, M in that order; the priority of A and B is the rank of its b-level, higher first.
     let ranks = |plan: &tutti_graph_spec::Plan| -> Vec<u32> {
         plan.draft()
@@ -145,7 +145,7 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
 
 #[test]
 fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
-    let graph = diamond();
+    let topology = diamond();
     let heavy_b = Weights::from_iter([
         (S, micros(1)),
         (A, micros(1)),
@@ -153,7 +153,7 @@ fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
         (M, micros(1)),
     ]);
     let sources = |weights: &Weights| -> Vec<u64> {
-        compile(&graph, weights, &Strategy::baseline())
+        compile(&topology, weights, &Strategy::baseline())
             .unwrap()
             .draft()
             .tasks

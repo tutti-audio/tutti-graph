@@ -5,15 +5,15 @@ use crate::support::{Readings, declaration, diamond, new_graph, random_graph};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, Rate};
 use tutti_graph_plan::{Strategy, Weights, compile};
-use tutti_graph_spec::{Graph, NodeKey, Plan, Port, Wire};
+use tutti_graph_spec::{NodeKey, Plan, Port, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
-fn stats_of(graph: &Graph, strategy: &Strategy) -> Readings {
-    Readings::new(&compile(graph, &Weights::default(), strategy).unwrap())
+fn stats_of(topology: &Topology, strategy: &Strategy) -> Readings {
+    Readings::new(&compile(topology, &Weights::default(), strategy).unwrap())
 }
 
-fn stats(graph: &Graph) -> Readings {
-    stats_of(graph, &Strategy::default())
+fn stats(topology: &Topology) -> Readings {
+    stats_of(topology, &Strategy::default())
 }
 
 /// The diamond of the model: the writer feeds the line, so the value of `A`, which only feeds a line, is dead once `A`
@@ -31,13 +31,13 @@ fn the_diamond_needs_three_places_for_its_audio_values() {
 /// to `A` and `B` (latency 0), which join a mixer with a slow path `L` (latency `slow`) beside them. The wires
 /// from `S` to `A` and `B` need nothing; to see sharing, two mixers `M1` and `M2` each take `S` directly and
 /// `L`, so the wire `S -> M1` and the wire `S -> M2` each wait `slow`, in two tasks.
-fn fan_out_graph(slow: usize) -> Graph {
+fn fan_out_graph(slow: usize) -> Topology {
     let map = ChannelMap::MONO;
-    let mut graph = new_graph();
+    let mut topology = new_graph();
     let mut ports = Vec::new();
     for (key, latency) in [(1u64, 0usize), (2, slow), (3, 0), (4, 0)] {
         let (declaration, p) = declaration(latency, map, 1);
-        graph.add_node(NodeKey::new(key), declaration).unwrap();
+        topology.add_node(NodeKey::new(key), declaration).unwrap();
         ports.push(p);
     }
     let audio = |from: u64, to: u64| {
@@ -54,17 +54,17 @@ fn fan_out_graph(slow: usize) -> Graph {
         audio(2, 3),
         audio(2, 4),
     ] {
-        graph.connect(wire).unwrap();
+        topology.connect(wire).unwrap();
     }
-    graph
+    topology
 }
 
 /// A source whose line two tasks tap is one line with one tap, at the end of the source's task; neither reader's task
 /// waits for the other's, so the longest path is three tasks.
 #[test]
 fn a_line_that_two_tasks_tap_is_one_line_and_one_tap() {
-    let graph = fan_out_graph(1000);
-    let s = stats(&graph);
+    let topology = fan_out_graph(1000);
+    let s = stats(&topology);
     assert_eq!(
         (s.lines, s.audio_line_frames, s.taps, s.depth),
         (1, 1000, 1, 3)
@@ -75,16 +75,16 @@ fn a_line_that_two_tasks_tap_is_one_line_and_one_tap() {
 #[test]
 fn an_output_after_a_sum_costs_one_line() {
     let (wires, slack) = (16u64, 1000usize);
-    let graph = wide_output_graph(wires, slack);
-    let s = stats(&graph);
+    let topology = wide_output_graph(wires, slack);
+    let s = stats(&topology);
     assert_eq!((s.lines, s.audio_line_frames, s.taps), (1, slack, 1));
 }
 
 /// Point 2: one output of `wires` wires of latency-0 sources, and a second output that waits for a node of latency
 /// `slack`. The first output waits `slack` frames. One line after its sum, or a longer line on each source.
-fn wide_output_graph(wires: u64, slack: usize) -> Graph {
+fn wide_output_graph(wires: u64, slack: usize) -> Topology {
     let map = ChannelMap::MONO;
-    let mut graph = new_graph();
+    let mut topology = new_graph();
     let mut ports = Vec::new();
     let source = |latency: usize| -> (Declaration, tutti_graph_node::AudioOutput) {
         let declaration = Declaration::new(Latency::new(Samples::new(latency)).unwrap())
@@ -96,25 +96,25 @@ fn wide_output_graph(wires: u64, slack: usize) -> Graph {
     };
     for key in 1..=wires {
         let (declaration, out) = source(0);
-        graph.add_node(NodeKey::new(key), declaration).unwrap();
+        topology.add_node(NodeKey::new(key), declaration).unwrap();
         ports.push(out);
     }
     let (declaration, slow_out) = source(slack);
-    graph.add_node(NodeKey::new(1000), declaration).unwrap();
-    let wide = graph.add_output(NodeKey::new(2000), map).unwrap();
-    let slow = graph.add_output(NodeKey::new(2001), map).unwrap();
+    topology.add_node(NodeKey::new(1000), declaration).unwrap();
+    let wide = topology.add_output(NodeKey::new(2000), map).unwrap();
+    let slow = topology.add_output(NodeKey::new(2001), map).unwrap();
     for key in 1..=wires {
-        graph
+        topology
             .connect(Wire::audio(
                 Port::new(NodeKey::new(key), ports[key as usize - 1]),
                 wide,
             ))
             .unwrap();
     }
-    graph
+    topology
         .connect(Wire::audio(Port::new(NodeKey::new(1000), slow_out), slow))
         .unwrap();
-    graph
+    topology
 }
 
 /// Delaying the sum by `s` frames and summing the delayed wires give the same bits: a delay is a copy, and
@@ -158,9 +158,9 @@ const SLOW: usize = 10 * 192_000;
 
 /// Point 13: a graph of `ports` sources of latency 0 and one of ten seconds at 192 kHz, all into one mixer: each of
 /// the sources waits the whole of it.
-fn worst_case_graph(ports: u64) -> Graph {
+fn worst_case_graph(ports: u64) -> Topology {
     let map = ChannelMap::STEREO;
-    let mut graph = new_graph();
+    let mut topology = new_graph();
     let mut outs = Vec::new();
     let source = |latency: Latency| {
         let declaration = Declaration::new(latency).audio_output(map).build().unwrap();
@@ -169,11 +169,11 @@ fn worst_case_graph(ports: u64) -> Graph {
     };
     for key in 1..=ports {
         let (declaration, out) = source(Latency::ZERO);
-        graph.add_node(NodeKey::new(key), declaration).unwrap();
+        topology.add_node(NodeKey::new(key), declaration).unwrap();
         outs.push(out);
     }
     let (slow, slow_out) = source(Latency::new(Samples::new(SLOW)).unwrap());
-    graph.add_node(NodeKey::new(1000), slow).unwrap();
+    topology.add_node(NodeKey::new(1000), slow).unwrap();
     let mixer = Declaration::new(Latency::ZERO)
         .audio_input(map)
         .audio_input(map)
@@ -182,32 +182,32 @@ fn worst_case_graph(ports: u64) -> Graph {
     let [mix_a, mix_b] = mixer.audio_inputs().indices().unwrap();
     // Two mixers, so each source port feeds two wires that wait, and one line holds both.
     for mixer_key in [2000u64, 2001] {
-        graph
+        topology
             .add_node(NodeKey::new(mixer_key), mixer.clone())
             .unwrap();
         for key in 1..=ports {
-            graph
+            topology
                 .connect(Wire::audio(
                     Port::new(NodeKey::new(key), outs[key as usize - 1]),
                     Port::new(NodeKey::new(mixer_key), mix_a),
                 ))
                 .unwrap();
         }
-        graph
+        topology
             .connect(Wire::audio(
                 Port::new(NodeKey::new(1000), slow_out),
                 Port::new(NodeKey::new(mixer_key), mix_b),
             ))
             .unwrap();
     }
-    graph
+    topology
 }
 
 #[test]
 fn the_delay_memory_is_one_line_per_source_port() {
     let ports = 100u64;
-    let graph = worst_case_graph(ports);
-    let new = stats(&graph);
+    let topology = worst_case_graph(ports);
+    let new = stats(&topology);
     // One line of the slow path's length and two channels for each of the 100 ports, though 200 wires wait.
     assert_eq!(new.lines, ports as usize);
     assert_eq!(new.audio_line_frames, ports as usize * SLOW * 2);
@@ -217,8 +217,8 @@ fn the_delay_memory_is_one_line_per_source_port() {
 /// not that it heads its chain. A wrong one changes no operation.
 #[test]
 fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation() {
-    let graph = diamond();
-    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let topology = diamond();
+    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     // The task of M, whose head is 4, takes the head 5: the output, which has no task of its own.
     let mut other = plan.draft().clone();
     other.tasks = crate::support::rebuild(&other.tasks, |mut task| {
@@ -227,7 +227,7 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
         }
         task
     });
-    let other = Plan::verify(&graph, other).unwrap();
+    let other = Plan::verify(&topology, other).unwrap();
     assert!(
         plan.draft().tasks.operations().map(|(_, o)| o).eq(other
             .draft()
@@ -242,8 +242,8 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
 #[test]
 fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
     use tutti_graph_spec::{Operation, TaskId};
-    let graph = fan_out_graph(1000);
-    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let topology = fan_out_graph(1000);
+    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
     let tasks = &plan.draft().tasks;
     let taps: Vec<(u64, bool)> = tasks
         .operations()
@@ -285,18 +285,18 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
 /// differ.
 #[test]
 fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
-    let graph = random_graph(11, 30, 2);
-    let heavy: Weights = graph
+    let topology = random_graph(11, 30, 2);
+    let heavy: Weights = topology
         .nodes()
         .map(|(n, _)| (n, core::time::Duration::from_micros(1 + n.get() % 7)))
         .collect();
-    let light: Weights = graph
+    let light: Weights = topology
         .nodes()
         .map(|(n, _)| (n, core::time::Duration::from_micros(100 - n.get() % 7)))
         .collect();
     let (a, b) = (
-        compile(&graph, &heavy, &Strategy::default()).unwrap(),
-        compile(&graph, &light, &Strategy::default()).unwrap(),
+        compile(&topology, &heavy, &Strategy::default()).unwrap(),
+        compile(&topology, &light, &Strategy::default()).unwrap(),
     );
     assert_eq!(a.draft().program, b.draft().program);
     assert_eq!(a.draft().storage, b.draft().storage);

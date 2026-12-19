@@ -17,9 +17,9 @@ use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate, Rate,
 };
 use tutti_graph_spec::{
-    Arena, AudioLineSource, AudioSignal, Delay, Draft, EventSignal, Graph, GraphOutput, Input,
-    NodeKey, Operation, Plan, Port, PortValues, Priority, Process, Program, Storage, Sum, Task,
-    TaskGraph, TaskId, ValueId, ValueSizes, Wire,
+    Arena, AudioLineSource, AudioSignal, Delay, Draft, EventSignal, GraphOutput, Input, NodeKey,
+    Operation, Plan, Port, PortValues, Priority, Process, Program, Storage, Sum, Task, TaskGraph,
+    TaskId, Topology, ValueId, ValueSizes, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -36,7 +36,7 @@ pub(crate) const OUT: NodeKey = NodeKey::new(5);
 /// priority that lists the tasks in order.
 pub(crate) fn task_graph(tasks: Vec<Task>, edges: &[(u32, u32)]) -> TaskGraph {
     let count = tasks.len();
-    TaskGraph::build(|graph| {
+    TaskGraph::build(|topology| {
         let mut placed = Vec::new();
         for (position, task) in tasks.into_iter().enumerate() {
             let after: Vec<_> = edges
@@ -45,7 +45,7 @@ pub(crate) fn task_graph(tasks: Vec<Task>, edges: &[(u32, u32)]) -> TaskGraph {
                 .map(|&(from, _)| placed[from as usize])
                 .collect();
             let priority = Priority::new((count - position) as u32);
-            placed.push(graph.push(task, priority, after));
+            placed.push(topology.push(task, priority, after));
         }
     })
 }
@@ -88,8 +88,8 @@ fn stereo() -> ChannelCount {
 }
 
 /// An empty graph: structure only.
-pub(crate) fn new_graph() -> Graph {
-    Graph::new()
+pub(crate) fn new_graph() -> Topology {
+    Topology::new()
 }
 
 /// The ports of the diamond's nodes.
@@ -122,7 +122,7 @@ impl Ports {
 }
 
 /// The graph of the diamond and its ports.
-pub(crate) fn diamond_graph() -> (Graph, Ports) {
+pub(crate) fn diamond_graph() -> (Topology, Ports) {
     let map = ChannelMap::STEREO;
     let source = Declaration::new(Latency::ZERO)
         .audio_output(map)
@@ -152,12 +152,12 @@ pub(crate) fn diamond_graph() -> (Graph, Ports) {
     let [m_in] = mixer.audio_inputs().indices().unwrap();
     let [m_out] = mixer.audio_outputs().indices().unwrap();
     let [m_events] = mixer.event_inputs().indices().unwrap();
-    let mut graph = new_graph();
-    graph.add_node(S, source).unwrap();
-    graph.add_node(A, a).unwrap();
-    graph.add_node(B, b).unwrap();
-    graph.add_node(M, mixer).unwrap();
-    let out_in = graph.add_output(OUT, map).unwrap().index;
+    let mut topology = new_graph();
+    topology.add_node(S, source).unwrap();
+    topology.add_node(A, a).unwrap();
+    topology.add_node(B, b).unwrap();
+    topology.add_node(M, mixer).unwrap();
+    let out_in = topology.add_output(OUT, map).unwrap().index;
     let ports = Ports {
         s_audio,
         s_events,
@@ -171,9 +171,9 @@ pub(crate) fn diamond_graph() -> (Graph, Ports) {
         out_in,
     };
     for name in ["w1", "w2", "w3", "w4", "w5", "w6"] {
-        graph.connect(ports.wire(name)).unwrap();
+        topology.connect(ports.wire(name)).unwrap();
     }
-    (graph, ports)
+    (topology, ports)
 }
 
 fn process(
@@ -195,8 +195,8 @@ fn process(
 /// Audio values: `a0` the output of `S`, `a1` of `A`, `a2` of `B`, `a3` the tap of 192 frames on the line
 /// of `A`, `a4` the sum of `a3` and `a2`, `a5` the output of `M`. Event values: `e0` the events of `S`,
 /// `e1` the tap of 256 frames on the line of `S`.
-pub(crate) fn diamond() -> (Graph, Draft) {
-    let (graph, ports) = diamond_graph();
+pub(crate) fn diamond() -> (Topology, Draft) {
+    let (topology, ports) = diamond_graph();
     let v = |id| Input::Value(audio_value(id));
     let tasks = layered(vec![
         vec![Task::new(S, [process(S, vec![], vec![0], vec![], vec![0])])],
@@ -243,7 +243,7 @@ pub(crate) fn diamond() -> (Graph, Draft) {
     // Six stereo values of two planes in four places; the two event values, 16 slots each, lie side by side.
     let storage = Storage::new(audio_arena(8, [0, 2, 4, 0, 2, 6]), Arena::new(32, [0, 16]));
     let draft = Draft::new(program, tasks, storage);
-    (graph, draft)
+    (topology, draft)
 }
 
 /// The tasks of a draft laid out in stages, as lists of operations, to be edited and put back with [`layers_of`].
@@ -297,9 +297,9 @@ pub(crate) fn set_stages(draft: &mut Draft, layers: Layers) {
 
 /// The error `verify` gives for the diamond's draft after `mutate`.
 pub(crate) fn refuse(mutate: impl FnOnce(&mut Draft)) -> tutti_graph_spec::VerifyError {
-    let (graph, mut draft) = diamond();
+    let (topology, mut draft) = diamond();
     mutate(&mut draft);
-    Plan::verify(&graph, draft).unwrap_err()
+    Plan::verify(&topology, draft).unwrap_err()
 }
 
 pub(crate) const P: NodeKey = NodeKey::new(1);
@@ -331,7 +331,7 @@ pub(crate) struct OutputLines {
 ///
 /// The alignment is 200. Audio values: `a0` of `P`, `a1` of `Q`, `a2` of `L`, `a3` the sum of `a0`
 /// and `a1`, `a4` the tap of 200 frames on the line of that sum, `a5` the tap of 200 on the line of `P`.
-pub(crate) fn outputs() -> (Graph, Draft, OutputLines) {
+pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let source = || {
@@ -349,14 +349,14 @@ pub(crate) fn outputs() -> (Graph, Draft, OutputLines) {
     let [q_out] = source().audio_outputs().indices().unwrap();
     let [l_in] = latent.audio_inputs().indices().unwrap();
     let [l_out] = latent.audio_outputs().indices().unwrap();
-    let mut graph = new_graph();
-    graph.add_node(P, source()).unwrap();
-    graph.add_node(Q, source()).unwrap();
-    graph.add_node(L, latent).unwrap();
-    let o1 = graph.add_output(O1, mono).unwrap();
-    let o2 = graph.add_output(O2, mono).unwrap();
-    let o3 = graph.add_output(O3, mono).unwrap();
-    let _o4 = graph.add_output(O4, mono).unwrap();
+    let mut topology = new_graph();
+    topology.add_node(P, source()).unwrap();
+    topology.add_node(Q, source()).unwrap();
+    topology.add_node(L, latent).unwrap();
+    let o1 = topology.add_output(O1, mono).unwrap();
+    let o2 = topology.add_output(O2, mono).unwrap();
+    let o3 = topology.add_output(O3, mono).unwrap();
+    let _o4 = topology.add_output(O4, mono).unwrap();
     let audio = |from: Port<AudioOutput>, to: Port<AudioInput>| Wire::audio(from, to);
     let p = Port::new(P, p_out);
     for wire in [
@@ -366,7 +366,7 @@ pub(crate) fn outputs() -> (Graph, Draft, OutputLines) {
         audio(Port::new(L, l_out), o2),
         audio(p, o3),
     ] {
-        graph.connect(wire).unwrap();
+        topology.connect(wire).unwrap();
     }
     let lines = OutputLines {
         after_p: AudioLineSource::Source(p.end()),
@@ -435,13 +435,13 @@ pub(crate) fn outputs() -> (Graph, Draft, OutputLines) {
     // Six mono values of one plane, each in a place of its own.
     let storage = Storage::new(audio_arena(6, [0, 1, 2, 3, 4, 5]), Arena::new(0, []));
     let draft = Draft::new(program, tasks, storage);
-    (graph, draft, lines)
+    (topology, draft, lines)
 }
 
 /// A source `X` whose latency is the whole budget and a source `Y` with none, both into a mixer `M`
 /// and an output: the wire from `Y` waits `length` frames on a line of `Y`. With `length` the budget
 /// the draft is a plan.
-pub(crate) fn budget_draft(length: usize) -> (Graph, Draft) {
+pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let (x, y, m, o) = (
@@ -466,19 +466,19 @@ pub(crate) fn budget_draft(length: usize) -> (Graph, Draft) {
     let [y_out] = source(Latency::ZERO).audio_outputs().indices().unwrap();
     let [m_in] = mixer.audio_inputs().indices().unwrap();
     let [m_out] = mixer.audio_outputs().indices().unwrap();
-    let mut graph = new_graph();
-    graph.add_node(x, source(latency)).unwrap();
-    graph.add_node(y, source(Latency::ZERO)).unwrap();
-    graph.add_node(m, mixer).unwrap();
-    let o_in = graph.add_output(o, mono).unwrap();
+    let mut topology = new_graph();
+    topology.add_node(x, source(latency)).unwrap();
+    topology.add_node(y, source(Latency::ZERO)).unwrap();
+    topology.add_node(m, mixer).unwrap();
+    let o_in = topology.add_output(o, mono).unwrap();
     let audio = |from: Port<AudioOutput>, to: Port<AudioInput>| Wire::audio(from, to);
-    graph
+    topology
         .connect(audio(Port::new(x, x_out), Port::new(m, m_in)))
         .unwrap();
-    graph
+    topology
         .connect(audio(Port::new(y, y_out), Port::new(m, m_in)))
         .unwrap();
-    graph.connect(audio(Port::new(m, m_out), o_in)).unwrap();
+    topology.connect(audio(Port::new(m, m_out), o_in)).unwrap();
     let line = AudioLineSource::Source(Port::new(y, y_out).end());
     let v = |id| Input::Value(audio_value(id));
     let process = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
@@ -515,7 +515,7 @@ pub(crate) fn budget_draft(length: usize) -> (Graph, Draft) {
         }],
     );
     let storage = Storage::new(audio_arena(5, [0, 1, 2, 3, 4]), Arena::new(0, []));
-    (graph, Draft::new(program, tasks, storage))
+    (topology, Draft::new(program, tasks, storage))
 }
 
 /// A node with one input and one output of `map`.
@@ -537,7 +537,7 @@ pub(crate) const TWIN: NodeKey = NodeKey::new(3);
 /// Two mono sources `X` and `Y` wired into both of the two input ports of one node `TWIN`: two ports with
 /// the same wires' sources, so two sums that add the same two values. Values: `a0` of `X`, `a1` of `Y`,
 /// `a2` and `a3` the sums for the first and the second port.
-pub(crate) fn twin_sums() -> (Graph, Draft) {
+pub(crate) fn twin_sums() -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let source = || {
@@ -554,13 +554,13 @@ pub(crate) fn twin_sums() -> (Graph, Draft) {
     let [x_out] = source().audio_outputs().indices().unwrap();
     let [y_out] = source().audio_outputs().indices().unwrap();
     let [first, second] = twin.audio_inputs().indices().unwrap();
-    let mut graph = new_graph();
-    graph.add_node(X, source()).unwrap();
-    graph.add_node(Y, source()).unwrap();
-    graph.add_node(TWIN, twin).unwrap();
+    let mut topology = new_graph();
+    topology.add_node(X, source()).unwrap();
+    topology.add_node(Y, source()).unwrap();
+    topology.add_node(TWIN, twin).unwrap();
     for (node, out) in [(X, x_out), (Y, y_out)] {
         for input in [first, second] {
-            graph
+            topology
                 .connect(Wire::audio(Port::new(node, out), Port::new(TWIN, input)))
                 .unwrap();
         }
@@ -589,7 +589,7 @@ pub(crate) fn twin_sums() -> (Graph, Draft) {
     ]);
     let program = Program::new(ValueSizes::new([width; 4]), ValueSizes::new([]), []);
     let storage = Storage::new(audio_arena(4, [0, 1, 2, 3]), Arena::new(0, []));
-    (graph, Draft::new(program, tasks, storage))
+    (topology, Draft::new(program, tasks, storage))
 }
 
 /// `tasks` with the same edges, each task and its priority replaced by what `change` makes of them.

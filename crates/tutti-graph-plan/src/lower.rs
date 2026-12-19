@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{AudioSink, AudioSource, Declaration, EventSink, EventSource, Rate};
 use tutti_graph_spec::{
-    AudioLineSource, AudioSignal, Delay, Duplicate, EventRates, EventSignal, Graph, GraphOutput,
-    InPlace, Input, NodeKey, Operation, Port, PortValues, Process, Site, Sum, Timing, ValueId,
+    AudioLineSource, AudioSignal, Delay, Duplicate, EventRates, EventSignal, GraphOutput, InPlace,
+    Input, NodeKey, Operation, Port, PortValues, Process, Site, Sum, Timing, Topology, ValueId,
     Wire,
 };
 use tutti_units::Samples;
@@ -45,7 +45,7 @@ pub struct Group {
 /// What lowering makes: the groups in the graph's order, and the values the program records.
 #[derive(Clone, Debug)]
 pub struct Lowered {
-    /// One group for each node and output, in [`Graph::order`].
+    /// One group for each node and output, in [`Topology::order`].
     pub groups: Vec<Group>,
     /// The channels of each audio value.
     pub audio: Vec<ChannelCount>,
@@ -58,9 +58,14 @@ pub struct Lowered {
 /// Lowers `graph`, whose timing is `timing` and whose event rates are `rates`, taking its nodes and
 /// outputs in `order`.
 #[must_use]
-pub fn lower(graph: &Graph, timing: &Timing, rates: &EventRates, order: &[NodeKey]) -> Lowered {
+pub fn lower(
+    topology: &Topology,
+    timing: &Timing,
+    rates: &EventRates,
+    order: &[NodeKey],
+) -> Lowered {
     let mut lowerer = Lowerer {
-        graph,
+        topology,
         timing,
         rates,
         group_of: order
@@ -99,7 +104,7 @@ pub fn lower(graph: &Graph, timing: &Timing, rates: &EventRates, order: &[NodeKe
 }
 
 struct Lowerer<'a> {
-    graph: &'a Graph,
+    topology: &'a Topology,
     timing: &'a Timing,
     rates: &'a EventRates,
     group_of: BTreeMap<NodeKey, usize>,
@@ -145,11 +150,11 @@ impl Lowerer<'_> {
     }
 
     fn lower_vertex(&mut self, group: usize, node: NodeKey) {
-        let graph = self.graph;
-        let declaration = graph
+        let topology = self.topology;
+        let declaration = topology
             .declaration(node)
             .expect("the order names the graph's nodes");
-        if graph.is_output(node) {
+        if topology.is_output(node) {
             let (input, map) = declaration
                 .audio_inputs()
                 .iter()
@@ -289,8 +294,8 @@ impl Lowerer<'_> {
         port: Port<AudioSink>,
         width: ChannelCount,
     ) -> Input<AudioSignal> {
-        let graph = self.graph;
-        let values: Vec<ValueId<AudioSignal>> = graph
+        let topology = self.topology;
+        let values: Vec<ValueId<AudioSignal>> = topology
             .audio_sources(port)
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Audio { from, to: port }));
@@ -316,8 +321,8 @@ impl Lowerer<'_> {
     /// What the event sink `port` reads: no event, its one wire's value, or the merge of its wires,
     /// made in `group`.
     fn event_reading(&mut self, group: usize, port: Port<EventSink>) -> Input<EventSignal> {
-        let graph = self.graph;
-        let values: Vec<ValueId<EventSignal>> = graph
+        let topology = self.topology;
+        let values: Vec<ValueId<EventSignal>> = topology
             .event_sources(port)
             .map(|from| {
                 let slack = self.slack(Site::Wire(Wire::Event { from, to: port }));
@@ -424,7 +429,7 @@ impl Lowerer<'_> {
         if slack == 0 {
             return reading;
         }
-        let sources: Vec<Port<AudioSource>> = self.graph.audio_sources(port).collect();
+        let sources: Vec<Port<AudioSource>> = self.topology.audio_sources(port).collect();
         let (line, fed, feeder) = match sources[..] {
             [from] => (
                 AudioLineSource::Source(from),
