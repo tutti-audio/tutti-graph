@@ -51,10 +51,10 @@ pub trait Processor<F: Float>: Send {
 /// use tutti_graph_node::{RenderConfig, RenderMode};
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::of(Samples::new(256)))
+/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(256)).unwrap())
 ///     .mode(RenderMode::Offline);
 /// assert_eq!(config.mode, RenderMode::Offline);
-/// assert_eq!(config.max_block, MaxBlock::of(Samples::new(256)));
+/// assert_eq!(config.max_block, MaxBlock::new(Samples::new(256)).unwrap());
 /// ```
 ///
 /// A literal does not compile outside this crate:
@@ -66,7 +66,7 @@ pub trait Processor<F: Float>: Send {
 ///
 /// let _ = RenderConfig {
 ///     rate: SampleRate::HZ_48000,
-///     max_block: MaxBlock::of(Samples::new(256)),
+///     max_block: MaxBlock::new(Samples::new(256)).unwrap(),
 ///     mode: RenderMode::Offline,
 /// };
 /// ```

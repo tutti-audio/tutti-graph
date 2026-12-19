@@ -39,12 +39,12 @@ tutti-graph-spec = { path = "crates/tutti-graph-spec", version = "0.1.0" }
 #
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same revision of each upstream, or its types do not unify.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "8ca186d9f578d74b66baecabdd39600a4f6367ef", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "8ca186d9f578d74b66baecabdd39600a4f6367ef" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "9ce939e3b688d066a087e9cbde268b98e35f7801", version = "0.1.0", default-features = false }
-tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "9ce939e3b688d066a087e9cbde268b98e35f7801", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "a07dfef20428fea44435f269ef4effab71a414f5", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "a07dfef20428fea44435f269ef4effab71a414f5" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "29f465ee1dd4def12311a442216f12eb053abddc", version = "0.1.0", default-features = false }
+tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "29f465ee1dd4def12311a442216f12eb053abddc", version = "0.1.0", default-features = false }
 # `Ump`, the payload of a node's events (`Timed<Ump>`).
-tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "03f269e5d5f3ab64c76cb3d76f55347fa6b89b3f", version = "0.1.0", default-features = false }
+tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "21813d2d31bd2772d46944b660bfe4317092fa81", version = "0.1.0", default-features = false }
 tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
 tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
 tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
