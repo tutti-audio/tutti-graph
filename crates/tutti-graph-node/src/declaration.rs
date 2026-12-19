@@ -265,7 +265,7 @@ impl Declaration {
         &self.event_outputs
     }
 
-    /// The in-place event ports and the events each may add in any window of `μ` frames.
+    /// The in-place event ports and the events each may add in any window of `max_block` frames.
     #[must_use]
     pub const fn event_in_place(&self) -> &Ports<EventInPlace, FixedRate> {
         &self.event_in_place
@@ -453,7 +453,7 @@ impl DeclarationBuilder {
         self
     }
 
-    /// Adds an in-place event port that may add at most `added` events in any window of `μ`
+    /// Adds an in-place event port that may add at most `added` events in any window of `max_block`
     /// frames to the events that arrive at it. A port that only edits or drops events adds
     /// [`FixedRate::ZERO`].
     pub fn event_in_place(mut self, added: FixedRate) -> Self {

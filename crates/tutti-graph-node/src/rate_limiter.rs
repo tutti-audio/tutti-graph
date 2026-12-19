@@ -11,10 +11,10 @@ use tutti_units::{Frame, Samples};
 /// The frames of the last events an event port emitted, so that an event past the port's rate is
 /// refused when it is pushed.
 ///
-/// A port of rate `κ` emits at most `κ` events in any window of [`MaxBlock`] consecutive frames.
-/// The rate keeps the frames of its last events in a ring made with it, of at least `κ` slots, so a
-/// check and a record take constant time and allocate nothing. An event is refused when the `κ`th
-/// newest frame kept is less than a window before it, which is when it would be the `κ + 1`th in a
+/// A port of rate `rate` emits at most `rate` events in any window of [`MaxBlock`] consecutive frames.
+/// The rate keeps the frames of its last events in a ring made with it, of at least `rate` slots, so a
+/// check and a record take constant time and allocate nothing. An event is refused when the `rate`th
+/// newest frame kept is less than a window before it, which is when it would be the `rate + 1`th in a
 /// window; a rate of zero refuses every event. The frames it is given never go back.
 ///
 /// The window spans blocks and plans: the renderer keeps the rate across blocks, and when it adopts
@@ -27,7 +27,7 @@ pub struct RateLimiter {
     frames: Box<[u64]>,
     head: usize,
     len: usize,
-    /// `κ`: the events allowed in a window.
+    /// The events allowed in a window.
     rate: usize,
     window: u64,
     refused: u64,
@@ -118,8 +118,8 @@ impl RateLimiter {
         self.refused
     }
 
-    /// Whether an event at `frame` stays within the rate: fewer than `κ` events are kept, or the
-    /// `κ`th newest kept is a whole window before `frame`.
+    /// Whether an event at `frame` stays within the rate: fewer than `rate` events are kept, or the
+    /// `rate`th newest kept is a whole window before `frame`.
     fn allows(&self, frame: u64) -> bool {
         if self.rate == 0 {
             return false;

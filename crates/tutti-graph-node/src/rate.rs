@@ -1,18 +1,18 @@
 //! The rate of an event output: what a node declares ([`OutputRate`]) and what the graph computes
 //! from the wiring ([`Rate`]).
 //!
-//! A rate bounds a stream of events: *at most so many events in any window of `μ` consecutive
-//! frames*, `μ` being [`RenderConfig::max_block`](crate::RenderConfig::max_block). A bound per
-//! window, not per call, holds whatever the block lengths are: a block is at most `μ` frames, so it
-//! holds at most a rate's worth of events, and a span of `L` frames holds at most
-//! `rate × ⌈L / μ⌉`. The graph sizes every event buffer and every delay line from it.
+//! A rate bounds a stream of events: *at most so many events in any window of `max_block` consecutive
+//! frames*, `max_block` being [`RenderConfig::max_block`](crate::RenderConfig::max_block). A bound per
+//! window, not per call, holds whatever the block lengths are: a block is at most `max_block` frames, so it
+//! holds at most a rate's worth of events, and a span of `frames` frames holds at most
+//! `rate × frames.div_ceil(max_block)`. The graph sizes every event buffer and every delay line from it.
 //!
 //! A node states the rate of each event output in one of two ways, as synchronous dataflow states
 //! what an actor produces per firing:
 //!
 //! - **Fixed** ([`FixedRate`]): a true source, whose rate is its own, such as a sequencer or a
 //!   MIDI input.
-//! - **Relative** ([`RelativeRate`]): `b + Σ aᵢ × rate(inputᵢ)`, a function of the rates of some of
+//! - **Relative** ([`RelativeRate`]): the constant plus, for each term, its factor times the rate of its input, a function of the rates of some of
 //!   its event inputs. A transposer is `0 + 1 × input`, a chord of three notes `0 + 3 × input`, and a
 //!   merger of two inputs `0 + 1 × first + 1 × second`.
 //!
@@ -24,7 +24,7 @@
 use crate::port::EventSink;
 use tutti_units::Unit;
 
-/// A count of events in any window of `μ` frames, computed by the graph: the rate of an event value.
+/// A count of events in any window of `max_block` frames, computed by the graph: the rate of an event value.
 ///
 /// Its arithmetic saturates at [`Rate::SATURATED`], which no buffer can hold; the graph refuses a
 /// wiring whose rate saturates.
@@ -45,13 +45,13 @@ impl Rate {
     /// The rate past every rate the arithmetic can tell apart.
     pub const SATURATED: Self = Self(u64::MAX);
 
-    /// A rate of `events` events in any window of `μ` frames.
+    /// A rate of `events` events in any window of `max_block` frames.
     #[must_use]
     pub const fn new(events: u64) -> Self {
         Self(events)
     }
 
-    /// The events in any window of `μ` frames.
+    /// The events in any window of `max_block` frames.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -83,7 +83,7 @@ impl From<FixedRate> for Rate {
     }
 }
 
-/// A rate a node states as its own, from `0` to `1_048_576` events in any window of `μ` frames.
+/// A rate a node states as its own, from `0` to `1_048_576` events in any window of `max_block` frames.
 ///
 /// The bound keeps one declared rate's buffer at `1_048_576 × 24` bytes, 24 MiB (an event is a
 /// four-word message and its offset). A node that knows its rate per second computes it from the
@@ -104,9 +104,9 @@ impl FixedRate {
     pub const ZERO: Self = Self(0);
 }
 
-/// A rate that follows the rates of some of the node's event inputs: `b + Σ aᵢ × rate(inputᵢ)`.
+/// A rate that follows the rates of some of the node's event inputs: the constant plus, for each term, its factor times the rate of its input.
 ///
-/// It is built from the constant `b` with [`new`](Self::new) and one [`plus`](Self::plus) per
+/// It is built from the constant with [`new`](Self::new) and one [`plus`](Self::plus) per
 /// input. A term names an [`EventSink`], an event input or an in-place event port, of the same node;
 /// [`DeclarationBuilder::build`](crate::DeclarationBuilder::build) refuses a term that names a port
 /// the node does not have, or one port twice.
@@ -130,7 +130,7 @@ pub struct RelativeRate {
 }
 
 impl RelativeRate {
-    /// A rate of `constant` events in any window of `μ` frames, with no term yet.
+    /// A rate of `constant` events in any window of `max_block` frames, with no term yet.
     #[must_use]
     pub const fn new(constant: FixedRate) -> Self {
         Self {
@@ -146,7 +146,7 @@ impl RelativeRate {
         self
     }
 
-    /// The constant `b`.
+    /// The constant.
     #[must_use]
     pub const fn constant(&self) -> FixedRate {
         self.constant
@@ -157,7 +157,7 @@ impl RelativeRate {
         self.terms.iter().copied()
     }
 
-    /// The rate when each input arrives at `rate_of(input)`: `b + Σ aᵢ × rate_of(inputᵢ)`, stopping
+    /// The rate when each input arrives at `rate_of(input)`: the constant plus, for each term, its factor times `rate_of(input)`, stopping
     /// at [`Rate::SATURATED`].
     #[must_use]
     pub fn apply(&self, mut rate_of: impl FnMut(EventSink) -> Rate) -> Rate {
