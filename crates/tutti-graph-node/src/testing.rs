@@ -374,20 +374,26 @@ impl<F: Float> NodeRig<F> {
     ///
     /// # Errors
     ///
-    /// The [`IoError`] of [`Io::new`]: [`IoError::EmptyBlock`] when `frames` is zero. A refused call changes nothing: the outputs, the events
-    /// and the last block's length are as the call before left them.
+    /// [`RunError::BlockTooLong`] when `frames` is longer than the config's largest block, and
+    /// [`RunError::Io`] with the [`IoError`] of [`Io::new`], such as [`IoError::EmptyBlock`] when
+    /// `frames` is zero. A refused call changes nothing: the outputs, the events and the last block's
+    /// length are as the call before left them.
     ///
     /// # Panics
     ///
-    /// If `frames` is longer than the config's largest block.
-    pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), IoError> {
+    /// Never: a declaration holds at most [`MAX_PORTS_PER_KIND`] ports
+    /// of a kind, which is what the view table holds.
+    pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), RunError> {
         if frames.is_zero() {
-            return Err(IoError::EmptyBlock);
+            return Err(IoError::EmptyBlock.into());
         }
-        assert!(
-            frames <= self.config.max_block.samples(),
-            "the block is longer than the render's largest"
-        );
+        let max = self.config.max_block.samples();
+        if frames > max {
+            return Err(RunError::BlockTooLong {
+                frames: frames.get(),
+                max: max.get(),
+            });
+        }
         self.last = frames;
         for out in &mut self.audio_outputs {
             let nan = F::from_design(f64::NAN);
@@ -503,4 +509,21 @@ impl<F: Float> NodeRig<F> {
     pub fn panic_message(&self) -> Option<&str> {
         self.payload.as_ref().map(Payload::message)
     }
+}
+
+/// Why [`NodeRig::run`] made no call.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RunError {
+    /// The block is longer than the config's largest block.
+    #[error("a block of {frames} frames is longer than the render's largest, {max}")]
+    BlockTooLong {
+        /// The frames asked for.
+        frames: usize,
+        /// The config's largest block.
+        max: usize,
+    },
+    /// [`Io::new`] refused the call's views.
+    #[error(transparent)]
+    Io(#[from] IoError),
 }

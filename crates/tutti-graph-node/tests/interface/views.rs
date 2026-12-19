@@ -4,7 +4,7 @@ use crate::config;
 use std::sync::{Arc, Mutex};
 use tutti_buffers::{ChannelCount, ChannelMap, Float};
 use tutti_graph_node::PortIndex;
-use tutti_graph_node::testing::NodeRig;
+use tutti_graph_node::testing::{NodeRig, RunError};
 use tutti_graph_node::{
     Alignment, Arrival, Declaration, Io, IoError, Node, OutputFrame, PrepareError, Processor,
     RenderConfig, RenderMode,
@@ -184,9 +184,29 @@ fn the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first
 }
 
 #[test]
+fn a_block_longer_than_the_largest_is_refused_and_leaves_the_node_rig_as_it_was() {
+    let mut rig = fill_node_rig(Mode::Writes);
+    rig.run(Samples::new(8), at_zero()).unwrap();
+    let [out] = rig.declaration().audio_outputs().indices().unwrap();
+    let written: Vec<f32> = rig.audio_output(out).plane(0)[..8].to_vec();
+    assert_eq!(
+        rig.run(Samples::new(65), at_zero()),
+        Err(RunError::BlockTooLong {
+            frames: 65,
+            max: 64
+        })
+    );
+    assert!(rig.outputs_finite());
+    assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
+}
+
+#[test]
 fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
     let mut rig = fill_node_rig(Mode::Writes);
-    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(IoError::EmptyBlock));
+    assert_eq!(
+        rig.run(Samples::ZERO, at_zero()),
+        Err(RunError::Io(IoError::EmptyBlock))
+    );
     // Nothing ran, so nothing was poisoned: a rig that has not run is as finite as it began.
     assert!(rig.outputs_finite());
     // After a block the outputs hold what the node wrote; a refused call does not poison them.
@@ -194,7 +214,10 @@ fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
     let [out] = rig.declaration().audio_outputs().indices().unwrap();
     let written: Vec<f32> = rig.audio_output(out).plane(0)[..8].to_vec();
     assert!(written.iter().all(|x| x.is_finite()));
-    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(IoError::EmptyBlock));
+    assert_eq!(
+        rig.run(Samples::ZERO, at_zero()),
+        Err(RunError::Io(IoError::EmptyBlock))
+    );
     assert!(rig.outputs_finite());
     assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
 }
