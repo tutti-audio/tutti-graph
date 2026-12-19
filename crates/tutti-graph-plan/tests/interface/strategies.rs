@@ -611,3 +611,52 @@ fn best_fit_makes_a_plan_over_the_stage_order() {
         .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
     }
 }
+
+/// Two wires from one node into the next are one edge between them, so the two nodes are one task.
+///
+/// The graph is `A -> B -> Out`, A's two outputs wired to B's two inputs. The groups are A, B and Out; the edges
+/// between them are A->B (once, whatever the number of wires) and B->Out. Each group has at most one edge in and
+/// one out, so the maximal chain is `A, B, Out`: one task. With the wires counted, A would have two edges out and
+/// B two in, which cut the chain after A and leave two tasks.
+#[test]
+fn two_wires_between_the_same_two_nodes_do_not_cut_a_chain() {
+    use tutti_buffers::ChannelMap;
+    use tutti_graph_node::Declaration;
+    use tutti_graph_spec::{NodeKey, Port, Wire};
+
+    let map = ChannelMap::MONO;
+    let a = Declaration::builder()
+        .audio_output(map)
+        .audio_output(map)
+        .build()
+        .unwrap();
+    let b = Declaration::builder()
+        .audio_input(map)
+        .audio_input(map)
+        .audio_output(map)
+        .build()
+        .unwrap();
+    let [a_first, a_second] = a.audio_outputs().indices().unwrap();
+    let [b_first, b_second] = b.audio_inputs().indices().unwrap();
+    let [b_out] = b.audio_outputs().indices().unwrap();
+    let mut topology = Topology::new();
+    topology.add_node(NodeKey::new(1), a).unwrap();
+    topology.add_node(NodeKey::new(2), b).unwrap();
+    let out = topology.add_output(NodeKey::new(3), map).unwrap();
+    let k = NodeKey::new;
+    for wire in [
+        Wire::audio(Port::new(k(1), a_first), Port::new(k(2), b_first)),
+        Wire::audio(Port::new(k(1), a_second), Port::new(k(2), b_second)),
+        Wire::audio(Port::new(k(2), b_out), out),
+    ] {
+        topology.connect(wire).unwrap();
+    }
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::Lifetimes::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.draft().tasks.len(), 1);
+}

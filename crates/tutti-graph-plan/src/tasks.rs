@@ -8,11 +8,11 @@ use tutti_graph_spec::{AudioSignal, EventSignal, Input, NodeKey, Task, ValueId};
 
 /// The edges between the groups of a lowered program: what a [`Cluster`](crate::Cluster) strategy cuts.
 ///
-/// An edge is one read of a value written by another group, one read of an output's value, or one tap that
-/// follows the group that feeds its line. A group that reads two values of one writer has two edges.
+/// An edge joins a group to another that reads a value it writes, reads an output's value from it, or taps a line
+/// it feeds. Two groups have at most one edge between them: a group that reads two values of one writer has one.
 #[derive(Clone, Debug)]
 pub struct GroupEdges {
-    /// For each group, the group at the start of each edge into it, with a repeat for each edge.
+    /// For each group, the group at the start of each edge into it, in group order.
     pub feeders: Vec<Vec<usize>>,
     /// For each group, the number of edges out of it.
     pub out_degree: Vec<usize>,
@@ -90,14 +90,8 @@ impl GroupEdges {
             .enumerate()
             .map(|(index, group)| (group.node, index))
             .collect();
-        let mut edges = Self {
-            feeders: vec![Vec::new(); groups],
-            out_degree: vec![0; groups],
-        };
-        let mut add = |from: usize, to: usize| {
-            edges.feeders[to].push(from);
-            edges.out_degree[from] += 1;
-        };
+        let mut feeders: Vec<Vec<usize>> = vec![Vec::new(); groups];
+        let mut add = |from: usize, to: usize| feeders[to].push(from);
         for (index, group) in lowered.groups.iter().enumerate() {
             for value in reads_of(group) {
                 let writer = writers.get(value);
@@ -120,7 +114,19 @@ impl GroupEdges {
                 }
             }
         }
-        edges
+        // A repeat is one edge: the read of each value, each `after` and each output joins the same two groups.
+        let mut out_degree = vec![0; groups];
+        for list in &mut feeders {
+            list.sort_unstable();
+            list.dedup();
+            for &from in list.iter() {
+                out_degree[from] += 1;
+            }
+        }
+        Self {
+            feeders,
+            out_degree,
+        }
     }
 }
 
