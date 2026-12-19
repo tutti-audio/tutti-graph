@@ -116,5 +116,8 @@ pub(crate) fn graph_f64(workers: usize, max_block: usize) -> (Graph<f64>, Render
         SampleRate::HZ_48000,
         MaxBlock::new(Samples::new(max_block)).unwrap(),
     );
-    Graph::<f64>::builder().workers(workers).build(config).unwrap()
+    Graph::<f64>::builder()
+        .workers(workers)
+        .build(config)
+        .unwrap()
 }

@@ -255,7 +255,9 @@ impl Node<f64> for EventLatency {
             .indices()
             .map_err(decl_err)?;
         // It passes every event on, so its rate is its input's.
-        let d = chain.event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1)).build()?;
+        let d = chain
+            .event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1))
+            .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -985,7 +987,9 @@ impl Node<f64> for Transpose {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_mut(FixedRate::new(0).unwrap()).build()?;
+        let d = Declaration::new(Latency::ZERO)
+            .event_mut(FixedRate::new(0).unwrap())
+            .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -1017,7 +1021,9 @@ impl Node<f64> for KeepFrom {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_mut(FixedRate::new(0).unwrap()).build()?;
+        let d = Declaration::new(Latency::ZERO)
+            .event_mut(FixedRate::new(0).unwrap())
+            .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
         Ok((d, Box::new(KeepFromP { min: self.0, port })))
     }
@@ -1191,7 +1197,11 @@ impl Node<f64> for Merge {
             .map_err(decl_err)?;
         let [first, second] = inputs;
         let d = chain
-            .event_output(RelativeRate::new(FixedRate::ZERO).plus(first, 1).plus(second, 1))
+            .event_output(
+                RelativeRate::new(FixedRate::ZERO)
+                    .plus(first, 1)
+                    .plus(second, 1),
+            )
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
         Ok((
@@ -1233,7 +1243,9 @@ impl Node<f64> for Adder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_mut(FixedRate::new(self.0).unwrap()).build()?;
+        let d = Declaration::new(Latency::ZERO)
+            .event_mut(FixedRate::new(self.0).unwrap())
+            .build()?;
         Ok((d, Box::new(AdderP)))
     }
 }
@@ -1260,7 +1272,9 @@ impl Node<f64> for Greedy {
             .event_inputs()
             .indices()
             .map_err(decl_err)?;
-        let d = chain.event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1)).build()?;
+        let d = chain
+            .event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1))
+            .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -1300,7 +1314,9 @@ impl Node<f64> for Overadd {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_mut(FixedRate::new(1).unwrap()).build()?;
+        let d = Declaration::new(Latency::ZERO)
+            .event_mut(FixedRate::new(1).unwrap())
+            .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
         Ok((d, Box::new(OveraddP(port))))
     }
@@ -1368,7 +1384,9 @@ impl Node<f64> for Narrow {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_mut(FixedRate::new(0).unwrap()).build()?;
+        let d = Declaration::new(Latency::ZERO)
+            .event_mut(FixedRate::new(0).unwrap())
+            .build()?;
         Ok((d, Box::new(NarrowP)))
     }
 }
