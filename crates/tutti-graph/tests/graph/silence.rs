@@ -1,9 +1,11 @@
 //! Silence and rest: a marked output reads as zeros, a silent addend adds nothing, a node at rest is skipped only when
 //! its inputs are silent, and delay taps read the right frames across sound and silence.
 
+#[cfg(debug_assertions)]
+use crate::nodes::Sloppy;
 use crate::nodes::{
     AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, LatencyDelay, NegativeZero, RAMP,
-    RestDelayFx, RestGain, RestPole, RestSynth, Sloppy,
+    RestDelayFx, RestGain, RestPole, RestSynth,
 };
 use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
 use std::collections::BTreeMap;

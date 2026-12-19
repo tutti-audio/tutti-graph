@@ -381,10 +381,13 @@ impl Processor<f64> for MeetingP {
 
 /// A sloppy source: it writes `1.0` into the first half of the block and leaves the rest as it found it. The rule is that a
 /// node writes every frame of every output.
+#[cfg(debug_assertions)]
 pub(crate) struct Sloppy;
+#[cfg(debug_assertions)]
 struct SloppyP {
     out: AudioOutput,
 }
+#[cfg(debug_assertions)]
 impl Node<f64> for Sloppy {
     fn prepare(
         &mut self,
@@ -397,6 +400,7 @@ impl Node<f64> for Sloppy {
         Ok((d, Box::new(SloppyP { out })))
     }
 }
+#[cfg(debug_assertions)]
 impl Processor<f64> for SloppyP {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
