@@ -236,40 +236,33 @@ impl<F: Float> PortViews<'_, F> {
         let held = |frames_held: Samples, channels: ChannelCount| {
             (channels != ChannelCount::EMPTY).then_some(frames_held)
         };
-        let audio = [
-            (
-                PortKind::AudioInput,
-                self.audio_inputs
-                    .iter()
-                    .map(|view| held(view.frames(), view.channels()))
-                    .collect::<ArrayVec<_, MAX_PORTS_PER_KIND>>(),
-            ),
-            (
+        // The first port of a kind whose view holds fewer than `frames`, as the error.
+        let short = |kind: PortKind, port: usize, view: (Samples, ChannelCount)| {
+            held(view.0, view.1)
+                .filter(|&len| len < frames)
+                .map(|len| IoError::ShortBuffer {
+                    kind,
+                    port,
+                    len: len.get(),
+                    frames: frames.get(),
+                })
+        };
+        let inputs = self.audio_inputs.iter().enumerate().map(|(port, view)| {
+            short(PortKind::AudioInput, port, (view.frames(), view.channels()))
+        });
+        let outputs = self.audio_outputs.iter().enumerate().map(|(port, view)| {
+            short(
                 PortKind::AudioOutput,
-                self.audio_outputs
-                    .iter()
-                    .map(|view| held(view.frames(), view.channels()))
-                    .collect(),
-            ),
-            (
-                PortKind::AudioMut,
-                self.audio_muts
-                    .iter()
-                    .map(|view| held(view.frames(), view.channels()))
-                    .collect(),
-            ),
-        ];
-        for (kind, lens) in audio {
-            for (port, len) in lens.into_iter().enumerate() {
-                if let Some(len) = len.filter(|&len| len < frames) {
-                    return Err(IoError::ShortBuffer {
-                        kind,
-                        port,
-                        len: len.get(),
-                        frames: frames.get(),
-                    });
-                }
-            }
+                port,
+                (view.frames(), view.channels()),
+            )
+        });
+        let muts =
+            self.audio_muts.iter().enumerate().map(|(port, view)| {
+                short(PortKind::AudioMut, port, (view.frames(), view.channels()))
+            });
+        if let Some(error) = inputs.chain(outputs).chain(muts).flatten().next() {
+            return Err(error);
         }
         let events =
             |kind: PortKind, port: usize, error: EventsError| IoError::Events { kind, port, error };
