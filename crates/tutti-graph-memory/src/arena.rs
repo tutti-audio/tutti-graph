@@ -15,11 +15,19 @@ pub const UNIT: usize = 64;
 /// [`AllocError::TooManyAllocations`].
 pub const MAX_ALLOCATIONS: u32 = 64 * 1024;
 
-/// The nodes of the free-range bookkeeping. A node records a live allocation or a free range, and
-/// free ranges never touch (neighbours merge), so `n` live allocations leave at most `n + 1` free
-/// ranges; the bookkeeping also keeps one node spare and refuses with none. With this many,
-/// [`MAX_ALLOCATIONS`] is always reached before the nodes run out.
-const NODES: u32 = 2 * MAX_ALLOCATIONS + 3;
+/// The nodes of the free-range bookkeeping for `live` allocations at most. A node records a live
+/// allocation or a free range, and free ranges never touch (neighbours merge), so `n` live
+/// allocations leave at most `n + 1` free ranges; the bookkeeping also keeps one node spare and
+/// refuses with none. An arena holds at most [`MAX_ALLOCATIONS`], and at most one for each unit,
+/// so with this many the allocations always run out before the nodes do.
+const fn nodes(units: u32) -> u32 {
+    let live = if units < MAX_ALLOCATIONS {
+        units
+    } else {
+        MAX_ALLOCATIONS
+    };
+    2 * live + 3
+}
 
 /// A fixed arena of zeroed memory: it takes its memory once and hands out ranges of it.
 ///
@@ -70,7 +78,7 @@ impl Arena {
         let block = Block::zeroed(len).ok_or(CapacityError::Refused { capacity: len })?;
         Ok(Self {
             block: Arc::new(block),
-            ranges: offset_allocator::Allocator::with_max_allocs(units, NODES),
+            ranges: offset_allocator::Allocator::with_max_allocs(units, nodes(units)),
             units,
             allocated: 0,
             live: 0,
@@ -168,7 +176,7 @@ impl Arena {
     /// If `allocation` came from another arena.
     pub fn free(&mut self, allocation: Allocation) {
         assert!(
-            Arc::ptr_eq(&allocation.block, &self.block),
+            self.owns(&allocation),
             "an allocation is freed by the arena that made it"
         );
         self.ranges.free(allocation.range);
@@ -194,6 +202,38 @@ impl Arena {
     pub fn largest_free(&self) -> usize {
         self.ranges.storage_report().largest_free_region as usize * UNIT
     }
+
+    /// Whether `allocation` is a range of this arena.
+    pub(crate) fn owns(&self, allocation: &Allocation) -> bool {
+        Arc::ptr_eq(&allocation.block, &self.block)
+    }
+
+    /// The live allocations.
+    pub(crate) const fn allocations(&self) -> u32 {
+        self.live
+    }
+
+    /// Whether [`allocate`](Self::allocate) gives a range of `units` now: one more allocation fits
+    /// and a free range's bin reaches the units' bin.
+    pub(crate) fn gives(&self, units: u64) -> bool {
+        self.live < MAX_ALLOCATIONS && (self.largest_free() / UNIT) as u64 >= bin_ceil(units)
+    }
+}
+
+/// The smallest number of units whose fresh arena gives a range of `units`: `units` rounded up to
+/// the size bins [`Arena::allocate`] searches by, eight steps to each doubling. A fresh arena's one
+/// free range is found by the bin its length rounds down to, and a request by the bin its size
+/// rounds up to, so an arena of exactly this many units gives the range and one unit fewer does
+/// not, whenever `units` is not itself a bin.
+pub(crate) const fn bin_ceil(units: u64) -> u64 {
+    const STEPS: u64 = 8;
+    if units < STEPS {
+        return units;
+    }
+    // The bit below the three that pick a step within the doubling.
+    let shift = 63 - units.leading_zeros() - 3;
+    let step = 1u64 << shift;
+    units.div_ceil(step) * step
 }
 
 /// A range of an [`Arena`], owned: neither `Copy` nor `Clone`, and taken back by
@@ -304,12 +344,13 @@ pub enum CapacityError {
     },
 }
 
-/// Why [`Arena::allocate`] gave no range.
+/// Why [`Arena::allocate`] or [`Memory::allocate`](crate::Memory::allocate) gave no range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AllocError {
     /// No free range was found for the size: none is that long, or none is longer by the bin step
-    /// that [`Arena::allocate`] searches by.
+    /// that [`Arena::allocate`] searches by. From a [`Memory`](crate::Memory), growing by an arena
+    /// that would give it passes the memory's limit.
     #[error("no free range holds {requested} bytes; the longest given now is {largest_free}")]
     NoRoom {
         /// The size asked for, in bytes.
@@ -322,6 +363,13 @@ pub enum AllocError {
     TooManyAllocations {
         /// [`MAX_ALLOCATIONS`].
         max: u32,
+    },
+    /// A [`Memory`](crate::Memory) found no room and the global allocator did not give the arena
+    /// it would grow by.
+    #[error("the global allocator refused an arena of {capacity} bytes")]
+    Refused {
+        /// The capacity of the arena, in bytes.
+        capacity: usize,
     },
     /// The alignment is more than a [`UNIT`].
     #[error("a range is aligned to {UNIT} bytes, and {align} is asked")]

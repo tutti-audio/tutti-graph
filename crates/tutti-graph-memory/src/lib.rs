@@ -5,9 +5,11 @@ mod arena;
 mod block;
 mod buffer;
 mod claims;
+mod memory;
 mod shared;
 mod sync;
 
 pub use arena::{AllocError, Allocation, Arena, CapacityError, MAX_ALLOCATIONS, UNIT};
 pub use buffer::Buffer;
+pub use memory::Memory;
 pub use shared::{BorrowError, BorrowMutError, Ref, RefMut, SharedBuffer};

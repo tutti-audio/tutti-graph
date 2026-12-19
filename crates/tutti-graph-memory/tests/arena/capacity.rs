@@ -53,3 +53,26 @@ fn a_capacity_that_rounds_up_past_usize_is_refused_by_name() {
         }
     );
 }
+
+/// An arena's bookkeeping grows with its units: a small arena still takes one allocation for each
+/// unit, in any order of frees and allocations.
+#[test]
+fn a_small_arena_takes_an_allocation_for_every_unit() {
+    for n in 1..=40 {
+        let mut arena = super::arena(n);
+        let mut held: Vec<_> = (0..n).map(|_| super::take(&mut arena, 1)).collect();
+        // Free every other one, leaving the most separate free ranges, then fill them again.
+        let mut kept = Vec::new();
+        for (i, allocation) in held.drain(..).enumerate() {
+            if i % 2 == 0 {
+                arena.free(allocation);
+            } else {
+                kept.push(allocation);
+            }
+        }
+        while kept.len() < n {
+            kept.push(super::take(&mut arena, 1));
+        }
+        assert_eq!(arena.allocated(), arena.capacity(), "{n} units");
+    }
+}

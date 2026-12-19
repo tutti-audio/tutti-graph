@@ -1,4 +1,4 @@
-//! The properties of an arena, one module each, as the crate documentation states them.
+//! The properties of an arena and a memory, one module each, as the crate documentation states them.
 
 // The claim table's atomics are loom's under `--cfg loom` and work only inside a model, so the
 // loom build runs the models in `src/claims.rs` alone.
@@ -8,6 +8,7 @@ mod allocate;
 mod buffer;
 mod capacity;
 mod free;
+mod memory;
 mod readings;
 mod shared;
 mod zeroed;

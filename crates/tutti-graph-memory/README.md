@@ -3,9 +3,9 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
 
-A fixed arena of zeroed memory for real-time use. An `Arena` takes its memory once, zeroed, and
-never grows: `Arena::allocate` hands out an `Allocation`, a range of it, or refuses by
-name. A range becomes a typed `Buffer`, which its owner reads and writes like a `Box<[T]>`, or a
+Zeroed memory for real-time use. An `Arena` takes its memory once, zeroed, and never grows:
+`Arena::allocate` hands out an `Allocation`, a range of it, or refuses by name. A `Memory` is a set
+of arenas that grows as a `Vec` does, adding an arena when none has room, under an optional limit. A range becomes a typed `Buffer`, which its owner reads and writes like a `Box<[T]>`, or a
 `SharedBuffer`, which threads borrow by range at run time the way an `AtomicRefCell` borrows a
 whole value. The crate knows nothing of what the memory holds.
 
@@ -33,9 +33,27 @@ arena.free(shared.into_buffer().into_allocation());
 assert_eq!(arena.allocated(), 0);
 ```
 
+A `Memory` starts with nothing and grows on the thread that allocates:
+
+```rust
+use std::alloc::Layout;
+use tutti_graph_memory::Memory;
+
+let mut memory = Memory::new();
+memory.set_limit(Some(1 << 20));
+let range = memory.allocate(Layout::array::<f32>(256).unwrap()).unwrap();
+assert_eq!(memory.arena_count(), 1);
+
+// Past the limit, an allocation is refused and nothing grows.
+assert!(memory.allocate(Layout::array::<u8>(2 << 20).unwrap()).is_err());
+memory.free(range);
+memory.shrink_to_fit();
+assert_eq!(memory.capacity(), 0);
+```
+
 ## Properties
 
-1. **Fixed capacity.** `Arena::with_capacity` takes its memory once, zeroed, and it never grows.
+1. **An arena's capacity is fixed.** `Arena::with_capacity` takes its memory once, zeroed, and it never grows.
    The capacity is whole `UNIT`s of 64 bytes, at most `u32::MAX` of them.
 2. **Allocation refuses by name.** `Arena::allocate` never grows, waits or panics when
    it cannot give a range: it returns an `AllocError` that says why (no free range found, with the
@@ -67,11 +85,22 @@ assert_eq!(arena.allocated(), 0);
    (`Release`) to the next borrow of the range (`Acquire`).
 8. **Readings.** `Arena::capacity`, `Arena::allocated` and
    `Arena::largest_free` say how much there is, how much is taken, and the longest
-   range `Arena::allocate` can give now.
+   range `Arena::allocate` can give now; `Memory` has the same three, over all its arenas, and
+   `Memory::arena_count`.
+9. **A memory grows as a `Vec` does.** `Memory::new` holds no arena; `Memory::with_capacity` and
+   `Memory::try_reserve_range` add one up front. `Memory::allocate` takes the first arena with room, in
+   the order they were added; with none, it adds an arena at least as large as all the others
+   together and at least as large as the range needs, so a memory of `n` bytes holds about
+   `log2(n)` arenas; the new arena is clipped to the room under the limit and to `u32::MAX` units,
+   and falls back to the range's size when the global allocator refuses the larger one. A limit set with `Memory::set_limit` caps the capacity: an allocation that
+   would grow past it is refused with `AllocError::NoRoom` and nothing grows. An empty arena is
+   given back only by `Memory::shrink_to` or `Memory::shrink_to_fit`. Growing allocates from the
+   global allocator, on the thread that allocates.
 
 ## Threads
 
-Allocating and freeing take `&mut Arena`: one thread does them. A `Buffer` is `Send` and `Sync`
+Allocating and freeing take `&mut Arena` or `&mut Memory`: one thread does them. A memory's growth
+allocates from the global allocator, so a real-time thread does not allocate from a `Memory`. A `Buffer` is `Send` and `Sync`
 when `T` is, as a `Box<[T]>` is. A `SharedBuffer` is `Sync` when `T` is `Send` and `Sync`, as an
 `AtomicRefCell` is, so the threads that borrow it share a reference. The memory is freed when the
 arena and every allocation and buffer over it are gone: whoever drops the last one frees it, so a
