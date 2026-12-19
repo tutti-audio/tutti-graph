@@ -157,7 +157,7 @@ fn check_processes(
         .nodes()
         .find(|(node, _)| !process_of.contains_key(node))
     {
-        return Err(VerifyError::MissingProcess { node });
+        return Err(VerifyError::MissingNodeCall { node });
     }
     Ok(process_of)
 }
@@ -306,7 +306,7 @@ fn check_ports<K: PerSignal>(
         if expected.sizes.len() == found {
             Ok(())
         } else {
-            Err(VerifyError::ProcessPortCount {
+            Err(VerifyError::NodeCallPortCount {
                 at,
                 node,
                 port_kind: expected.kind,

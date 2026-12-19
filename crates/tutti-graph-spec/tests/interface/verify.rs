@@ -678,7 +678,7 @@ fn a_node_with_no_process_operation_is_refused() {
             stages[2][0].1.pop();
         })
     });
-    assert_eq!(error, VerifyError::MissingProcess { node: M });
+    assert_eq!(error, VerifyError::MissingNodeCall { node: M });
 }
 
 #[test]
@@ -850,7 +850,7 @@ fn a_process_with_the_wrong_number_of_ports_is_refused() {
     assert!(
         matches!(
             error,
-            VerifyError::ProcessPortCount {
+            VerifyError::NodeCallPortCount {
                 port_kind: PortKind::AudioInput,
                 expected: 1,
                 found: 0,

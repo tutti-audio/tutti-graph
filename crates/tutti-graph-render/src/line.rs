@@ -507,7 +507,7 @@ impl EventList {
     /// in `lost`.
     ///
     /// The list keeps every event its line's source sends, and the line is sized for the larger of
-    /// that source's rate and the rates of the unused wires from it, which deliver only events of
+    /// that source's rate and the rates of the draining wires from it, which deliver only events of
     /// earlier plans.
     pub(crate) fn feed(
         &self,
@@ -538,7 +538,7 @@ impl EventList {
         }
     }
 
-    /// Writes into `slots` the events of the plans `sent` that a delay of `length` reads in the
+    /// Writes into `slots` the events of the plans in `generations` that a delay of `length` reads in the
     /// `frames` frames of the block at `start`, in order, and returns how many. An event past the
     /// slots is counted in `lost`.
     pub(crate) fn read(

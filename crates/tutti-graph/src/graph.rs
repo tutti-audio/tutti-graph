@@ -161,7 +161,7 @@ impl<F: Float> Graph<F> {
         Ok(declaration)
     }
 
-    /// WireAddCounts a graph output under `key`, of the channels `map`, and returns the port wires reach it
+    /// Adds a graph output under `key`, of the channels `map`, and returns the port wires reach it
     /// through. The renderer lends each output's frames after every block.
     ///
     /// # Errors
@@ -192,7 +192,7 @@ impl<F: Float> Graph<F> {
         Ok(())
     }
 
-    /// WireAddCounts `wire`. WireHistory into one input sum.
+    /// Adds `wire`. Wires into one input sum.
     ///
     /// # Errors
     ///
@@ -311,7 +311,7 @@ impl<F: Float> Graph<F> {
         &self.memory
     }
 
-    /// WireAddCounts room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
+    /// Adds room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
     /// that needs it does not grow the memory.
     ///
     /// # Errors

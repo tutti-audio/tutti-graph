@@ -378,7 +378,7 @@ fn value_sizes(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
 
 /// The dataflow strategy: greedy by size, best fit, with the reuse of memory decided by the order of the task graph.
 ///
-/// Two values share memory only when one of them is free before the other is written : its writer and every
+/// Two values share memory only when one of them is free before the other is written: its writer and every
 /// reader come before the writer of the other, by a path between their tasks or by position within one task.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BestFit;

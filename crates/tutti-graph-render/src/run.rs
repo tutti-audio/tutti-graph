@@ -62,7 +62,7 @@ pub(crate) enum ResolvedOperation<F: Float> {
         length: usize,
         output: AudioValue,
     },
-    /// A delay of an event line, `length` frames back, of the events of the plans `sent`.
+    /// A delay of an event line, `length` frames back, of the events of the plans in `generations`.
     DelayEvents {
         list: Arc<EventList>,
         length: usize,

@@ -163,7 +163,7 @@ pub enum VerifyError {
         second: OperationId,
     },
     /// A `NodeCall` calls a key that is not a node of the graph.
-    #[error("{at} processes {node}, which is not a node of the graph")]
+    #[error("{at} calls {node}, which is not a node of the graph")]
     UnknownNode {
         /// The operation.
         at: OperationId,
@@ -171,7 +171,7 @@ pub enum VerifyError {
         node: NodeKey,
     },
     /// Two `NodeCall` operations call one node.
-    #[error("the node {node} is processed by {first} and by {second}")]
+    #[error("the node {node} is called by {first} and by {second}")]
     DuplicateNodeCall {
         /// The node.
         node: NodeKey,
@@ -181,14 +181,14 @@ pub enum VerifyError {
         second: OperationId,
     },
     /// No `NodeCall` calls a node.
-    #[error("the node {node} has no NodeCall operation")]
-    MissingProcess {
+    #[error("no operation calls the node {node}")]
+    MissingNodeCall {
         /// The node.
         node: NodeKey,
     },
     /// A `NodeCall` has a different number of ports of a kind than the node's declaration.
     #[error("{at} has {found} {port_kind} ports for {node}, whose declaration has {expected}")]
-    ProcessPortCount {
+    NodeCallPortCount {
         /// The operation.
         at: OperationId,
         /// The node.

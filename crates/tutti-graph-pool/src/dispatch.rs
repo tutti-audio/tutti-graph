@@ -280,7 +280,7 @@ mod loom_tests {
     }
 
     /// Two threads run the block of `successors` through `work`, then the model checks the
-    /// protocol: every task ran once and saw its predecessors' writes, `remaining` is 0, every
+    /// protocol: every task ran once and saw its predecessors' writes, `unfinished_tasks` is 0, every
     /// counter is back at `predecessor_counts`, and the queue is empty.
     fn model_two_threads(successors: &'static [&'static [u32]]) {
         let mut builder = loom::model::Builder::new();

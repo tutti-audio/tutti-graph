@@ -112,16 +112,16 @@ pub struct Schedule {
 
 /// What a block counts with.
 ///
-/// Between blocks `pending` equals `predecessor_counts`, `remaining` is 0, the queue is empty and `busy` is
+/// Between blocks `unmet_predecessors` equals `predecessor_counts`, `unfinished_tasks` is 0, the queue is empty and `busy` is
 /// false.
 #[derive(Debug)]
 pub(crate) struct Live {
     /// The predecessors of each task that have not finished in this block. The thread whose
     /// decrement brings one to 0 owns the task: it stores `predecessor_counts` back, which no other thread
     /// races with, because every predecessor has already decremented.
-    pending: Box<[AtomicU32]>,
+    unmet_predecessors: Box<[AtomicU32]>,
     /// The tasks not yet finished in this block.
-    remaining: Padded<AtomicU32>,
+    unfinished_tasks: Padded<AtomicU32>,
     queue: ReadyQueue,
     /// A `for_each` uses the schedule.
     busy: AtomicBool,
@@ -330,11 +330,11 @@ fn task_count(offsets: usize) -> Result<u32, ScheduleError> {
 impl Live {
     fn new(predecessor_counts: &[u32]) -> Option<Self> {
         Some(Self {
-            pending: predecessor_counts
+            unmet_predecessors: predecessor_counts
                 .iter()
                 .map(|&count| AtomicU32::new(count))
                 .collect(),
-            remaining: Padded(AtomicU32::new(0)),
+            unfinished_tasks: Padded(AtomicU32::new(0)),
             queue: ReadyQueue::with_capacity(predecessor_counts.len())?,
             busy: AtomicBool::new(false),
         })
@@ -352,10 +352,10 @@ impl Live {
         );
     }
 
-    /// Starts the block: `remaining` is every task, and the roots are ready. The caller makes
+    /// Starts the block: `unfinished_tasks` is every task, and the roots are ready. The caller makes
     /// both visible to the workers with the `Release` store that opens the block.
     pub(crate) fn reset(&self, schedule: &Schedule) {
-        self.remaining
+        self.unfinished_tasks
             .0
             .store(schedule.len() as u32, Ordering::Relaxed);
         for &root in schedule.roots_slice() {
@@ -368,24 +368,24 @@ impl Live {
     pub(crate) fn release(&self, schedule: &Schedule, aborted: bool) {
         if aborted {
             while self.queue.pop().is_some() {}
-            for (task, pending) in self.pending.iter().enumerate() {
+            for (task, pending) in self.unmet_predecessors.iter().enumerate() {
                 pending.store(
                     schedule.predecessor_count_of(task as u32),
                     Ordering::Relaxed,
                 );
             }
-            self.remaining.0.store(0, Ordering::Relaxed);
+            self.unfinished_tasks.0.store(0, Ordering::Relaxed);
         }
         self.busy.store(false, Ordering::Release);
     }
 
     /// The counter of the predecessors of `task` not yet finished, `None` for a task the schedule does not have.
     pub(crate) fn unmet_predecessors(&self, task: u32) -> Option<&AtomicU32> {
-        self.pending.get(task as usize)
+        self.unmet_predecessors.get(task as usize)
     }
 
     pub(crate) fn unfinished_tasks(&self) -> &AtomicU32 {
-        &self.remaining.0
+        &self.unfinished_tasks.0
     }
 
     pub(crate) fn queue(&self) -> &ReadyQueue {

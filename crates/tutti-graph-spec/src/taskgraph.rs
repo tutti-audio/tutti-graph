@@ -361,6 +361,6 @@ impl TaskGraph {
 }
 
 /// The number of an id at `position` in its list.
-pub(crate) fn id_number(position: usize) -> u32 {
+fn id_number(position: usize) -> u32 {
     u32::try_from(position).unwrap_or(u32::MAX)
 }
