@@ -76,8 +76,8 @@ pub struct EventOutput(u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventMut(u8);
 
-/// Implements the sealed constructor, `Display` and [`PortIndex`] of an index type: the six types
-/// differ only in their name and kind, and a generic cannot build a tuple struct.
+/// Implements the sealed constructor, `Display` and [`PortIndex`] of an index type. The six types
+/// differ only in their name and kind; each is a type of its own, so each takes its own impls.
 macro_rules! port_index {
     ($($index:ident),+ $(,)?) => {$(
         impl sealed::Sealed for $index {
