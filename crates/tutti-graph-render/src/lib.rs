@@ -14,11 +14,13 @@
 )]
 
 mod instance;
+mod line;
 mod node;
 mod renderer;
 mod run;
 mod value;
 
 pub use instance::Instance;
+pub use line::LineStorage;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use renderer::{Control, Metrics, Renderer};

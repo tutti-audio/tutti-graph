@@ -10,6 +10,7 @@ mod calls;
 mod carry;
 mod events;
 mod in_place;
+mod lines;
 mod memory;
 mod rig;
 mod sums;

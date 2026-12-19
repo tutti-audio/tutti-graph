@@ -6,9 +6,11 @@
 //! conflicts; the memory and the cell name the breach and panic rather than go on.
 
 use crate::instance::Instance;
+use crate::line::{AudioRing, EventList};
 use crate::node::NodeHandle;
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
 use arrayvec::ArrayVec;
+use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
@@ -38,6 +40,30 @@ pub(crate) enum Op<F: Float> {
     },
     DuplicateEvents {
         input: EventIn,
+        output: EventValue,
+    },
+    /// The feed of an audio line of `length` frames from the value its feeder just wrote.
+    FeedAudio {
+        value: AudioValue,
+        ring: Arc<AudioRing<F>>,
+        length: usize,
+    },
+    /// The feed of an event line of `length` frames from the value its feeder just wrote.
+    FeedEvents {
+        value: EventValue,
+        list: Arc<EventList>,
+        length: usize,
+    },
+    /// A tap of an audio line, `length` frames back.
+    DelayAudio {
+        ring: Arc<AudioRing<F>>,
+        length: usize,
+        output: AudioValue,
+    },
+    /// A tap of an event line, `length` frames back.
+    DelayEvents {
+        list: Arc<EventList>,
+        length: usize,
         output: EventValue,
     },
 }
@@ -79,6 +105,7 @@ pub(crate) struct Block<'a> {
     pub(crate) start: Frame,
     pub(crate) frames: Samples,
     pub(crate) skipped: &'a SharedCounter<u64>,
+    pub(crate) lost_line_events: &'a SharedCounter<u64>,
 }
 
 /// An audio input borrowed to read: a range of memory, or the silence buffer, at a width.
@@ -155,6 +182,26 @@ impl<F: Float> Instance<F> {
                     self.duplicate_audio(input, output, block.frames);
                 }
                 Op::DuplicateEvents { input, output } => self.duplicate_events(input, output),
+                Op::FeedAudio {
+                    value,
+                    ring,
+                    length,
+                } => self.feed_audio(value, ring, *length, block),
+                Op::FeedEvents {
+                    value,
+                    list,
+                    length,
+                } => self.feed_events(value, list, *length, block),
+                Op::DelayAudio {
+                    ring,
+                    length,
+                    output,
+                } => self.delay_audio(ring, *length, output, block),
+                Op::DelayEvents {
+                    list,
+                    length,
+                    output,
+                } => self.delay_events(list, *length, output, block),
             }
         }
     }
@@ -427,6 +474,56 @@ impl<F: Float> Instance<F> {
             }
             len = total;
         }
+        output.set_len(len);
+    }
+
+    /// Feeds an audio line the block of `value`, or silence when it is silent: its memory is
+    /// unwritten then.
+    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, length: usize, block: Block<'_>) {
+        let start = block.start.get();
+        if value.is_silent() {
+            ring.feed(start, block.frames.get(), length, None);
+        } else {
+            let samples = self.audio.borrow(value.range.clone());
+            let source = planes(&samples, value.channels);
+            ring.feed(start, block.frames.get(), length, Some(source));
+        }
+    }
+
+    /// Feeds an event line the events of `value`.
+    fn feed_events(&self, value: &EventValue, list: &EventList, length: usize, block: Block<'_>) {
+        let start = block.start.get();
+        if value.len() == 0 {
+            list.feed(start, length, &[], block.lost_line_events);
+        } else {
+            let events = self.events.borrow(value.filled());
+            list.feed(start, length, &events, block.lost_line_events);
+        }
+    }
+
+    /// A tap of an audio line: silent, and unwritten, when no frame it reads may hold sound.
+    fn delay_audio(
+        &self,
+        ring: &AudioRing<F>,
+        length: usize,
+        output: &AudioValue,
+        block: Block<'_>,
+    ) {
+        let (start, frames) = (block.start.get(), block.frames.get());
+        let sound = ring.has_sound(start, frames, length);
+        output.set_silent(!sound);
+        if sound {
+            let mut samples = self.audio.borrow_mut(output.range.clone());
+            let mut target = planes_mut(&mut samples, output.channels);
+            ring.read(start, frames, length, &mut target);
+        }
+    }
+
+    /// A tap of an event line: the events fed `length` frames before this block's frames.
+    fn delay_events(&self, list: &EventList, length: usize, output: &EventValue, block: Block<'_>) {
+        let mut slots = self.events.borrow_mut(output.slots.clone());
+        let (start, frames) = (block.start.get(), block.frames.get());
+        let len = list.read(start, frames, length, &mut slots, block.lost_line_events);
         output.set_len(len);
     }
 

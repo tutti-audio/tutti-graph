@@ -31,6 +31,7 @@ pub struct Renderer<F: Float> {
     frames_writer: GaugeWriter<u64>,
     adopted_writer: GaugeWriter<Generation>,
     skipped: SharedCounter<u64>,
+    lost_line_events: SharedCounter<u64>,
 }
 
 impl<F: Float> core::fmt::Debug for Renderer<F> {
@@ -64,6 +65,7 @@ pub struct Metrics {
     frames: Gauge<u64>,
     adopted: Gauge<Generation>,
     skipped: SharedCounter<u64>,
+    lost_line_events: SharedCounter<u64>,
 }
 
 impl Metrics {
@@ -84,6 +86,13 @@ impl Metrics {
     #[must_use]
     pub fn skipped_calls(&self) -> u64 {
         self.skipped.get()
+    }
+
+    /// The events a delay line could not keep or a tap could not hold, since the renderer was
+    /// made: cumulative, never reset on read. A source within its rate loses none (D60, D80).
+    #[must_use]
+    pub fn lost_line_events(&self) -> u64 {
+        self.lost_line_events.get()
     }
 }
 
@@ -113,10 +122,12 @@ impl<F: Float> Renderer<F> {
         let (frames_writer, frames) = gauge(0u64);
         let (adopted_writer, adopted) = gauge(Generation::new(0));
         let skipped = SharedCounter::new();
+        let lost_line_events = SharedCounter::new();
         let metrics = Metrics {
             frames,
             adopted,
             skipped: skipped.clone(),
+            lost_line_events: lost_line_events.clone(),
         };
         let renderer = Self {
             receiver,
@@ -129,6 +140,7 @@ impl<F: Float> Renderer<F> {
             frames_writer,
             adopted_writer,
             skipped,
+            lost_line_events,
         };
         let control = Control {
             sender,
@@ -179,6 +191,7 @@ impl<F: Float> Renderer<F> {
             start: self.frame,
             frames,
             skipped: &self.skipped,
+            lost_line_events: &self.lost_line_events,
         };
         self.pool.for_each_with(
             &instance.schedule,

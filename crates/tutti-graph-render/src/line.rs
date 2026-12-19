@@ -1,0 +1,604 @@
+//! The delay lines: an audio ring and an event list for each line source, which outlive the
+//! instances that use them, and [`LineStorage`], which keeps them on the control side.
+//!
+//! A line is fed once per block by the operation right after its feeder, and read by its taps after
+//! that (V2). Its state is in an `AtomicRefCell`: the feed borrows it to write, a tap to read, and the
+//! plan proves the two never meet (R92).
+
+use atomic_refcell::AtomicRefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
+use tutti_events::Timed;
+use tutti_graph_memory::{Allocation, Buffer, Memory};
+use tutti_graph_node::EventSource;
+use tutti_graph_spec::{AudioLineSource, Port};
+use tutti_rt_metrics::SharedCounter;
+use tutti_ump::Ump;
+use tutti_units::Samples;
+
+/// The ring of an audio delay line: `capacity` frames of each of `channels` planes, frame `u` in
+/// slot `u % capacity` (D60).
+///
+/// One ring serves every instance of its line while it is wide and long enough, so a plan that only
+/// moves a tap keeps the line's contents. A line that must be longer gets a larger ring that reads
+/// the frames before its first feed from the ring before it, until its taps no longer reach them
+/// (R107).
+pub(crate) struct AudioRing<F: Float> {
+    capacity: usize,
+    channels: ChannelCount,
+    state: AtomicRefCell<AudioRingState<F>>,
+}
+
+struct AudioRingState<F: Float> {
+    /// The planes, one after another, each `capacity` frames.
+    data: Buffer<F>,
+    /// The first frame fed to this ring; `None` before its first feed.
+    switch: Option<u64>,
+    /// The frame after the last frame fed.
+    fed_end: u64,
+    /// The frame after the last block fed as sound: every frame from here on is zero in the ring.
+    sound_until: u64,
+    /// The ring this one replaced, read for the frames before `switch`.
+    older: Option<Arc<AudioRing<F>>>,
+}
+
+impl<F: Float> AudioRing<F> {
+    /// A ring of `capacity` frames of `channels` over `allocation`, which is zeros, after `older`.
+    pub(crate) fn new(
+        allocation: Allocation,
+        channels: ChannelCount,
+        capacity: usize,
+        older: Option<Arc<Self>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            capacity,
+            channels,
+            state: AtomicRefCell::new(AudioRingState {
+                data: allocation.into_buffer((channels.count() * capacity).max(1)),
+                switch: None,
+                fed_end: 0,
+                sound_until: 0,
+                older,
+            }),
+        })
+    }
+
+    /// Whether this ring holds a line of `length` frames at `channels`, with `block` frames being fed.
+    pub(crate) fn fits(&self, channels: ChannelCount, length: usize, block: usize) -> bool {
+        self.channels == channels && self.capacity >= length + block
+    }
+
+    /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The line's
+    /// length is `length`: the link to the older ring is let go once no tap reaches before `switch`.
+    pub(crate) fn feed(
+        &self,
+        start: u64,
+        frames: usize,
+        length: usize,
+        source: Option<Planes<'_, F>>,
+    ) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let switch = *state.switch.get_or_insert(start);
+        if state.older.is_some() && start >= switch.saturating_add(length as u64) {
+            // `LineStorage` keeps a clone of every replaced ring, so this drop never frees it.
+            state.older = None;
+        }
+        let capacity = self.capacity;
+        match source {
+            Some(planes) => {
+                for (channel, plane) in planes.iter().enumerate() {
+                    let ring = ring_plane(state.data.as_mut_slice(), channel, capacity);
+                    write_wrapped(ring, start, frames, Some(plane));
+                }
+                state.sound_until = start + frames as u64;
+            }
+            // A ring that has taken a whole ring of silence since its last sound is zeros already.
+            None if start < state.sound_until.saturating_add(capacity as u64) => {
+                for channel in 0..self.channels.count() {
+                    let ring = ring_plane(state.data.as_mut_slice(), channel, capacity);
+                    write_wrapped(ring, start, frames, None);
+                }
+            }
+            None => {}
+        }
+        state.fed_end = start + frames as u64;
+    }
+
+    /// Whether the `frames` frames that a tap of `length` reads at block start `start` may hold sound.
+    pub(crate) fn has_sound(&self, start: u64, frames: usize, length: usize) -> bool {
+        let span = Span::new(start, frames, length);
+        let mut sound = false;
+        self.walk(span.first, span.end, &mut |segment| {
+            if let Segment::Copy { from, ring, .. } = segment {
+                sound |= from < ring.sound_until;
+            }
+        });
+        sound
+    }
+
+    /// Writes into `target` the `frames` frames that a tap of `length` reads at block start `start`:
+    /// frame `start + i - length` of the stream, or silence where no ring has it (D59).
+    pub(crate) fn read(
+        &self,
+        start: u64,
+        frames: usize,
+        length: usize,
+        target: &mut PlanesMut<'_, F>,
+    ) {
+        let span = Span::new(start, frames, length);
+        for plane in target.iter_mut() {
+            fill_zero(plane.get_mut(..span.lead).unwrap_or_default());
+        }
+        let index = |frame: u64| span.lead + (frame - span.first) as usize;
+        self.walk(span.first, span.end, &mut |segment| match segment {
+            Segment::Copy {
+                from,
+                to,
+                ring,
+                capacity,
+            } => {
+                for (channel, plane) in target.iter_mut().enumerate() {
+                    let data = ring.data.as_slice();
+                    let data = data.get(channel * capacity..(channel + 1) * capacity);
+                    let out = plane.get_mut(index(from)..index(to)).unwrap_or_default();
+                    read_wrapped(data.unwrap_or_default(), from, out);
+                }
+            }
+            Segment::Zero { from, to } => {
+                for plane in target.iter_mut() {
+                    fill_zero(plane.get_mut(index(from)..index(to)).unwrap_or_default());
+                }
+            }
+        });
+    }
+
+    /// Visits the frames `from..to` of the stream, newest ring first: what this ring holds, then
+    /// silence for what it has let go, then the older ring for the frames before its first feed. The
+    /// chain is as deep as the rings `LineStorage` linked when the instance was built, and only
+    /// shortens on the audio thread. Every ring of a chain has the width of the newest.
+    fn walk(&self, from: u64, to: u64, visit: &mut impl FnMut(Segment<'_, F>)) {
+        if from >= to {
+            return;
+        }
+        let state = self.state.borrow();
+        let Some(switch) = state.switch else {
+            match &state.older {
+                Some(older) => older.walk(from, to, visit),
+                None => visit(Segment::Zero { from, to }),
+            }
+            return;
+        };
+        let kept = switch.max(state.fed_end.saturating_sub(self.capacity as u64));
+        // Frames this ring holds. A tap reads no frame past the frames fed, as its feeder comes first.
+        let (low, high) = (from.max(kept), to.min(state.fed_end));
+        if low < high {
+            visit(Segment::Copy {
+                from: low,
+                to: high,
+                ring: &state,
+                capacity: self.capacity,
+            });
+        }
+        // Frames not fed yet: none, when the feeder came first.
+        let low = from.max(state.fed_end);
+        if low < to {
+            visit(Segment::Zero { from: low, to });
+        }
+        // Frames fed here that the ring has let go.
+        let (low, high) = (from.max(switch), to.min(kept));
+        if low < high {
+            visit(Segment::Zero {
+                from: low,
+                to: high,
+            });
+        }
+        // Frames before this ring's first feed.
+        let high = to.min(switch);
+        if from < high {
+            match &state.older {
+                Some(older) => older.walk(from, high, visit),
+                None => visit(Segment::Zero { from, to: high }),
+            }
+        }
+    }
+}
+
+/// The frames of the stream a tap reads in one block: the first `lead` frames of the block are
+/// before frame 0 and silent, and the rest are frames `first..end`.
+struct Span {
+    lead: usize,
+    first: u64,
+    end: u64,
+}
+
+impl Span {
+    fn new(start: u64, frames: usize, length: usize) -> Self {
+        let (frames, length) = (frames as u64, length as u64);
+        let lead = length.saturating_sub(start).min(frames);
+        Self {
+            lead: lead as usize,
+            first: start.saturating_sub(length),
+            end: (start + frames).saturating_sub(length),
+        }
+    }
+}
+
+/// A run of frames a tap reads: from one ring, or silence.
+enum Segment<'a, F: Float> {
+    Copy {
+        from: u64,
+        to: u64,
+        ring: &'a AudioRingState<F>,
+        /// The capacity of that ring, which an older ring of the chain does not share.
+        capacity: usize,
+    },
+    Zero {
+        from: u64,
+        to: u64,
+    },
+}
+
+/// Writes `frames` frames of `source`, or zeros when it is `None`, into `ring` from slot
+/// `start % ring.len()`, wrapping once: a block is never longer than the ring.
+fn write_wrapped<F: Float>(ring: &mut [F], start: u64, frames: usize, source: Option<&[F]>) {
+    let len = ring.len();
+    if len == 0 {
+        return;
+    }
+    let first = (start % len as u64) as usize;
+    let frames = frames.min(len);
+    let (tail, head) = ring.split_at_mut(first);
+    let (now, then) = (frames.min(head.len()), frames.saturating_sub(head.len()));
+    match source {
+        Some(source) => {
+            let (early, late) = source.split_at(now.min(source.len()));
+            head.iter_mut()
+                .zip(early)
+                .for_each(|(slot, sample)| *slot = *sample);
+            tail.iter_mut()
+                .zip(late)
+                .take(then)
+                .for_each(|(slot, sample)| *slot = *sample);
+        }
+        None => {
+            fill_zero(head.get_mut(..now).unwrap_or_default());
+            fill_zero(tail.get_mut(..then).unwrap_or_default());
+        }
+    }
+}
+
+/// Reads `target.len()` frames from `ring` from slot `start % ring.len()`, wrapping once.
+fn read_wrapped<F: Float>(ring: &[F], start: u64, target: &mut [F]) {
+    let len = ring.len();
+    if len == 0 {
+        return;
+    }
+    let first = (start % len as u64) as usize;
+    let (tail, head) = ring.split_at(first);
+    let (now, then) = target.split_at_mut(target.len().min(head.len()));
+    now.iter_mut()
+        .zip(head)
+        .for_each(|(sample, slot)| *sample = *slot);
+    then.iter_mut()
+        .zip(tail)
+        .for_each(|(sample, slot)| *sample = *slot);
+}
+
+/// The plane of `channel` in the data of a ring of `capacity` frames.
+fn ring_plane<F>(data: &mut [F], channel: usize, capacity: usize) -> &mut [F] {
+    data.get_mut(channel * capacity..(channel + 1) * capacity)
+        .unwrap_or_default()
+}
+
+fn fill_zero<F: Float>(samples: &mut [F]) {
+    samples.fill(F::ZERO);
+}
+
+/// The list of an event delay line: the events fed and the frame each was fed at, oldest first, in
+/// a ring of `capacity` slots (D60).
+pub(crate) struct EventList {
+    capacity: usize,
+    state: AtomicRefCell<EventListState>,
+}
+
+struct EventListState {
+    frames: Buffer<u64>,
+    values: Buffer<Ump>,
+    head: usize,
+    len: usize,
+    /// The longest length the line has had: an event is kept this long, so a longer tap finds it.
+    horizon: u64,
+    /// The list this one replaced, whose events and horizon the first feed takes.
+    older: Option<Arc<EventList>>,
+}
+
+impl EventListState {
+    /// The frame and the value of the `i`th event kept, oldest first.
+    fn get(&self, i: usize, capacity: usize) -> Option<(u64, Ump)> {
+        if i >= self.len {
+            return None;
+        }
+        let slot = (self.head + i) % capacity;
+        Some((
+            *self.frames.as_slice().get(slot)?,
+            *self.values.as_slice().get(slot)?,
+        ))
+    }
+
+    /// Keeps an event as the newest; refused when the list is full.
+    fn push(&mut self, frame: u64, value: Ump, capacity: usize) -> bool {
+        if self.len >= capacity {
+            return false;
+        }
+        let slot = (self.head + self.len) % capacity;
+        match (
+            self.frames.as_mut_slice().get_mut(slot),
+            self.values.as_mut_slice().get_mut(slot),
+        ) {
+            (Some(at), Some(kept)) => {
+                *at = frame;
+                *kept = value;
+                self.len += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Lets the oldest event go.
+    fn pop(&mut self, capacity: usize) {
+        if self.len > 0 {
+            self.head = (self.head + 1) % capacity;
+            self.len -= 1;
+        }
+    }
+
+    /// Keeps an event fed at `frame` in the block at `start`. A full list lets its oldest event go
+    /// when no tap of the line's `length` reaches it any more; otherwise the event is lost and counted.
+    fn keep(
+        &mut self,
+        frame: u64,
+        value: Ump,
+        start: u64,
+        length: u64,
+        capacity: usize,
+        lost: &SharedCounter<u64>,
+    ) {
+        if self.push(frame, value, capacity) {
+            return;
+        }
+        match self.get(0, capacity) {
+            Some((oldest, _)) if oldest.saturating_add(length) < start => {
+                self.pop(capacity);
+                self.push(frame, value, capacity);
+            }
+            _ => lost.add(1),
+        }
+    }
+}
+
+impl EventList {
+    /// A list of `capacity` slots over two allocations, which are zeros, after `older`.
+    pub(crate) fn new(
+        frames: Allocation,
+        values: Allocation,
+        capacity: usize,
+        older: Option<Arc<Self>>,
+    ) -> Arc<Self> {
+        let capacity = capacity.max(1);
+        Arc::new(Self {
+            capacity,
+            state: AtomicRefCell::new(EventListState {
+                frames: frames.into_buffer(capacity),
+                values: values.into_buffer(capacity),
+                head: 0,
+                len: 0,
+                horizon: 0,
+                older,
+            }),
+        })
+    }
+
+    /// Whether this list holds `needed` events.
+    pub(crate) fn fits(&self, needed: usize) -> bool {
+        self.capacity >= needed
+    }
+
+    /// Feeds the events of the block at `start` for a line of `length`: the first feed takes the
+    /// events and the horizon of the older list, events past the horizon go, and each event is kept.
+    /// An event the list cannot keep is counted in `lost`.
+    pub(crate) fn feed(
+        &self,
+        start: u64,
+        length: usize,
+        events: &[Timed<Ump>],
+        lost: &SharedCounter<u64>,
+    ) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let (capacity, length) = (self.capacity, length as u64);
+        state.horizon = state.horizon.max(length);
+        if let Some(older) = state.older.take() {
+            let old = older.state.borrow();
+            state.horizon = state.horizon.max(old.horizon);
+            for i in 0..old.len {
+                if let Some((frame, value)) = old.get(i, older.capacity) {
+                    state.keep(frame, value, start, length, capacity, lost);
+                }
+            }
+            // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
+        }
+        while let Some((oldest, _)) = state.get(0, capacity) {
+            if oldest.saturating_add(state.horizon) >= start {
+                break;
+            }
+            state.pop(capacity);
+        }
+        for event in events {
+            let frame = start + event.offset.get() as u64;
+            state.keep(frame, event.value, start, length, capacity, lost);
+        }
+    }
+
+    /// Writes into `slots` the events that a tap of `length` reads in the `frames` frames of the block
+    /// at `start`, in order, and returns how many. An event past the slots is counted in `lost`.
+    pub(crate) fn read(
+        &self,
+        start: u64,
+        frames: usize,
+        length: usize,
+        slots: &mut [Timed<Ump>],
+        lost: &SharedCounter<u64>,
+    ) -> usize {
+        let state = self.state.borrow();
+        let length = length as u64;
+        let (low, high) = (
+            start.saturating_sub(length),
+            (start + frames as u64).saturating_sub(length),
+        );
+        let mut written = 0;
+        for i in 0..state.len {
+            let Some((frame, value)) = state.get(i, self.capacity) else {
+                break;
+            };
+            if frame >= high {
+                break;
+            }
+            if frame < low {
+                continue;
+            }
+            let offset = Samples::new((frame + length - start) as usize);
+            match slots.get_mut(written) {
+                Some(slot) => {
+                    *slot = Timed { offset, value };
+                    written += 1;
+                }
+                None => lost.add(1),
+            }
+        }
+        written
+    }
+}
+
+/// The delay lines of a graph, by line source: what outlives every instance that uses them. The
+/// graph keeps it on the control side and lends it to [`Instance::new`](crate::Instance::new),
+/// which takes the lines a plan needs from it and adds the ones it lacks.
+///
+/// A ring or list that a larger one replaced, or that no plan uses any more, waits here until
+/// nothing else holds it: [`reclaim`](Self::reclaim) then gives its memory back. The audio thread
+/// never frees one.
+pub struct LineStorage<F: Float> {
+    pub(crate) audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
+    pub(crate) events: BTreeMap<Port<EventSource>, Arc<EventList>>,
+    retired_audio: Vec<Arc<AudioRing<F>>>,
+    retired_events: Vec<Arc<EventList>>,
+}
+
+impl<F: Float> core::fmt::Debug for LineStorage<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LineStorage")
+            .field("lines", &self.len())
+            .field("retired", &self.retired_len())
+            .finish()
+    }
+}
+
+impl<F: Float> Default for LineStorage<F> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<F: Float> LineStorage<F> {
+    /// No line.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            audio: BTreeMap::new(),
+            events: BTreeMap::new(),
+            retired_audio: Vec::new(),
+            retired_events: Vec::new(),
+        }
+    }
+
+    /// The number of audio and event lines of the last instance built.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.audio.len() + self.events.len()
+    }
+
+    /// Whether the last instance built has no line.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The rings and lists replaced or unused that [`reclaim`](Self::reclaim) has not freed yet.
+    #[must_use]
+    pub fn retired_len(&self) -> usize {
+        self.retired_audio.len() + self.retired_events.len()
+    }
+
+    /// Gives back to `memory` every retired ring and list that nothing else holds any more: no
+    /// instance, and no newer ring that still reads it.
+    ///
+    /// # Panics
+    ///
+    /// If `memory` is not the memory the lines were made from.
+    pub fn reclaim(&mut self, memory: &mut Memory) {
+        let audio = std::mem::take(&mut self.retired_audio);
+        for ring in audio {
+            match Arc::try_unwrap(ring) {
+                Ok(ring) => memory.free(ring.state.into_inner().data.into_allocation()),
+                Err(ring) => self.retired_audio.push(ring),
+            }
+        }
+        let events = std::mem::take(&mut self.retired_events);
+        for list in events {
+            match Arc::try_unwrap(list) {
+                Ok(list) => {
+                    let state = list.state.into_inner();
+                    memory.free(state.frames.into_allocation());
+                    memory.free(state.values.into_allocation());
+                }
+                Err(list) => self.retired_events.push(list),
+            }
+        }
+    }
+
+    /// Retires every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
+    pub fn retire_all(&mut self) {
+        let audio = std::mem::take(&mut self.audio);
+        self.retired_audio.extend(audio.into_values());
+        let events = std::mem::take(&mut self.events);
+        self.retired_events.extend(events.into_values());
+    }
+
+    /// Replaces the lines with `audio` and `events`, retiring every one they no longer hold.
+    pub(crate) fn replace(
+        &mut self,
+        audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
+        events: BTreeMap<Port<EventSource>, Arc<EventList>>,
+    ) {
+        for (source, ring) in std::mem::replace(&mut self.audio, audio) {
+            if !self
+                .audio
+                .get(&source)
+                .is_some_and(|new| Arc::ptr_eq(new, &ring))
+            {
+                self.retired_audio.push(ring);
+            }
+        }
+        for (source, list) in std::mem::replace(&mut self.events, events) {
+            if !self
+                .events
+                .get(&source)
+                .is_some_and(|new| Arc::ptr_eq(new, &list))
+            {
+                self.retired_events.push(list);
+            }
+        }
+    }
+}

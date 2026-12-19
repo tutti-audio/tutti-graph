@@ -45,6 +45,8 @@ tutti-rt-metrics.workspace = true
 tutti-rt-seqlock.workspace = true
 # The records nodes log, flushed into one channel per participant.
 tutti-rt-log.workspace = true
+# The state of a delay line: fed by one operation, read by its taps, borrowed at run time.
+atomic_refcell.workspace = true
 # The stack tables of a call.
 arrayvec.workspace = true
 # The time a node's call takes.

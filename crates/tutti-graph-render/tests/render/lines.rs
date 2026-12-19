@@ -1,0 +1,377 @@
+//! Delay lines (D59, D60, R106 to R108): a tap reads its source a length back, a line that fits keeps
+//! its ring across a swap, a longer line reads the frames before the swap from the old ring, the
+//! control side frees an old ring once the audio side lets it go, and the events of a line come out
+//! a length later, across a swap too.
+
+use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use tutti_buffers::ChannelMap;
+use tutti_events::Timed;
+use tutti_graph_node::{AudioInput, AudioOutput, Declaration, FixedRate, Io};
+use tutti_graph_spec::{NodeKey, Port};
+use tutti_ump::Ump;
+use tutti_units::{Latency, Samples};
+
+/// A graph whose output is its source delayed: S writes `u + 1` at frame `u` in each block whose
+/// start `sounds`, and marks the others silent; M reads S directly and a node of latency `length`, so the
+/// direct wire waits `length` frames on a line of S. M writes what it reads from S, or 1 for a block
+/// in which that input is silent when `flag_silence`.
+struct Delayed {
+    source: Port<AudioOutput>,
+    late_input: Port<AudioInput>,
+    late_key: u64,
+}
+
+fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: bool) -> Delayed {
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut next = 0u64;
+    let source = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let silent = !sounds(next);
+            let (_, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(out);
+            let plane = planes.plane_mut(0);
+            for (i, sample) in plane.iter_mut().enumerate() {
+                *sample = if silent {
+                    0.0
+                } else {
+                    (next + i as u64 + 1) as f32
+                };
+            }
+            next += plane.len() as u64;
+            if silent {
+                io.mark_audio_output_silent(out);
+            }
+        }),
+    );
+    let declaration = declare()
+        .audio_input(ChannelMap::MONO)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [direct, late] = declaration.audio_inputs().indices().unwrap();
+    let [mixed] = declaration.audio_outputs().indices().unwrap();
+    let mix = rig.add(
+        3,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let silent = io.audio_input_is_silent(direct);
+            let (inputs, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(mixed);
+            let target = planes.plane_mut(0);
+            if flag_silence {
+                target.fill(if silent { 1.0 } else { 0.0 });
+            } else {
+                target.copy_from_slice(inputs.get(direct).plane(0));
+            }
+        }),
+    );
+    let source = Port::new(source, out);
+    rig.audio(source, Port::new(mix, direct));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(mix, mixed), output);
+    let mut graph = Delayed {
+        source,
+        late_input: Port::new(mix, late),
+        late_key: 0,
+    };
+    relengthen(rig, &mut graph, length);
+    graph
+}
+
+/// Replaces the late node with one of latency `length`, under a new key.
+fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
+    if graph.late_key != 0 {
+        rig.remove(NodeKey::new(graph.late_key));
+    }
+    graph.late_key = if graph.late_key == 0 {
+        10
+    } else {
+        graph.late_key + 1
+    };
+    let declaration = Declaration::new(Latency::new(Samples::new(length)).unwrap())
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let late = rig.add(
+        graph.late_key,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(0.0);
+        }),
+    );
+    rig.audio(graph.source, Port::new(late, input));
+    rig.audio(Port::new(late, out), graph.late_input);
+}
+
+fn always(_: u64) -> bool {
+    true
+}
+
+/// The output's frames, mono.
+fn output(rig: &mut Rig, frames: usize) -> Vec<f32> {
+    rig.render(frames)
+        .remove(&NodeKey::new(9))
+        .unwrap()
+        .remove(0)
+}
+
+/// The source delayed by `length` at frames `from..to`: `u - length + 1`, or 0 where `u - length`
+/// is not a frame of `kept`.
+fn expected(from: u64, to: u64, length: u64, kept: core::ops::Range<u64>) -> Vec<f32> {
+    (from..to)
+        .map(|u| match u.checked_sub(length) {
+            Some(frame) if kept.contains(&frame) => (frame + 1) as f32,
+            _ => 0.0,
+        })
+        .collect()
+}
+
+#[test]
+fn a_tap_reads_its_source_its_length_back_and_silence_before_frame_0() {
+    let mut rig = Rig::new(0);
+    delayed(&mut rig, 24, always, false);
+    rig.commit();
+    assert_eq!(output(&mut rig, 96), expected(0, 96, 24, 0..u64::MAX));
+    assert_eq!(rig.lines().len(), 1);
+}
+
+#[test]
+fn a_shorter_line_keeps_its_ring_and_reads_the_frames_before_the_swap() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    relengthen(&mut rig, &mut graph, 10);
+    rig.commit();
+    assert_eq!(rig.lines().retired_len(), 0, "the ring fits and is kept");
+    assert_eq!(output(&mut rig, 48), expected(48, 96, 10, 0..u64::MAX));
+}
+
+#[test]
+fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    // The old ring holds 24 + 16 frames, 8..48; a line of 30 needs 46.
+    relengthen(&mut rig, &mut graph, 30);
+    rig.commit();
+    assert_eq!(rig.lines().retired_len(), 1, "the line has a new ring");
+    assert_eq!(output(&mut rig, 64), expected(48, 112, 30, 0..u64::MAX));
+}
+
+#[test]
+fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    // At the swap the old ring holds frames 8..48: a tap of 50 finds 8 on, and silence before.
+    relengthen(&mut rig, &mut graph, 50);
+    rig.commit();
+    assert_eq!(output(&mut rig, 64), expected(48, 112, 50, 8..u64::MAX));
+}
+
+#[test]
+fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    relengthen(&mut rig, &mut graph, 30);
+    rig.commit();
+    let before = rig.memory().allocated();
+    // The new ring reads the old one until the block that starts at 48 + 30.
+    output(&mut rig, 32);
+    rig.free_returned();
+    assert_eq!(
+        rig.lines().retired_len(),
+        1,
+        "the tap still reads the old ring"
+    );
+    output(&mut rig, 16);
+    rig.free_returned();
+    assert_eq!(rig.lines().retired_len(), 0);
+    assert!(
+        rig.memory().allocated() < before,
+        "the old ring's range is free"
+    );
+}
+
+#[test]
+fn a_swap_of_lines_allocates_and_frees_nothing_on_the_audio_thread() {
+    let mut rig = Rig::new(2);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    rig.render_without_allocating(48);
+    relengthen(&mut rig, &mut graph, 30);
+    rig.commit();
+    // Through the first feed of the new ring and the block that lets the old one go.
+    rig.render_without_allocating(64);
+}
+
+#[test]
+fn lines_render_the_same_bits_at_any_participant_count() {
+    let run = |workers| {
+        let mut rig = Rig::new(workers);
+        let mut graph = delayed(&mut rig, 24, always, false);
+        rig.commit();
+        let mut frames = output(&mut rig, 48);
+        relengthen(&mut rig, &mut graph, 50);
+        rig.commit();
+        frames.extend(output(&mut rig, 64));
+        frames.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    assert_eq!(run(0), run(3));
+}
+
+#[test]
+fn a_tap_is_silent_exactly_when_every_frame_it_reads_was_fed_as_silence() {
+    let mut rig = Rig::new(0);
+    // The source sounds in frames 0..16 only; the tap of 24 reads them in the blocks at 16 and 32.
+    delayed(&mut rig, 24, |start| start == 0, true);
+    rig.commit();
+    let flags: Vec<f32> = output(&mut rig, 5 * BLOCK)
+        .chunks(BLOCK)
+        .map(|block| block[0])
+        .collect();
+    assert_eq!(flags, [1.0, 0.0, 0.0, 1.0, 1.0]);
+}
+
+/// An event graph: S pushes an event tagged `f` at each frame `f` of `frames`, and a node of
+/// latency `length` makes the wire from S to the sink wait on a line. The sink writes each event's
+/// tag at the frame it arrives at.
+struct EventDelayed {
+    audio: Delayed,
+}
+
+fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed {
+    let declaration = declare()
+        .audio_output(ChannelMap::MONO)
+        .event_output(FixedRate::new(2).unwrap())
+        .build()
+        .unwrap();
+    let [audio] = declaration.audio_outputs().indices().unwrap();
+    let [events] = declaration.event_outputs().indices().unwrap();
+    let mut next = 0u64;
+    let source = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let block = io.block_frames().get() as u64;
+            {
+                let (_, mut outputs) = io.audio();
+                outputs.get_mut(audio).plane_mut(0).fill(0.0);
+            }
+            let mut writer = io.event_output(events);
+            for &frame in frames
+                .iter()
+                .filter(|&&f| (next..next + block).contains(&f))
+            {
+                let _ = writer.push(Timed {
+                    offset: Samples::new((frame - next) as usize),
+                    value: Ump::masked([frame as u32, 0, 0, 0]),
+                });
+            }
+            next += block;
+        }),
+    );
+    let declaration = declare()
+        .audio_input(ChannelMap::MONO)
+        .event_input()
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [late] = declaration.audio_inputs().indices().unwrap();
+    let [input] = declaration.event_inputs().indices().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let sink = rig.add(
+        3,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let mut seen = [0.0f32; BLOCK];
+            for event in io.event_input(input).iter() {
+                if let Some(slot) = seen.get_mut(event.offset.get()) {
+                    *slot = event.value.words()[0] as f32;
+                }
+            }
+            let (_, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(out);
+            let target = planes.plane_mut(0);
+            target.copy_from_slice(&seen[..target.len()]);
+        }),
+    );
+    rig.event(Port::new(source, events), Port::new(sink, input));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(sink, out), output);
+    let mut graph = EventDelayed {
+        audio: Delayed {
+            source: Port::new(source, audio),
+            late_input: Port::new(sink, late),
+            late_key: 0,
+        },
+    };
+    relengthen(rig, &mut graph.audio, length);
+    graph
+}
+
+/// The frames of `output`, counted from `from`, that hold an event, with the event's tag.
+fn arrivals(output: &[f32], from: u64) -> Vec<(u64, u32)> {
+    output
+        .iter()
+        .enumerate()
+        .filter(|(_, tag)| **tag != 0.0)
+        .map(|(i, tag)| (from + i as u64, *tag as u32))
+        .collect()
+}
+
+#[test]
+fn an_event_line_delivers_each_event_its_length_later() {
+    let mut rig = Rig::new(0);
+    event_delayed(&mut rig, 24, vec![5, 20, 37]);
+    rig.commit();
+    let frames = output(&mut rig, 96);
+    assert_eq!(arrivals(&frames, 0), [(29, 5), (44, 20), (61, 37)]);
+}
+
+#[test]
+fn the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_length() {
+    let mut rig = Rig::new(0);
+    let mut graph = event_delayed(&mut rig, 24, vec![20, 30]);
+    rig.commit();
+    // Both events are fed before the swap at 32 and are due after it.
+    assert!(arrivals(&output(&mut rig, 32), 0).is_empty());
+    // A list of rate 2 for 24 frames holds 2 · 3 events; for 60 frames it needs 2 · 5.
+    relengthen(&mut rig, &mut graph.audio, 60);
+    rig.commit();
+    assert_eq!(rig.lines().retired_len(), 1, "the line has a new list");
+    let frames = output(&mut rig, 96);
+    assert_eq!(arrivals(&frames, 32), [(80, 20), (90, 30)]);
+    assert_eq!(rig.control_metrics().lost_line_events(), 0);
+}
+
+#[test]
+fn a_frame_fed_as_silence_reads_as_zero_after_the_ring_comes_round() {
+    let mut rig = Rig::new(0);
+    // Sound in the blocks at 0 and 48 only. The ring of 24 + 16 frames puts frames 40..48 in the
+    // slots of frames 0..8, so the block at 64 reads silence fed over the sound of a lap before.
+    delayed(&mut rig, 24, |start| start == 0 || start == 48, false);
+    rig.commit();
+    let frames = output(&mut rig, 80);
+    let sound = |frame: u64| [0..16, 48..64].iter().any(|range| range.contains(&frame));
+    let expected: Vec<f32> = (0..80u64)
+        .map(|u| match u.checked_sub(24) {
+            Some(frame) if sound(frame) => (frame + 1) as f32,
+            _ => 0.0,
+        })
+        .collect();
+    assert_eq!(frames, expected);
+}

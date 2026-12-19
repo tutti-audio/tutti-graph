@@ -8,7 +8,9 @@ use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSourc
 use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
 use tutti_graph_plan::{Strategy, Weights, compile};
 use tutti_graph_pool::ThreadPoolBuilder;
-use tutti_graph_render::{Control, Instance, NodeHandle, NodeMetrics, NodeState, Renderer};
+use tutti_graph_render::{
+    Control, Instance, LineStorage, NodeHandle, NodeMetrics, NodeState, Renderer,
+};
 use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 use tutti_rt_log::{LevelFilter, MaxLevel, Record};
 use tutti_rt_seqlock::Generation;
@@ -31,6 +33,7 @@ pub(crate) struct Rig {
     nodes: BTreeMap<NodeKey, NodeHandle<f32>>,
     pub(crate) metrics: BTreeMap<NodeKey, NodeMetrics>,
     memory: Memory,
+    lines: LineStorage<f32>,
     pub(crate) renderer: Renderer<f32>,
     pub(crate) control: Control<f32>,
     config: RenderConfig,
@@ -65,6 +68,7 @@ impl Rig {
             nodes: BTreeMap::new(),
             metrics: BTreeMap::new(),
             memory: Memory::new(),
+            lines: LineStorage::new(),
             renderer,
             control,
             config: config(),
@@ -113,9 +117,7 @@ impl Rig {
 
     /// As [`commit`](Self::commit), with `floors` under the event sources.
     pub(crate) fn commit_with(&mut self, floors: &tutti_graph_spec::RateFloors) -> Generation {
-        while let Some(old) = self.control.take_back() {
-            old.free(&mut self.memory);
-        }
+        self.free_returned();
         self.generation += 1;
         let generation = Generation::new(self.generation);
         let plan = compile(
@@ -129,6 +131,7 @@ impl Rig {
             plan,
             &self.config,
             &self.nodes,
+            &mut self.lines,
             &mut self.memory,
             generation,
         )
@@ -192,6 +195,11 @@ impl Rig {
 }
 
 impl Rig {
+    /// The rig's delay lines.
+    pub(crate) fn lines(&self) -> &LineStorage<f32> {
+        &self.lines
+    }
+
     /// The rig's memory.
     pub(crate) fn memory(&mut self) -> &mut Memory {
         &mut self.memory
@@ -202,6 +210,7 @@ impl Rig {
         while let Some(old) = self.control.take_back() {
             old.free(&mut self.memory);
         }
+        self.lines.reclaim(&mut self.memory);
     }
 
     /// The instance of the topology as it is, built against the rig's memory.
@@ -217,6 +226,7 @@ impl Rig {
             plan,
             &self.config,
             &self.nodes,
+            &mut self.lines,
             &mut self.memory,
             Generation::new(0),
         )
@@ -229,5 +239,12 @@ impl Rig {
         self.topology.remove(key).unwrap();
         self.nodes.remove(&key);
         self.metrics.remove(&key);
+    }
+}
+
+impl Rig {
+    /// The renderer's metrics.
+    pub(crate) fn control_metrics(&self) -> &tutti_graph_render::Metrics {
+        self.control.metrics()
     }
 }

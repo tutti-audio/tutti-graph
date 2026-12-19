@@ -12,6 +12,12 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   the renderer gives the one it replaces back through [`Control::take_back`], whole, and the
   control side frees its ranges with [`Instance::free`]. Once the renderer runs an instance it
   publishes the instance's `Generation`, read with [`Metrics::adopted_generation`].
+- **A delay line outlives the instances that use it.** `LineStorage` keeps each line's ring or list
+  on the control side. A line that still fits keeps its ring and its contents; a longer one gets a
+  larger ring that reads the frames before the swap from the old ring until no tap reaches them, so
+  a tap returns its source's stream exactly for every frame the old ring had. A new line, or an
+  audio line of a new width, starts silent. A replaced ring is freed by `LineStorage::reclaim` once
+  nothing holds it, never on the audio thread.
 - **An event port's rate spans the swap.** Each event source's ring is checked against the plan's
   push limit and is as large as the port's value, and at adoption the renderer copies into it the
   frames the same node's port kept in the instance it replaces. A node new to the plan starts
