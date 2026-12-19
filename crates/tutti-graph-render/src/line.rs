@@ -6,6 +6,7 @@
 //! plan proves the two never meet.
 
 use atomic_refcell::AtomicRefCell;
+use bytemuck::Zeroable;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
@@ -43,6 +44,20 @@ struct AudioRingState<F: Float> {
     older: Option<Arc<AudioRing<F>>>,
 }
 
+impl<F: Float> AudioRingState<F> {
+    /// Links past the older rings that were never fed, to the ring they would have read: a ring
+    /// never fed holds nothing. `LineStorage` keeps a clone of each, so neither the drop nor the
+    /// clone frees.
+    fn link_past_unfed_rings(&mut self) {
+        while let Some(next) = self.older.as_ref().and_then(|older| {
+            let older = older.state.borrow();
+            older.switch.is_none().then(|| older.older.clone())
+        }) {
+            self.older = next;
+        }
+    }
+}
+
 impl<F: Float> AudioRing<F> {
     /// A ring of `capacity` frames of `channels` over `data`, which is zeros and holds them, after
     /// `older`.
@@ -76,14 +91,7 @@ impl<F: Float> AudioRing<F> {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         if state.switch.is_none() {
-            // A ring never fed holds nothing: link past it to the ring it would have read.
-            // `LineStorage` keeps a clone of each, so neither the drop nor the clone frees.
-            while let Some(next) = state.older.as_ref().and_then(|older| {
-                let older = older.state.borrow();
-                older.switch.is_none().then(|| older.older.clone())
-            }) {
-                state.older = next;
-            }
+            state.link_past_unfed_rings();
         }
         let switch = *state.switch.get_or_insert(start);
         // A tap of this ring reaches back at most its capacity: once it is fed that far past the
@@ -92,6 +100,18 @@ impl<F: Float> AudioRing<F> {
             // `LineStorage` keeps a clone of every replaced ring, so this drop never frees it.
             state.older = None;
         }
+        self.write(state, start, frames, source);
+        state.fed_end = start + frames as u64;
+    }
+
+    /// Writes the block into the ring's planes: `source`'s planes, or zeros.
+    fn write(
+        &self,
+        state: &mut AudioRingState<F>,
+        start: u64,
+        frames: usize,
+        source: Option<Planes<'_, F>>,
+    ) {
         let capacity = self.capacity;
         match source {
             Some(planes) => {
@@ -110,7 +130,6 @@ impl<F: Float> AudioRing<F> {
             }
             None => {}
         }
-        state.fed_end = start + frames as u64;
     }
 
     /// Whether the `frames` frames that a tap of `length` reads at block start `start` may hold sound.
@@ -232,7 +251,7 @@ impl Span {
     }
 }
 
-/// A run of frames a tap reads: from one ring, or silence.
+/// A span of frames a tap reads: from one ring, or silence.
 enum Segment<'a, F: Float> {
     Copy {
         from: u64,
@@ -303,9 +322,25 @@ fn fill_zero<F: Float>(samples: &mut [F]) {
     samples.fill(F::ZERO);
 }
 
-/// An event a line keeps: the frame it was fed at, the generation of the plan that fed it, and the
-/// event.
-pub(crate) type Kept = (u64, u32, Ump);
+/// An event a line keeps.
+#[derive(Clone, Copy, Zeroable)]
+pub(crate) struct Kept {
+    /// The frame it was fed at.
+    frame: u64,
+    /// The raw generation of the plan that fed it.
+    plan: u32,
+    event: Ump,
+}
+
+/// What keeping an event in a block depends on: the block's `start`, the line's `length`, the
+/// `capacity` of the list and where a lost event is counted.
+#[derive(Clone, Copy)]
+struct Intake<'a> {
+    start: u64,
+    length: u64,
+    capacity: usize,
+    lost: &'a SharedCounter<u64>,
+}
 
 /// The list of an event delay line: the events fed, with the frame each was fed at and the plan that
 /// fed it, oldest first, in a ring of `capacity` slots. A delay delivers only the events of the
@@ -367,25 +402,28 @@ impl EventListState {
         }
     }
 
-    /// Keeps `event` in the block at `start`. A full list lets its oldest event go when no tap of the
-    /// line's `length` reaches it any more; otherwise the event is lost and counted.
-    fn keep(
-        &mut self,
-        event: Kept,
-        start: u64,
-        length: u64,
-        capacity: usize,
-        lost: &SharedCounter<u64>,
-    ) {
-        if self.push(event, capacity) {
+    /// Keeps `event`. A full list lets its oldest event go when no tap of the line's length reaches
+    /// it any more; otherwise the event is lost and counted.
+    fn keep(&mut self, event: Kept, intake: Intake<'_>) {
+        if self.push(event, intake.capacity) {
             return;
         }
-        match self.get(0, capacity) {
-            Some((oldest, _, _)) if oldest.saturating_add(length) < start => {
-                self.pop(capacity);
-                self.push(event, capacity);
+        match self.get(0, intake.capacity) {
+            Some(oldest) if oldest.frame.saturating_add(intake.length) < intake.start => {
+                self.pop(intake.capacity);
+                self.push(event, intake.capacity);
             }
-            _ => lost.add(1),
+            _ => intake.lost.add(1),
+        }
+    }
+
+    /// Lets go the events no tap of the horizon reaches any more at block `start`.
+    fn drop_expired(&mut self, start: u64, capacity: usize) {
+        while let Some(oldest) = self.get(0, capacity) {
+            if oldest.frame.saturating_add(self.horizon) >= start {
+                break;
+            }
+            self.pop(capacity);
         }
     }
 }
@@ -418,25 +456,17 @@ impl EventList {
     /// Gives `newer` the events and the horizon this list holds, after those of the lists before it
     /// that this one never took: a list whose instance was never adopted still links to the one
     /// before it, whose events are the ones in flight.
-    fn hand_down(
-        &self,
-        newer: &mut EventListState,
-        start: u64,
-        length: u64,
-        capacity: usize,
-        taps: &[Sent],
-        lost: &SharedCounter<u64>,
-    ) {
+    fn hand_down(&self, newer: &mut EventListState, intake: Intake<'_>, taps: &[Sent]) {
         let state = self.state.borrow();
         if let Some(older) = &state.older {
-            older.hand_down(newer, start, length, capacity, taps, lost);
+            older.hand_down(newer, intake, taps);
         }
         newer.horizon = newer.horizon.max(state.horizon);
         for i in 0..state.len {
-            if let Some(event) = state.get(i, self.capacity)
-                && delivered(taps, event.1)
+            if let Some(kept) = state.get(i, self.capacity)
+                && delivered(taps, kept.plan)
             {
-                newer.keep(event, start, length, capacity, lost);
+                newer.keep(kept, intake);
             }
         }
     }
@@ -457,7 +487,13 @@ impl EventList {
         let state = &mut *state;
         state.horizon = state.horizon.max(self.length);
         if let Some(older) = state.older.take() {
-            older.hand_down(state, start, self.length, self.capacity, &self.taps, lost);
+            let intake = Intake {
+                start,
+                length: self.length,
+                capacity: self.capacity,
+                lost,
+            };
+            older.hand_down(state, intake, &self.taps);
             // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
         }
     }
@@ -479,23 +515,22 @@ impl EventList {
     ) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let (capacity, length) = (self.capacity, length as u64);
+        let length = length as u64;
+        let intake = Intake {
+            start,
+            length,
+            capacity: self.capacity,
+            lost,
+        };
         state.horizon = state.horizon.max(length);
-        while let Some((oldest, _, _)) = state.get(0, capacity) {
-            if oldest.saturating_add(state.horizon) >= start {
-                break;
-            }
-            state.pop(capacity);
-        }
+        state.drop_expired(start, self.capacity);
         for event in events {
-            let frame = start + event.offset.get() as u64;
-            state.keep(
-                (frame, plan.get(), event.value),
-                start,
-                length,
-                capacity,
-                lost,
-            );
+            let kept = Kept {
+                frame: start + event.offset.get() as u64,
+                plan: plan.get(),
+                event: event.value,
+            };
+            state.keep(kept, intake);
         }
     }
 
@@ -519,19 +554,22 @@ impl EventList {
         );
         let mut written = 0;
         for i in 0..state.len {
-            let Some((frame, plan, value)) = state.get(i, self.capacity) else {
+            let Some(kept) = state.get(i, self.capacity) else {
                 break;
             };
-            if frame >= high {
+            if kept.frame >= high {
                 break;
             }
-            if frame < low || !sent.contains(Generation::new(plan)) {
+            if kept.frame < low || !sent.contains(Generation::new(kept.plan)) {
                 continue;
             }
-            let offset = Samples::new((frame + length - start) as usize);
+            let offset = Samples::new((kept.frame + length - start) as usize);
             match slots.get_mut(written) {
                 Some(slot) => {
-                    *slot = Timed { offset, value };
+                    *slot = Timed {
+                        offset,
+                        value: kept.event,
+                    };
                     written += 1;
                 }
                 None => lost.add(1),
@@ -608,35 +646,12 @@ impl<F: Float> LineStorage<F> {
     /// [`ForeignAllocation`] if `memory` is not the memory the lines were made from. The rings and
     /// lists not yet freed then stay retired.
     pub fn reclaim(&mut self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
-        let audio = std::mem::take(&mut self.retired_audio);
-        let mut audio = audio.into_iter();
-        while let Some(ring) = audio.next() {
-            match Arc::try_unwrap(ring) {
-                Ok(ring) => {
-                    if let Err(error) = memory.free(ring.state.into_inner().data.into_allocation())
-                    {
-                        self.retired_audio.extend(audio);
-                        return Err(error);
-                    }
-                }
-                Err(ring) => self.retired_audio.push(ring),
-            }
-        }
-        let events = std::mem::take(&mut self.retired_events);
-        let mut events = events.into_iter();
-        while let Some(list) = events.next() {
-            match Arc::try_unwrap(list) {
-                Ok(list) => {
-                    if let Err(error) = memory.free(list.state.into_inner().kept.into_allocation())
-                    {
-                        self.retired_events.extend(events);
-                        return Err(error);
-                    }
-                }
-                Err(list) => self.retired_events.push(list),
-            }
-        }
-        Ok(())
+        reclaim_retired(&mut self.retired_audio, |ring| {
+            memory.free(ring.state.into_inner().data.into_allocation())
+        })?;
+        reclaim_retired(&mut self.retired_events, |list| {
+            memory.free(list.state.into_inner().kept.into_allocation())
+        })
     }
 
     /// Retires every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
@@ -653,23 +668,47 @@ impl<F: Float> LineStorage<F> {
         audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
         events: BTreeMap<Port<EventSource>, Arc<EventList>>,
     ) {
-        for (source, ring) in std::mem::replace(&mut self.audio, audio) {
-            if !self
-                .audio
-                .get(&source)
-                .is_some_and(|new| Arc::ptr_eq(new, &ring))
-            {
-                self.retired_audio.push(ring);
+        let replaced = std::mem::replace(&mut self.audio, audio);
+        retire_replaced(replaced, &self.audio, &mut self.retired_audio);
+        let replaced = std::mem::replace(&mut self.events, events);
+        retire_replaced(replaced, &self.events, &mut self.retired_events);
+    }
+}
+
+/// Frees each line of `retired` that nothing else holds with `free`, and keeps the rest retired.
+/// When `free` fails, the lines not yet visited stay retired and the error comes back.
+fn reclaim_retired<T>(
+    retired: &mut Vec<Arc<T>>,
+    mut free: impl FnMut(T) -> Result<(), ForeignAllocation>,
+) -> Result<(), ForeignAllocation> {
+    let pending = std::mem::take(retired);
+    let mut pending = pending.into_iter();
+    while let Some(line) = pending.next() {
+        match Arc::try_unwrap(line) {
+            Ok(line) => {
+                if let Err(error) = free(line) {
+                    retired.extend(pending);
+                    return Err(error);
+                }
             }
+            Err(line) => retired.push(line),
         }
-        for (source, list) in std::mem::replace(&mut self.events, events) {
-            if !self
-                .events
-                .get(&source)
-                .is_some_and(|new| Arc::ptr_eq(new, &list))
-            {
-                self.retired_events.push(list);
-            }
+    }
+    Ok(())
+}
+
+/// Retires each line of `replaced` that `current` does not hold as the same allocation.
+fn retire_replaced<K: Ord, T>(
+    replaced: BTreeMap<K, Arc<T>>,
+    current: &BTreeMap<K, Arc<T>>,
+    retired: &mut Vec<Arc<T>>,
+) {
+    for (source, line) in replaced {
+        if !current
+            .get(&source)
+            .is_some_and(|new| Arc::ptr_eq(new, &line))
+        {
+            retired.push(line);
         }
     }
 }
