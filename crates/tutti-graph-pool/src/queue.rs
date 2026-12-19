@@ -49,7 +49,7 @@ impl ReadyQueue {
     }
 
     /// The number of items the queue takes at once.
-    #[cfg(test)]
+    #[cfg(all(test, not(loom)))]
     pub(crate) fn capacity(&self) -> usize {
         self.cells.len()
     }
