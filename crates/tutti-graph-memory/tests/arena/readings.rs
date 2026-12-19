@@ -9,9 +9,9 @@ fn allocated_counts_whole_units_of_live_allocations() {
     let a = arena.allocate(std::alloc::Layout::new::<u8>()).unwrap();
     let b = crate::take(&mut arena, 5);
     assert_eq!(arena.allocated(), 6 * UNIT);
-    arena.free(a);
+    arena.free(a).unwrap();
     assert_eq!(arena.allocated(), 5 * UNIT);
-    arena.free(b);
+    arena.free(b).unwrap();
     assert_eq!(arena.allocated(), 0);
 }
 
@@ -22,8 +22,8 @@ fn the_largest_free_range_can_be_allocated_and_one_unit_more_cannot() {
     let largest = arena.largest_free();
     assert!(largest > 0 && largest <= 700 * UNIT);
     let second = crate::take(&mut arena, largest / UNIT);
-    arena.free(second);
-    arena.free(first);
+    arena.free(second).unwrap();
+    arena.free(first).unwrap();
 }
 
 #[test]

@@ -7,7 +7,10 @@ use tutti_graph_spec::{TaskGraph, TaskId};
 /// [`TaskGraph::build`] makes every edge lead to a later task, so the task order is a topological
 /// order and a walk over a task graph needs no other.
 pub(crate) fn successors(tasks: &TaskGraph, task: usize) -> impl Iterator<Item = usize> + '_ {
-    let id = TaskId::new(u32::try_from(task).expect("fewer than u32::MAX tasks"));
+    let id = TaskId::new(
+        u32::try_from(task)
+            .expect("draft checked that the tasks, no more than the groups, fit a u32"),
+    );
     tasks.successors(id).iter().map(|next| next.index())
 }
 

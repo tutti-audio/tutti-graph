@@ -18,7 +18,7 @@ fn a_new_memory_holds_nothing_until_its_first_allocation() {
     let allocation = memory.allocate(units(3)).unwrap();
     assert_eq!(memory.arena_count(), 1);
     assert_eq!(memory.allocated(), 3 * UNIT);
-    let buffer = allocation.into_buffer::<u8>(3 * UNIT);
+    let buffer = allocation.into_buffer::<u8>(3 * UNIT).unwrap();
     assert!(
         buffer.as_slice().iter().all(|&b| b == 0),
         "a grown range is zeroed"
@@ -56,7 +56,7 @@ fn a_free_range_in_an_arena_is_used_before_the_memory_grows() {
     let first = memory.allocate(units(8)).unwrap();
     let second = memory.allocate(units(8)).unwrap();
     assert_eq!(memory.arena_count(), 2);
-    memory.free(first);
+    memory.free(first).unwrap();
     let capacity = memory.capacity();
     let third = memory.allocate(units(8)).unwrap();
     assert_eq!(
@@ -64,8 +64,8 @@ fn a_free_range_in_an_arena_is_used_before_the_memory_grows() {
         capacity,
         "the freed range was taken, nothing grew"
     );
-    memory.free(second);
-    memory.free(third);
+    memory.free(second).unwrap();
+    memory.free(third).unwrap();
     assert_eq!(memory.allocated(), 0);
 }
 
@@ -170,8 +170,8 @@ fn a_shrink_gives_back_empty_arenas_largest_first_and_keeps_the_minimum() {
     let second = memory.allocate(units(8)).unwrap(); // an arena of 8
     let third = memory.allocate(units(16)).unwrap(); // an arena of 16
     assert_eq!(memory.arena_count(), 3);
-    memory.free(second);
-    memory.free(third);
+    memory.free(second).unwrap();
+    memory.free(third).unwrap();
     // Keeping 20 of 32 units: the empty arena of 16 would leave 16, so it stays, and the empty one
     // of 8 goes.
     memory.shrink_to(20 * UNIT);
@@ -180,18 +180,19 @@ fn a_shrink_gives_back_empty_arenas_largest_first_and_keeps_the_minimum() {
     memory.shrink_to(8 * UNIT);
     assert_eq!((memory.arena_count(), memory.capacity()), (1, 8 * UNIT));
     // The used arena is never given back.
-    memory.free(first);
+    memory.free(first).unwrap();
     memory.shrink_to_fit();
     assert_eq!((memory.arena_count(), memory.capacity()), (0, 0));
 }
 
 #[test]
-#[should_panic(expected = "freed by the memory that made it")]
-fn an_allocation_freed_by_another_memory_panics() {
+fn an_allocation_freed_by_another_memory_is_given_back() {
     let mut one = Memory::new();
     let mut other = Memory::with_capacity(UNIT).unwrap();
     let allocation = one.allocate(units(1)).unwrap();
-    other.free(allocation);
+    let refused = other.free(allocation).unwrap_err();
+    one.free(refused.into_allocation()).unwrap();
+    assert_eq!(one.allocated(), 0);
 }
 
 #[test]
@@ -261,7 +262,7 @@ fn a_shrink_keeps_an_arena_with_a_live_allocation() {
     let allocation = memory.allocate(units(4)).unwrap();
     memory.shrink_to_fit();
     assert_eq!(memory.arena_count(), 1);
-    memory.free(allocation);
+    memory.free(allocation).unwrap();
     memory.shrink_to_fit();
     assert_eq!(memory.arena_count(), 0);
 }

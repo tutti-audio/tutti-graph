@@ -20,6 +20,7 @@ fn rate(rate: u64, capacity: u64) -> EventRate {
         Rate::new(capacity),
         config(RenderMode::Realtime).max_block,
     )
+    .unwrap()
 }
 
 /// Pushes one event at each of `offsets` in a block of 16 frames that starts at `start`, through
@@ -134,4 +135,15 @@ fn a_ring_is_never_smaller_than_its_rate() {
     let mut two = EventPortState::new(rate(2, 1));
     assert_eq!(two.rate().capacity(), 2);
     assert_eq!(push(&mut two, 0, &[0, 1, 2]), [true, true, false]);
+}
+
+#[test]
+fn a_rate_whose_ring_memory_cannot_give_is_refused_by_name() {
+    let refused =
+        EventRate::new(Rate::new(u64::MAX), config(RenderMode::Realtime).max_block).unwrap_err();
+    assert_eq!(refused.slots(), u64::MAX);
+    assert!(
+        std::error::Error::source(&refused).is_some(),
+        "the cause is kept"
+    );
 }

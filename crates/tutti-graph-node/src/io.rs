@@ -7,14 +7,41 @@ use crate::port::{
 };
 use arrayvec::ArrayVec;
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
-use tutti_events::{Events, EventsMut, Timed};
+use tutti_events::{Events, EventsError, EventsMut, Timed};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-/// A block of no frames was given to [`Io::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a block holds at least one frame")]
-pub struct EmptyBlock;
+/// Why [`Io::new`] made no `Io`: the block or a view of the table does not hold the call.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum IoError {
+    /// The block has no frames: a processor is never called with none.
+    #[error("a block holds at least one frame")]
+    EmptyBlock,
+    /// An audio view is shorter than the block.
+    #[error("{kind} port {port} has {len} frames, fewer than the block's {frames}")]
+    ShortBuffer {
+        /// The kind of the port.
+        kind: PortKind,
+        /// Its position among the ports of that kind.
+        port: usize,
+        /// The frames of its view.
+        len: usize,
+        /// The frames of the block.
+        frames: usize,
+    },
+    /// The events stored at an event port are not sorted, inside the block and within its slots.
+    #[error("the events of {kind} port {port} do not fit the block")]
+    Events {
+        /// The kind of the port.
+        kind: PortKind,
+        /// Its position among the ports of that kind.
+        port: usize,
+        /// What is wrong with them.
+        #[source]
+        error: EventsError,
+    },
+}
 
 /// The output alignment `A`: the arrival every output of the graph is delayed to.
 ///
@@ -195,9 +222,77 @@ impl EventPort<'_> {
     #[track_caller]
     fn writer(&mut self, frames: Samples, block_start: Frame) -> EventWriter<'_> {
         let (len, rate) = self.state.parts();
-        let events = EventsMut::new(self.slots, len, frames)
-            .expect("the renderer stores a port's events sorted, inside the block and its slots");
+        let events = EventsMut::new(self.slots, len, frames).expect(
+            "Io::new checked that a port's events are sorted, inside the block and its slots",
+        );
         EventWriter::new(events, rate, block_start)
+    }
+}
+
+impl<F: Float> PortViews<'_, F> {
+    /// Checks that every view holds a call of `frames` frames (see [`Io::new`]).
+    fn check(&self, frames: Samples) -> Result<(), IoError> {
+        // A view with no channels holds no frames, whatever the block.
+        let held = |frames_held: Samples, channels: ChannelCount| {
+            (channels != ChannelCount::EMPTY).then_some(frames_held)
+        };
+        let audio = [
+            (
+                PortKind::AudioInput,
+                self.audio_inputs
+                    .iter()
+                    .map(|view| held(view.frames(), view.channels()))
+                    .collect::<ArrayVec<_, MAX_PORTS_PER_KIND>>(),
+            ),
+            (
+                PortKind::AudioOutput,
+                self.audio_outputs
+                    .iter()
+                    .map(|view| held(view.frames(), view.channels()))
+                    .collect(),
+            ),
+            (
+                PortKind::AudioMut,
+                self.audio_muts
+                    .iter()
+                    .map(|view| held(view.frames(), view.channels()))
+                    .collect(),
+            ),
+        ];
+        for (kind, lens) in audio {
+            for (port, len) in lens.into_iter().enumerate() {
+                if let Some(len) = len.filter(|&len| len < frames) {
+                    return Err(IoError::ShortBuffer {
+                        kind,
+                        port,
+                        len: len.get(),
+                        frames: frames.get(),
+                    });
+                }
+            }
+        }
+        let events =
+            |kind: PortKind, port: usize, error: EventsError| IoError::Events { kind, port, error };
+        for (port, stored) in self.event_inputs.iter().enumerate() {
+            Events::new(stored, frames)
+                .map_err(|error| events(PortKind::EventInput, port, error))?;
+        }
+        for (kind, ports) in [
+            (PortKind::EventOutput, &self.event_outputs),
+            (PortKind::EventMut, &self.event_muts),
+        ] {
+            for (port, EventPort { slots, state }) in ports.iter().enumerate() {
+                let len = state.len();
+                let stored = slots.get(..len).ok_or(EventsError::PastSlots {
+                    len,
+                    slots: slots.len(),
+                });
+                stored
+                    .and_then(|stored| Events::new(stored, frames).map(|_| ()))
+                    .map_err(|error| events(kind, port, error))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -435,19 +530,23 @@ pub struct Io<'a, 'b, F: Float> {
 impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// The `Io` of a call over `views`, for a block of `frames` frames whose output frame is `output`.
     ///
-    /// The renderer's constructor. `frames` is at most the length of every buffer in `views`.
+    /// The renderer's constructor. It checks every view once, with no allocation: each audio view
+    /// holds `frames` frames, and the events stored at each event port are sorted, inside the block
+    /// and within the port's slots. The accessors rely on it.
     ///
     /// # Errors
     ///
-    /// [`EmptyBlock`] when `frames` is zero: a processor is never called with no frames.
+    /// [`IoError::EmptyBlock`] when `frames` is zero, [`IoError::ShortBuffer`] for an audio view
+    /// shorter than the block, and [`IoError::Events`] for a port whose events do not fit it.
     pub fn new(
         views: &'a mut PortViews<'b, F>,
         frames: Samples,
         output: OutputFrame,
-    ) -> Result<Self, EmptyBlock> {
+    ) -> Result<Self, IoError> {
         if frames.is_zero() {
-            return Err(EmptyBlock);
+            return Err(IoError::EmptyBlock);
         }
+        views.check(frames)?;
         if !views.stored_counted {
             views.stored_counted = true;
             let start = output.block_start();
@@ -590,7 +689,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
             ),
             frames,
         );
-        Block::new(input, output).expect("the views of one call have the call's frame count")
+        Block::new(input, output).expect("Io::new checked that every view holds the block's frames")
     }
 
     /// The events at an event input port, sorted by offset, every offset before [`frames`](Self::block_frames).
@@ -607,7 +706,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
             PortKind::EventInput,
         );
         Events::new(stored, self.frames)
-            .expect("the renderer stores an input's events sorted and inside the block")
+            .expect("Io::new checked that an input's events are sorted and inside the block")
     }
 
     /// The write view of an event output port.

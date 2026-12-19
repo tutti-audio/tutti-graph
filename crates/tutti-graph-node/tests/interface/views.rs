@@ -6,7 +6,7 @@ use tutti_buffers::{ChannelCount, ChannelMap, Float};
 use tutti_graph_node::PortIndex;
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, Declaration, EmptyBlock, Io, Node, OutputFrame, PrepareError, Processor,
+    Alignment, Arrival, Declaration, Io, IoError, Node, OutputFrame, PrepareError, Processor,
     RenderConfig, RenderMode,
 };
 use tutti_units::{Frame, Latency, Samples};
@@ -186,7 +186,7 @@ fn the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first
 #[test]
 fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
     let mut rig = fill_node_rig(Mode::Writes);
-    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(EmptyBlock));
+    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(IoError::EmptyBlock));
     // Nothing ran, so nothing was poisoned: a rig that has not run is as finite as it began.
     assert!(rig.outputs_finite());
     // After a block the outputs hold what the node wrote; a refused call does not poison them.
@@ -194,7 +194,7 @@ fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
     let [out] = rig.declaration().audio_outputs().indices().unwrap();
     let written: Vec<f32> = rig.audio_output(out).plane(0)[..8].to_vec();
     assert!(written.iter().all(|x| x.is_finite()));
-    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(EmptyBlock));
+    assert_eq!(rig.run(Samples::ZERO, at_zero()), Err(IoError::EmptyBlock));
     assert!(rig.outputs_finite());
     assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
 }
@@ -328,4 +328,68 @@ fn the_audio_inputs_and_outputs_loop_by_reference_in_port_order() {
     let [first, second] = rig.declaration().audio_outputs().indices().unwrap();
     assert_eq!(rig.audio_output(first).plane(0), &[1.0; 5]);
     assert_eq!(rig.audio_output(second).plane(0), &[2.0; 5]);
+}
+
+fn origin() -> OutputFrame {
+    OutputFrame::new(
+        tutti_units::Frame::ZERO,
+        Alignment::new(Samples::ZERO),
+        Arrival::new(Samples::ZERO),
+    )
+}
+
+#[test]
+fn an_audio_view_shorter_than_the_block_is_refused_by_name() {
+    let full = tutti_buffers::PlanesBuf::<f32>::zero(
+        tutti_buffers::ChannelMap::MONO.channels(),
+        Samples::new(8),
+    );
+    let mut short = tutti_buffers::PlanesBuf::<f32>::zero(
+        tutti_buffers::ChannelMap::MONO.channels(),
+        Samples::new(4),
+    );
+    let mut views = tutti_graph_node::PortViews::new();
+    views.push_audio_input(full.as_planes(), false).unwrap();
+    views.push_audio_output(short.as_planes_mut()).unwrap();
+    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    assert_eq!(
+        refused,
+        IoError::ShortBuffer {
+            kind: tutti_graph_node::PortKind::AudioOutput,
+            port: 0,
+            len: 4,
+            frames: 8,
+        }
+    );
+}
+
+#[test]
+fn events_past_the_block_or_out_of_order_are_refused_by_name() {
+    let at = |offset: usize| tutti_events::Timed {
+        offset: Samples::new(offset),
+        value: tutti_ump::Ump::default(),
+    };
+    let late = [at(2), at(9)];
+    let mut views = tutti_graph_node::PortViews::<f32>::new();
+    views.push_event_input(&late).unwrap();
+    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    assert_eq!(
+        refused,
+        IoError::Events {
+            kind: tutti_graph_node::PortKind::EventInput,
+            port: 0,
+            error: tutti_events::EventsError::OutOfBlock { index: 1 },
+        }
+    );
+    let unsorted = [at(1), at(5), at(3)];
+    let mut views = tutti_graph_node::PortViews::<f32>::new();
+    views.push_event_input(&unsorted).unwrap();
+    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    assert!(matches!(
+        refused,
+        IoError::Events {
+            error: tutti_events::EventsError::Unsorted { index: 2 },
+            ..
+        }
+    ));
 }

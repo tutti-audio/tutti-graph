@@ -38,7 +38,7 @@ fn the_arena_never_grows_past_its_capacity() {
     assert!(arena.allocate(crate::units(1)).is_err());
     assert_eq!(arena.capacity(), 4 * UNIT);
     for allocation in allocations {
-        arena.free(allocation);
+        arena.free(allocation).unwrap();
     }
 }
 
@@ -65,7 +65,7 @@ fn a_small_arena_takes_an_allocation_for_every_unit() {
         let mut kept = Vec::new();
         for (i, allocation) in allocations.drain(..).enumerate() {
             if i % 2 == 0 {
-                arena.free(allocation);
+                arena.free(allocation).unwrap();
             } else {
                 kept.push(allocation);
             }

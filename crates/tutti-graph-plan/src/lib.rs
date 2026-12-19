@@ -28,7 +28,9 @@ use tutti_graph_spec::{Draft, Plan, Program, RateFloors, Signal, Topology, Value
 ///
 /// # Errors
 ///
-/// [`CompileError::EventRateSaturated`] when an event port's rate saturated, and
+/// [`CompileError::EventRateSaturated`] when an event port's rate saturated,
+/// [`CompileError::TooManyValues`] or [`CompileError::TooManyNodes`] when the graph lowers to more
+/// values of a signal, or more nodes and outputs, than a `u32` counts, and
 /// [`CompileError::ArenaTooLarge`] when the values of a signal together pass what an arena counts.
 pub fn draft(
     topology: &Topology,
@@ -42,6 +44,20 @@ pub fn draft(
         return Err(CompileError::EventRateSaturated { node });
     }
     let lowered = lower(topology, &timing, &rates, &topology.order());
+    // Ids of values and tasks are `u32`; a task holds one or more groups.
+    for (signal, values) in [
+        (Signal::Audio, lowered.audio.len()),
+        (Signal::Event, lowered.events.len()),
+    ] {
+        if u32::try_from(values).is_err() {
+            return Err(CompileError::TooManyValues { signal, values });
+        }
+    }
+    if u32::try_from(lowered.groups.len()).is_err() {
+        return Err(CompileError::TooManyNodes {
+            nodes: lowered.groups.len(),
+        });
+    }
     // An arena is never longer than its values side by side, so values that fit side by side fit any
     // placement.
     let audio = total(lowered.audio.iter().map(|width| width.count() as u64));

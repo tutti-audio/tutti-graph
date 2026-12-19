@@ -1,6 +1,8 @@
 //! [`Memory`], a set of arenas that grows.
 
-use crate::arena::{AllocError, Allocation, Arena, CapacityError, UNIT, bin_ceil};
+use crate::arena::{
+    AllocError, Allocation, Arena, CapacityError, ForeignAllocation, UNIT, bin_ceil,
+};
 use core::fmt;
 use std::alloc::Layout;
 
@@ -105,7 +107,11 @@ impl Memory {
         let units = units_of(layout.size());
         match self.grow(units, layout.size()) {
             // A fresh arena of at least the size's bin gives the range (the bin test pins it).
-            Ok(arena) => arena.allocate(layout),
+            Ok(mut arena) => {
+                let allocation = arena.allocate(layout);
+                self.arenas.push(arena);
+                allocation
+            }
             Err(AllocError::NoRoom { .. }) if every_full => Err(AllocError::TooManyAllocations {
                 max: crate::MAX_ALLOCATIONS,
             }),
@@ -130,7 +136,8 @@ impl Memory {
                 Ok(allocation) => taken.push(allocation),
                 Err(error) => {
                     for allocation in taken.into_iter().rev() {
-                        self.free(allocation);
+                        let freed = self.free(allocation);
+                        debug_assert!(freed.is_ok(), "this memory made each allocation above");
                     }
                     return Err(error);
                 }
@@ -141,16 +148,14 @@ impl Memory {
 
     /// Takes `allocation` back to the arena it came from.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `allocation` came from no arena of this memory.
-    pub fn free(&mut self, allocation: Allocation) {
-        let arena = self
-            .arenas
-            .iter_mut()
-            .find(|arena| arena.owns(&allocation))
-            .expect("an allocation is freed by the memory that made it");
-        arena.free(allocation);
+    /// [`ForeignAllocation`], which gives `allocation` back, if no arena of this memory made it.
+    pub fn free(&mut self, allocation: Allocation) -> Result<(), ForeignAllocation> {
+        match self.arenas.iter_mut().find(|arena| arena.owns(&allocation)) {
+            Some(arena) => arena.free(allocation),
+            None => Err(ForeignAllocation(allocation)),
+        }
     }
 
     /// Makes sure one range of `len` bytes can be allocated without growing: adds an arena for it,
@@ -169,7 +174,9 @@ impl Memory {
         if self.arenas.iter().any(|arena| arena.gives(units)) {
             return Ok(());
         }
-        self.grow(units, len).map(|_| ())
+        let arena = self.grow(units, len)?;
+        self.arenas.push(arena);
+        Ok(())
     }
 
     /// Gives back arenas with nothing allocated, taking them largest first and passing over one
@@ -229,12 +236,12 @@ impl Memory {
         self.arenas.len()
     }
 
-    /// Adds an arena that gives a range of `units`: as large as every arena together and at least
+    /// Makes an arena that gives a range of `units`, for the caller to add: as large as every arena together and at least
     /// the units' bin, clipped to the room under the limit and to `u32::MAX` units. When the
     /// global allocator refuses that size, or it is past what a `usize` counts in bytes, it tries
     /// once more with the units' bin alone. `requested` is the size asked for, in bytes, for the
     /// error.
-    fn grow(&mut self, units: u64, requested: usize) -> Result<&mut Arena, AllocError> {
+    fn grow(&self, units: u64, requested: usize) -> Result<Arena, AllocError> {
         let no_room = AllocError::NoRoom {
             requested,
             largest_free: self.largest_free(),
@@ -262,10 +269,7 @@ impl Memory {
                 .ok()
                 .and_then(|units| units.checked_mul(UNIT));
             match capacity.map(Arena::with_capacity) {
-                Some(Ok(arena)) => {
-                    self.arenas.push(arena);
-                    return Ok(self.arenas.last_mut().expect("an arena was just pushed"));
-                }
+                Some(Ok(arena)) => return Ok(arena),
                 Some(Err(CapacityError::Refused { capacity })) => {
                     error = AllocError::Refused { capacity };
                 }

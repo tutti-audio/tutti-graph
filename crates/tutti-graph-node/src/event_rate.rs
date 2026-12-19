@@ -38,12 +38,10 @@ impl EventRate {
     ///
     /// It allocates the ring of `rate` frames, on the control side.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `rate` is more than a `usize` counts, or than memory holds: the ring cannot be allocated,
-    /// and no port's buffer of that many events could be either.
-    #[must_use]
-    pub fn new(rate: Rate, window: MaxBlock) -> Self {
+    /// [`RingTooLarge`] if `rate` is more than a `usize` counts, or than memory gives.
+    pub fn new(rate: Rate, window: MaxBlock) -> Result<Self, RingTooLarge> {
         Self::with_capacity(rate, rate, window)
     }
 
@@ -53,23 +51,33 @@ impl EventRate {
     ///
     /// It allocates the ring, on the control side.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// As [`new`](Self::new), for the larger of `rate` and `capacity`.
-    #[must_use]
-    pub fn with_capacity(rate: Rate, capacity: Rate, window: MaxBlock) -> Self {
-        let rate = usize::try_from(rate.get()).expect("a rate a buffer can hold");
-        let slots = usize::try_from(capacity.get())
-            .expect("a rate a buffer can hold")
-            .max(rate);
-        Self {
-            frames: vec![0; slots].into_boxed_slice(),
+    /// [`RingTooLarge`] if the larger of `rate` and `capacity` is more than a `usize` counts, or
+    /// than memory gives.
+    pub fn with_capacity(
+        rate: Rate,
+        capacity: Rate,
+        window: MaxBlock,
+    ) -> Result<Self, RingTooLarge> {
+        let slots = rate.get().max(capacity.get());
+        let too_large = |source: RingSizeError| RingTooLarge { slots, source };
+        let count =
+            |rate: Rate| usize::try_from(rate.get()).map_err(|error| too_large(error.into()));
+        let (rate, slots_len) = (count(rate)?, count(capacity)?.max(count(rate)?));
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(slots_len)
+            .map_err(|error| too_large(error.into()))?;
+        frames.resize(slots_len, 0);
+        Ok(Self {
+            frames: frames.into_boxed_slice(),
             head: 0,
             len: 0,
             rate,
             window: window.samples().get() as u64,
             refused: 0,
-        }
+        })
     }
 
     /// Replaces the frames kept with the newest of `other`'s, as many as this ring holds, so the
@@ -294,4 +302,31 @@ impl<'a> EventWriter<'a> {
     pub fn retain(&mut self, keep: impl FnMut(&Timed<Ump>) -> bool) {
         self.events.retain(keep);
     }
+}
+
+/// Why [`EventRate::new`] made no rate: its ring of `slots` frames is more than a `usize` counts, or
+/// than memory gives.
+#[derive(Debug, thiserror::Error)]
+#[error("a rate ring of {slots} frames is larger than memory gives")]
+pub struct RingTooLarge {
+    slots: u64,
+    #[source]
+    source: RingSizeError,
+}
+
+impl RingTooLarge {
+    /// The frames the ring needed.
+    #[must_use]
+    pub const fn slots(&self) -> u64 {
+        self.slots
+    }
+}
+
+/// What refused a ring: its length past a `usize`, or the allocator.
+#[derive(Debug, thiserror::Error)]
+enum RingSizeError {
+    #[error(transparent)]
+    Count(#[from] core::num::TryFromIntError),
+    #[error(transparent)]
+    Reserve(#[from] std::collections::TryReserveError),
 }

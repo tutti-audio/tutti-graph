@@ -36,8 +36,8 @@
 
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
-    AudioInput, AudioMut, AudioOutput, Declaration, EmptyBlock, EventInput, EventMut, EventOutput,
-    EventPortState, EventRate, EventSource, Io, Node, OutputFrame, PortIndex, PortViews,
+    AudioInput, AudioMut, AudioOutput, Declaration, EventInput, EventMut, EventOutput,
+    EventPortState, EventRate, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
     PrepareError, Processor, Rate, RenderConfig,
 };
 use arrayvec::ArrayVec;
@@ -152,6 +152,11 @@ fn slots(rate: Rate) -> usize {
     usize::try_from(rate.get()).unwrap_or(usize::MAX)
 }
 
+/// The rate of a port of the rig.
+fn ring(rate: Rate, window: tutti_buffers::MaxBlock) -> EventRate {
+    EventRate::new(rate, window).expect("a test's event rate fits memory")
+}
+
 /// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
 fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
@@ -167,6 +172,10 @@ impl<F: Float> NodeRig<F> {
     ///
     /// An event input and the input side of an in-place event port hold one event per frame of the
     /// largest block, and an event output holds its rate with every input at that rate.
+    ///
+    /// # Panics
+    ///
+    /// If an event port's rate is more than memory gives.
     #[must_use]
     pub fn new(
         declaration: Declaration,
@@ -220,11 +229,11 @@ impl<F: Float> NodeRig<F> {
             .collect();
         let output_rates = output_sources
             .iter()
-            .map(|&rate| EventPortState::new(EventRate::new(rate, config.max_block)))
+            .map(|&rate| EventPortState::new(ring(rate, config.max_block)))
             .collect();
         let mut_rates = mut_sources
             .iter()
-            .map(|&rate| EventPortState::new(EventRate::new(rate, config.max_block)))
+            .map(|&rate| EventPortState::new(ring(rate, config.max_block)))
             .collect();
         Self {
             declaration,
@@ -365,15 +374,15 @@ impl<F: Float> NodeRig<F> {
     ///
     /// # Errors
     ///
-    /// [`EmptyBlock`] when `frames` is zero. A refused call changes nothing: the outputs, the events
+    /// The [`IoError`] of [`Io::new`]: [`IoError::EmptyBlock`] when `frames` is zero. A refused call changes nothing: the outputs, the events
     /// and the last block's length are as the call before left them.
     ///
     /// # Panics
     ///
     /// If `frames` is longer than the config's largest block.
-    pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), EmptyBlock> {
+    pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), IoError> {
         if frames.is_zero() {
-            return Err(EmptyBlock);
+            return Err(IoError::EmptyBlock);
         }
         assert!(
             frames <= self.config.max_block.samples(),

@@ -79,6 +79,7 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
     let allocation = arena.allocate(Layout::array::<f32>(256).unwrap()).unwrap();
     let shared = allocation
         .into_buffer::<f32>(256)
+        .unwrap()
         .into_shared((0..=256).step_by(32));
     let made = counted(|| {
         let input = shared.borrow(0..64);
@@ -91,7 +92,7 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
         all.fill(1.0);
     });
     assert_eq!(made, 0, "borrowing allocated or freed");
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.

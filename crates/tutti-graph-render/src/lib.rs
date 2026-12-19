@@ -20,7 +20,7 @@ mod renderer;
 mod run;
 mod value;
 
-pub use instance::Instance;
+pub use instance::{BuildError, Instance};
 pub use line::LineStorage;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use renderer::{Control, Metrics, Renderer};

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
-use tutti_graph_memory::{Allocation, Buffer, Memory};
+use tutti_graph_memory::{Buffer, ForeignAllocation, Memory};
 use tutti_graph_node::EventSource;
 use tutti_graph_spec::{AudioLineSource, Port};
 use tutti_rt_metrics::SharedCounter;
@@ -44,9 +44,10 @@ struct AudioRingState<F: Float> {
 }
 
 impl<F: Float> AudioRing<F> {
-    /// A ring of `capacity` frames of `channels` over `allocation`, which is zeros, after `older`.
+    /// A ring of `capacity` frames of `channels` over `data`, which is zeros and holds them, after
+    /// `older`.
     pub(crate) fn new(
-        allocation: Allocation,
+        data: Buffer<F>,
         channels: ChannelCount,
         capacity: usize,
         older: Option<Arc<Self>>,
@@ -55,7 +56,7 @@ impl<F: Float> AudioRing<F> {
             capacity,
             channels,
             state: AtomicRefCell::new(AudioRingState {
-                data: allocation.into_buffer((channels.count() * capacity).max(1)),
+                data,
                 switch: None,
                 fed_end: 0,
                 sound_until: 0,
@@ -304,8 +305,8 @@ pub(crate) struct EventList {
 }
 
 struct EventListState {
-    frames: Buffer<u64>,
-    values: Buffer<Ump>,
+    /// Each event kept, with the frame it was fed at.
+    kept: Buffer<(u64, Ump)>,
     head: usize,
     len: usize,
     /// The longest length the line has had: an event is kept this long, so a longer tap finds it.
@@ -321,10 +322,7 @@ impl EventListState {
             return None;
         }
         let slot = (self.head + i) % capacity;
-        Some((
-            *self.frames.as_slice().get(slot)?,
-            *self.values.as_slice().get(slot)?,
-        ))
+        self.kept.as_slice().get(slot).copied()
     }
 
     /// Keeps an event as the newest; refused when the list is full.
@@ -333,17 +331,13 @@ impl EventListState {
             return false;
         }
         let slot = (self.head + self.len) % capacity;
-        match (
-            self.frames.as_mut_slice().get_mut(slot),
-            self.values.as_mut_slice().get_mut(slot),
-        ) {
-            (Some(at), Some(kept)) => {
-                *at = frame;
-                *kept = value;
+        match self.kept.as_mut_slice().get_mut(slot) {
+            Some(kept) => {
+                *kept = (frame, value);
                 self.len += 1;
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
@@ -380,10 +374,9 @@ impl EventListState {
 }
 
 impl EventList {
-    /// A list of `capacity` slots over two allocations, which are zeros, after `older`.
+    /// A list of `capacity` slots over `kept`, which is zeros and holds them, after `older`.
     pub(crate) fn new(
-        frames: Allocation,
-        values: Allocation,
+        kept: Buffer<(u64, Ump)>,
         capacity: usize,
         older: Option<Arc<Self>>,
     ) -> Arc<Self> {
@@ -391,8 +384,7 @@ impl EventList {
         Arc::new(Self {
             capacity,
             state: AtomicRefCell::new(EventListState {
-                frames: frames.into_buffer(capacity),
-                values: values.into_buffer(capacity),
+                kept,
                 head: 0,
                 len: 0,
                 horizon: 0,
@@ -544,28 +536,40 @@ impl<F: Float> LineStorage<F> {
     /// Gives back to `memory` every retired ring and list that nothing else holds any more: no
     /// instance, and no newer ring that still reads it.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `memory` is not the memory the lines were made from.
-    pub fn reclaim(&mut self, memory: &mut Memory) {
+    /// [`ForeignAllocation`] if `memory` is not the memory the lines were made from. The rings and
+    /// lists not yet freed then stay retired.
+    pub fn reclaim(&mut self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
         let audio = std::mem::take(&mut self.retired_audio);
-        for ring in audio {
+        let mut audio = audio.into_iter();
+        while let Some(ring) = audio.next() {
             match Arc::try_unwrap(ring) {
-                Ok(ring) => memory.free(ring.state.into_inner().data.into_allocation()),
+                Ok(ring) => {
+                    if let Err(error) = memory.free(ring.state.into_inner().data.into_allocation())
+                    {
+                        self.retired_audio.extend(audio);
+                        return Err(error);
+                    }
+                }
                 Err(ring) => self.retired_audio.push(ring),
             }
         }
         let events = std::mem::take(&mut self.retired_events);
-        for list in events {
+        let mut events = events.into_iter();
+        while let Some(list) = events.next() {
             match Arc::try_unwrap(list) {
                 Ok(list) => {
-                    let state = list.state.into_inner();
-                    memory.free(state.frames.into_allocation());
-                    memory.free(state.values.into_allocation());
+                    if let Err(error) = memory.free(list.state.into_inner().kept.into_allocation())
+                    {
+                        self.retired_events.extend(events);
+                        return Err(error);
+                    }
                 }
                 Err(list) => self.retired_events.push(list),
             }
         }
+        Ok(())
     }
 
     /// Retires every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.

@@ -208,13 +208,13 @@ impl Rig {
     /// Frees every instance the renderer gave back.
     pub(crate) fn free_returned(&mut self) {
         while let Some(old) = self.control.take_back() {
-            old.free(&mut self.memory);
+            old.free(&mut self.memory).unwrap();
         }
-        self.lines.reclaim(&mut self.memory);
+        self.lines.reclaim(&mut self.memory).unwrap();
     }
 
     /// The instance of the topology as it is, built against the rig's memory.
-    pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_memory::AllocError> {
+    pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_render::BuildError> {
         let plan = compile(
             &self.topology,
             &tutti_graph_spec::RateFloors::new(),
@@ -246,5 +246,12 @@ impl Rig {
     /// The renderer's metrics.
     pub(crate) fn control_metrics(&self) -> &tutti_graph_render::Metrics {
         self.control.metrics()
+    }
+}
+
+impl Rig {
+    /// Drops the state of node `key` and keeps the node in the topology.
+    pub(crate) fn forget_state(&mut self, key: NodeKey) {
+        self.nodes.remove(&key);
     }
 }

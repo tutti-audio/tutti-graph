@@ -16,7 +16,7 @@ fn a_range_longer_than_any_free_one_is_refused_with_the_longest_there_is() {
         }
     );
     assert!(largest < 4 * UNIT);
-    arena.free(allocation);
+    arena.free(allocation).unwrap();
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn an_alignment_past_a_unit_is_refused_by_name() {
     // A unit's alignment is given.
     let aligned = Layout::from_size_align(UNIT, UNIT).unwrap();
     let allocation = arena.allocate(aligned).unwrap();
-    arena.free(allocation);
+    arena.free(allocation).unwrap();
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn a_size_is_rounded_up_to_whole_units_and_a_zero_size_takes_one() {
         .unwrap();
     assert_eq!(over.len(), 2 * UNIT);
     for allocation in [one_byte, nothing, over] {
-        arena.free(allocation);
+        arena.free(allocation).unwrap();
     }
 }
 
@@ -62,11 +62,11 @@ fn past_the_most_allocations_one_more_is_refused_by_name() {
         }
     );
     for allocation in allocations {
-        arena.free(allocation);
+        arena.free(allocation).unwrap();
     }
     // Freed, the slots are there again.
     let allocation = crate::take(&mut arena, 1);
-    arena.free(allocation);
+    arena.free(allocation).unwrap();
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn allocate_all_gives_every_range_in_order() {
     assert_eq!(lens, [UNIT, 3 * UNIT, 2 * UNIT]);
     assert_eq!(arena.allocated(), 6 * UNIT);
     for allocation in taken {
-        arena.free(allocation);
+        arena.free(allocation).unwrap();
     }
 }
 
@@ -98,8 +98,8 @@ fn allocate_all_that_is_refused_leaves_the_arena_as_it_found_it() {
     );
     // The ranges it took and gave back are free: all six remaining units are one range again.
     let rest = crate::take(&mut arena, 6);
-    arena.free(rest);
-    arena.free(allocation);
+    arena.free(rest).unwrap();
+    arena.free(allocation).unwrap();
 }
 
 /// The most allocations with half of them beside a free hole that no later allocation fits: the
@@ -116,7 +116,7 @@ fn past_the_most_allocations_among_holes_one_more_is_refused_by_name() {
         spacers.push(crate::take(&mut arena, 1));
     }
     for spacer in spacers {
-        arena.free(spacer);
+        arena.free(spacer).unwrap();
     }
     // One-unit holes between the kept ranges, which two-unit ranges do not fit.
     while allocations.len() < most {
@@ -134,12 +134,12 @@ fn past_the_most_allocations_among_holes_one_more_is_refused_by_name() {
     // The readings still see the free memory.
     assert!(arena.largest_free() >= 4 * UNIT);
     for allocation in allocations {
-        arena.free(allocation);
+        arena.free(allocation).unwrap();
     }
     // Every range is back as one: the longest it can give is the capacity rounded down to its bin.
     assert_eq!(arena.allocated(), 0);
     assert!(arena.largest_free() > arena.capacity() * 7 / 8);
     let largest = arena.largest_free() / UNIT;
     let all = crate::take(&mut arena, largest);
-    arena.free(all);
+    arena.free(all).unwrap();
 }

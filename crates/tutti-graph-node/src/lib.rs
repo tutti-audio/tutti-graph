@@ -96,10 +96,8 @@ pub use declaration::{
     Declaration, DeclarationBuilder, DeclarationError, MAX_PORTS_PER_KIND, PortCountError,
     PortKind, Ports, TooManyPorts,
 };
-pub use event_rate::{EventPortState, EventRate, EventWriter};
-pub use io::{
-    Alignment, Arrival, AudioInputs, AudioOutputs, EmptyBlock, Io, OutputFrame, PortViews,
-};
+pub use event_rate::{EventPortState, EventRate, EventWriter, RingTooLarge};
+pub use io::{Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{
     AudioInput, AudioMut, AudioOutput, AudioSink, AudioSource, EventInput, EventMut, EventOutput,

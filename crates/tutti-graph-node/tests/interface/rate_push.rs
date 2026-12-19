@@ -170,10 +170,13 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     let [port] = declaration.event_muts().indices().unwrap();
     // A rate of 2 with one event stored: after the first `Io` counts it, one push is left, and a second
     // `Io` over the same table leaves it so.
-    let mut state = tutti_graph_node::EventPortState::new(tutti_graph_node::EventRate::new(
-        tutti_graph_node::Rate::new(2),
-        config(RenderMode::Realtime).max_block,
-    ));
+    let mut state = tutti_graph_node::EventPortState::new(
+        tutti_graph_node::EventRate::new(
+            tutti_graph_node::Rate::new(2),
+            config(RenderMode::Realtime).max_block,
+        )
+        .unwrap(),
+    );
     state.set_len(1);
     let mut slots = vec![at(0); 3];
     let mut views = tutti_graph_node::PortViews::<f32>::new();

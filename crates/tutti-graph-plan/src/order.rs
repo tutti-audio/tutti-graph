@@ -35,7 +35,10 @@ fn dense_ranks<T: Ord + Copy>(values: &[T]) -> Vec<Priority> {
         .iter()
         .map(|value| {
             let rank = distinct.partition_point(|other| other < value);
-            Priority::new(u32::try_from(rank).expect("fewer than u32::MAX tasks"))
+            Priority::new(
+                u32::try_from(rank)
+                    .expect("draft checked that the tasks, no more than the groups, fit a u32"),
+            )
         })
         .collect()
 }
@@ -155,7 +158,12 @@ impl Order for StageLayers {
             }
         }
         let priority = (0..count)
-            .map(|at| Priority::new(u32::try_from(count - at).expect("fewer than u32::MAX tasks")))
+            .map(|at| {
+                Priority::new(
+                    u32::try_from(count - at)
+                        .expect("draft checked that the tasks, no more than the groups, fit a u32"),
+                )
+            })
             .collect();
         let mut slots: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
         let tasks = listed

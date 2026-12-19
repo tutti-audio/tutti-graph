@@ -521,6 +521,7 @@ dependencies = [
  "arrayvec",
  "assert_no_alloc",
  "atomic_refcell",
+ "thiserror",
  "tutti-buffers",
  "tutti-events",
  "tutti-graph-memory",

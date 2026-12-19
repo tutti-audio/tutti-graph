@@ -37,8 +37,6 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 - **A render is the same at any participant count:** the plan's order and the sums' order fix
   every result, bit for bit.
 
-Delay lines are not built yet: [`Instance::new`] panics on a plan that has one.
-
 [`Renderer`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Renderer.html
 [`Control`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html
 [`Control::send`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html#method.send

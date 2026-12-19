@@ -12,15 +12,17 @@ use crate::node::NodeHandle;
 use crate::run::{Call, CallState, Op};
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
 use core::alloc::Layout;
+use core::alloc::LayoutError;
 use core::ops::Range;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use tutti_buffers::{ChannelCount, Float};
+use tutti_buffers::Float;
 use tutti_events::Timed;
-use tutti_graph_memory::{AllocError, Memory, SharedBuffer};
+use tutti_graph_memory::{AllocError, ForeignAllocation, Memory, SharedBuffer};
 use tutti_graph_node::{
     Alignment, AudioSource, EventPortState, EventRate, EventSource, PortIndex, RenderConfig,
+    RingTooLarge,
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
@@ -81,12 +83,16 @@ impl<F: Float> Instance<F> {
     ///
     /// # Errors
     ///
-    /// The [`AllocError`] of `memory` when it cannot give every range; nothing is taken then, and
-    /// `lines` is unchanged.
+    /// [`BuildError::MissingNode`] if `nodes` lacks the state of a node of the plan,
+    /// [`BuildError::TooLarge`] if a buffer of the plan is larger than an address counts,
+    /// [`BuildError::Ring`] if an event port's rate ring is larger than memory gives, and
+    /// [`BuildError::Alloc`] when `memory` cannot give every range. Nothing is taken then, and `lines`
+    /// is unchanged.
     ///
     /// # Panics
     ///
-    /// If `nodes` lacks the state of a node of the plan.
+    /// Never for a plan `Plan::verify` made: each lookup of a value, line or arrival is one the
+    /// verified plan has.
     pub fn new(
         plan: Plan,
         config: &RenderConfig,
@@ -94,83 +100,111 @@ impl<F: Float> Instance<F> {
         lines: &mut LineStorage<F>,
         memory: &mut Memory,
         generation: Generation,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, BuildError> {
         let draft = plan.draft();
-        let block = config.max_block.samples().get();
         let program = &draft.program;
+        // Every node's state is there, and its ports' rates are made, before any memory is taken.
+        // Each port is checked against its push limit, with a ring as large as the port's value: the
+        // floor of the plan is the rate it carries (D80).
+        let mut port_rates: BTreeMap<NodeKey, Box<[EventPortState]>> = BTreeMap::new();
+        for (_, operation) in draft.tasks.operations() {
+            let Operation::Process(process) = operation else {
+                continue;
+            };
+            if !nodes.contains_key(&process.node) {
+                return Err(BuildError::MissingNode(process.node));
+            }
+            let events = &process.events;
+            let sizes = events
+                .outputs
+                .iter()
+                .chain(events.in_place.iter().map(|tie| &tie.output))
+                .map(|&id| program.events.get(id).expect("a verified value"));
+            let limits = plan.push_limits(process.node).map(|(_, limit)| limit);
+            let ports = limits
+                .zip(sizes)
+                .map(|(limit, size)| {
+                    EventRate::with_capacity(limit, size, config.max_block).map(EventPortState::new)
+                })
+                .collect::<Result<Box<[EventPortState]>, _>>()?;
+            assert_eq!(
+                ports.len(),
+                events.outputs.len() + events.in_place.len(),
+                "a push limit for each event source of a node"
+            );
+            port_rates.insert(process.node, ports);
+        }
+        let block = config.max_block.samples().get();
         let storage = &draft.storage;
 
         // The audio values take their planes, then the silence buffer follows them.
-        let values_len = storage.audio.len as usize * block;
-        let silence = values_len..values_len + plan.silence_width().count() * block;
-        let audio_len = silence.end;
+        let values_len = product(storage.audio.len as usize, block)?;
+        let silence_len = product(plan.silence_width().count(), block)?;
+        let audio_len = values_len
+            .checked_add(silence_len)
+            .ok_or(BuildError::TooLarge(None))?;
+        let silence = values_len..audio_len;
         let event_len = storage.events.len as usize;
         let mut layouts = vec![
-            Layout::array::<F>(audio_len.max(1)).expect("an arena of a verified plan fits memory"),
-            Layout::array::<Timed<Ump>>(event_len.max(1))
-                .expect("an arena of a verified plan fits memory"),
+            array::<F>(audio_len.max(1))?,
+            array::<Timed<Ump>>(event_len.max(1))?,
         ];
 
         // A ring holds the line and the block being fed: `ℓ + μ` frames (D60).
-        let audio_plans: Vec<(AudioLineSource, usize, ChannelCount, LinePlan<AudioRing<F>>)> = plan
-            .audio_lines()
-            .iter()
-            .map(|line| {
-                let length = line.length.get();
-                let existing = lines.audio.get(&line.source);
-                let plan = match existing {
-                    Some(ring) if ring.fits(line.size, length, block) => {
-                        LinePlan::Keep(Arc::clone(ring))
-                    }
-                    _ => {
-                        let capacity = length + block;
-                        layouts.push(
-                            Layout::array::<F>((line.size.count() * capacity).max(1))
-                                .expect("a ring of a verified plan fits memory"),
-                        );
-                        // A ring is shared only at an equal width (R108).
-                        let older = existing.filter(|ring| ring.fits(line.size, 0, 0));
-                        LinePlan::Grow(capacity, older.map(Arc::clone))
-                    }
-                };
-                (line.source, length, line.size, plan)
-            })
-            .collect();
+        let mut audio_plans = Vec::with_capacity(plan.audio_lines().len());
+        for line in plan.audio_lines().iter() {
+            let length = line.length.get();
+            let existing = lines.audio.get(&line.source);
+            let line_plan = match existing {
+                Some(ring) if ring.fits(line.size, length, block) => {
+                    LinePlan::Keep(Arc::clone(ring))
+                }
+                _ => {
+                    let capacity = length
+                        .checked_add(block)
+                        .ok_or(BuildError::TooLarge(None))?;
+                    layouts.push(array::<F>(product(line.size.count(), capacity)?.max(1))?);
+                    // A ring is shared only at an equal width (R108).
+                    let older = existing.filter(|ring| ring.fits(line.size, 0, 0));
+                    LinePlan::Grow(capacity, older.map(Arc::clone))
+                }
+            };
+            audio_plans.push((line.source, length, line.size, line_plan));
+        }
         // A list holds the events of `ℓ` frames and the block being fed: `κ(⌈ℓ/μ⌉ + 1)` (D60).
-        let event_plans: Vec<(Port<EventSource>, usize, LinePlan<EventList>)> = plan
-            .event_lines()
-            .iter()
-            .map(|line| {
-                let length = line.length.get();
-                let rate = usize::try_from(line.size.get()).expect("a verified rate fits memory");
-                let needed = rate.saturating_mul(length.div_ceil(block) + 1);
-                let existing = lines.events.get(&line.source);
-                let plan = match existing {
-                    Some(list) if list.fits(needed) => LinePlan::Keep(Arc::clone(list)),
-                    _ => {
-                        layouts
-                            .push(Layout::array::<u64>(needed.max(1)).expect("a list fits memory"));
-                        layouts
-                            .push(Layout::array::<Ump>(needed.max(1)).expect("a list fits memory"));
-                        LinePlan::Grow(needed, existing.map(Arc::clone))
-                    }
-                };
-                (line.source, length, plan)
-            })
-            .collect();
+        let mut event_plans = Vec::with_capacity(plan.event_lines().len());
+        for line in plan.event_lines().iter() {
+            let length = line.length.get();
+            let rate = usize::try_from(line.size.get()).map_err(|_| BuildError::TooLarge(None))?;
+            let needed = product(rate, length.div_ceil(block) + 1)?;
+            let existing = lines.events.get(&line.source);
+            let line_plan = match existing {
+                Some(list) if list.fits(needed) => LinePlan::Keep(Arc::clone(list)),
+                _ => {
+                    layouts.push(array::<(u64, Ump)>(needed.max(1))?);
+                    LinePlan::Grow(needed, existing.map(Arc::clone))
+                }
+            };
+            event_plans.push((line.source, length, line_plan));
+        }
 
+        // One range for each layout, in order (`Memory::allocate_all`).
         let mut taken = memory.allocate_all(layouts)?.into_iter();
         let (Some(audio), Some(events)) = (taken.next(), taken.next()) else {
-            unreachable!("two layouts give two ranges");
+            unreachable!("allocate_all gives a range for each of the two arenas' layouts");
         };
         let audio_lines: BTreeMap<AudioLineSource, (Arc<AudioRing<F>>, usize)> = audio_plans
             .into_iter()
-            .map(|(source, length, channels, plan)| {
-                let ring = match plan {
+            .map(|(source, length, channels, line_plan)| {
+                let ring = match line_plan {
                     LinePlan::Keep(ring) => ring,
                     LinePlan::Grow(capacity, older) => {
-                        let allocation = taken.next().expect("a range for each new ring");
-                        AudioRing::new(allocation, channels, capacity, older)
+                        let data = taken
+                            .next()
+                            .expect("allocate_all gives a range for each ring's layout")
+                            .into_buffer::<F>((channels.count() * capacity).max(1))
+                            .expect("a ring's range is allocated for its channels and capacity");
+                        AudioRing::new(data, channels, capacity, older)
                     }
                 };
                 (source, (ring, length))
@@ -178,13 +212,16 @@ impl<F: Float> Instance<F> {
             .collect();
         let event_lines: BTreeMap<Port<EventSource>, (Arc<EventList>, usize)> = event_plans
             .into_iter()
-            .map(|(source, length, plan)| {
-                let list = match plan {
+            .map(|(source, length, line_plan)| {
+                let list = match line_plan {
                     LinePlan::Keep(list) => list,
                     LinePlan::Grow(capacity, older) => {
-                        let frames = taken.next().expect("a range for each new list");
-                        let values = taken.next().expect("a range for each new list");
-                        EventList::new(frames, values, capacity, older)
+                        let kept = taken
+                            .next()
+                            .expect("allocate_all gives a range for each list's layout")
+                            .into_buffer::<(u64, Ump)>(capacity.max(1))
+                            .expect("a list's range is allocated for its capacity");
+                        EventList::new(kept, capacity, older)
                     }
                 };
                 (source, (list, length))
@@ -213,9 +250,11 @@ impl<F: Float> Instance<F> {
         });
         let audio = audio
             .into_buffer::<F>(audio_len.max(1))
+            .expect("the audio arena's range is allocated for `audio_len` samples")
             .into_shared(audio_boundaries);
         let events = events
             .into_buffer::<Timed<Ump>>(event_len.max(1))
+            .expect("the event arena's range is allocated for `event_len` slots")
             .into_shared(event_boundaries);
 
         // One cell per value: the records of every operation that touches a value share it.
@@ -306,34 +345,16 @@ impl<F: Float> Instance<F> {
                 ops.push(match operation {
                     Operation::Process(process) => {
                         let events = &process.events;
-                        // Each port is checked against its push limit, with a ring as large as the
-                        // port's value: the floor of the plan is the rate it carries (D80).
-                        let sizes = events
-                            .outputs
-                            .iter()
-                            .chain(events.in_place.iter().map(|tie| &tie.output))
-                            .map(|&id| program.events.get(id).expect("a verified value"));
-                        let limits = plan.push_limits(process.node).map(|(_, limit)| limit);
-                        let ports: Box<[EventPortState]> = limits
-                            .zip(sizes)
-                            .map(|(limit, size)| {
-                                EventPortState::new(EventRate::with_capacity(
-                                    limit,
-                                    size,
-                                    config.max_block,
-                                ))
-                            })
-                            .collect();
-                        assert_eq!(
-                            ports.len(),
-                            events.outputs.len() + events.in_place.len(),
-                            "a push limit for each event source of a node"
-                        );
+                        let ports = port_rates
+                            .remove(&process.node)
+                            .expect("the rates of each node are made above");
                         calls.push((process.node, tasks.len(), ops.len()));
                         Op::Process(Call {
                             key: process.node,
                             node: Arc::clone(
-                                nodes.get(&process.node).expect("a state for each node"),
+                                nodes
+                                    .get(&process.node)
+                                    .expect("each node's state is checked above"),
                             ),
                             arrival: plan
                                 .arrival(process.node)
@@ -504,12 +525,13 @@ impl<F: Float> Instance<F> {
 
     /// Gives the instance's ranges back to `memory`, the one it was built from.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `memory` is not the memory the instance was built from.
-    pub fn free(self, memory: &mut Memory) {
-        memory.free(self.audio.into_buffer().into_allocation());
-        memory.free(self.events.into_buffer().into_allocation());
+    /// [`ForeignAllocation`] if `memory` is not the memory the instance was built from. The ranges
+    /// stay taken in their own memory then.
+    pub fn free(self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
+        memory.free(self.audio.into_buffer().into_allocation())?;
+        memory.free(self.events.into_buffer().into_allocation())
     }
 }
 
@@ -518,4 +540,32 @@ impl<F: Float> Instance<F> {
 enum LinePlan<T> {
     Keep(Arc<T>),
     Grow(usize, Option<Arc<T>>),
+}
+
+/// Why [`Instance::new`] made no instance. Nothing of the memory is taken then.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BuildError {
+    /// The plan has a node whose state the caller did not give.
+    #[error("the plan has node {0}, but no state was given for it")]
+    MissingNode(NodeKey),
+    /// A buffer of the plan, for the largest block, is larger than an address counts.
+    #[error("a buffer of the plan is larger than an address counts")]
+    TooLarge(#[source] Option<LayoutError>),
+    /// An event port's rate ring is larger than memory gives.
+    #[error(transparent)]
+    Ring(#[from] RingTooLarge),
+    /// The memory could not give a range.
+    #[error(transparent)]
+    Alloc(#[from] AllocError),
+}
+
+/// `a · b`, or [`BuildError::TooLarge`] past what a `usize` counts.
+fn product(a: usize, b: usize) -> Result<usize, BuildError> {
+    a.checked_mul(b).ok_or(BuildError::TooLarge(None))
+}
+
+/// The layout of `len` values of `T`, or [`BuildError::TooLarge`].
+fn array<T>(len: usize) -> Result<Layout, BuildError> {
+    Layout::array::<T>(len).map_err(|error| BuildError::TooLarge(Some(error)))
 }

@@ -160,7 +160,8 @@ impl Arena {
                 Ok(allocation) => taken.push(allocation),
                 Err(error) => {
                     for allocation in taken.into_iter().rev() {
-                        self.free(allocation);
+                        let freed = self.free(allocation);
+                        debug_assert!(freed.is_ok(), "this arena made each allocation above");
                     }
                     return Err(error);
                 }
@@ -171,17 +172,17 @@ impl Arena {
 
     /// Takes `allocation` back: its range is free for the next [`allocate`](Self::allocate).
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `allocation` came from another arena.
-    pub fn free(&mut self, allocation: Allocation) {
-        assert!(
-            self.owns(&allocation),
-            "an allocation is freed by the arena that made it"
-        );
+    /// [`ForeignAllocation`], which gives `allocation` back, if another arena made it.
+    pub fn free(&mut self, allocation: Allocation) -> Result<(), ForeignAllocation> {
+        if !self.owns(&allocation) {
+            return Err(ForeignAllocation(allocation));
+        }
         self.ranges.free(allocation.range);
         self.allocated -= allocation.units;
         self.live -= 1;
+        Ok(())
     }
 
     /// The capacity, in bytes: whole units.
@@ -293,32 +294,73 @@ impl Allocation {
     /// The range as `len` values of `T`, each zero. A range a buffer used before is zeroed
     /// first, so a value of one type is never read as another.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `len` values of `T` are longer than the range. The allocation is then dropped, and its
-    /// range stays taken.
-    pub fn into_buffer<T: Zeroable + Copy>(mut self, len: usize) -> Buffer<T> {
+    /// [`BufferTooLong`], which gives the allocation back, if `len` values of `T` are longer than
+    /// the range.
+    pub fn into_buffer<T: Zeroable + Copy>(
+        mut self,
+        len: usize,
+    ) -> Result<Buffer<T>, BufferTooLong> {
         let fits = len
             .checked_mul(size_of::<T>())
             .is_some_and(|bytes| bytes <= self.len());
-        assert!(
-            fits,
-            "{len} values do not fit an allocation of {} bytes",
-            self.len()
-        );
+        if !fits {
+            return Err(BufferTooLong {
+                allocation: self,
+                len,
+                size: size_of::<T>(),
+            });
+        }
         if self.written {
             // SAFETY: the range is inside the block and this allocation owns it alone: no buffer
             // over it is live, as making one took the allocation by value.
             unsafe { self.start().write_bytes(0, self.len()) };
         }
         self.written = true;
-        Buffer::new(self, len)
+        Ok(Buffer::new(self, len))
     }
 
     /// The first byte of the range, aligned to a unit.
     pub(crate) fn start(&self) -> core::ptr::NonNull<u8> {
         // SAFETY: the offset is inside the block: the allocator gives offsets within its capacity.
         unsafe { self.block.base().add(self.range.offset as usize * UNIT) }
+    }
+}
+
+/// An allocation given back by [`Arena::free`] or [`Memory::free`](crate::Memory::free): another
+/// arena or memory made it.
+#[derive(Debug, thiserror::Error)]
+#[error("the allocation was made by another arena")]
+pub struct ForeignAllocation(pub(crate) Allocation);
+
+impl ForeignAllocation {
+    /// The allocation, to free where it was made.
+    pub fn into_allocation(self) -> Allocation {
+        self.0
+    }
+}
+
+/// An allocation given back by [`Allocation::into_buffer`]: the values asked for are longer than its
+/// range.
+#[derive(Debug, thiserror::Error)]
+#[error("{len} values of {size} bytes do not fit an allocation of {} bytes", allocation.len())]
+pub struct BufferTooLong {
+    allocation: Allocation,
+    len: usize,
+    size: usize,
+}
+
+impl BufferTooLong {
+    /// The number of values asked for.
+    #[must_use]
+    pub const fn requested(&self) -> usize {
+        self.len
+    }
+
+    /// The allocation, still taken: to free, or to make a shorter buffer of.
+    pub fn into_allocation(self) -> Allocation {
+        self.allocation
     }
 }
 

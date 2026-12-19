@@ -17,6 +17,8 @@ const WRITER: u32 = u32::MAX;
 pub(crate) struct Claims {
     /// The first position of each piece, ascending, with the length as the last entry.
     bounds: Box<[usize]>,
+    /// The number of values.
+    len: usize,
     /// For each piece: 0 if free, `WRITER` if a writer holds it, else its number of readers.
     states: Box<[AtomicU32]>,
 }
@@ -42,6 +44,7 @@ impl Claims {
         Self {
             bounds: bounds.into(),
             states,
+            len,
         }
     }
 
@@ -51,10 +54,7 @@ impl Claims {
     ///
     /// If `range` ends before it starts or past the last value.
     fn pieces(&self, range: &Range<usize>) -> Pieces {
-        let len = *self
-            .bounds
-            .last()
-            .expect("the bounds hold 0 and the length");
+        let len = self.len;
         assert!(
             range.start <= range.end && range.end <= len,
             "the range {range:?} is not within the {len} values of the buffer"

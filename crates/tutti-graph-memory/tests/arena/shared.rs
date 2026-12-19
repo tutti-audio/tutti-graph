@@ -7,6 +7,7 @@ use tutti_graph_memory::{Arena, BorrowError, BorrowMutError, SharedBuffer};
 fn shared(arena: &mut Arena) -> SharedBuffer<u32> {
     crate::take(arena, 1)
         .into_buffer::<u32>(16)
+        .unwrap()
         .into_shared([4, 8, 12])
 }
 
@@ -20,7 +21,7 @@ fn ranges_that_do_not_meet_are_borrowed_mutably_at_once() {
     high.fill(2);
     drop((low, high));
     assert_eq!(&*shared.borrow(6..10), [1, 1, 2, 2]);
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -32,7 +33,7 @@ fn shared_borrows_of_ranges_that_meet_are_granted_together() {
     let c = shared.borrow(0..16);
     assert_eq!(a.len() + b.len() + c.len(), 10 + 11 + 16);
     drop((a, b, c));
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -53,7 +54,7 @@ fn a_mutable_borrow_refuses_any_borrow_of_a_piece_it_meets() {
     assert!(shared.try_borrow_mut(0..4).is_ok());
     assert!(shared.try_borrow(8..16).is_ok());
     drop(borrow);
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -65,7 +66,7 @@ fn a_shared_borrow_refuses_a_mutable_one_of_a_piece_it_meets() {
     assert!(shared.try_borrow(15..16).is_ok());
     drop(reading);
     assert!(shared.try_borrow_mut(15..16).is_ok());
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -78,7 +79,7 @@ fn a_refused_borrow_takes_nothing() {
     assert!(shared.try_borrow_mut(0..8).is_ok());
     drop(borrow);
     assert!(shared.try_borrow_mut(0..16).is_ok());
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -88,7 +89,7 @@ fn an_empty_range_meets_no_piece() {
     let all = shared.borrow_mut(0..16);
     assert!(shared.try_borrow_mut(5..5).unwrap().is_empty());
     drop(all);
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }
 
 #[test]
@@ -123,6 +124,7 @@ fn a_boundary_past_the_buffer_panics_by_name() {
     let mut arena = crate::arena(1);
     let _ = crate::take(&mut arena, 1)
         .into_buffer::<u32>(16)
+        .unwrap()
         .into_shared([17]);
 }
 
@@ -135,7 +137,7 @@ fn get_mut_and_into_buffer_see_every_borrows_writes() {
     let buffer = shared.into_buffer();
     assert_eq!(&buffer.as_slice()[..4], [5; 4]);
     assert_eq!(buffer.as_slice()[15], 6);
-    arena.free(buffer.into_allocation());
+    arena.free(buffer.into_allocation()).unwrap();
 }
 
 /// Threads that each borrow their own range mutably while the others do, and a reader after them
@@ -161,5 +163,5 @@ fn threads_borrow_disjoint_ranges_at_once_and_a_later_borrow_sees_their_writes()
         &*shared.borrow(0..16),
         [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4]
     );
-    arena.free(shared.into_buffer().into_allocation());
+    arena.free(shared.into_buffer().into_allocation()).unwrap();
 }

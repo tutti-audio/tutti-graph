@@ -5,6 +5,7 @@ use crate::rig::{BLOCK, FnProcessor, Rig, declare};
 use tutti_buffers::ChannelMap;
 use tutti_graph_memory::AllocError;
 use tutti_graph_node::Io;
+use tutti_graph_render::BuildError;
 use tutti_graph_spec::Port;
 
 fn graph(rig: &mut Rig) {
@@ -46,8 +47,23 @@ fn an_instance_the_memory_cannot_place_is_refused_and_takes_nothing() {
     rig.memory().set_limit(Some(64));
     let refused = rig.build();
     assert!(
-        matches!(refused, Err(AllocError::NoRoom { .. })),
+        matches!(refused, Err(BuildError::Alloc(AllocError::NoRoom { .. }))),
         "{refused:?}"
     );
     assert_eq!(rig.memory().allocated(), 0);
+}
+
+#[test]
+fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(4, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(tutti_graph_spec::Port::new(node, out), output);
+    rig.forget_state(node);
+    let before = rig.memory().allocated();
+    let refused = rig.build();
+    assert!(matches!(refused, Err(BuildError::MissingNode(key)) if key == node));
+    assert_eq!(rig.memory().allocated(), before);
 }

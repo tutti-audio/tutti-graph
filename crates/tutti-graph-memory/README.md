@@ -17,7 +17,7 @@ let mut arena = Arena::with_capacity(1 << 20).unwrap();
 let allocation = arena.allocate(Layout::array::<f32>(256).unwrap()).unwrap();
 
 // A buffer of fresh memory reads as zeros.
-let mut buffer = allocation.into_buffer::<f32>(256);
+let mut buffer = allocation.into_buffer::<f32>(256).unwrap();
 assert!(buffer.as_slice().iter().all(|&x| x == 0.0));
 buffer.as_mut_slice()[0] = 1.0;
 
@@ -29,7 +29,7 @@ low[1] = high[0];
 drop((low, high));
 
 // Freeing takes the allocation back by move: a range is freed once.
-arena.free(shared.into_buffer().into_allocation());
+arena.free(shared.into_buffer().into_allocation()).unwrap();
 assert_eq!(arena.allocated(), 0);
 ```
 
@@ -46,7 +46,7 @@ assert_eq!(memory.arena_count(), 1);
 
 // Past the limit, an allocation is refused and nothing grows.
 assert!(memory.allocate(Layout::array::<u8>(2 << 20).unwrap()).is_err());
-memory.free(range);
+memory.free(range).unwrap();
 memory.shrink_to_fit();
 assert_eq!(memory.capacity(), 0);
 ```

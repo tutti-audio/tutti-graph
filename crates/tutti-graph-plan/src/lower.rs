@@ -123,9 +123,10 @@ struct Lowerer<'a> {
     outputs: Vec<GraphOutput>,
 }
 
-/// The id of the value at `position`.
+/// The id of the value at `position`. A position past `u32::MAX` gives `u32::MAX`: `draft` refuses
+/// a lowering with that many values before any id is used.
 fn id<K>(position: usize) -> ValueId<K> {
-    ValueId::new(u32::try_from(position).expect("fewer than u32::MAX values"))
+    ValueId::new(u32::try_from(position).unwrap_or(u32::MAX))
 }
 
 impl Lowerer<'_> {
