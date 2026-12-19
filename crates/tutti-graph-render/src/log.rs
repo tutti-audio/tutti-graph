@@ -8,8 +8,10 @@ use tutti_rt_log::{LevelFilter, Lost, MaxLevel, Receiver, Record};
 ///
 /// A node logs with `tutti-rt-log`'s macros; the audio thread holds its records in a ring per
 /// participant of the pool, and never calls a subscriber. [`drain`](Self::drain) moves every
-/// waiting record out of the rings and emits it through `tracing`, as an event at the record's
-/// level, so the app's subscriber, filters and layers see it as any other event.
+/// waiting record out of the rings and emits it through `tracing`, as the event the node's own
+/// macro call would have sent: at the record's level, target, file and line, with its values as
+/// fields. So the app's subscriber, filters and layers see it as any other event, and a filter
+/// such as `my_synth=debug` reaches it.
 ///
 /// Nothing drains the rings on its own: an app calls `drain` on a timer of its own, its frame or
 /// a thread it owns, often enough that a ring never fills. A record a full ring refuses is

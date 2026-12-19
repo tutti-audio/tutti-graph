@@ -572,7 +572,7 @@ dependencies = [
  "tutti-graph-pool",
  "tutti-graph-spec",
  "tutti-rt-log",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc)",
  "tutti-rt-panic",
  "tutti-rt-seqlock",
  "tutti-rt-slot",
@@ -619,25 +619,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-log"
+name = "tutti-rt-lock"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 dependencies = [
- "rtrb",
- "tracing",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
- "tutti-rt-panic",
  "tutti-rt-scope",
 ]
 
 [[package]]
-name = "tutti-rt-metrics"
+name = "tutti-rt-log"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 dependencies = [
- "atomic",
- "bytemuck",
- "loom",
+ "rtrb",
+ "tracing",
+ "tutti-rt-lock",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc)",
+ "tutti-rt-panic",
  "tutti-rt-scope",
 ]
 
@@ -652,33 +650,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-metrics"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
+dependencies = [
+ "atomic",
+ "bytemuck",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-panic"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 dependencies = [
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc)",
  "tutti-rt-scope",
 ]
 
 [[package]]
 name = "tutti-rt-scope"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 
 [[package]]
 name = "tutti-rt-seqlock"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 dependencies = [
  "bytemuck",
  "loom",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc)",
 ]
 
 [[package]]
 name = "tutti-rt-slot"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=c6b6761fd9803264dd31a93997e54a2eb1e291fc#c6b6761fd9803264dd31a93997e54a2eb1e291fc"
 dependencies = [
  "crossbeam-queue",
  "crossbeam-utils",
