@@ -103,14 +103,14 @@ fn every_random_graph_compiles_to_a_plan() {
     for seed in 1..=300u64 {
         let nodes = 3 + seed % 40;
         let topology = random_graph(seed, nodes, 1 + seed % 3);
-        // The baseline's draft is a plan too: the verifier checks every strategy's output.
+        // The staged strategy's draft is a plan too: the verifier checks every strategy's output.
         compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
-        .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
+        .unwrap_or_else(|error| panic!("staged, seed {seed}: {error}"));
         let plan = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
@@ -191,7 +191,7 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
                     }
                 }
             }
-            for strategy in [Strategy::default(), Strategy::baseline()] {
+            for strategy in [Strategy::default(), Strategy::staged()] {
                 Plan::verify(
                     &topology,
                     &tutti_graph_spec::Lifetimes::new(),

@@ -25,35 +25,53 @@ use tutti_graph_spec::{
 };
 use tutti_units::Samples;
 
+/// The position of a [`NodeGroup`] in [`Lowering::groups`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(usize);
+
+impl GroupId {
+    /// The group at position `index`.
+    #[must_use]
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    /// The position.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// An operation and the groups that must run before it beyond the values it reads: the group that
 /// feeds the line a delay reads, when the delay is in another group.
 #[derive(Clone, Debug)]
-pub struct LoweredOperation {
+pub struct GroupOperation {
     /// The operation.
     pub operation: Operation,
     /// The groups that must run before it.
-    pub after: Vec<usize>,
+    pub waits_for: Vec<GroupId>,
 }
 
 /// The operations that serve one node or output, in the order they run: the delays, sums and copies
 /// of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
 #[derive(Clone, Debug)]
-pub struct Group {
+pub struct NodeGroup {
     /// The node or output.
     pub node: NodeKey,
     /// The operations.
-    pub operations: Vec<LoweredOperation>,
+    pub operations: Vec<GroupOperation>,
 }
 
 /// What lowering makes: the groups in the graph's order, and the values the program records.
 #[derive(Clone, Debug)]
-pub struct Lowered {
+pub struct Lowering {
     /// One group for each node and output, in [`Topology::topological_order`].
-    pub groups: Vec<Group>,
+    pub groups: Vec<NodeGroup>,
     /// The channels of each audio value.
-    pub audio: Vec<ChannelCount>,
+    pub audio_widths: Vec<ChannelCount>,
     /// The rate of each event value.
-    pub events: Vec<Rate>,
+    pub event_rates: Vec<Rate>,
     /// What each output reads, in key order.
     pub outputs: Vec<GraphOutput>,
 }
@@ -67,7 +85,7 @@ pub fn lower(
     rates: &EventRates,
     lifetimes: &Lifetimes,
     order: &[NodeKey],
-) -> Lowered {
+) -> Lowering {
     let mut lowerer = Lowerer {
         topology,
         timing,
@@ -92,7 +110,7 @@ pub fn lower(
     };
     for &node in order {
         let group = lowerer.groups.len();
-        lowerer.groups.push(Group {
+        lowerer.groups.push(NodeGroup {
             node,
             operations: Vec::new(),
         });
@@ -107,10 +125,10 @@ pub fn lower(
     }
     lowerer.move_shared_taps();
     lowerer.copy_kept_inputs();
-    Lowered {
+    Lowering {
         groups: lowerer.groups,
-        audio: lowerer.audio,
-        events: lowerer.events,
+        audio_widths: lowerer.audio,
+        event_rates: lowerer.events,
         outputs: lowerer.outputs,
     }
 }
@@ -121,7 +139,7 @@ struct Lowerer<'a> {
     rates: &'a EventRates,
     lifetimes: &'a Lifetimes,
     group_of: BTreeMap<NodeKey, usize>,
-    groups: Vec<Group>,
+    groups: Vec<NodeGroup>,
     audio: Vec<ChannelCount>,
     events: Vec<Rate>,
     /// The value each source writes.
@@ -147,9 +165,10 @@ fn id<K>(position: usize) -> ValueId<K> {
 
 impl Lowerer<'_> {
     fn push(&mut self, group: usize, operation: Operation, after: Vec<usize>) {
-        self.groups[group]
-            .operations
-            .push(LoweredOperation { operation, after });
+        self.groups[group].operations.push(GroupOperation {
+            operation,
+            waits_for: after.into_iter().map(GroupId::new).collect(),
+        });
     }
 
     fn new_audio(&mut self, width: ChannelCount) -> ValueId<AudioSignal> {
@@ -575,15 +594,15 @@ impl Lowerer<'_> {
         for index in 0..self.groups.len() {
             let operations = std::mem::take(&mut self.groups[index].operations);
             let mut kept = Vec::with_capacity(operations.len());
-            for lowered in operations {
-                match lowered.after[..] {
-                    [feeder] if readers.of_delay(&lowered.operation) > 1 => {
-                        self.groups[feeder].operations.push(LoweredOperation {
-                            operation: lowered.operation,
-                            after: Vec::new(),
+            for call in operations {
+                match call.waits_for[..] {
+                    [feeder] if readers.of_delay(&call.operation) > 1 => {
+                        self.groups[feeder.index()].operations.push(GroupOperation {
+                            operation: call.operation,
+                            waits_for: Vec::new(),
                         });
                     }
-                    _ => kept.push(lowered),
+                    _ => kept.push(call),
                 }
             }
             self.groups[index].operations = kept;
@@ -597,11 +616,11 @@ impl Lowerer<'_> {
             events: vec![BTreeSet::new(); self.events.len()],
         };
         for (index, group) in self.groups.iter().enumerate() {
-            for lowered in &group.operations {
-                for value in lowered.operation.reads::<AudioSignal>() {
+            for grouped in &group.operations {
+                for value in grouped.operation.reads::<AudioSignal>() {
                     readers.audio[value.get() as usize].insert(index);
                 }
-                for value in lowered.operation.reads::<EventSignal>() {
+                for value in grouped.operation.reads::<EventSignal>() {
                     readers.events[value.get() as usize].insert(index);
                 }
             }
@@ -631,11 +650,11 @@ impl Lowerer<'_> {
             events: vec![0; self.events.len()],
         };
         for group in &self.groups {
-            for lowered in &group.operations {
-                for value in lowered.operation.reads::<AudioSignal>() {
+            for grouped in &group.operations {
+                for value in grouped.operation.reads::<AudioSignal>() {
                     reads.audio[value.get() as usize] += 1;
                 }
-                for value in lowered.operation.reads::<EventSignal>() {
+                for value in grouped.operation.reads::<EventSignal>() {
                     reads.events[value.get() as usize] += 1;
                 }
             }
@@ -653,7 +672,7 @@ impl Lowerer<'_> {
         let Some(at) = self.groups[index]
             .operations
             .iter()
-            .position(|lowered| matches!(lowered.operation, Operation::Call(_)))
+            .position(|grouped| matches!(grouped.operation, Operation::Call(_)))
         else {
             return;
         };
@@ -688,9 +707,9 @@ impl Lowerer<'_> {
         for (offset, operation) in copies.into_iter().enumerate() {
             self.groups[index].operations.insert(
                 at + offset,
-                LoweredOperation {
+                GroupOperation {
                     operation,
-                    after: Vec::new(),
+                    waits_for: Vec::new(),
                 },
             );
         }

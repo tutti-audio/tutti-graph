@@ -168,7 +168,7 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
 }
 
 #[test]
-fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
+fn the_staged_strategy_lists_the_heavier_task_of_a_stage_first() {
     let topology = diamond();
     let heavy_b = Weights::from_iter([
         (S, micros(1)),
@@ -181,7 +181,7 @@ fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             weights,
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
         .unwrap()
         .draft()

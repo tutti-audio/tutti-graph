@@ -6,7 +6,7 @@
 //! arena. None of them can make an unsafe draft that the verifier accepts: the verifier checks every strategy's
 //! output.
 
-use crate::lower::Lowered;
+use crate::lower::{GroupId, Lowering};
 use crate::reach::Reach;
 use crate::tasks::{Dependencies, GroupEdges};
 use crate::weights::Weights;
@@ -18,7 +18,7 @@ use tutti_graph_spec::{Storage, TaskGraph};
 pub trait Cluster: Debug + Send + Sync {
     /// The chains of groups that become one task each. Every group is in exactly one chain, and a chain lists its
     /// groups in the order their operations run.
-    fn chains(&self, edges: &GroupEdges) -> Vec<Vec<usize>>;
+    fn chains(&self, edges: &GroupEdges) -> Vec<Vec<GroupId>>;
 }
 
 /// Decides the order between tasks and their priorities.
@@ -49,8 +49,8 @@ pub struct Ordered<'r> {
 /// What a [`Place`] strategy is given.
 #[derive(Clone, Copy, Debug)]
 pub struct PlaceInput<'a> {
-    /// The program lowered: the size of each value and what the outputs read.
-    pub lowered: &'a Lowered,
+    /// The lowering of the program: the size of each value and what the outputs read.
+    pub lowering: &'a Lowering,
     /// The task graph the values are placed against.
     pub tasks: &'a TaskGraph,
     /// What each task of `tasks` leads to: the reachability the [`Order`] strategy returned with `tasks`.
@@ -65,9 +65,9 @@ pub trait Place: Debug + Send + Sync {
 
 /// The three strategies a compilation uses.
 ///
-/// The default is version 1: maximal chains, edges that are the transitive reduction of the data edges with the
-/// b-level as priority, and best-fit placement along the order of the task graph. [`baseline`](Self::baseline) is
-/// the stage design: stage layering and size classes, which the board measures version 1 against.
+/// The default is the dataflow strategy: maximal chains, edges that are the transitive reduction of the data edges with the
+/// b-level as priority, and best-fit placement along the order of the task graph. [`staged`](Self::staged) is
+/// the stage design: stage layering and size classes, which the board measures the dataflow strategy against.
 #[derive(Debug)]
 pub struct Strategy {
     /// The clustering.
@@ -94,22 +94,22 @@ impl Strategy {
         }
     }
 
-    /// Version 1: maximal chains, the reduction of the data edges ranked by b-level, best-fit offsets.
+    /// The dataflow strategy: maximal chains, the reduction of the data edges ranked by b-level, best-fit offsets.
     #[must_use]
-    pub fn version_1() -> Self {
+    pub fn dataflow() -> Self {
         Self::new(crate::MaximalChains, crate::CriticalPath, crate::BestFit)
     }
 
-    /// The baseline: maximal chains, stage layering (every task of a stage before every task of the next) and left-edge
+    /// The staged strategy: maximal chains, stage layering (every task of a stage before every task of the next) and left-edge
     /// colouring by exact size class, mapped into arena offsets.
     #[must_use]
-    pub fn baseline() -> Self {
+    pub fn staged() -> Self {
         Self::new(crate::MaximalChains, crate::StageLayers, crate::SizeClasses)
     }
 }
 
 impl Default for Strategy {
     fn default() -> Self {
-        Self::version_1()
+        Self::dataflow()
     }
 }

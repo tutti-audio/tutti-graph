@@ -1,4 +1,4 @@
-//! The strategies against each other: version 1 uses no more audio memory than the baseline, keeps the critical
+//! The strategies against each other: the dataflow strategy uses no more audio memory than the staged strategy, keeps the critical
 //! path of the data, and makes the edges, priorities and offsets the design says.
 
 use crate::support::{Readings, Rng, diamond, mixed_graph, random_graph};
@@ -29,44 +29,53 @@ fn random_weights(topology: &Topology, seed: u64) -> Weights {
         .collect()
 }
 
-/// Version 1 reuses memory along the order of the data and adds no edge for it, so it uses no more than the baseline
-/// wherever the baseline's layers add no ordering the data lacks: the diamond, and graphs that are pipelines between one
-/// source and one mixer. On a random DAG with many unrelated tasks the baseline's layers order them, and that order
-/// buys memory at the price of the critical path: `where_the_baseline_uses_less_memory_it_has_paid_with_ordering`.
+/// The dataflow strategy reuses memory along the order of the data and adds no edge for it, so it uses no more than the staged strategy
+/// wherever the staged strategy's layers add no ordering the data lacks: the diamond, and graphs that are pipelines between one
+/// source and one mixer. On a random DAG with many unrelated tasks the staged strategy's layers order them, and that order
+/// buys memory at the price of the critical path: `where_the_staged_strategy_uses_less_memory_it_has_paid_with_ordering`.
 #[test]
-fn version_1_uses_no_more_audio_memory_than_the_baseline_on_the_diamond_and_on_random_pipelines() {
+fn dataflow_uses_no_more_audio_memory_than_the_staged_strategy_on_the_diamond_and_on_random_pipelines()
+ {
     let diamond = diamond();
-    let (v1, baseline) = (
+    let (dataflow, staged) = (
         stats(&diamond, &Strategy::default()).audio_arena_planes,
-        stats(&diamond, &Strategy::baseline()).audio_arena_planes,
+        stats(&diamond, &Strategy::staged()).audio_arena_planes,
     );
-    assert_eq!((baseline, v1), (4 * 2, 3 * 2));
-    let (mut total_v1, mut total_baseline, mut fewer) = (0, 0, 0);
+    assert_eq!((staged, dataflow), (4 * 2, 3 * 2));
+    let (mut total_dataflow, mut total_staged, mut fewer) = (0, 0, 0);
     for seed in 1..=60u64 {
         let topology = mixed_graph(seed, 1 + seed % 5, 2 + seed % 5);
-        let (v1, baseline) = (
+        let (dataflow, staged) = (
             stats(&topology, &Strategy::default()).audio_arena_planes,
-            stats(&topology, &Strategy::baseline()).audio_arena_planes,
+            stats(&topology, &Strategy::staged()).audio_arena_planes,
         );
-        assert!(v1 <= baseline, "seed {seed}: {v1} against {baseline}");
-        total_v1 += v1;
-        total_baseline += baseline;
-        fewer += usize::from(v1 < baseline);
+        assert!(
+            dataflow <= staged,
+            "seed {seed}: {dataflow} against {staged}"
+        );
+        total_dataflow += dataflow;
+        total_staged += staged;
+        fewer += usize::from(dataflow < staged);
     }
-    assert_eq!(fewer, 60, "version 1 uses fewer planes on every pipeline");
-    assert!(total_v1 < total_baseline);
+    assert_eq!(
+        fewer, 60,
+        "the dataflow strategy uses fewer planes on every pipeline"
+    );
+    assert!(total_dataflow < total_staged);
 }
 
 #[test]
-fn version_1_uses_fewer_bytes_on_graphs_of_mixed_channel_counts() {
+fn dataflow_uses_fewer_bytes_on_graphs_of_mixed_channel_counts() {
     let mut fewer = 0;
     for seed in 1..=30u64 {
         let topology = mixed_graph(seed, 2 + seed % 4, 5);
-        let v1 = stats(&topology, &Strategy::default()).audio_arena_planes * size_of::<f32>();
-        let baseline =
-            stats(&topology, &Strategy::baseline()).audio_arena_planes * size_of::<f32>();
-        assert!(v1 <= baseline, "seed {seed}: {v1} bytes against {baseline}");
-        fewer += usize::from(v1 < baseline);
+        let dataflow = stats(&topology, &Strategy::default()).audio_arena_planes * size_of::<f32>();
+        let staged = stats(&topology, &Strategy::staged()).audio_arena_planes * size_of::<f32>();
+        assert!(
+            dataflow <= staged,
+            "seed {seed}: {dataflow} bytes against {staged}"
+        );
+        fewer += usize::from(dataflow < staged);
     }
     assert!(fewer >= 1, "no graph used fewer bytes");
 }
@@ -202,43 +211,46 @@ fn induced_task_edges(plan: &Plan, data: &Data) -> Vec<Vec<usize>> {
 /// edges between its tasks, whatever the transitive reduction dropped, and it is the critical path of the operations
 /// themselves.
 #[test]
-fn the_critical_path_of_version_1_is_the_critical_path_of_the_operations() {
-    let mut baseline_longer = 0;
+fn the_critical_path_of_dataflow_is_the_critical_path_of_the_operations() {
+    let mut staged_longer = 0;
     for seed in 1..=120u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
-        let v1 = compile(
+        let dataflow = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::default(),
         )
         .unwrap();
-        let data = data_of(&v1, &weights);
-        let of_tasks = heaviest_path(&task_weights(&v1, &weights), &task_lists(&v1.draft().tasks));
+        let data = data_of(&dataflow, &weights);
+        let of_tasks = heaviest_path(
+            &task_weights(&dataflow, &weights),
+            &task_lists(&dataflow.draft().tasks),
+        );
         let between_tasks = heaviest_path(
-            &task_weights(&v1, &weights),
-            &induced_task_edges(&v1, &data),
+            &task_weights(&dataflow, &weights),
+            &induced_task_edges(&dataflow, &data),
         );
         assert_eq!(of_tasks, between_tasks, "seed {seed}");
         let of_operations = heaviest_path(&data.weight, &data.edges);
         assert_eq!(of_tasks, of_operations, "seed {seed}");
-        // The baseline's layers add edges the data does not need, so its path is never shorter than version 1's.
-        let baseline = compile(
+        // The staged strategy's layers add edges the data does not need, so its path is never shorter than the dataflow strategy's.
+        let staged = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &weights,
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
         .unwrap();
-        let of_baseline = heaviest_path(
-            &task_weights(&baseline, &weights),
-            &task_lists(&baseline.draft().tasks),
+        let of_staged = heaviest_path(
+            &task_weights(&staged, &weights),
+            &task_lists(&staged.draft().tasks),
         );
-        assert!(of_baseline >= of_tasks, "seed {seed}");
-        baseline_longer += usize::from(of_baseline > of_tasks);
+        assert!(of_staged >= of_tasks, "seed {seed}");
+        staged_longer += usize::from(of_staged > of_tasks);
     }
-    assert!(baseline_longer > 0, "the layers never cost any path");
+    assert!(staged_longer > 0, "the layers never cost any path");
 }
 
 /// Whether `to` is reachable from `from` over `lists`, not using the edge `skip`.
@@ -261,7 +273,7 @@ fn reaches(lists: &[Vec<usize>], from: usize, to: usize, skip: (usize, usize)) -
 }
 
 #[test]
-fn the_task_edges_of_version_1_are_the_transitive_reduction_of_the_edges_the_data_induces() {
+fn the_task_edges_of_dataflow_are_the_transitive_reduction_of_the_edges_the_data_induces() {
     for seed in 1..=120u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let plan = compile(
@@ -357,14 +369,14 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
 }
 
 #[test]
-fn the_baseline_puts_every_task_of_a_stage_before_every_task_of_the_next() {
+fn the_staged_strategy_puts_every_task_of_a_stage_before_every_task_of_the_next() {
     for seed in 1..=60u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let plan = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
         .unwrap();
         let tasks = &plan.draft().tasks;
@@ -395,7 +407,7 @@ fn the_baseline_puts_every_task_of_a_stage_before_every_task_of_the_next() {
 #[test]
 fn the_placement_of_each_strategy_is_offsets_in_one_arena() {
     let topology = mixed_graph(5, 3, 5);
-    for strategy in [Strategy::default(), Strategy::baseline()] {
+    for strategy in [Strategy::default(), Strategy::staged()] {
         let plan = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
@@ -524,7 +536,7 @@ fn heaviest_antichain(plan: &Plan) -> usize {
 }
 
 #[test]
-fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
+fn the_arena_of_dataflow_is_never_below_the_lower_bound_and_is_near_it() {
     let (mut exact, mut total, mut over_bound, mut bound_sum) = (0, 0, 0, 0);
     for seed in 1..=100u64 {
         let topology = random_graph(seed, 3 + seed % 14, 1 + seed % 3);
@@ -546,7 +558,7 @@ fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
         bound_sum += bound;
         total += 1;
     }
-    // R30: version 1 meets the exact bound on at least 98 of the 100 graphs, and is near it on the rest.
+    // R30: the dataflow strategy meets the exact bound on at least 98 of the 100 graphs, and is near it on the rest.
     assert_eq!(total, 100);
     assert!(exact >= 98, "exact on {exact} of {total}");
     assert!(
@@ -556,26 +568,26 @@ fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
 }
 
 #[test]
-fn where_the_baseline_uses_less_memory_it_has_paid_with_ordering() {
+fn where_the_staged_strategy_uses_less_memory_it_has_paid_with_ordering() {
     let (mut less, mut free, mut paid) = (0, 0, 0);
     for seed in 1..=200u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
-        let v1 = compile(
+        let dataflow = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &weights,
             &Strategy::default(),
         )
         .unwrap();
-        let baseline = compile(
+        let staged = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &weights,
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
         .unwrap();
-        if baseline.draft().storage.audio.len >= v1.draft().storage.audio.len {
+        if staged.draft().storage.audio.len >= dataflow.draft().storage.audio.len {
             continue;
         }
         less += 1;
@@ -585,7 +597,7 @@ fn where_the_baseline_uses_less_memory_it_has_paid_with_ordering() {
                 &task_lists(&plan.draft().tasks),
             )
         };
-        if path(&baseline) == path(&v1) {
+        if path(&staged) == path(&dataflow) {
             free += 1;
         } else {
             paid += 1;

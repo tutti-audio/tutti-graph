@@ -318,19 +318,19 @@ fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
 /// An event value's length is its rate; `draft` checked that the rates together fit a `usize`.
 fn lengths(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
     let audio: Vec<usize> = input
-        .lowered
-        .audio
+        .lowering
+        .audio_widths
         .iter()
         .map(|&width| width.count())
         .collect();
     let events: Vec<usize> = input
-        .lowered
-        .events
+        .lowering
+        .event_rates
         .iter()
         .map(|rate| usize::try_from(rate.get()).expect("draft checked that the rates fit a u32"))
         .collect();
     let mut pinned = vec![false; audio.len()];
-    for output in &input.lowered.outputs {
+    for output in &input.lowering.outputs {
         if let Input::Value(value) = output.value {
             pinned[value.get() as usize] = true;
         }
@@ -338,7 +338,7 @@ fn lengths(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
     (audio, events, pinned)
 }
 
-/// Version 1: greedy by size, best fit, with the reuse of memory decided by the order of the task graph.
+/// The dataflow strategy: greedy by size, best fit, with the reuse of memory decided by the order of the task graph.
 ///
 /// Two values share memory only when one of them is free before the other is written (`⊲`): its writer and every
 /// reader come before the writer of the other, by a path between their tasks or by position within one task.

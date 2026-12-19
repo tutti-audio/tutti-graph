@@ -199,9 +199,9 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::baseline(),
+            &Strategy::staged(),
         )
-        .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
+        .unwrap_or_else(|error| panic!("staged, seed {seed}: {error}"));
         let plan = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),

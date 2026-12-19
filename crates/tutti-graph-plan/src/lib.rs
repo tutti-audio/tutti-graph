@@ -14,7 +14,7 @@ mod weights;
 
 pub use cluster::MaximalChains;
 pub use error::CompileError;
-pub use lower::{Group, Lowered, LoweredOperation, lower};
+pub use lower::{GroupId, GroupOperation, Lowering, NodeGroup, lower};
 pub use order::{CriticalPath, StageLayers, b_levels};
 pub use place::{BestFit, SizeClasses};
 pub use reach::Reach;
@@ -44,7 +44,7 @@ pub fn draft(
     if let Some(node) = rates.first_saturated() {
         return Err(CompileError::EventRateSaturated { node });
     }
-    let lowered = lower(
+    let lowering = lower(
         topology,
         &timing,
         &rates,
@@ -53,44 +53,49 @@ pub fn draft(
     );
     // Ids of values and tasks are `u32`; a task holds one or more groups.
     for (signal, values) in [
-        (Signal::Audio, lowered.audio.len()),
-        (Signal::Event, lowered.events.len()),
+        (Signal::Audio, lowering.audio_widths.len()),
+        (Signal::Event, lowering.event_rates.len()),
     ] {
         if u32::try_from(values).is_err() {
             return Err(CompileError::TooManyValues { signal, values });
         }
     }
-    if u32::try_from(lowered.groups.len()).is_err() {
+    if u32::try_from(lowering.groups.len()).is_err() {
         return Err(CompileError::TooManyNodes {
-            nodes: lowered.groups.len(),
+            nodes: lowering.groups.len(),
         });
     }
     // An arena is never longer than its values side by side, so values that fit side by side fit any
     // placement.
-    let audio = total(lowered.audio.iter().map(|width| width.count() as u64));
-    let events = total(lowered.events.iter().map(|rate| rate.get()));
+    let audio = total(
+        lowering
+            .audio_widths
+            .iter()
+            .map(|width| width.count() as u64),
+    );
+    let events = total(lowering.event_rates.iter().map(|rate| rate.get()));
     for (signal, units) in [(Signal::Audio, audio), (Signal::Event, events)] {
         if u32::try_from(units).is_err() {
             return Err(CompileError::ArenaTooLarge { signal, units });
         }
     }
-    let edges = GroupEdges::new(&lowered);
+    let edges = GroupEdges::new(&lowering);
     let chains = strategy.cluster.chains(&edges);
-    let dependencies = Dependencies::new(&lowered, &edges, &chains);
-    let reach = Reach::new(&dependencies.successors);
+    let dependencies = Dependencies::new(&lowering, &edges, &chains);
+    let reach = Reach::new(&dependencies.successors_by_index());
     let Ordered {
         graph: tasks,
         reach,
     } = strategy.order.order(dependencies, &reach, weights);
     let storage = strategy.place.place(&PlaceInput {
-        lowered: &lowered,
+        lowering: &lowering,
         tasks: &tasks,
         reach: &reach,
     });
     let program = Program::new(
-        ValueSizes::new(lowered.audio.iter().copied()),
-        ValueSizes::new(lowered.events.iter().copied()),
-        lowered.outputs.iter().copied(),
+        ValueSizes::new(lowering.audio_widths.iter().copied()),
+        ValueSizes::new(lowering.event_rates.iter().copied()),
+        lowering.outputs.iter().copied(),
     );
     Ok(Draft::new(program, tasks, storage))
 }

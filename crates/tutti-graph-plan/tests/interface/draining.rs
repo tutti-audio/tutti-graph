@@ -279,7 +279,7 @@ fn later_feeder() -> (Topology, Lifetimes) {
 fn a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line() {
     let (topology, lifetimes) = later_feeder();
     // The verifier refuses a delay of a draining wire that may run beside its line's feed.
-    for strategy in [Strategy::version_1(), Strategy::baseline()] {
+    for strategy in [Strategy::dataflow(), Strategy::staged()] {
         let plan = compile(&topology, &lifetimes, &Weights::default(), &strategy).unwrap();
         assert_eq!(taps(&plan).len(), 1);
     }
@@ -294,7 +294,7 @@ fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
         &topology,
         &lifetimes,
         &Weights::default(),
-        &Strategy::version_1(),
+        &Strategy::dataflow(),
     )
     .unwrap();
     // Every operation but the call of node 2 goes in task 0, that call in task 1.

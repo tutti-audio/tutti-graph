@@ -25,13 +25,13 @@ fn stats(topology: &Topology) -> Readings {
 }
 
 /// The diamond of the model: the writer feeds the line, so the value of `A`, which only feeds a line, is dead once `A`
-/// has run. Version 1 places its six stereo values in three places (six planes), where the baseline needs four.
+/// has run. The dataflow strategy places its six stereo values in three places (six planes), where the staged strategy needs four.
 #[test]
 fn the_diamond_needs_three_places_for_its_audio_values() {
     let s = stats(&diamond());
     assert_eq!(s.audio_arena_planes, 3 * 2);
-    let baseline = stats_of(&diamond(), &Strategy::baseline());
-    assert_eq!(baseline.audio_arena_planes, 4 * 2);
+    let staged = stats_of(&diamond(), &Strategy::staged());
+    assert_eq!(staged.audio_arena_planes, 4 * 2);
     assert_eq!((s.lines, s.audio_line_frames, s.taps), (2, 384, 2));
 }
 

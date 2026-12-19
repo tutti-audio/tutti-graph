@@ -1,5 +1,6 @@
 //! Clustering: maximal chains.
 
+use crate::lower::GroupId;
 use crate::strategy::Cluster;
 use crate::tasks::GroupEdges;
 
@@ -9,25 +10,24 @@ use crate::tasks::GroupEdges;
 pub struct MaximalChains;
 
 impl Cluster for MaximalChains {
-    fn chains(&self, edges: &GroupEdges) -> Vec<Vec<usize>> {
+    fn chains(&self, edges: &GroupEdges) -> Vec<Vec<GroupId>> {
         let groups = edges.feeders.len();
-        let mut next_in_chain = vec![usize::MAX; groups];
+        let mut next_in_chain: Vec<Option<GroupId>> = vec![None; groups];
         let mut has_previous = vec![false; groups];
         for (v, feeders) in edges.feeders.iter().enumerate() {
-            if feeders.len() == 1 {
-                let u = feeders[0];
-                if edges.out_degree[u] == 1 {
-                    next_in_chain[u] = v;
-                    has_previous[v] = true;
-                }
+            if let [u] = feeders[..]
+                && edges.out_degree[u.index()] == 1
+            {
+                next_in_chain[u.index()] = Some(GroupId::new(v));
+                has_previous[v] = true;
             }
         }
         let mut chains = Vec::new();
         for head in (0..groups).filter(|&group| !has_previous[group]) {
-            let mut chain = vec![head];
-            let mut current = head;
-            while next_in_chain[current] != usize::MAX {
-                current = next_in_chain[current];
+            let mut current = GroupId::new(head);
+            let mut chain = vec![current];
+            while let Some(next) = next_in_chain[current.index()] {
+                current = next;
                 chain.push(current);
             }
             chains.push(chain);

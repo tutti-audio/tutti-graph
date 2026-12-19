@@ -46,7 +46,7 @@ fn dense_ranks<T: Ord + Copy>(values: &[T]) -> Vec<Priority> {
 }
 
 /// The b-level of each task of `tasks` under `weights`: the weight of the task and of the heaviest path after it, in
-/// nanoseconds. A task with a higher b-level is more urgent: the priority of version 1 is its rank among them.
+/// nanoseconds. A task with a higher b-level is more urgent: the priority of the dataflow strategy is its rank among them.
 #[must_use]
 pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
     // Every edge leads to a later task, so one pass from the last task back finds each b-level.
@@ -61,7 +61,7 @@ pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
     b_level
 }
 
-/// The order of version 1: the edges are the transitive reduction of the edges the data induces between tasks, so a
+/// The order of the dataflow strategy: the edges are the transitive reduction of the edges the data induces between tasks, so a
 /// block waits on nothing a path does not already imply, and the priority of a task is the rank of its b-level, the
 /// weight of the heaviest path from it to the end.
 ///
@@ -76,7 +76,7 @@ impl Order for CriticalPath {
         reach: &'r Reach,
         weights: &Weights,
     ) -> Ordered<'r> {
-        let Dependencies { tasks, successors } = dependencies;
+        let (tasks, successors) = dependencies.into_indices();
         let count = tasks.len();
         // An edge is implied when another successor of its source leads to its target. A successor that
         // another leads to has a higher number, so one pass in that order finds them.
@@ -130,7 +130,7 @@ impl Order for StageLayers {
         _: &'r Reach,
         weights: &Weights,
     ) -> Ordered<'r> {
-        let Dependencies { tasks, successors } = dependencies;
+        let (tasks, successors) = dependencies.into_indices();
         let count = tasks.len();
         // Every edge leads to a higher number, so one pass in number order finds each longest path.
         let mut layer = vec![0usize; count];
