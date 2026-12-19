@@ -43,8 +43,8 @@ pub struct Graph<F: Float> {
     control: Control<F>,
     /// The ticket and alignment of the plan last sent.
     committed: Committed,
-    /// The number of the last ticket handed out.
-    generation: u32,
+    /// The last ticket handed out.
+    last_ticket: Generation,
     /// Whether an edit waits for a commit.
     edited: bool,
     /// The number of each node's add.
@@ -107,7 +107,7 @@ impl<F: Float> Graph<F> {
                 generation: Generation::new(0),
                 alignment: Alignment::ZERO,
             },
-            generation: 0,
+            last_ticket: Generation::new(0),
             edited: false,
             added: AddCounts::new(),
             adds: 0,
@@ -336,7 +336,7 @@ impl<F: Float> Graph<F> {
         self.take_back();
         self.observe();
         let frames = self.control.metrics().frames_rendered();
-        let generation = Generation::new(self.generation.wrapping_add(1));
+        let generation = Generation::new(self.last_ticket.get().wrapping_add(1));
         let next = self.wires.prepare(
             &self.topology,
             &self.added,
@@ -345,30 +345,16 @@ impl<F: Float> Graph<F> {
             frames,
             self.config.max_block().samples(),
         );
-        let weights: Weights = self
-            .nodes
-            .iter()
-            .filter_map(|(&key, entry)| {
-                let seconds = entry.metrics.last_call_time().get();
-                let time = Duration::try_from_secs_f64(seconds).ok()?;
-                (!time.is_zero()).then_some((key, time))
-            })
-            .collect();
         let plan = compile(
             &self.topology,
             next.lifetimes(),
-            &weights,
+            &self.measured_weights(),
             &Strategy::default(),
         )?;
-        let handles: BTreeMap<NodeKey, NodeHandle<F>> = self
-            .nodes
-            .iter()
-            .map(|(&key, entry)| (key, Arc::clone(&entry.handle)))
-            .collect();
         let instance = Instance::new(
             plan.clone(),
             &self.config,
-            &handles,
+            &self.node_handles(),
             &mut self.lines,
             &mut self.memory,
             generation,
@@ -378,7 +364,7 @@ impl<F: Float> Graph<F> {
             let _ = instance.free(&mut self.memory);
             return Err(CommitError::Disconnected);
         }
-        self.generation = generation.get();
+        self.last_ticket = generation;
         self.wires.commit(next, &plan);
         self.committed = Committed {
             generation,
@@ -386,6 +372,26 @@ impl<F: Float> Graph<F> {
         };
         self.edited = false;
         Ok(generation)
+    }
+
+    /// The time each node's last call took, for the nodes that were measured: the compiler's weights.
+    fn measured_weights(&self) -> Weights {
+        self.nodes
+            .iter()
+            .filter_map(|(&key, entry)| {
+                let seconds = entry.metrics.last_call_time().get();
+                let time = Duration::try_from_secs_f64(seconds).ok()?;
+                (!time.is_zero()).then_some((key, time))
+            })
+            .collect()
+    }
+
+    /// The state of each node, shared with every instance that runs it.
+    fn node_handles(&self) -> BTreeMap<NodeKey, NodeHandle<F>> {
+        self.nodes
+            .iter()
+            .map(|(&key, entry)| (key, Arc::clone(&entry.handle)))
+            .collect()
     }
 
     /// Takes back and frees each instance the renderer gave back.

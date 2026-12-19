@@ -32,6 +32,37 @@ struct Connected {
     since: Generation,
 }
 
+/// What a new plan does with a connected wire of the plan last sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireFate {
+    /// The new plan has the wire as it was (same ends, same nodes, same length): it stays connected.
+    Keep,
+    /// The wire is gone or changed, and its sink node is still the same: its events may still be in the graph.
+    Drain,
+    /// The wire's sink node was removed or added again: nothing reads the wire.
+    Drop,
+}
+
+impl Connected {
+    /// What the plan `plan` does with this wire.
+    fn fate(&self, plan: &NextPlan) -> WireFate {
+        let now = Wire::Event {
+            from: self.from,
+            to: self.to,
+        };
+        let sink_unchanged = plan.added.get(&self.to.node) == Some(&self.adds.sink);
+        let nodes_unchanged =
+            sink_unchanged && plan.added.get(&self.from.node) == Some(&self.adds.source);
+        if plan.topology.contains_wire(now) && nodes_unchanged && plan.length(now) == self.length {
+            WireFate::Keep
+        } else if sink_unchanged {
+            WireFate::Drain
+        } else {
+            WireFate::Drop
+        }
+    }
+}
+
 /// A draining wire, with the frame from which none of its events can be in the graph.
 #[derive(Clone, Copy, Debug)]
 struct Draining {
@@ -172,17 +203,14 @@ impl WireHistory {
     ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
         let mut kept = BTreeMap::new();
         for wire in &self.connected {
-            let same = Wire::Event {
-                from: wire.from,
-                to: wire.to,
-            };
-            let same_sink = plan.added.get(&wire.to.node) == Some(&wire.adds.sink);
-            let same_nodes =
-                same_sink && plan.added.get(&wire.from.node) == Some(&wire.adds.source);
-            if plan.topology.contains_wire(same) && same_nodes && plan.length(same) == wire.length {
-                kept.insert((wire.from, wire.to), wire.since);
-            } else if same_sink {
-                draining.push(self.start_draining(wire, plan, last, generation));
+            match wire.fate(plan) {
+                WireFate::Keep => {
+                    kept.insert((wire.from, wire.to), wire.since);
+                }
+                WireFate::Drain => {
+                    draining.push(self.start_draining(wire, plan, last, generation));
+                }
+                WireFate::Drop => {}
             }
         }
         kept
