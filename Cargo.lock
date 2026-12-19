@@ -565,6 +565,7 @@ dependencies = [
  "arrayvec",
  "assert_no_alloc",
  "atomic_refcell",
+ "bytemuck",
  "thiserror",
  "tutti-buffers",
  "tutti-events",
