@@ -325,7 +325,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     ) -> Result<(), TooManyPorts> {
         self.audio_inputs
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioInput))?;
+            .map_err(|_| too_many_ports(PortKind::AudioInput))?;
         self.input_silent.set(self.audio_inputs.len() - 1, silent);
         Ok(())
     }
@@ -338,7 +338,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     pub fn push_audio_output(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_outputs
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioOutput))?;
+            .map_err(|_| too_many_ports(PortKind::AudioOutput))?;
         Ok(())
     }
 
@@ -351,7 +351,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     pub fn push_event_input(&mut self, stored: &'b [Timed<Ump>]) -> Result<(), TooManyPorts> {
         self.event_inputs
             .try_push(stored)
-            .map_err(|_| too_many(PortKind::EventInput))
+            .map_err(|_| too_many_ports(PortKind::EventInput))
     }
 
     /// Appends the next event output port: its `slots` and its `state`, whose count is zero on
@@ -367,7 +367,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     ) -> Result<(), TooManyPorts> {
         self.event_outputs
             .try_push(EventPort { slots, state })
-            .map_err(|_| too_many(PortKind::EventOutput))
+            .map_err(|_| too_many_ports(PortKind::EventOutput))
     }
 
     /// Appends the buffer of the next in-place audio port, and whether its input is silent this
@@ -384,7 +384,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     ) -> Result<(), TooManyPorts> {
         self.audio_in_place
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioInPlace))?;
+            .map_err(|_| too_many_ports(PortKind::AudioInPlace))?;
         self.in_place_silent
             .set(self.audio_in_place.len() - 1, silent);
         Ok(())
@@ -407,7 +407,7 @@ impl<'b, F: Float> PortViews<'b, F> {
     ) -> Result<(), TooManyPorts> {
         self.event_in_place
             .try_push(EventPort { slots, state })
-            .map_err(|_| too_many(PortKind::EventInPlace))
+            .map_err(|_| too_many_ports(PortKind::EventInPlace))
     }
 
     /// Whether the node marked each audio output silent during the call, in the order of the ports.
@@ -455,7 +455,7 @@ impl PortFlags {
     }
 }
 
-fn too_many(kind: PortKind) -> TooManyPorts {
+fn too_many_ports(kind: PortKind) -> TooManyPorts {
     TooManyPorts {
         port_kind: kind,
         count: MAX_PORTS_PER_KIND + 1,
@@ -467,39 +467,42 @@ fn too_many(kind: PortKind) -> TooManyPorts {
 /// The one check of a port index, a bounds compare against the node's own table, is the same in
 /// every build. A node's fuse turns the panic into silence.
 #[track_caller]
-fn entry<T>(table: &[T], port: usize, kind: PortKind) -> &T {
+fn port_at<T>(table: &[T], port: usize, kind: PortKind) -> &T {
     match table.get(port) {
         Some(entry) => entry,
-        None => out_of_range(port, table.len(), kind),
+        None => port_out_of_range(port, table.len(), kind),
     }
 }
 
-/// [`entry`], writable.
+/// [`port_at`], writable.
 #[track_caller]
-fn entry_mut<T>(table: &mut [T], port: usize, kind: PortKind) -> &mut T {
+fn port_at_mut<T>(table: &mut [T], port: usize, kind: PortKind) -> &mut T {
     let len = table.len();
     match table.get_mut(port) {
         Some(entry) => entry,
-        None => out_of_range(port, len, kind),
+        None => port_out_of_range(port, len, kind),
     }
 }
 
 #[cold]
 #[track_caller]
-fn out_of_range(port: usize, len: usize, kind: PortKind) -> ! {
+fn port_out_of_range(port: usize, len: usize, kind: PortKind) -> ! {
     panic!("{kind} port {port} is out of range: the node has {len}")
 }
 
 /// `planes` narrowed to the first `frames` frames.
-fn read<'b, F: Float>(planes: &Planes<'b, F>, frames: Samples) -> Planes<'b, F> {
+fn narrow_planes<'b, F: Float>(planes: &Planes<'b, F>, frames: Samples) -> Planes<'b, F> {
     if planes.channels() == ChannelCount::EMPTY {
         return Planes::default();
     }
     planes.slice(..frames.get())
 }
 
-/// `planes` narrowed to the first `frames` frames.
-fn write<'p, F: Float>(planes: &'p mut PlanesMut<'_, F>, frames: Samples) -> PlanesMut<'p, F> {
+/// The writable `planes` narrowed to the first `frames` frames.
+fn narrow_planes_mut<'p, F: Float>(
+    planes: &'p mut PlanesMut<'_, F>,
+    frames: Samples,
+) -> PlanesMut<'p, F> {
     if planes.channels() == ChannelCount::EMPTY {
         return PlanesMut::default();
     }
@@ -591,7 +594,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn audio_input_is_silent(&self, port: AudioInput) -> bool {
         // The port's buffer bounds the index: a flag is read only for a port the node has.
-        let _ = entry(
+        let _ = port_at(
             &self.views.audio_inputs,
             port.position(),
             PortKind::AudioInput,
@@ -608,7 +611,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[must_use]
     #[track_caller]
     pub fn audio_in_place_is_silent(&self, port: AudioInPlace) -> bool {
-        let _ = entry(
+        let _ = port_at(
             &self.views.audio_in_place,
             port.position(),
             PortKind::AudioInPlace,
@@ -626,7 +629,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// If `port` is out of range for this node.
     #[track_caller]
     pub fn silence_audio_output(&mut self, port: AudioOutput) {
-        let _ = entry(
+        let _ = port_at(
             &self.views.audio_outputs,
             port.position(),
             PortKind::AudioOutput,
@@ -679,12 +682,12 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[must_use]
     #[track_caller]
     pub fn audio_input(&self, port: AudioInput) -> Planes<'_, F> {
-        let planes = entry(
+        let planes = port_at(
             &self.views.audio_inputs,
             port.position(),
             PortKind::AudioInput,
         );
-        read(planes, self.frames)
+        narrow_planes(planes, self.frames)
     }
 
     /// The planes of the audio output `port` to write, one per channel, each
@@ -696,12 +699,12 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn audio_output(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
         let frames = self.frames;
-        let planes = entry_mut(
+        let planes = port_at_mut(
             &mut self.views.audio_outputs,
             port.position(),
             PortKind::AudioOutput,
         );
-        write(planes, frames)
+        narrow_planes_mut(planes, frames)
     }
 
     /// One input and one output as a [`Block`], for a node with one of each.
@@ -712,16 +715,16 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn audio_block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
         let frames = self.frames;
-        let input = read(
-            entry(
+        let input = narrow_planes(
+            port_at(
                 &self.views.audio_inputs,
                 input.position(),
                 PortKind::AudioInput,
             ),
             frames,
         );
-        let output = write(
-            entry_mut(
+        let output = narrow_planes_mut(
+            port_at_mut(
                 &mut self.views.audio_outputs,
                 output.position(),
                 PortKind::AudioOutput,
@@ -739,7 +742,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[must_use]
     #[track_caller]
     pub fn event_input(&self, port: EventInput) -> Events<'_, Ump> {
-        let stored = entry(
+        let stored = port_at(
             &self.views.event_inputs,
             port.position(),
             PortKind::EventInput,
@@ -760,7 +763,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn event_output(&mut self, port: EventOutput) -> EventWriter<'_> {
         let (frames, block_start) = (self.frames, self.block_start);
-        entry_mut(
+        port_at_mut(
             &mut self.views.event_outputs,
             port.position(),
             PortKind::EventOutput,
@@ -778,8 +781,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn audio_in_place(&mut self, port: AudioInPlace) -> PlanesMut<'_, F> {
         let frames = self.frames;
-        write(
-            entry_mut(
+        narrow_planes_mut(
+            port_at_mut(
                 &mut self.views.audio_in_place,
                 port.position(),
                 PortKind::AudioInPlace,
@@ -799,7 +802,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[track_caller]
     pub fn event_in_place(&mut self, port: EventInPlace) -> EventWriter<'_> {
         let (frames, block_start) = (self.frames, self.block_start);
-        entry_mut(
+        port_at_mut(
             &mut self.views.event_in_place,
             port.position(),
             PortKind::EventInPlace,
@@ -836,8 +839,8 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
     #[must_use]
     #[track_caller]
     pub fn get(&self, port: AudioInput) -> Planes<'b, F> {
-        read(
-            entry(self.buffers, port.position(), PortKind::AudioInput),
+        narrow_planes(
+            port_at(self.buffers, port.position(), PortKind::AudioInput),
             self.frames,
         )
     }
@@ -848,7 +851,7 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
         self.buffers
             .iter()
             .zip(0..u8::MAX)
-            .map(move |(buffer, position)| (index(position), read(buffer, frames)))
+            .map(move |(buffer, position)| (index(position), narrow_planes(buffer, frames)))
     }
 }
 
@@ -880,8 +883,8 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
     /// If `port` is out of range for this node.
     #[track_caller]
     pub fn get_mut(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
-        write(
-            entry_mut(self.buffers, port.position(), PortKind::AudioOutput),
+        narrow_planes_mut(
+            port_at_mut(self.buffers, port.position(), PortKind::AudioOutput),
             self.frames,
         )
     }
@@ -892,7 +895,7 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
         self.buffers
             .iter_mut()
             .zip(0..u8::MAX)
-            .map(move |(buffer, position)| (index(position), write(buffer, frames)))
+            .map(move |(buffer, position)| (index(position), narrow_planes_mut(buffer, frames)))
     }
 }
 
