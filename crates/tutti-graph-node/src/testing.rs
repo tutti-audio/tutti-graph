@@ -37,8 +37,8 @@
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
     AudioInput, AudioMut, AudioOutput, Declaration, EventInput, EventMut, EventOutput,
-    EventPortState, EventRate, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
-    PrepareError, Processor, Rate, RenderConfig,
+    EventPortState, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
+    PrepareError, Processor, Rate, RateLimiter, RenderConfig,
 };
 use arrayvec::ArrayVec;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
@@ -128,9 +128,9 @@ pub struct NodeRig<F: Float> {
     /// The rate of each event output, then of each in-place event port, kept across blocks.
     output_rates: Vec<EventPortState>,
     mut_rates: Vec<EventPortState>,
-    /// Whether the last call marked each audio output silent, and whether it reported rest.
+    /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
-    rest: bool,
+    idle: bool,
     fuse: Fuse,
     payload: Option<Payload>,
     /// The frames of the last block: the part of each buffer a call wrote.
@@ -153,8 +153,8 @@ fn slots(rate: Rate) -> usize {
 }
 
 /// The rate of a port of the rig.
-fn ring(rate: Rate, window: tutti_buffers::MaxBlock) -> EventRate {
-    EventRate::new(rate, window).expect("a test's event rate fits memory")
+fn ring(rate: Rate, window: tutti_buffers::MaxBlock) -> RateLimiter {
+    RateLimiter::new(rate, window).expect("a test's event rate fits memory")
 }
 
 /// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
@@ -248,7 +248,7 @@ impl<F: Float> NodeRig<F> {
             output_rates,
             mut_rates,
             marked_silent: ArrayVec::new(),
-            rest: false,
+            idle: false,
             fuse: Fuse::new(),
             payload: None,
             last: longest,
@@ -346,14 +346,14 @@ impl<F: Float> NodeRig<F> {
     ///
     /// If `port` is not a port of this rig's declaration, or no call has run.
     #[must_use]
-    pub fn audio_output_marked_silent(&self, port: AudioOutput) -> bool {
+    pub fn audio_output_is_silent(&self, port: AudioOutput) -> bool {
         self.marked_silent[port.position()]
     }
 
-    /// Whether the last call reported rest.
+    /// Whether the last call reported idle.
     #[must_use]
-    pub const fn rest_reported(&self) -> bool {
-        self.rest
+    pub const fn idle_reported(&self) -> bool {
+        self.idle
     }
 
     /// The events every event port of the node refused past its rate since the rig was made.
@@ -362,7 +362,7 @@ impl<F: Float> NodeRig<F> {
         self.output_rates
             .iter()
             .chain(&self.mut_rates)
-            .map(|state| state.rate().refused())
+            .map(|state| state.rate().refused_count())
             .sum()
     }
 
@@ -452,8 +452,8 @@ impl<F: Float> NodeRig<F> {
         let ran = fuse.run(|| processor.process(&mut io));
         // A table of at most `MAX_PORTS_PER_KIND`, so a call allocates nothing.
         let marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND> =
-            views.audio_outputs_marked_silent().collect();
-        let rest = views.rest_reported();
+            views.audio_outputs_silent().collect();
+        let idle = views.idle_reported();
         drop(views);
         for (buf, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
             buf.len = state.len();
@@ -462,7 +462,7 @@ impl<F: Float> NodeRig<F> {
             buf.len = state.len();
         }
         self.marked_silent = marked_silent;
-        self.rest = rest;
+        self.idle = idle;
         match ran {
             Fused::Ran(()) => {}
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {

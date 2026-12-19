@@ -1,11 +1,11 @@
 //! D70 (the node's side): a node reads whether an input is silent, marks an output silent and
-//! reports rest through `Io`, and the renderer reads the marks and the report from the views.
+//! reports idle through `Io`, and the renderer reads the marks and the report from the views.
 
 use crate::config;
 use tutti_buffers::{ChannelMap, Float, PlanesBuf};
 use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioMut, AudioOutput, Declaration, EventRate, Io, OutputFrame,
-    PortViews, Processor, Rate, RenderMode,
+    Alignment, Arrival, AudioInput, AudioMut, AudioOutput, Declaration, Io, OutputFrame, PortViews,
+    Processor, Rate, RateLimiter, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
@@ -43,23 +43,23 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     assert!(io.audio_mut_is_silent(port));
 }
 
-/// Marks its first output silent, writes its second, and reports rest when asked.
+/// Marks its first output silent, writes its second, and reports idle when asked.
 struct Quiet {
     marked: AudioOutput,
     written: AudioOutput,
-    rest: bool,
+    idle: bool,
 }
 
 impl<F: Float> Processor<F> for Quiet {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-        io.mark_audio_output_silent(self.marked);
+        io.silence_audio_output(self.marked);
         let (_, mut outputs) = io.audio();
         outputs
             .get_mut(self.written)
             .iter_mut()
             .for_each(|plane| plane.fill(F::lit(0.0)));
-        if self.rest {
-            io.report_rest();
+        if self.idle {
+            io.report_idle();
         }
     }
 }
@@ -72,20 +72,20 @@ fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
         .build()
         .unwrap();
     let [marked, written] = declaration.audio_outputs().indices().unwrap();
-    for rest in [false, true] {
+    for idle in [false, true] {
         let mut rig = tutti_graph_node::testing::NodeRig::<f32>::new(
             declaration.clone(),
             Box::new(Quiet {
                 marked,
                 written,
-                rest,
+                idle,
             }),
             config(RenderMode::Realtime),
         );
         rig.run(Samples::new(8), at_zero()).unwrap();
-        assert!(rig.audio_output_marked_silent(marked));
-        assert!(!rig.audio_output_marked_silent(written));
-        assert_eq!(rig.rest_reported(), rest);
+        assert!(rig.audio_output_is_silent(marked));
+        assert!(!rig.audio_output_is_silent(written));
+        assert_eq!(rig.idle_reported(), idle);
     }
 }
 
@@ -99,7 +99,7 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
         1
     ];
     let mut state = tutti_graph_node::EventPortState::new(
-        EventRate::new(Rate::new(1), config(RenderMode::Realtime).max_block()).unwrap(),
+        RateLimiter::new(Rate::new(1), config(RenderMode::Realtime).max_block()).unwrap(),
     );
     let mut views = PortViews::<f32>::new();
     views.push_event_output(&mut slots, &mut state).unwrap();

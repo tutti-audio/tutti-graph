@@ -81,7 +81,7 @@ impl Metrics {
         self.adopted.get()
     }
 
-    /// The calls of nodes skipped because the node was at rest and its inputs silent, since the
+    /// The calls of nodes skipped because the node was idle and its inputs silent, since the
     /// renderer was made: cumulative, never reset on read.
     #[must_use]
     pub fn skipped_calls(&self) -> u64 {

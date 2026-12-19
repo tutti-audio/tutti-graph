@@ -73,7 +73,7 @@ pub struct TooManyPorts {
 /// [`Ports::indices`] was asked for a count the list does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the node has {found} ports of this kind, {expected} asked for")]
-pub struct PortCountError {
+pub struct WrongPortCount {
     /// The count the caller asked for.
     pub expected: usize,
     /// The count the list holds.
@@ -164,10 +164,10 @@ impl<P: PortIndex, V> Ports<P, V> {
     ///
     /// # Errors
     ///
-    /// [`PortCountError`] when the list does not hold `N` ports.
-    pub fn indices<const N: usize>(&self) -> Result<[P; N], PortCountError> {
+    /// [`WrongPortCount`] when the list does not hold `N` ports.
+    pub fn indices<const N: usize>(&self) -> Result<[P; N], WrongPortCount> {
         if self.values.len() != N {
-            return Err(PortCountError {
+            return Err(WrongPortCount {
                 expected: N,
                 found: self.values.len(),
             });

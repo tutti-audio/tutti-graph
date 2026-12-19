@@ -1,4 +1,4 @@
-//! A node's call: what it writes reaches the outputs, rest skips it, a panic fuses it, and the
+//! A node's call: what it writes reaches the outputs, idling skips it, a panic fuses it, and the
 //! renderer allocates nothing and renders the same at any participant count.
 
 use crate::rig::{BLOCK, FnProcessor, Rig, declare, ramp};
@@ -83,8 +83,8 @@ fn the_renderer_publishes_the_ticket_of_the_instance_it_runs_once_it_runs_it() {
     assert!(second.has_reached(Generation::new(first.get())));
 }
 
-/// A node with one input and one output that writes `value`, counts its calls and reports rest.
-fn resting(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> NodeKey {
+/// A node with one input and one output that writes `value`, counts its calls and reports idle.
+fn idling(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> NodeKey {
     let declaration = declare()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
@@ -99,16 +99,16 @@ fn resting(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> Nod
             calls.fetch_add(1, Ordering::Relaxed);
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(value);
-            io.report_rest();
+            io.report_idle();
         }),
     )
 }
 
 #[test]
-fn a_node_at_rest_with_silent_inputs_is_not_called_and_its_output_reads_silence() {
+fn a_node_idle_with_silent_inputs_is_not_called_and_its_output_reads_silence() {
     let mut rig = Rig::new(0);
     let calls = Arc::new(AtomicUsize::new(0));
-    let node = resting(&mut rig, 1, 7.0, &calls);
+    let node = idling(&mut rig, 1, 7.0, &calls);
     let declaration = rig.topology.declaration(node).unwrap();
     let [out] = declaration.audio_outputs().indices().unwrap();
     let output = rig.output(9, ChannelMap::MONO);
@@ -116,7 +116,7 @@ fn a_node_at_rest_with_silent_inputs_is_not_called_and_its_output_reads_silence(
     rig.commit();
     let seen = rig.render(BLOCK * 3);
     let plane = &seen[&NodeKey::new(9)][0];
-    // Its first call reports rest; its input has no wire, so the next two blocks skip it.
+    // Its first call reports idle; its input has no wire, so the next two blocks skip it.
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(rig.control.metrics().skipped_calls(), 2);
     assert!(plane[..BLOCK].iter().all(|&x| x == 7.0));
@@ -134,7 +134,7 @@ fn an_output_the_node_marks_silent_reads_silence_whatever_it_wrote() {
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(5.0);
-            io.mark_audio_output_silent(out);
+            io.silence_audio_output(out);
         }),
     );
     let output = rig.output(9, ChannelMap::MONO);

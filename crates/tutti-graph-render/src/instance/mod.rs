@@ -102,7 +102,7 @@ impl<F: Float> Instance<F> {
     /// must be longer gets a larger ring that reads the older frames from the one before it; a new
     /// line, or an audio line of a new width, starts silent. The values take two ranges of `memory`,
     /// one for audio and one for events, and each new ring or list its own; `lines` then holds this
-    /// plan's lines and retires the rest.
+    /// plan's lines and releases the rest.
     ///
     /// # Errors
     ///

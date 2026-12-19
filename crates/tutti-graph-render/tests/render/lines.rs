@@ -42,7 +42,7 @@ fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: 
             }
             next += plane.len() as u64;
             if silent {
-                io.mark_audio_output_silent(out);
+                io.silence_audio_output(out);
             }
         }),
     );
@@ -152,7 +152,7 @@ fn a_shorter_line_keeps_its_ring_and_reads_the_frames_before_the_swap() {
     output(&mut rig, 48);
     relengthen(&mut rig, &mut graph, 10);
     rig.commit();
-    assert_eq!(rig.lines().retired_len(), 0, "the ring fits and is kept");
+    assert_eq!(rig.lines().unused_len(), 0, "the ring fits and is kept");
     assert_eq!(output(&mut rig, 48), expected(48, 96, 10, 0..u64::MAX));
 }
 
@@ -165,7 +165,7 @@ fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
     // The old ring holds 24 + 16 frames, 8..48; a line of 30 needs 46.
     relengthen(&mut rig, &mut graph, 30);
     rig.commit();
-    assert_eq!(rig.lines().retired_len(), 1, "the line has a new ring");
+    assert_eq!(rig.lines().unused_len(), 1, "the line has a new ring");
     assert_eq!(output(&mut rig, 64), expected(48, 112, 30, 0..u64::MAX));
 }
 
@@ -216,13 +216,13 @@ fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() 
     output(&mut rig, 48);
     rig.free_returned();
     assert_eq!(
-        rig.lines().retired_len(),
+        rig.lines().unused_len(),
         1,
         "a tap can still reach the old ring"
     );
     output(&mut rig, 16);
     rig.free_returned();
-    assert_eq!(rig.lines().retired_len(), 0);
+    assert_eq!(rig.lines().unused_len(), 0);
     assert!(
         rig.memory().allocated() < before,
         "the old ring's range is free"
@@ -375,7 +375,7 @@ fn the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_lengt
     // A list of rate 2 for 24 frames holds 2 · 3 events; for 60 frames it needs 2 · 5.
     relengthen(&mut rig, &mut graph.audio, 60);
     rig.commit();
-    assert_eq!(rig.lines().retired_len(), 1, "the line has a new list");
+    assert_eq!(rig.lines().unused_len(), 1, "the line has a new list");
     let frames = output(&mut rig, 96);
     assert_eq!(arrivals(&frames, 32), [(80, 20), (90, 30)]);
     assert_eq!(rig.control_metrics().lost_line_events(), 0);
@@ -440,7 +440,7 @@ fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
     output(&mut rig, 16);
     rig.free_returned();
     // The first ring is still read; the one never fed is linked by nothing and freed.
-    assert_eq!(rig.lines().retired_len(), 1);
+    assert_eq!(rig.lines().unused_len(), 1);
 }
 
 /// A graph whose output, of `map`, is its source delayed 24 frames: the source, key 1, writes

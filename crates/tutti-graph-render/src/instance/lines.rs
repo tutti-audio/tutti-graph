@@ -75,7 +75,7 @@ impl<F: Float> Lines<F> {
             .collect()
     }
 
-    /// Makes these the lines of `storage`, which retires the lines they replace.
+    /// Makes these the lines of `storage`, which releases the lines they replace.
     pub(super) fn store_in(self, storage: &mut LineStorage<F>) {
         storage.replace(
             self.audio

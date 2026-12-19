@@ -81,21 +81,20 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod declaration;
-mod event_rate;
 mod io;
 mod node;
 mod port;
 mod rate;
+mod rate_limiter;
 
 #[cfg(feature = "testing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
 pub use declaration::{
-    Declaration, DeclarationBuilder, DeclarationError, MAX_PORTS_PER_KIND, PortCountError,
-    PortKind, Ports, TooManyPorts,
+    Declaration, DeclarationBuilder, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports,
+    TooManyPorts, WrongPortCount,
 };
-pub use event_rate::{EventPortState, EventRate, EventWriter, RingTooLarge};
 pub use io::{Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews};
 pub use node::{
     Node, PrepareError, Processor, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
@@ -105,3 +104,4 @@ pub use port::{
     EventSink, EventSource, PortIndex,
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
+pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};

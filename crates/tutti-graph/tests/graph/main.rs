@@ -1,4 +1,4 @@
-//! The graph's tests through the public API: commits, the memory, draining wires, the log, silence and rest, in-place
+//! The graph's tests through the public API: commits, the memory, draining wires, the log, silence and idling, in-place
 //! ports, random graphs and the figures of whole graphs. The binary installs `AllocDisabler`, so an allocation or a
 //! free inside an `assert_no_alloc` closure aborts.
 

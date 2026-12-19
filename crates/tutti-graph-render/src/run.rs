@@ -177,11 +177,11 @@ impl<F: Float> Borrowed<'_, F> {
     }
 }
 
-/// What a node's processing reported: how the call ended, whether the node is at rest, and which of
+/// What a node's processing reported: how the call ended, whether the node is idle, and which of
 /// its audio outputs it marked silent.
 struct Processed {
     result: Fused<()>,
-    rest: bool,
+    idle: bool,
     audio_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
 }
 
@@ -301,14 +301,14 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// Calls a node over its ports. A node at rest whose inputs are all silent is not called: its
+    /// Calls a node over its ports. An idle node whose inputs are all silent is not called: its
     /// outputs are silent, and its processor and the memory of its outputs are untouched.
     ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
     fn call(&self, call: &Call<F>, participant: &mut Participant, block: Block<'_>) {
         let mut node = call.node.lock();
-        if node.at_rest && call.inputs_silent() {
+        if node.idle && call.inputs_silent() {
             Self::silence_outputs(call);
             block.skipped.add(1);
             return;
@@ -424,8 +424,8 @@ impl<F: Float> Instance<F> {
         };
         Processed {
             result,
-            rest: views.rest_reported(),
-            audio_silent: views.audio_outputs_marked_silent().collect(),
+            idle: views.idle_reported(),
+            audio_silent: views.audio_outputs_silent().collect(),
         }
     }
 
@@ -646,7 +646,7 @@ fn publish<F: Float>(
     match processed.result {
         Fused::Ran(()) => {
             node.writers.last_call_time.set(elapsed);
-            node.at_rest = processed.rest;
+            node.idle = processed.idle;
             for (value, silent) in call.audio_outputs.iter().zip(processed.audio_silent) {
                 value.set_silent(silent);
             }
@@ -668,7 +668,7 @@ fn publish<F: Float>(
             };
             tutti_rt_log::log(record);
             node.writers.panicked.set(true);
-            node.at_rest = false;
+            node.idle = false;
             // The payload is kept, so the audio thread frees none.
             node.payload = Some(payload);
             Instance::silence_outputs(call);
@@ -681,7 +681,7 @@ fn publish<F: Float>(
             Instance::silence_outputs(call);
         }
         Fused::Skipped => {
-            node.at_rest = false;
+            node.idle = false;
             Instance::silence_outputs(call);
         }
     }
@@ -690,7 +690,11 @@ fn publish<F: Float>(
 /// Adds to the node's metrics the events a push refused since the last call, whether or not the
 /// call returned.
 fn count_refused_events<F: Float>(node: &mut NodeState<F>, state: &mut CallState) {
-    let refused: u64 = state.ports.iter().map(|port| port.rate().refused()).sum();
+    let refused: u64 = state
+        .ports
+        .iter()
+        .map(|port| port.rate().refused_count())
+        .sum();
     if refused > state.counted {
         node.writers.refused_events.add(refused - state.counted);
         state.counted = refused;

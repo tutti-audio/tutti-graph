@@ -229,7 +229,7 @@ fn a_silent_input_is_zero_filled_in_the_occupant_and_never_read_stale() {
 }
 
 #[test]
-fn an_unwired_audio_mut_input_reads_silence_and_the_node_that_rests_is_skipped() {
+fn an_unwired_audio_mut_input_reads_silence_and_the_node_that_idles_is_skipped() {
     let calls = Calls::new();
     let mut rig = Rig::new(0, 32);
     rig.add(
@@ -414,7 +414,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     rig.event_wire(206, 207);
     rig.event_wire(206, 208);
     rig.event_wire(207, 208);
-    // A gated source feeds a tap (a delay ring) and a chain of nodes that rest; an event source wakes a synth.
+    // A gated source feeds a tap (a delay ring) and a chain of nodes that idle; an event source wakes a synth.
     rig.add(
         301,
         Gated {
@@ -430,7 +430,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
             work: 0,
             calls: Calls::new(),
             early_out: true,
-            reports_rest: true,
+            reports_idle: true,
         },
     );
     rig.add(
@@ -439,7 +439,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
             a: 0.0625,
             b: 0.5,
             calls: Calls::new(),
-            reports_rest: true,
+            reports_idle: true,
         },
     );
     rig.add(
@@ -447,7 +447,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
         RestDelayFx {
             len: 90,
             calls: Calls::new(),
-            reports_rest: true,
+            reports_idle: true,
         },
     );
     rig.add(305, LatencyDelay(100));
@@ -463,7 +463,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
         307,
         RestSynth {
             calls: Calls::new(),
-            reports_rest: true,
+            reports_idle: true,
         },
     );
     rig.output(310);

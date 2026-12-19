@@ -118,7 +118,7 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
 }
 
 #[test]
-fn an_in_place_port_skipped_at_rest_reads_its_output_again_once_it_is_called() {
+fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called() {
     let mut rig = Rig::new(0);
     // A source silent for its first two blocks, then 2.0.
     let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
@@ -131,11 +131,11 @@ fn an_in_place_port_skipped_at_rest_reads_its_output_again_once_it_is_called() {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(2.0);
             if quiet {
-                io.mark_audio_output_silent(out);
+                io.silence_audio_output(out);
             }
         }),
     );
-    // A node that adds 1.0 in place and reports rest after each call.
+    // A node that adds 1.0 in place and reports idle after each call.
     let declaration = declare().audio_mut(ChannelMap::MONO).build().unwrap();
     let [port] = declaration.audio_muts().indices().unwrap();
     let node = rig.add(
@@ -145,7 +145,7 @@ fn an_in_place_port_skipped_at_rest_reads_its_output_again_once_it_is_called() {
             for sample in io.audio_mut(port).plane_mut(0) {
                 *sample += 1.0;
             }
-            io.report_rest();
+            io.report_idle();
         }),
     );
     rig.audio(Port::new(source, out), Port::new(node, port));
@@ -154,7 +154,7 @@ fn an_in_place_port_skipped_at_rest_reads_its_output_again_once_it_is_called() {
     rig.commit();
     let seen = rig.render(BLOCK * 3);
     let plane = &seen[&NodeKey::new(9)][0];
-    // Called on silence, skipped at rest on silence, called again on sound.
+    // Called on silence, skipped while idle on silence, called again on sound.
     assert!(plane[..BLOCK].iter().all(|&x| x == 1.0));
     assert!(plane[BLOCK..2 * BLOCK].iter().all(|&x| x.to_bits() == 0));
     assert!(plane[2 * BLOCK..].iter().all(|&x| x == 3.0));

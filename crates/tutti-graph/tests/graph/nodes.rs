@@ -411,7 +411,7 @@ impl Processor<f64> for SloppyP {
     }
 }
 
-// ---------------------------------------------------------------- silence and rest
+// ---------------------------------------------------------------- silence and idling
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -432,7 +432,7 @@ impl Calls {
 }
 
 /// Source with no input: `scale * (output_frame + i + 1)` in the blocks whose bit of `pattern` is set (block `k` is bit `k % 64`
-/// of the calls so far), and a marked-silent, unwritten output in the others. It never reports rest.
+/// of the calls so far), and a marked-silent, unwritten output in the others. It never reports idle.
 pub(crate) struct Gated {
     pub(crate) scale: f64,
     pub(crate) pattern: u64,
@@ -472,7 +472,7 @@ impl Processor<f64> for GatedP {
         let on = (self.pattern >> (self.block % 64)) & 1 == 1;
         self.block += 1;
         if !on {
-            io.mark_audio_output_silent(self.out);
+            io.silence_audio_output(self.out);
             return;
         }
         let f = io.output_frame().get() as f64;
@@ -528,11 +528,11 @@ impl Node<f64> for AlwaysSilent {
 impl Processor<f64> for AlwaysSilentP {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.1.bump();
-        io.mark_audio_output_silent(self.0);
+        io.silence_audio_output(self.0);
     }
 }
 
-/// A source with no input that writes `scale * (output_frame + i + 1)` and never marks or rests, and counts its calls.
+/// A source with no input that writes `scale * (output_frame + i + 1)` and never marks or idles, and counts its calls.
 pub(crate) struct CountedSource {
     pub(crate) scale: f64,
     pub(crate) calls: Calls,
@@ -564,23 +564,23 @@ impl Processor<f64> for CountedSourceP {
     }
 }
 
-/// `y = g * x`, silent in and silent out: with a silent input it marks its output silent, writes nothing and reports rest.
+/// `y = g * x`, silent in and silent out: with a silent input it marks its output silent, writes nothing and reports idle.
 /// `work` extra multiply-adds a sample stand for a heavy effect.
 pub(crate) struct RestGain {
     pub(crate) g: f64,
     pub(crate) work: usize,
     pub(crate) calls: Calls,
     /// Whether a silent input is answered at once (marked output, no work). A node that is not told, or ignores what it is
-    /// told, does its work on the zeros it reads and only reports rest.
+    /// told, does its work on the zeros it reads and only reports idle.
     pub(crate) early_out: bool,
-    /// Whether the node tells the graph it rests. A node that never does is called in every block, and renders the same bits.
-    pub(crate) reports_rest: bool,
+    /// Whether the node tells the graph it idles. A node that never does is called in every block, and renders the same bits.
+    pub(crate) reports_idle: bool,
 }
 struct RestGainP {
     g: f64,
     work: usize,
     early_out: bool,
-    reports_rest: bool,
+    reports_idle: bool,
     calls: Calls,
     i: AudioInput,
     o: AudioOutput,
@@ -602,7 +602,7 @@ impl Node<f64> for RestGain {
                 g: self.g,
                 work: self.work,
                 early_out: self.early_out,
-                reports_rest: self.reports_rest,
+                reports_idle: self.reports_idle,
                 calls: self.calls.clone(),
                 i,
                 o,
@@ -615,9 +615,9 @@ impl Processor<f64> for RestGainP {
         self.calls.bump();
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.early_out {
-            io.mark_audio_output_silent(self.o);
-            if self.reports_rest {
-                io.report_rest();
+            io.silence_audio_output(self.o);
+            if self.reports_idle {
+                io.report_idle();
             }
             return;
         }
@@ -632,25 +632,25 @@ impl Processor<f64> for RestGainP {
             let _ = acc;
             *y = self.g * *x;
         }
-        if silent && self.reports_rest {
-            io.report_rest();
+        if silent && self.reports_idle {
+            io.report_idle();
         }
     }
 }
 
-/// A one-pole filter `z = b x + a z`, `y = z`, that reports rest only once `z` is exactly `+0.0` and its input is silent.
+/// A one-pole filter `z = b x + a z`, `y = z`, that reports idle only once `z` is exactly `+0.0` and its input is silent.
 pub(crate) struct RestPole {
     pub(crate) a: f64,
     pub(crate) b: f64,
     pub(crate) calls: Calls,
-    /// Whether the node tells the graph it rests.
-    pub(crate) reports_rest: bool,
+    /// Whether the node tells the graph it idles.
+    pub(crate) reports_idle: bool,
 }
 struct RestPoleP {
     a: f64,
     b: f64,
     z: f64,
-    reports_rest: bool,
+    reports_idle: bool,
     calls: Calls,
     i: AudioInput,
     o: AudioOutput,
@@ -672,7 +672,7 @@ impl Node<f64> for RestPole {
                 a: self.a,
                 b: self.b,
                 z: 0.0,
-                reports_rest: self.reports_rest,
+                reports_idle: self.reports_idle,
                 calls: self.calls.clone(),
                 i,
                 o,
@@ -685,9 +685,9 @@ impl Processor<f64> for RestPoleP {
         self.calls.bump();
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.z.to_bits() == 0 {
-            io.mark_audio_output_silent(self.o);
-            if self.reports_rest {
-                io.report_rest();
+            io.silence_audio_output(self.o);
+            if self.reports_idle {
+                io.report_idle();
             }
             return;
         }
@@ -697,22 +697,22 @@ impl Processor<f64> for RestPoleP {
             self.z = self.b * *x + self.a * self.z;
             *y = self.z;
         }
-        if silent && self.z.to_bits() == 0 && self.reports_rest {
-            io.report_rest();
+        if silent && self.z.to_bits() == 0 && self.reports_idle {
+            io.report_idle();
         }
     }
 }
 
-/// A fixed delay of `len` frames with no declared latency (a delay effect): `y[t] = x[t - len]`, zero before. It rests once
+/// A fixed delay of `len` frames with no declared latency (a delay effect): `y[t] = x[t - len]`, zero before. It idles once
 /// its last `len` input frames were all zero, because its ring then holds only zeros.
 pub(crate) struct RestDelayFx {
     pub(crate) len: usize,
     pub(crate) calls: Calls,
-    /// Whether the node tells the graph it rests.
-    pub(crate) reports_rest: bool,
+    /// Whether the node tells the graph it idles.
+    pub(crate) reports_idle: bool,
 }
 struct RestDelayFxP {
-    reports_rest: bool,
+    reports_idle: bool,
     ring: Vec<f64>,
     pos: usize,
     /// How many of the latest input frames, up to `len`, were zero in a row.
@@ -735,7 +735,7 @@ impl Node<f64> for RestDelayFx {
         Ok((
             d,
             Box::new(RestDelayFxP {
-                reports_rest: self.reports_rest,
+                reports_idle: self.reports_idle,
                 ring: vec![0.0; self.len],
                 pos: 0,
                 zeros: self.len,
@@ -752,9 +752,9 @@ impl Processor<f64> for RestDelayFxP {
         let len = self.ring.len();
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.zeros >= len {
-            io.mark_audio_output_silent(self.o);
-            if self.reports_rest {
-                io.report_rest();
+            io.silence_audio_output(self.o);
+            if self.reports_idle {
+                io.report_idle();
             }
             return;
         }
@@ -770,23 +770,23 @@ impl Processor<f64> for RestDelayFxP {
                 0
             };
         }
-        if self.zeros >= len && self.reports_rest {
-            io.report_rest();
+        if self.zeros >= len && self.reports_idle {
+            io.report_idle();
         }
     }
 }
 
 /// A synth: an event at offset `k` of a block starts a ramp `1, 2, .., 64` at the output frame `u` of the event, over the
-/// frames `u .. u + 64`; a second event restarts it. With no ramp it marks its output silent and rests. It keeps time by
+/// frames `u .. u + 64`; a second event restarts it. With no ramp it marks its output silent and idles. It keeps time by
 /// `output_frame`, so a skipped block costs it nothing.
 pub(crate) struct RestSynth {
     pub(crate) calls: Calls,
-    /// Whether the node tells the graph it rests.
-    pub(crate) reports_rest: bool,
+    /// Whether the node tells the graph it idles.
+    pub(crate) reports_idle: bool,
 }
 struct RestSynthP {
     calls: Calls,
-    reports_rest: bool,
+    reports_idle: bool,
     start: Option<u64>,
     i: EventInput,
     o: AudioOutput,
@@ -807,7 +807,7 @@ impl Node<f64> for RestSynth {
             d,
             Box::new(RestSynthP {
                 calls: self.calls.clone(),
-                reports_rest: self.reports_rest,
+                reports_idle: self.reports_idle,
                 start: None,
                 i,
                 o,
@@ -827,9 +827,9 @@ impl Processor<f64> for RestSynthP {
         let active = self.start.is_some_and(|s| s + RAMP > f);
         if !active && offsets[0] == usize::MAX {
             self.start = None;
-            io.mark_audio_output_silent(self.o);
-            if self.reports_rest {
-                io.report_rest();
+            io.silence_audio_output(self.o);
+            if self.reports_idle {
+                io.report_idle();
             }
             return;
         }
@@ -848,14 +848,14 @@ impl Processor<f64> for RestSynthP {
         }
         if self.start.is_none_or(|s| s + RAMP <= f + n) {
             self.start = None;
-            if self.reports_rest {
-                io.report_rest();
+            if self.reports_idle {
+                io.report_idle();
             }
         }
     }
 }
 
-/// Emits one event at `offset` in the blocks whose bit of `pattern` is set, none in the others. It never rests.
+/// Emits one event at `offset` in the blocks whose bit of `pattern` is set, none in the others. It never idles.
 pub(crate) struct EventAt {
     pub(crate) pattern: u64,
     pub(crate) offset: usize,
@@ -930,7 +930,7 @@ impl Processor<f64> for MutGainP {
     }
 }
 
-/// `x := g * x` in place that, with a silent input, does no work and reports rest.
+/// `x := g * x` in place that, with a silent input, does no work and reports idle.
 pub(crate) struct RestMutGain {
     pub(crate) g: f64,
     pub(crate) calls: Calls,
@@ -961,7 +961,7 @@ impl Processor<f64> for RestMutGainP {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         if io.audio_mut_is_silent(self.port) {
-            io.report_rest();
+            io.report_idle();
             return;
         }
         let mut buffer = io.audio_mut(self.port);

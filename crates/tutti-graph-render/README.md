@@ -26,7 +26,7 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   on the stack, a value's memory is borrowed by range, and a node's state is a cell that one
   participant enters at a time.
 - **Silence is a state, not a buffer of zeros.** A value a node marks silent, or a sum of silent
-  values, is not written; its readers are given the silence buffer. A node that reported rest
+  values, is not written; its readers are given the silence buffer. A node that reported idle
   and whose inputs are all silent is not called.
 - **A node that panics is fused.** Its fuse catches the panic, its outputs read silence from that
   block on, [`NodeMetrics::panicked`] turns true, and the panic is logged.

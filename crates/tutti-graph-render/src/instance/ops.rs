@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_graph_node::{
-    AudioSource, EventPortState, EventRate, EventSource, PortIndex, RenderConfig,
+    AudioSource, EventPortState, EventSource, PortIndex, RateLimiter, RenderConfig,
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
@@ -48,7 +48,7 @@ pub(super) fn event_port_states<F: Float>(
         let ports = limits
             .zip(sizes)
             .map(|(limit, size)| {
-                EventRate::with_capacity(limit, size, config.max_block()).map(EventPortState::new)
+                RateLimiter::with_capacity(limit, size, config.max_block()).map(EventPortState::new)
             })
             .collect::<Result<Box<[EventPortState]>, _>>()?;
         assert_eq!(

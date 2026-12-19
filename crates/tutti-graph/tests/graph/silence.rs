@@ -1,4 +1,4 @@
-//! Silence and rest: a marked output reads as zeros, a silent addend adds nothing, a node at rest is skipped only when
+//! Silence and idling: a marked output reads as zeros, a silent addend adds nothing, a node idle is skipped only when
 //! its inputs are silent, and delay taps read the right frames across sound and silence.
 
 #[cfg(debug_assertions)]
@@ -190,7 +190,7 @@ fn a_node_that_never_reports_rest_is_never_skipped() {
 }
 
 #[test]
-fn an_at_rest_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly() {
+fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly() {
     let synth = Calls::new();
     let mut h = Harness::new(0, 64);
     // One event at offset 5 of block 3, one at offset 5 of block 8.
@@ -206,7 +206,7 @@ fn an_at_rest_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exact
         2,
         RestSynth {
             calls: synth.clone(),
-            reports_rest: true,
+            reports_idle: true,
         },
     );
     h.output(10);
@@ -229,8 +229,8 @@ fn an_at_rest_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exact
         assert_eq!(h.render(64)[&10], want, "block {block}");
         called_after.push(synth.get());
     }
-    // Block 0: called (not at rest yet), rests. Blocks 1-2: skipped. Block 3: the event wakes it, and its ramp runs into
-    // block 4. Block 4: called to finish the ramp, rests. Blocks 5-7 skipped. Block 8: woken. Block 9: finishes.
+    // Block 0: called (not idle yet), idles. Blocks 1-2: skipped. Block 3: the event wakes it, and its ramp runs into
+    // block 4. Block 4: called to finish the ramp, idles. Blocks 5-7 skipped. Block 8: woken. Block 9: finishes.
     // Blocks 10-11: skipped. Calls at blocks 0, 3, 4, 8, 9.
     assert_eq!(called_after, [1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5, 5]);
     assert_eq!(h.skipped(), 7);
@@ -329,11 +329,11 @@ mod payoff {
     const CHAINS: u64 = 64;
 
     /// 64 chains `synth(100 + i) -> effect(200 + i) -> output 10`. One event source (key 1) wires to the first `active`
-    /// synths. With `reports_rest` false no synth or effect tells the graph it rests.
+    /// synths. With `reports_idle` false no synth or effect tells the graph it idles.
     fn payoff_graph(
         active: u64,
         workers: usize,
-        reports_rest: bool,
+        reports_idle: bool,
     ) -> (Harness, Calls, Calls, Calls) {
         let (events, synths, effects) = (Calls::new(), Calls::new(), Calls::new());
         let mut h = Harness::new(workers, 64);
@@ -351,7 +351,7 @@ mod payoff {
                 100 + i,
                 RestSynth {
                     calls: synths.clone(),
-                    reports_rest,
+                    reports_idle,
                 },
             );
             h.add(
@@ -361,7 +361,7 @@ mod payoff {
                     work: 0,
                     calls: effects.clone(),
                     early_out: false,
-                    reports_rest,
+                    reports_idle,
                 },
             );
             h.wire(100 + i, 200 + i);
@@ -386,7 +386,7 @@ mod payoff {
         for block in 0..blocks {
             assert_eq!(h.render(64)[&10], want, "block {block}");
         }
-        // Block 0: nothing has reported rest, so every node is called. Every later block: the event source, the 8 synths
+        // Block 0: nothing has reported idle, so every node is called. Every later block: the event source, the 8 synths
         // with an event and the 8 effects after them; the 56 synths have no event and rest, and the 56 effects after them
         // have a silent input and rest.
         assert_eq!(events.get(), blocks);
@@ -394,7 +394,7 @@ mod payoff {
         assert_eq!(effects.get(), 64 + (blocks - 1) * 8);
         assert_eq!(h.skipped(), (blocks - 1) * (56 + 56));
 
-        // The same graph with nodes that never report rest is called in every block, skips nothing and renders the same bits.
+        // The same graph with nodes that never report idle is called in every block, skips nothing and renders the same bits.
         let (mut called, events, synths, effects) = payoff_graph(8, 0, false);
         for block in 0..blocks {
             assert_eq!(called.render(64)[&10], want, "called, block {block}");
@@ -505,8 +505,8 @@ mod random {
         }
     }
 
-    /// The graph of `spec`. With `reports_rest` false no node tells the graph it rests, so none is skipped.
-    fn build(spec: &Spec, workers: usize, reports_rest: bool) -> Harness {
+    /// The graph of `spec`. With `reports_idle` false no node tells the graph it idles, so none is skipped.
+    fn build(spec: &Spec, workers: usize, reports_idle: bool) -> Harness {
         let mut h = Harness::new(workers, 128);
         for (at, kind) in &spec.kinds {
             let at = *at;
@@ -524,7 +524,7 @@ mod random {
                         at,
                         RestSynth {
                             calls: Calls::new(),
-                            reports_rest,
+                            reports_idle,
                         },
                     );
                     h.add(
@@ -546,7 +546,7 @@ mod random {
                         work: 0,
                         calls: Calls::new(),
                         early_out: true,
-                        reports_rest,
+                        reports_idle,
                     },
                 ),
                 Kind::RestPole(a) => h.add(
@@ -555,7 +555,7 @@ mod random {
                         a: *a,
                         b: 0.5,
                         calls: Calls::new(),
-                        reports_rest,
+                        reports_idle,
                     },
                 ),
                 Kind::RestDelay(l) => h.add(
@@ -563,7 +563,7 @@ mod random {
                     RestDelayFx {
                         len: *l,
                         calls: Calls::new(),
-                        reports_rest,
+                        reports_idle,
                     },
                 ),
             }
@@ -593,7 +593,7 @@ mod random {
     }
 
     #[test]
-    fn random_graphs_with_silent_sources_render_the_same_bits_at_any_worker_count_and_whether_or_not_nodes_report_rest()
+    fn random_graphs_with_silent_sources_render_the_same_bits_at_any_worker_count_and_whether_or_not_nodes_report_idle()
      {
         let mut skipped_total = 0u64;
         for seed in 1..=60u64 {

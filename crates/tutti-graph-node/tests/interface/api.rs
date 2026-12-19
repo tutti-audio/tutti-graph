@@ -71,8 +71,8 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
             "event_mut",
             "audio_input_is_silent",
             "audio_mut_is_silent",
-            "mark_audio_output_silent",
-            "report_rest"
+            "silence_audio_output",
+            "report_idle"
         ])
     );
 }
@@ -97,8 +97,8 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_event_output",
             "push_audio_mut",
             "push_event_mut",
-            "audio_outputs_marked_silent",
-            "rest_reported"
+            "audio_outputs_silent",
+            "idle_reported"
         ])
     );
     assert_eq!(

@@ -204,7 +204,7 @@ fn a_refusal_before_a_panic_is_counted() {
 }
 
 #[test]
-fn a_node_skipped_at_rest_holds_no_events_at_its_outputs() {
+fn a_node_skipped_while_idle_holds_no_events_at_its_outputs() {
     let mut rig = Rig::new(0);
     let declaration = declare()
         .event_output(FixedRate::new(2).unwrap())
@@ -216,7 +216,7 @@ fn a_node_skipped_at_rest_holds_no_events_at_its_outputs() {
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let _ = io.event_output(out).push(tagged(4, 9));
-            io.report_rest();
+            io.report_idle();
         }),
     );
     let (input, sink_out) = sink(&mut rig, 3);
@@ -286,7 +286,7 @@ fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count(
             .unwrap();
         let [port] = declaration.event_muts().indices().unwrap();
         let [audio] = declaration.audio_outputs().indices().unwrap();
-        let resting = rig.add(
+        let idling = rig.add(
             4,
             declaration,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
@@ -294,12 +294,12 @@ fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count(
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(audio).plane_mut(0).fill(count);
                 outputs.get_mut(audio).plane_mut(1).fill(-count);
-                io.report_rest();
+                io.report_idle();
             }),
         );
-        rig.event(first, Port::new(resting, port));
+        rig.event(first, Port::new(idling, port));
         let other = rig.output(10, ChannelMap::STEREO);
-        rig.audio(Port::new(resting, audio), other);
+        rig.audio(Port::new(idling, audio), other);
         rig.commit();
         let seen = rig.render(BLOCK * 5 + 3);
         seen.values()

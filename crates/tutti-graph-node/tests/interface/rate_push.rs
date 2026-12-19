@@ -171,7 +171,7 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     // A rate of 2 with one event stored: after the first `Io` counts it, one push is left, and a second
     // `Io` over the same table leaves it so.
     let mut state = tutti_graph_node::EventPortState::new(
-        tutti_graph_node::EventRate::new(
+        tutti_graph_node::RateLimiter::new(
             tutti_graph_node::Rate::new(2),
             config(RenderMode::Realtime).max_block(),
         )

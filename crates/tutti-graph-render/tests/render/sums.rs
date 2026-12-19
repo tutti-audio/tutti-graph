@@ -24,7 +24,7 @@ fn source(
                 *sample = value(frame + i as u64);
             }
             if silent {
-                io.mark_audio_output_silent(out);
+                io.silence_audio_output(out);
             }
         }),
     );

@@ -5,8 +5,8 @@
 use crate::config;
 use tutti_events::Timed;
 use tutti_graph_node::{
-    Alignment, Arrival, Declaration, EventPortState, EventRate, FixedRate, Io, OutputFrame,
-    PortViews, Rate, RenderMode,
+    Alignment, Arrival, Declaration, EventPortState, FixedRate, Io, OutputFrame, PortViews, Rate,
+    RateLimiter, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
@@ -14,8 +14,8 @@ use tutti_units::{Frame, Samples};
 /// The window of every rate here: the test configuration's largest block, 64 frames.
 const WINDOW: u64 = 64;
 
-fn rate(rate: u64, capacity: u64) -> EventRate {
-    EventRate::with_capacity(
+fn rate(rate: u64, capacity: u64) -> RateLimiter {
+    RateLimiter::with_capacity(
         Rate::new(rate),
         Rate::new(capacity),
         config(RenderMode::Realtime).max_block(),
@@ -139,7 +139,7 @@ fn a_ring_is_never_smaller_than_its_rate() {
 
 #[test]
 fn a_rate_whose_ring_memory_cannot_give_is_refused_by_name() {
-    let refused = EventRate::new(
+    let refused = RateLimiter::new(
         Rate::new(u64::MAX),
         config(RenderMode::Realtime).max_block(),
     )

@@ -266,8 +266,8 @@ pub use tutti_units::{Latency, SampleRate, Samples, Seconds};
 /// in-place port.
 pub mod port {
     pub use tutti_graph_node::{
-        AudioSink, AudioSource, EventSink, EventSource, MAX_PORTS_PER_KIND, PortCountError,
-        PortIndex, PortKind, Ports, TooManyPorts,
+        AudioSink, AudioSource, EventSink, EventSource, MAX_PORTS_PER_KIND, PortIndex, PortKind,
+        Ports, TooManyPorts, WrongPortCount,
     };
 }
 

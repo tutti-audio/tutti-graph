@@ -3,7 +3,7 @@
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
     AudioInput, Declaration, DeclarationBuilder, DeclarationError, FixedRate, MAX_PORTS_PER_KIND,
-    OutputRate, PortCountError, PortIndex, PortKind, PrepareError, TooManyPorts,
+    OutputRate, PortIndex, PortKind, PrepareError, TooManyPorts, WrongPortCount,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Latency, Samples};
@@ -101,21 +101,21 @@ fn indices_are_refused_unless_the_count_is_n() {
     let inputs = declaration.audio_inputs();
     assert_eq!(
         inputs.indices::<1>(),
-        Err(PortCountError {
+        Err(WrongPortCount {
             expected: 1,
             found: 2
         })
     );
     assert_eq!(
         inputs.indices::<3>(),
-        Err(PortCountError {
+        Err(WrongPortCount {
             expected: 3,
             found: 2
         })
     );
     assert_eq!(
         inputs.indices::<0>(),
-        Err(PortCountError {
+        Err(WrongPortCount {
             expected: 0,
             found: 2
         })
@@ -125,7 +125,7 @@ fn indices_are_refused_unless_the_count_is_n() {
     assert_eq!(declaration.audio_outputs().indices::<0>(), Ok([]));
     assert_eq!(
         declaration.audio_outputs().indices::<1>(),
-        Err(PortCountError {
+        Err(WrongPortCount {
             expected: 1,
             found: 0
         })

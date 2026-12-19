@@ -1,6 +1,6 @@
 //! [`Node`] and [`Processor`], the two halves of a node, and what builds them.
 
-use crate::declaration::{Declaration, DeclarationError, PortCountError};
+use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
 use crate::io::Io;
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
@@ -242,7 +242,7 @@ pub enum PrepareError {
     Declaration(#[from] DeclarationError),
     /// The node asked a port list for a count of indices it does not hold.
     #[error(transparent)]
-    PortCount(#[from] PortCountError),
+    PortCount(#[from] WrongPortCount),
     /// The node panicked while it was prepared. The caller that runs `prepare` under a fuse
     /// reports it with this variant.
     #[error("the node panicked while it was prepared")]

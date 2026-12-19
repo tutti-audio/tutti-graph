@@ -1,10 +1,10 @@
 //! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
 
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
-use crate::event_rate::{EventPortState, EventWriter};
 use crate::port::{
     AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, PortIndex, index,
 };
+use crate::rate_limiter::{EventPortState, EventWriter};
 use arrayvec::ArrayVec;
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::{Events, EventsError, EventsMut, Timed};
@@ -187,8 +187,8 @@ impl OutputFrame {
 /// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
 /// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
 /// block's frames when a node asks for it. After the call the renderer reads what the node reported:
-/// the audio outputs it [marked silent](Self::audio_outputs_marked_silent) and whether it
-/// [reported rest](Self::rest_reported).
+/// the audio outputs it [marked silent](Self::audio_outputs_silent) and whether it
+/// [reported idle](Self::idle_reported).
 #[derive(Debug)]
 pub struct PortViews<'b, F: Float> {
     audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
@@ -204,8 +204,8 @@ pub struct PortViews<'b, F: Float> {
     event_inputs: ArrayVec<&'b [Timed<Ump>], MAX_PORTS_PER_KIND>,
     event_outputs: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
     event_muts: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
-    /// Whether the node reported rest during the call.
-    rest: bool,
+    /// Whether the node reported idle during the call.
+    idle: bool,
     /// Whether the events the in-place event ports hold were counted against their rates: once
     /// per table, by the first [`Io::new`] over it.
     stored_counted: bool,
@@ -303,7 +303,7 @@ impl<'b, F: Float> PortViews<'b, F> {
             event_inputs: ArrayVec::new(),
             event_outputs: ArrayVec::new(),
             event_muts: ArrayVec::new(),
-            rest: false,
+            idle: false,
             stored_counted: false,
         }
     }
@@ -408,15 +408,15 @@ impl<'b, F: Float> PortViews<'b, F> {
 
     /// Whether the node marked each audio output silent during the call, in the order of the ports.
     /// A marked output was left unwritten and counts as written, as silence.
-    pub fn audio_outputs_marked_silent(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
+    pub fn audio_outputs_silent(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
         let flags = self.output_silent;
         (0..self.audio_outputs.len()).map(move |port| flags.get(port))
     }
 
-    /// Whether the node reported rest during the call.
+    /// Whether the node reported idle during the call.
     #[must_use]
-    pub const fn rest_reported(&self) -> bool {
-        self.rest
+    pub const fn idle_reported(&self) -> bool {
+        self.idle
     }
 }
 
@@ -617,7 +617,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     ///
     /// If `port` is out of range for this node.
     #[track_caller]
-    pub fn mark_audio_output_silent(&mut self, port: AudioOutput) {
+    pub fn silence_audio_output(&mut self, port: AudioOutput) {
         let _ = entry(
             &self.views.audio_outputs,
             port.position(),
@@ -626,16 +626,16 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.output_silent.set(port.position(), true);
     }
 
-    /// Reports, at the end of a call, that the node is at rest: while every audio input stays
+    /// Reports, at the end of a call, that the node is idle: while every audio input stays
     /// silent and no event arrives at any event input, its outputs stay silent and its state does
     /// not change.
     ///
-    /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not at rest.
+    /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
     /// The renderer then skips the node, with silent outputs, until a block in which an audio input
     /// has sound or an event input has an event. A skipped node is not called, so a node that keeps
     /// time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
-    pub fn report_rest(&mut self) {
-        self.views.rest = true;
+    pub fn report_idle(&mut self) {
+        self.views.idle = true;
     }
 
     /// Every audio input and every audio output, for a node that visits several ports.

@@ -503,7 +503,7 @@ impl EventList {
     /// in `lost`.
     ///
     /// The list keeps every event its line's source sends, and the line is sized for the larger of
-    /// that source's rate and the rates of the retired wires from it, which deliver only events of
+    /// that source's rate and the rates of the unused wires from it, which deliver only events of
     /// earlier plans.
     pub(crate) fn feed(
         &self,
@@ -589,15 +589,15 @@ impl EventList {
 pub struct LineStorage<F: Float> {
     pub(crate) audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
     pub(crate) events: BTreeMap<Port<EventSource>, Arc<EventList>>,
-    retired_audio: Vec<Arc<AudioRing<F>>>,
-    retired_events: Vec<Arc<EventList>>,
+    unused_audio: Vec<Arc<AudioRing<F>>>,
+    unused_events: Vec<Arc<EventList>>,
 }
 
 impl<F: Float> core::fmt::Debug for LineStorage<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LineStorage")
             .field("lines", &self.len())
-            .field("retired", &self.retired_len())
+            .field("unused", &self.unused_len())
             .finish()
     }
 }
@@ -615,8 +615,8 @@ impl<F: Float> LineStorage<F> {
         Self {
             audio: BTreeMap::new(),
             events: BTreeMap::new(),
-            retired_audio: Vec::new(),
-            retired_events: Vec::new(),
+            unused_audio: Vec::new(),
+            unused_events: Vec::new(),
         }
     }
 
@@ -634,81 +634,81 @@ impl<F: Float> LineStorage<F> {
 
     /// The rings and lists replaced or unused that [`reclaim`](Self::reclaim) has not freed yet.
     #[must_use]
-    pub fn retired_len(&self) -> usize {
-        self.retired_audio.len() + self.retired_events.len()
+    pub fn unused_len(&self) -> usize {
+        self.unused_audio.len() + self.unused_events.len()
     }
 
-    /// Gives back to `memory` every retired ring and list that nothing else holds any more: no
+    /// Gives back to `memory` every unused ring and list that nothing else holds any more: no
     /// instance, and no newer ring that still reads it.
     ///
     /// # Errors
     ///
     /// [`ForeignAllocation`] if `memory` is not the memory the lines were made from. The rings and
-    /// lists not yet freed then stay retired.
+    /// lists not yet freed then stay unused.
     pub fn reclaim(&mut self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
-        reclaim_retired(&mut self.retired_audio, |ring| {
+        reclaim_unused(&mut self.unused_audio, |ring| {
             memory.free(ring.state.into_inner().data.into_allocation())
         })?;
-        reclaim_retired(&mut self.retired_events, |list| {
+        reclaim_unused(&mut self.unused_events, |list| {
             memory.free(list.state.into_inner().kept.into_allocation())
         })
     }
 
-    /// Retires every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
-    pub fn retire_all(&mut self) {
+    /// Releases every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
+    pub fn release_all(&mut self) {
         let audio = std::mem::take(&mut self.audio);
-        self.retired_audio.extend(audio.into_values());
+        self.unused_audio.extend(audio.into_values());
         let events = std::mem::take(&mut self.events);
-        self.retired_events.extend(events.into_values());
+        self.unused_events.extend(events.into_values());
     }
 
-    /// Replaces the lines with `audio` and `events`, retiring every one they no longer hold.
+    /// Replaces the lines with `audio` and `events`, releasing every one they no longer hold.
     pub(crate) fn replace(
         &mut self,
         audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
         events: BTreeMap<Port<EventSource>, Arc<EventList>>,
     ) {
         let replaced = std::mem::replace(&mut self.audio, audio);
-        retire_replaced(replaced, &self.audio, &mut self.retired_audio);
+        release_replaced(replaced, &self.audio, &mut self.unused_audio);
         let replaced = std::mem::replace(&mut self.events, events);
-        retire_replaced(replaced, &self.events, &mut self.retired_events);
+        release_replaced(replaced, &self.events, &mut self.unused_events);
     }
 }
 
-/// Frees each line of `retired` that nothing else holds with `free`, and keeps the rest retired.
-/// When `free` fails, the lines not yet visited stay retired and the error comes back.
-fn reclaim_retired<T>(
-    retired: &mut Vec<Arc<T>>,
+/// Frees each line of `unused` that nothing else holds with `free`, and keeps the rest unused.
+/// When `free` fails, the lines not yet visited stay unused and the error comes back.
+fn reclaim_unused<T>(
+    unused: &mut Vec<Arc<T>>,
     mut free: impl FnMut(T) -> Result<(), ForeignAllocation>,
 ) -> Result<(), ForeignAllocation> {
-    let pending = std::mem::take(retired);
+    let pending = std::mem::take(unused);
     let mut pending = pending.into_iter();
     while let Some(line) = pending.next() {
         match Arc::try_unwrap(line) {
             Ok(line) => {
                 if let Err(error) = free(line) {
-                    retired.extend(pending);
+                    unused.extend(pending);
                     return Err(error);
                 }
             }
-            Err(line) => retired.push(line),
+            Err(line) => unused.push(line),
         }
     }
     Ok(())
 }
 
-/// Retires each line of `replaced` that `current` does not hold as the same allocation.
-fn retire_replaced<K: Ord, T>(
+/// Releases each line of `replaced` that `current` does not hold as the same allocation.
+fn release_replaced<K: Ord, T>(
     replaced: BTreeMap<K, Arc<T>>,
     current: &BTreeMap<K, Arc<T>>,
-    retired: &mut Vec<Arc<T>>,
+    unused: &mut Vec<Arc<T>>,
 ) {
     for (source, line) in replaced {
         if !current
             .get(&source)
             .is_some_and(|new| Arc::ptr_eq(new, &line))
         {
-            retired.push(line);
+            unused.push(line);
         }
     }
 }

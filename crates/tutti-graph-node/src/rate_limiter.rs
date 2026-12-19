@@ -1,4 +1,4 @@
-//! [`EventRate`], the check of an event port's rate at the push, [`EventPortState`], what the
+//! [`RateLimiter`], the check of an event port's rate at the push, [`EventPortState`], what the
 //! renderer keeps of an event port between calls, and [`EventWriter`], the write view that applies
 //! the rate.
 
@@ -22,7 +22,7 @@ use tutti_units::{Frame, Samples};
 /// ring larger than its rate keeps the frames a larger earlier rate admitted, so a rate that is
 /// raised again within a window still counts them.
 #[derive(Clone, Debug)]
-pub struct EventRate {
+pub struct RateLimiter {
     /// The frames of the events kept, a ring of at least `rate` slots, the oldest at `head`.
     frames: Box<[u64]>,
     head: usize,
@@ -33,7 +33,7 @@ pub struct EventRate {
     refused: u64,
 }
 
-impl EventRate {
+impl RateLimiter {
     /// The rate of a port that emits at most `rate` events in any window of `window` frames.
     ///
     /// It allocates the ring of `rate` frames, on the control side.
@@ -114,7 +114,7 @@ impl EventRate {
 
     /// The events refused past the rate since the rate was made: cumulative, never cleared.
     #[must_use]
-    pub const fn refused(&self) -> u64 {
+    pub const fn refused_count(&self) -> u64 {
         self.refused
     }
 
@@ -154,20 +154,20 @@ impl EventRate {
 }
 
 /// What the renderer keeps of one event port of a node: the number of events stored in the port's
-/// slots and the port's [`EventRate`].
+/// slots and the port's [`RateLimiter`].
 ///
 /// The renderer sets the count before a call (zero for an output, the input's count for an
 /// in-place port) and reads it after; the rate lives across blocks.
 #[derive(Clone, Debug)]
 pub struct EventPortState {
     len: usize,
-    rate: EventRate,
+    rate: RateLimiter,
 }
 
 impl EventPortState {
     /// A port with no event stored and the rate `rate`.
     #[must_use]
-    pub const fn new(rate: EventRate) -> Self {
+    pub const fn new(rate: RateLimiter) -> Self {
         Self { len: 0, rate }
     }
 
@@ -190,17 +190,17 @@ impl EventPortState {
 
     /// The port's rate.
     #[must_use]
-    pub const fn rate(&self) -> &EventRate {
+    pub const fn rate(&self) -> &RateLimiter {
         &self.rate
     }
 
     /// The port's rate, to change: the renderer copies a plan's frames into the next plan's with it.
-    pub const fn rate_mut(&mut self) -> &mut EventRate {
+    pub const fn rate_mut(&mut self) -> &mut RateLimiter {
         &mut self.rate
     }
 
     /// The count and the rate, borrowed apart.
-    pub(crate) const fn parts(&mut self) -> (&mut usize, &mut EventRate) {
+    pub(crate) const fn parts(&mut self) -> (&mut usize, &mut RateLimiter) {
         (&mut self.len, &mut self.rate)
     }
 }
@@ -212,7 +212,7 @@ impl EventPortState {
 #[derive(Debug)]
 pub struct EventWriter<'a> {
     events: EventsMut<'a, Ump>,
-    rate: &'a mut EventRate,
+    rate: &'a mut RateLimiter,
     block_start: Frame,
 }
 
@@ -220,7 +220,7 @@ impl<'a> EventWriter<'a> {
     /// The writer over `events` of a block that starts at `block_start`, checked against `rate`.
     pub(crate) fn new(
         events: EventsMut<'a, Ump>,
-        rate: &'a mut EventRate,
+        rate: &'a mut RateLimiter,
         block_start: Frame,
     ) -> Self {
         Self {
@@ -241,7 +241,7 @@ impl<'a> EventWriter<'a> {
     ///
     /// [`PushError::PastBlock`] and [`PushError::OutOfOrder`], and [`PushError::Full`] for an event
     /// past the rate or past the slots, each carrying `item` back. An event refused past the rate
-    /// is counted in [`EventRate::refused`].
+    /// is counted in [`RateLimiter::refused_count`].
     pub fn push(&mut self, item: Timed<Ump>) -> Result<(), PushError<Ump>> {
         let frame = self
             .block_start
@@ -316,7 +316,7 @@ impl<'a> EventWriter<'a> {
     }
 }
 
-/// Why [`EventRate::new`] made no rate: its ring of `slots` frames is more than a `usize` counts, or
+/// Why [`RateLimiter::new`] made no rate: its ring of `slots` frames is more than a `usize` counts, or
 /// than memory gives.
 #[derive(Debug, thiserror::Error)]
 #[error("a rate ring of {slots} frames is larger than memory gives")]
