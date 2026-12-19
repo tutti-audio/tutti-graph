@@ -115,7 +115,6 @@ impl FixedRate {
 /// use tutti_graph_node::{FixedRate, Rate, RelativeRate};
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
-/// use tutti_units::Latency;
 ///
 /// // A chord of three notes for every note in, and one more event per window.
 /// let declaration = Declaration::builder().event_input().build()?;

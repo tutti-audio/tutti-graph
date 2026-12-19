@@ -668,6 +668,10 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// The planes of the audio input `port`, one per channel, each [`block_frames`](Self::block_frames)
     /// long.
     ///
+    /// It borrows the `Io` while the planes live, so a node that reads one port while it writes
+    /// another takes both at once through [`audio_block`](Self::audio_block) or
+    /// [`audio`](Self::audio).
+    ///
     /// # Panics
     ///
     /// If `port` is out of range for this node.

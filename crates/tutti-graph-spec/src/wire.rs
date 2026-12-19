@@ -86,7 +86,6 @@ impl<P> Port<P> {
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
 /// use tutti_graph_spec::{NodeKey, Port, Wire};
-/// use tutti_units::Latency;
 ///
 /// let declaration = Declaration::builder()
 ///     .audio_output(ChannelMap::MONO)

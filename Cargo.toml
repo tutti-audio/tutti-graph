@@ -70,6 +70,5 @@ thread-priority = "3.1.1"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # The loom models of the pool; a dev-dependency under `cfg(loom)`.
 loom = "0.7.3"
-# Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 # The allocation gate of the per-block paths: a test binary installs `AllocDisabler`.
 assert_no_alloc = { version = "1.1.2", default-features = false }

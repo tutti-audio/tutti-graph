@@ -90,7 +90,6 @@ pub struct PortCountError {
 /// ```
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
-/// use tutti_units::Latency;
 ///
 /// let declaration = Declaration::builder()
 ///     .audio_input(ChannelMap::MONO)
@@ -141,7 +140,6 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// ```
     /// use tutti_buffers::ChannelMap;
     /// use tutti_graph_node::Declaration;
-    /// use tutti_units::Latency;
     ///
     /// let declaration = Declaration::builder()
     ///     .audio_output(ChannelMap::MONO)
@@ -281,7 +279,6 @@ impl Declaration {
     ///
     /// ```
     /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
-    /// use tutti_units::Latency;
     ///
     /// let declaration = Declaration::builder()
     ///     .event_mut(FixedRate::new(2).unwrap())

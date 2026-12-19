@@ -33,7 +33,6 @@
 //! use tutti_graph_node::{
 //!     Declaration, Io, Node, PrepareError, Processor, RenderConfig,
 //! };
-//! use tutti_units::Latency;
 //!
 //! struct Gain(f64);
 //!

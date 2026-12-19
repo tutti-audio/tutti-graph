@@ -36,7 +36,6 @@ pub use error::EditError;
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
 /// use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-/// use tutti_units::Latency;
 ///
 /// let mut topology = Topology::new();
 /// let source = Declaration::builder().audio_output(ChannelMap::STEREO).build()?;

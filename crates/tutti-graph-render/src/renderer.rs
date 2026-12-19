@@ -104,6 +104,7 @@ impl<F: Float> Renderer<F> {
     /// drain sets, read when a block starts; until the first drain it is
     /// [`LevelFilter::current`]. The renderer has no instance until the control end sends one; a
     /// block it renders before that has no output.
+    #[must_use = "the renderer renders nothing and the control end sends nothing unless both are kept"]
     pub fn new(
         pool: ThreadPool,
         config: RenderConfig,
