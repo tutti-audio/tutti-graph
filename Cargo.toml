@@ -50,12 +50,10 @@ tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "29
 # `Ump`, the payload of a node's events (`Timed<Ump>`).
 tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "21813d2d31bd2772d46944b660bfe4317092fa81", version = "0.1.0", default-features = false }
 tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
-tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
-tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
 bytemuck = { version = "1.16", default-features = false }
@@ -73,6 +71,5 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # The loom models of the pool; a dev-dependency under `cfg(loom)`.
 loom = "0.7.3"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
-libm = "0.2.16"
 # The allocation gate of the per-block paths: a test binary installs `AllocDisabler`.
 assert_no_alloc = { version = "1.1.2", default-features = false }
