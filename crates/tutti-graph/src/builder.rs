@@ -10,25 +10,37 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use tutti_buffers::Float;
 use tutti_graph_memory::{CapacityError, Memory};
-use tutti_graph_node::RenderConfig;
+use tutti_graph_node::{RenderConfigBuilder, RenderConfigError, RenderMode};
 use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError, ThreadPoolBuilder};
 use tutti_graph_render::{LogDrain, Renderer};
+use tutti_units::SampleRate;
 
 type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 
-/// Builds a [`Graph`] over the float `F` and its [`Renderer`], with a default for every setting.
+/// Builds a [`Graph`] over the float `F`, its [`Renderer`] and its [`LogDrain`], with a default
+/// for every setting.
+///
+/// The render settings ([`sample_rate`](Self::sample_rate), [`max_block`](Self::max_block),
+/// [`mode`](Self::mode)) start at [`RenderConfig`]'s defaults: 48 kHz, blocks of at most 512 frames,
+/// realtime.
+///
+/// # Examples
 ///
 /// ```
-/// use tutti_graph::{Graph, MaxBlock, RenderConfig, SampleRate, Samples};
+/// use tutti_graph::{Graph, SampleRate};
 ///
-/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(256)).unwrap());
-/// let (graph, renderer, log) = Graph::<f32>::builder().workers(0).build(config)?;
-/// # drop((renderer, graph, log));
+/// let parts = Graph::<f32>::builder()
+///     .sample_rate(SampleRate::HZ_44100)
+///     .max_block(256)
+///     .workers(0)
+///     .build()?;
+/// assert_eq!(parts.graph.config().max_block().get(), 256);
 /// # Ok::<(), tutti_graph::GraphBuildError>(())
 /// ```
 #[must_use]
 pub struct GraphBuilder<F: Float> {
     float: PhantomData<fn() -> F>,
+    config: RenderConfigBuilder,
     workers: Option<usize>,
     spawn: Option<SpawnHandler>,
     memory_capacity: usize,
@@ -39,6 +51,7 @@ pub struct GraphBuilder<F: Float> {
 impl<F: Float> core::fmt::Debug for GraphBuilder<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GraphBuilder")
+            .field("config", &self.config)
             .field("workers", &self.workers)
             .field("spawn_handler", &self.spawn.is_some())
             .field("memory_capacity", &self.memory_capacity)
@@ -62,12 +75,33 @@ impl<F: Float> GraphBuilder<F> {
     pub fn new() -> Self {
         Self {
             float: PhantomData,
+            config: RenderConfigBuilder::new(),
             workers: None,
             spawn: None,
             memory_capacity: 0,
             memory_limit: None,
             log_capacity: Self::DEFAULT_LOG_CAPACITY,
         }
+    }
+
+    /// The sample rate every node is prepared for. The default is 48 kHz.
+    pub fn sample_rate(mut self, sample_rate: SampleRate) -> Self {
+        self.config = self.config.sample_rate(sample_rate);
+        self
+    }
+
+    /// The largest block, in frames, the renderer renders at once: a longer render is cut into
+    /// blocks of at most this many, and every node is prepared for it. It must be from 1 to
+    /// `u32::MAX`. The default is 512.
+    pub fn max_block(mut self, frames: usize) -> Self {
+        self.config = self.config.max_block(frames);
+        self
+    }
+
+    /// Whether blocks arrive under realtime pressure. The default is [`RenderMode::Realtime`].
+    pub fn mode(mut self, mode: RenderMode) -> Self {
+        self.config = self.config.mode(mode);
+        self
     }
 
     /// The pool's workers besides the thread that renders. The default is the available
@@ -117,18 +151,13 @@ impl<F: Float> GraphBuilder<F> {
     /// Builds the pool and the memory, and returns the graph, the renderer and the drain of the
     /// records its nodes log.
     ///
-    /// The renderer goes to the thread that renders, typically into an audio device's callback;
-    /// the graph and the drain stay on control threads. Drop the renderer before the graph: the
-    /// graph joins the workers it started, and a worker returns only once the renderer is dropped.
-    ///
     /// # Errors
     ///
+    /// [`GraphBuildError::Config`] when the largest block is 0 or past `u32::MAX` frames,
     /// [`GraphBuildError::Pool`] when the pool cannot be built or a worker not started, and
     /// [`GraphBuildError::Memory`] when the memory capacity cannot be made.
-    pub fn build(
-        self,
-        config: RenderConfig,
-    ) -> Result<(Graph<F>, Renderer<F>, LogDrain), GraphBuildError> {
+    pub fn build(self) -> Result<GraphParts<F>, GraphBuildError> {
+        let config = self.config.build()?;
         let workers = self.workers.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(0, |count| count.get() - 1)
         });
@@ -157,8 +186,29 @@ impl<F: Float> GraphBuilder<F> {
             threads.try_iter().collect(),
             refusals,
         );
-        Ok((graph, renderer, log))
+        Ok(GraphParts {
+            graph,
+            renderer,
+            log,
+        })
     }
+}
+
+/// What [`GraphBuilder::build`] makes: the two halves of a running graph and the drain of its log.
+///
+/// The renderer goes to the thread that renders, typically into an audio device's callback; the
+/// graph and the drain stay on control threads. Drop the renderer before the graph: the graph joins
+/// the workers it started, and a worker returns only once the renderer is dropped.
+#[derive(Debug)]
+#[must_use]
+#[non_exhaustive]
+pub struct GraphParts<F: Float> {
+    /// The control half: the nodes and wires, and the commits that send them.
+    pub graph: Graph<F>,
+    /// The audio half, which renders the plan last adopted.
+    pub renderer: Renderer<F>,
+    /// The records the nodes log, to drain on a control thread.
+    pub log: LogDrain,
 }
 
 /// Starts `worker` on a named thread that asks for real-time priority, counting a refusal in
@@ -186,6 +236,9 @@ fn start(
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum GraphBuildError {
+    /// The render settings are refused.
+    #[error(transparent)]
+    Config(#[from] RenderConfigError),
     /// The pool cannot be built, or a worker was not started.
     #[error(transparent)]
     Pool(#[from] ThreadPoolBuildError),

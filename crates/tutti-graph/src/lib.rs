@@ -6,7 +6,7 @@ mod graph;
 mod lifetime;
 mod priority;
 
-pub use builder::{GraphBuildError, GraphBuilder};
+pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
 pub use graph::{AddError, CommitError, Graph};
 
 // The types the graph's API, the renderer's, the drain's and a node's `Declaration` and `Io` name.
@@ -18,7 +18,8 @@ pub use tutti_graph_node::{
     AudioSource, Declaration, DeclarationBuilder, DeclarationError, EventInput, EventMut,
     EventOutput, EventSink, EventSource, EventWriter, FixedRate, Io, MAX_PORTS_PER_KIND, Node,
     OutputFrame, OutputRate, PortCountError, PortIndex, PortKind, Ports, PrepareError, Processor,
-    Rate, RelativeRate, RenderConfig, RenderMode, TooManyPorts,
+    Rate, RelativeRate, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
+    TooManyPorts,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};

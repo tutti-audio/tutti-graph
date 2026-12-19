@@ -18,7 +18,7 @@ fn rate(rate: u64, capacity: u64) -> EventRate {
     EventRate::with_capacity(
         Rate::new(rate),
         Rate::new(capacity),
-        config(RenderMode::Realtime).max_block,
+        config(RenderMode::Realtime).max_block(),
     )
     .unwrap()
 }
@@ -139,8 +139,11 @@ fn a_ring_is_never_smaller_than_its_rate() {
 
 #[test]
 fn a_rate_whose_ring_memory_cannot_give_is_refused_by_name() {
-    let refused =
-        EventRate::new(Rate::new(u64::MAX), config(RenderMode::Realtime).max_block).unwrap_err();
+    let refused = EventRate::new(
+        Rate::new(u64::MAX),
+        config(RenderMode::Realtime).max_block(),
+    )
+    .unwrap_err();
     assert_eq!(refused.slots(), u64::MAX);
     assert!(
         std::error::Error::source(&refused).is_some(),

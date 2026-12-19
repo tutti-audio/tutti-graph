@@ -7,7 +7,8 @@ use crate::nodes::{
 };
 use crate::rig::{Rng, audio_sink, audio_source, event_sink, event_source, graph_f64};
 use std::collections::BTreeMap;
-use tutti_graph::{AllocError, BuildError, CommitError, MaxBlock, RenderConfig, SampleRate};
+use tutti_graph::GraphParts;
+use tutti_graph::{AllocError, BuildError, CommitError};
 use tutti_graph::{ChannelMap, Declaration, Graph, Node, NodeKey, Renderer, Samples, Wire};
 
 const WORKERS: [usize; 4] = [0, 1, 3, 7];
@@ -451,14 +452,16 @@ struct Tally {
 /// that runs stays.
 fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let config = RenderConfig::new(
-        SampleRate::HZ_48000,
-        MaxBlock::new(Samples::new(128)).unwrap(),
-    );
-    let (mut graph, mut renderer, _log) = Graph::<f64>::builder()
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f64>::builder()
+        .max_block(128)
         .workers(0)
         .memory_limit(limit)
-        .build(config)
+        .build()
         .unwrap();
     let outputs = [900u64, 901];
     let mut output_ports = BTreeMap::new();

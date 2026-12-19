@@ -173,7 +173,7 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     let mut state = tutti_graph_node::EventPortState::new(
         tutti_graph_node::EventRate::new(
             tutti_graph_node::Rate::new(2),
-            config(RenderMode::Realtime).max_block,
+            config(RenderMode::Realtime).max_block(),
         )
         .unwrap(),
     );

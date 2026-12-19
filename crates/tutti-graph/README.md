@@ -31,8 +31,8 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   handler.
 
 ```rust
-use tutti_graph::{ChannelMap, Declaration, Graph, Io, Latency, MaxBlock, Node, NodeKey, Port};
-use tutti_graph::{PrepareError, Processor, RenderConfig, SampleRate, Samples, Wire};
+use tutti_graph::{ChannelMap, Declaration, Graph, Io, Latency, Node, NodeKey, Port};
+use tutti_graph::{PrepareError, Processor, RenderConfig, Samples, Wire};
 
 /// A node that writes one value on every frame.
 struct Constant(f32);
@@ -63,8 +63,8 @@ impl<P: FnMut(&mut Io<'_, '_, f32>) + Send> Processor<f32> for Fill<P> {
     }
 }
 
-let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(64)).unwrap());
-let (mut graph, mut renderer, _log) = Graph::<f32>::builder().workers(0).build(config)?;
+let parts = Graph::<f32>::builder().max_block(64).workers(0).build()?;
+let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 
 // Edit, then commit: the edits take effect together at one block boundary.
 let source = NodeKey::new(1);

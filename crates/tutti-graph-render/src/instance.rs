@@ -126,7 +126,8 @@ impl<F: Float> Instance<F> {
             let ports = limits
                 .zip(sizes)
                 .map(|(limit, size)| {
-                    EventRate::with_capacity(limit, size, config.max_block).map(EventPortState::new)
+                    EventRate::with_capacity(limit, size, config.max_block())
+                        .map(EventPortState::new)
                 })
                 .collect::<Result<Box<[EventPortState]>, _>>()?;
             assert_eq!(
@@ -136,7 +137,7 @@ impl<F: Float> Instance<F> {
             );
             port_rates.insert(process.node, ports);
         }
-        let block = config.max_block.samples().get();
+        let block = config.max_block().samples().get();
         let storage = &draft.storage;
 
         // The audio values take their planes, then the silence buffer follows them.

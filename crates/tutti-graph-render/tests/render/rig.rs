@@ -1,7 +1,7 @@
 //! A graph built on the public API: a topology, its nodes' states, the memory and the renderer.
 
 use std::collections::BTreeMap;
-use tutti_buffers::{ChannelMap, Float, MaxBlock};
+use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
@@ -13,7 +13,7 @@ use tutti_graph_render::{
 use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 use tutti_rt_log::{LevelFilter, Record};
 use tutti_rt_seqlock::Generation;
-use tutti_units::{SampleRate, Samples};
+use tutti_units::Samples;
 
 /// The largest block of every rig.
 pub(crate) const BLOCK: usize = 16;
@@ -41,10 +41,7 @@ pub(crate) struct Rig {
 }
 
 pub(crate) fn config() -> RenderConfig {
-    RenderConfig::new(
-        SampleRate::HZ_48000,
-        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
-    )
+    RenderConfig::builder().max_block(BLOCK).build().unwrap()
 }
 
 impl Rig {

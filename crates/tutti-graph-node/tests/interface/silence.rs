@@ -99,7 +99,7 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
         1
     ];
     let mut state = tutti_graph_node::EventPortState::new(
-        EventRate::new(Rate::new(1), config(RenderMode::Realtime).max_block).unwrap(),
+        EventRate::new(Rate::new(1), config(RenderMode::Realtime).max_block()).unwrap(),
     );
     let mut views = PortViews::<f32>::new();
     views.push_event_output(&mut slots, &mut state).unwrap();

@@ -9,6 +9,7 @@ static ALLOC: AllocDisabler = AllocDisabler;
 
 mod commit;
 mod concurrent;
+mod config;
 mod figures;
 mod in_place;
 mod log;

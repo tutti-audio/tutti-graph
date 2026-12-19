@@ -98,7 +98,9 @@ pub use declaration::{
 };
 pub use event_rate::{EventPortState, EventRate, EventWriter, RingTooLarge};
 pub use io::{Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews};
-pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
+pub use node::{
+    Node, PrepareError, Processor, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
+};
 pub use port::{
     AudioInput, AudioMut, AudioOutput, AudioSink, AudioSource, EventInput, EventMut, EventOutput,
     EventSink, EventSource, PortIndex,

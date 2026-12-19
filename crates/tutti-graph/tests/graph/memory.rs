@@ -1,6 +1,7 @@
 //! The memory: what a commit takes, what `collect` gives back, and the limit.
 
-use crate::rig::{BLOCK, config, constant, graph, render, speaker};
+use crate::rig::{BLOCK, constant, graph, render, speaker};
+use tutti_graph::GraphParts;
 use tutti_graph::{AllocError, BuildError, ChannelMap, CommitError, Graph, NodeKey, Wire};
 
 #[test]
@@ -36,10 +37,16 @@ fn collect_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go() {
 
 #[test]
 fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_plan_stays() {
-    let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
         .workers(0)
         .memory_limit(64 * 1024)
-        .build(config())
+        .max_block(crate::rig::BLOCK)
+        .build()
         .unwrap();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
     let source = constant(&mut graph, 1, 0, 0.5);
@@ -70,10 +77,16 @@ fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_pla
 #[test]
 fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
     let capacity = 1 << 20;
-    let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
         .workers(0)
         .memory_capacity(capacity)
-        .build(config())
+        .max_block(crate::rig::BLOCK)
+        .build()
         .unwrap();
     // Nothing is allocated, and `collect` keeps the capacity all the same.
     graph.collect();

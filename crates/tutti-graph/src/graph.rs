@@ -342,7 +342,7 @@ impl<F: Float> Graph<F> {
             self.committed.generation,
             generation,
             frames,
-            self.config.max_block.samples(),
+            self.config.max_block().samples(),
         );
         let weights: Weights = self
             .nodes

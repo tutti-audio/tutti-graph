@@ -4,7 +4,7 @@ use crate::declaration::{Declaration, DeclarationError, PortCountError};
 use crate::io::Io;
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
-use tutti_units::SampleRate;
+use tutti_units::{SampleRate, Samples};
 
 /// A node as the control side builds it: one `prepare` makes its [`Declaration`] and the
 /// [`Processor`] that runs it.
@@ -37,68 +37,168 @@ pub trait Processor<F: Float>: Send {
     fn process(&mut self, io: &mut Io<'_, '_, F>);
 }
 
-/// What every node and the renderer read when they are built.
+/// What every node and the renderer read when they are built: the sample rate, the largest block
+/// and the render mode.
 ///
-/// One value is given to every node's [`prepare`](Node::prepare) and kept by the graph, so every node
-/// and the renderer agree on it.
+/// One value is given to every node's [`prepare`](Node::prepare) and kept by the graph, so every
+/// node and the renderer agree on it. Make one with [`RenderConfig::builder`], or take the
+/// [`Default`]: 48 kHz, blocks of at most 512 frames, [`RenderMode::Realtime`].
 ///
-/// The struct is `#[non_exhaustive]`: a later fact of the render adds a field without breaking a
-/// caller, so a value is made with [`new`](Self::new) and [`mode`](Self::mode), and read through
-/// its public fields.
+/// # Examples
 ///
 /// ```
-/// use tutti_buffers::MaxBlock;
 /// use tutti_graph_node::{RenderConfig, RenderMode};
-/// use tutti_units::{SampleRate, Samples};
+/// use tutti_units::SampleRate;
 ///
-/// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(256)).unwrap())
-///     .mode(RenderMode::Offline);
-/// assert_eq!(config.mode, RenderMode::Offline);
-/// assert_eq!(config.max_block, MaxBlock::new(Samples::new(256)).unwrap());
-/// ```
-///
-/// A literal does not compile outside this crate:
-///
-/// ```compile_fail
-/// use tutti_buffers::MaxBlock;
-/// use tutti_graph_node::{RenderConfig, RenderMode};
-/// use tutti_units::{SampleRate, Samples};
-///
-/// let _ = RenderConfig {
-///     rate: SampleRate::HZ_48000,
-///     max_block: MaxBlock::new(Samples::new(256)).unwrap(),
-///     mode: RenderMode::Offline,
-/// };
+/// let config = RenderConfig::builder()
+///     .sample_rate(SampleRate::HZ_44100)
+///     .max_block(256)
+///     .mode(RenderMode::Offline)
+///     .build()?;
+/// assert_eq!(config.sample_rate(), SampleRate::HZ_44100);
+/// assert_eq!(config.max_block().get(), 256);
+/// assert_eq!(config.mode(), RenderMode::Offline);
+/// # Ok::<(), tutti_graph_node::RenderConfigError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
 pub struct RenderConfig {
-    /// The graph's sample rate.
-    pub sample_rate: SampleRate,
-    /// The largest block, in frames, that [`Processor::process`] is called with.
-    pub max_block: MaxBlock,
-    /// Whether blocks arrive under realtime pressure.
-    pub mode: RenderMode,
+    sample_rate: SampleRate,
+    max_block: MaxBlock,
+    mode: RenderMode,
 }
 
 impl RenderConfig {
-    /// A configuration for `rate` and blocks of at most `max_block` frames, in the default
-    /// [`RenderMode::Realtime`].
+    /// The sample rate of the default configuration: 48 kHz.
+    pub const DEFAULT_SAMPLE_RATE: SampleRate = SampleRate::HZ_48000;
+
+    /// The largest block of the default configuration, in frames: 512.
+    pub const DEFAULT_MAX_BLOCK: usize = 512;
+
+    /// A builder that starts from the [`Default`] configuration.
+    pub fn builder() -> RenderConfigBuilder {
+        RenderConfigBuilder::new()
+    }
+
+    /// The graph's sample rate.
     #[must_use]
-    pub const fn new(rate: SampleRate, max_block: MaxBlock) -> Self {
+    pub const fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    /// The largest block, in frames, that [`Processor::process`] is called with.
+    #[must_use]
+    pub const fn max_block(&self) -> MaxBlock {
+        self.max_block
+    }
+
+    /// Whether blocks arrive under realtime pressure.
+    #[must_use]
+    pub const fn mode(&self) -> RenderMode {
+        self.mode
+    }
+}
+
+impl Default for RenderConfig {
+    /// 48 kHz, blocks of at most 512 frames, [`RenderMode::Realtime`].
+    fn default() -> Self {
         Self {
-            sample_rate: rate,
-            max_block,
+            sample_rate: Self::DEFAULT_SAMPLE_RATE,
+            max_block: DEFAULT_MAX_BLOCK,
+            mode: RenderMode::Realtime,
+        }
+    }
+}
+
+/// Builds a [`RenderConfig`], starting from the [`Default`] one.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_node::{RenderConfig, RenderConfigError};
+///
+/// let config = RenderConfig::builder().max_block(64).build()?;
+/// assert_eq!(config.max_block().get(), 64);
+///
+/// assert_eq!(
+///     RenderConfig::builder().max_block(0).build(),
+///     Err(RenderConfigError::MaxBlock(0)),
+/// );
+/// # Ok::<(), RenderConfigError>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[must_use]
+pub struct RenderConfigBuilder {
+    sample_rate: SampleRate,
+    max_block: usize,
+    mode: RenderMode,
+}
+
+impl Default for RenderConfigBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenderConfigBuilder {
+    /// A builder at the [`Default`] configuration.
+    pub const fn new() -> Self {
+        Self {
+            sample_rate: RenderConfig::DEFAULT_SAMPLE_RATE,
+            max_block: RenderConfig::DEFAULT_MAX_BLOCK,
             mode: RenderMode::Realtime,
         }
     }
 
-    /// This configuration in `mode`.
-    #[must_use]
+    /// The sample rate. The default is [`RenderConfig::DEFAULT_SAMPLE_RATE`].
+    pub const fn sample_rate(mut self, sample_rate: SampleRate) -> Self {
+        self.sample_rate = sample_rate;
+        self
+    }
+
+    /// The largest block, in frames, that the graph renders at once; a longer render is cut into
+    /// blocks of at most this many. It must be from 1 to `u32::MAX`. The default is
+    /// [`RenderConfig::DEFAULT_MAX_BLOCK`].
+    pub const fn max_block(mut self, frames: usize) -> Self {
+        self.max_block = frames;
+        self
+    }
+
+    /// The render mode. The default is [`RenderMode::Realtime`].
     pub const fn mode(mut self, mode: RenderMode) -> Self {
         self.mode = mode;
         self
     }
+
+    /// The configuration.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderConfigError::MaxBlock`] when the largest block is 0 or past `u32::MAX` frames.
+    pub fn build(self) -> Result<RenderConfig, RenderConfigError> {
+        let max_block = MaxBlock::new(Samples::new(self.max_block))
+            .ok_or(RenderConfigError::MaxBlock(self.max_block))?;
+        Ok(RenderConfig {
+            sample_rate: self.sample_rate,
+            max_block,
+            mode: self.mode,
+        })
+    }
+}
+
+/// [`RenderConfig::DEFAULT_MAX_BLOCK`] as a block; the match is evaluated when the crate compiles.
+const DEFAULT_MAX_BLOCK: MaxBlock =
+    match MaxBlock::new(Samples::new(RenderConfig::DEFAULT_MAX_BLOCK)) {
+        Some(block) => block,
+        None => panic!("the default largest block is from 1 to u32::MAX frames"),
+    };
+
+/// A [`RenderConfig`] that cannot be built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RenderConfigError {
+    /// The largest block, in frames, is 0 or past `u32::MAX`.
+    #[error("a block holds from 1 to u32::MAX frames, not {0}")]
+    MaxBlock(usize),
 }
 
 /// Whether blocks arrive under realtime pressure.

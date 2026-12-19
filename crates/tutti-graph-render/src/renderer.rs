@@ -158,7 +158,7 @@ impl<F: Float> Renderer<F> {
         frames: Samples,
         mut outputs: impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        let largest = self.config.max_block.samples().get();
+        let largest = self.config.max_block().samples().get();
         let total = frames.get();
         let mut done = 0;
         while done < total {

@@ -1,6 +1,7 @@
 //! Commits: tickets, adoption, the latency, refusals and the order of the tasks.
 
 use crate::rig::{BLOCK, Prepared, config, constant, declare, graph, render, speaker};
+use tutti_graph::GraphParts;
 use tutti_graph::Samples;
 use tutti_graph::{
     AddError, ChannelMap, CommitError, EditError, Graph, Node, NodeKey, PrepareError,
@@ -146,9 +147,15 @@ fn busy(graph: &mut Graph<f32>) {
 #[test]
 fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
     let bits = |rebalance: bool, workers: usize| {
-        let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+        let GraphParts {
+            mut graph,
+            mut renderer,
+            log: _log,
+            ..
+        } = Graph::<f32>::builder()
             .workers(workers)
-            .build(config())
+            .max_block(crate::rig::BLOCK)
+            .build()
             .unwrap();
         busy(&mut graph);
         let first = graph.commit().unwrap();
@@ -274,7 +281,12 @@ fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let started = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&started);
-    let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
         .workers(3)
         .spawn_handler(move |worker| {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -283,7 +295,8 @@ fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
                 .spawn(move || worker.run())
                 .map(drop)
         })
-        .build(config())
+        .max_block(crate::rig::BLOCK)
+        .build()
         .unwrap();
     assert_eq!(started.load(Ordering::Relaxed), 3);
     let source = constant(&mut graph, 1, 0, 0.5);

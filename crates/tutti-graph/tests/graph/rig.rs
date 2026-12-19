@@ -4,25 +4,26 @@ use std::collections::BTreeMap;
 use tutti_graph::LogDrain;
 use tutti_graph::{
     AudioInput, AudioSink, AudioSource, ChannelMap, Declaration, EventSink, EventSource, Float,
-    Graph, Io, MaxBlock, Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer,
-    Wire,
+    Graph, Io, Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer, Wire,
 };
 use tutti_graph::{AudioOutput, DeclarationBuilder};
-use tutti_graph::{Latency, SampleRate, Samples};
+use tutti_graph::{Latency, Samples};
 
 /// The largest block of every test graph.
 pub(crate) const BLOCK: usize = 16;
 
 pub(crate) fn config() -> RenderConfig {
-    RenderConfig::new(
-        SampleRate::HZ_48000,
-        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
-    )
+    RenderConfig::builder().max_block(BLOCK).build().unwrap()
 }
 
 /// A graph, its renderer and its drain, with no worker.
 pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
-    Graph::<f32>::builder().workers(0).build(config()).unwrap()
+    let parts = Graph::<f32>::builder()
+        .max_block(BLOCK)
+        .workers(0)
+        .build()
+        .unwrap();
+    (parts.graph, parts.renderer, parts.log)
 }
 
 /// A declaration of `latency` frames, to be given ports.
@@ -114,14 +115,12 @@ pub(crate) fn render(renderer: &mut Renderer<f32>, frames: usize, key: u64) -> V
 /// A graph over `f64` for blocks of at most `max_block` frames, with `workers` workers the graph
 /// starts, its renderer and its drain.
 pub(crate) fn graph_f64(workers: usize, max_block: usize) -> (Graph<f64>, Renderer<f64>, LogDrain) {
-    let config = RenderConfig::new(
-        SampleRate::HZ_48000,
-        MaxBlock::new(Samples::new(max_block)).unwrap(),
-    );
-    Graph::<f64>::builder()
+    let parts = Graph::<f64>::builder()
+        .max_block(max_block)
         .workers(workers)
-        .build(config)
-        .unwrap()
+        .build()
+        .unwrap();
+    (parts.graph, parts.renderer, parts.log)
 }
 
 /// The key a test names node `n` by.

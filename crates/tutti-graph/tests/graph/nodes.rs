@@ -1535,7 +1535,7 @@ impl Node<f64> for RateSource {
             d,
             Box::new(RateSourceP {
                 kappa: self.kappa,
-                mu: config.max_block.get(),
+                mu: config.max_block().get(),
                 pattern: self.pattern,
                 frame: 0,
                 out,

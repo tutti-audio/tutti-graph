@@ -25,7 +25,7 @@
 //!     }
 //! }
 //!
-//! let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(64)).unwrap()).mode(RenderMode::Realtime);
+//! let config = RenderConfig::builder().max_block(64).build()?;
 //! let declaration = Declaration::new(Latency::ZERO).audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
@@ -182,7 +182,7 @@ impl<F: Float> NodeRig<F> {
         processor: Box<dyn Processor<F>>,
         config: RenderConfig,
     ) -> Self {
-        let longest = config.max_block.samples();
+        let longest = config.max_block().samples();
         let audio_inputs = declaration
             .audio_inputs()
             .iter()
@@ -229,11 +229,11 @@ impl<F: Float> NodeRig<F> {
             .collect();
         let output_rates = output_sources
             .iter()
-            .map(|&rate| EventPortState::new(ring(rate, config.max_block)))
+            .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
             .collect();
         let mut_rates = mut_sources
             .iter()
-            .map(|&rate| EventPortState::new(ring(rate, config.max_block)))
+            .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
             .collect();
         Self {
             declaration,
@@ -387,7 +387,7 @@ impl<F: Float> NodeRig<F> {
         if frames.is_zero() {
             return Err(IoError::EmptyBlock.into());
         }
-        let max = self.config.max_block.samples();
+        let max = self.config.max_block().samples();
         if frames > max {
             return Err(RunError::BlockTooLong {
                 frames: frames.get(),

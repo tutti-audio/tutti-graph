@@ -1,6 +1,7 @@
 //! The drain of the records nodes log.
 
 use crate::rig::{BLOCK, Prepared, declare, graph, render, speaker};
+use tutti_graph::GraphParts;
 use tutti_graph::LevelFilter;
 use tutti_graph::{ChannelMap, NodeKey, Port};
 
@@ -86,10 +87,16 @@ fn with_no_level_fixed_the_audio_thread_logs_at_the_level_tracing_wants() {
 
 #[test]
 fn a_ring_past_its_capacity_counts_what_it_refused() {
-    let (mut graph, mut renderer, mut log) = tutti_graph::Graph::<f32>::builder()
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        mut log,
+        ..
+    } = tutti_graph::Graph::<f32>::builder()
         .workers(0)
         .log_capacity(2)
-        .build(crate::rig::config())
+        .max_block(crate::rig::BLOCK)
+        .build()
         .unwrap();
     log.set_max_level(Some(LevelFilter::WARN));
     let source = warning(&mut graph, 1);
