@@ -51,6 +51,8 @@ tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc
 tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
+bytemuck = { version = "1.16", default-features = false }
+offset-allocator = "0.2.0"
 # A kept set of ports (`ArrayVec<_, MAX_PORTS>`) and the stack tables of a render.
 arrayvec = { version = "0.7.6", default-features = false }
 # The `Error` derive of the crates' error types, with core's `Error`.

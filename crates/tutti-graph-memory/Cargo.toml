@@ -1,0 +1,46 @@
+[package]
+name = "tutti-graph-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A fixed arena of zeroed memory for real-time use: allocated once, never grown, refusing by name when full, with typed buffers that threads borrow by range without waiting"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "real-time", "allocator", "arena", "loom"]
+categories = ["multimedia::audio", "memory-management", "concurrency"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# `Arc` and the global allocator: the crate needs std.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Zeroable`, the bound of a typed view: memory of zeros is a value of the type.
+bytemuck.workspace = true
+# The free ranges of an arena: which offsets are taken, in constant time over size bins.
+offset-allocator.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+
+[target.'cfg(loom)'.dependencies]
+# The loom models run the shipped claim table: under `--cfg loom` its atomics are loom's.
+loom.workspace = true
+
+[dev-dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
+
+[[test]]
+name = "arena"
+path = "tests/arena/main.rs"
+
+[[test]]
+name = "realtime"
+path = "tests/realtime/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
