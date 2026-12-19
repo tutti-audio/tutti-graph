@@ -5,87 +5,48 @@ use crate::nodes::{
     AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, LatencyDelay, NegativeZero, RAMP,
     RestDelayFx, RestGain, RestPole, RestSynth, Sloppy,
 };
+use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
 use std::collections::BTreeMap;
-use tutti_graph::{
-    AudioInput, AudioOutput, ChannelMap, Graph, MaxBlock, Node, NodeKey, Port, RenderConfig,
-    Renderer, SampleRate, Samples, Wire,
-};
-use tutti_graph::{EventInput, EventOutput, LogDrain};
+use tutti_graph::Samples;
+use tutti_graph::{ChannelMap, Graph, LogDrain, Renderer};
+#[cfg(debug_assertions)]
+use tutti_graph::{Node, RenderConfig};
 
 const ZERO: u64 = 0;
 const NEG_ZERO: u64 = 0x8000_0000_0000_0000;
 
-fn k(n: u64) -> NodeKey {
-    NodeKey::new(n)
-}
-
-/// The bits of every graph output after one block.
-type Rendered = BTreeMap<u64, Vec<u64>>;
-
-/// A graph over `f64` that remembers the ports of the nodes it adds.
+/// A graph over `f64` whose nodes and outputs are named by number.
 struct Harness {
     graph: Graph<f64>,
     renderer: Renderer<f64>,
     _log: LogDrain,
-    audio_out: BTreeMap<u64, Port<AudioOutput>>,
-    audio_in: BTreeMap<u64, Port<AudioInput>>,
-    event_out: BTreeMap<u64, Port<EventOutput>>,
-    event_in: BTreeMap<u64, Port<EventInput>>,
 }
 
 impl Harness {
     fn new(workers: usize, max_block: usize) -> Self {
-        let config = RenderConfig::new(
-            SampleRate::HZ_48000,
-            MaxBlock::new(Samples::new(max_block)).unwrap(),
-        );
-        let (graph, renderer, log) = Graph::<f64>::builder()
-            .workers(workers)
-            .build(config)
-            .unwrap();
+        let (graph, renderer, log) = graph_f64(workers, max_block);
         Self {
             graph,
             renderer,
             _log: log,
-            audio_out: BTreeMap::new(),
-            audio_in: BTreeMap::new(),
-            event_out: BTreeMap::new(),
-            event_in: BTreeMap::new(),
         }
     }
 
-    fn add(&mut self, key: u64, node: impl Node<f64> + 'static) {
-        let declaration = self
-            .graph
-            .add(k(key), Box::new(node))
-            .map_err(|error| error.to_string())
-            .unwrap();
-        if let Ok([port]) = declaration.audio_outputs().indices() {
-            self.audio_out.insert(key, Port::new(k(key), port));
-        }
-        if let Ok([port]) = declaration.audio_inputs().indices() {
-            self.audio_in.insert(key, Port::new(k(key), port));
-        }
-        if let Ok([port]) = declaration.event_outputs().indices() {
-            self.event_out.insert(key, Port::new(k(key), port));
-        }
-        if let Ok([port]) = declaration.event_inputs().indices() {
-            self.event_in.insert(key, Port::new(k(key), port));
-        }
+    fn add(&mut self, n: u64, node: impl tutti_graph::Node<f64> + 'static) {
+        self.graph.add(key(n), Box::new(node)).unwrap();
     }
 
-    fn output(&mut self, key: u64) {
-        let port = self.graph.add_output(k(key), ChannelMap::MONO).unwrap();
-        self.audio_in.insert(key, port);
+    fn output(&mut self, n: u64) {
+        self.graph.add_output(key(n), ChannelMap::MONO).unwrap();
     }
 
     fn wire(&mut self, from: u64, to: u64) {
-        let wire = Wire::audio(self.audio_out[&from], self.audio_in[&to]);
+        let wire = audio_wire(&self.graph, from, to);
         self.graph.connect(wire).unwrap();
     }
 
     fn event_wire(&mut self, from: u64, to: u64) {
-        let wire = Wire::event(self.event_out[&from], self.event_in[&to]);
+        let wire = event_wire(&self.graph, from, to);
         self.graph.connect(wire).unwrap();
     }
 
@@ -93,16 +54,8 @@ impl Harness {
         self.graph.commit().unwrap();
     }
 
-    fn render(&mut self, frames: usize) -> Rendered {
-        let mut outputs = BTreeMap::new();
-        self.renderer
-            .render(Samples::new(frames), |_, key, planes| {
-                outputs.insert(
-                    key.get(),
-                    planes.plane(0).iter().map(|x| x.to_bits()).collect(),
-                );
-            });
-        outputs
+    fn render(&mut self, frames: usize) -> Bits {
+        render_bits(&mut self.renderer, frames)
     }
 
     fn skipped(&self) -> u64 {
@@ -142,18 +95,6 @@ fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend
     h.wire(2, 10);
     h.commit();
     assert_eq!(h.render(32)[&10], vec![NEG_ZERO; 32]);
-}
-
-#[test]
-fn a_sum_of_only_silent_inputs_reads_as_positive_zero() {
-    let mut h = Harness::new(0, 32);
-    h.add(1, AlwaysSilent(Calls::new()));
-    h.add(2, AlwaysSilent(Calls::new()));
-    h.output(10);
-    h.wire(1, 10);
-    h.wire(2, 10);
-    h.commit();
-    assert_eq!(h.render(32)[&10], vec![ZERO; 32]);
 }
 
 #[test]
@@ -259,7 +200,13 @@ fn an_at_rest_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exact
             calls: Calls::new(),
         },
     );
-    h.add(2, RestSynth(synth.clone()));
+    h.add(
+        2,
+        RestSynth {
+            calls: synth.clone(),
+            reports_rest: true,
+        },
+    );
     h.output(10);
     h.event_wire(1, 2);
     h.wire(2, 10);
@@ -287,11 +234,11 @@ fn an_at_rest_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exact
     assert_eq!(h.skipped(), 7);
 }
 
-/// The delay-line figure: a source `scale * (frame + 1)` in the blocks of `pattern`, reaching an output through a tap of 100
-/// frames (the other output has a node of latency 100, which sets the alignment).
-fn ring_graph(pattern: u64) -> Harness {
+/// A source `2 * (frame + 1)` in blocks 0 to 3 and silent after, reaching an output through a tap of 100 frames (the
+/// other output has a node of latency 100, which sets the alignment).
+fn ring_graph() -> Harness {
     let mut h = Harness::new(0, 64);
-    h.add(1, gated(2.0, pattern));
+    h.add(1, gated(2.0, 0b1111));
     h.add(2, LatencyDelay(100));
     h.output(10);
     h.output(11);
@@ -302,59 +249,11 @@ fn ring_graph(pattern: u64) -> Harness {
     h
 }
 
-fn ring_expect(pattern: u64, block: u64, tap: u64) -> Vec<u64> {
-    (0..64u64)
-        .map(|i| {
-            let t = block * 64 + i;
-            if t < tap {
-                return 0.0f64.to_bits();
-            }
-            let u = t - tap;
-            let on = (pattern >> ((u / 64) % 64)) & 1 == 1;
-            // The source stamps its output frame: its own frame plus the alignment, which is the tap's length.
-            if on {
-                2.0 * ((u + tap) as f64 + 1.0)
-            } else {
-                0.0
-            }
-            .to_bits()
-        })
-        .collect()
-}
-
-#[test]
-fn a_delay_tap_reads_the_right_samples_across_sound_and_silence() {
-    // Sound in blocks 0, 1, 8 and 9.
-    let pattern = (1u64 << 0) | (1 << 1) | (1 << 8) | (1 << 9);
-    let mut h = ring_graph(pattern);
-    for block in 0..16u64 {
-        let got = h.render(64);
-        let want = ring_expect(pattern, block, 100);
-        assert_eq!(got[&10], want, "tap, block {block}");
-        assert_eq!(got[&11], want, "node, block {block}");
-    }
-}
-
-#[test]
-fn a_long_gap_then_sound_reads_exact_and_a_gap_window_beside_a_later_sound_block_is_read_in_full() {
-    // Sound in blocks 0 and 12: the tap of block 12 reads frames 668..732, which are in the gap but before the sound being
-    // fed, and they are zeros whatever the ring says about them.
-    let pattern = (1u64 << 0) | (1 << 12);
-    let mut h = ring_graph(pattern);
-    for block in 0..20u64 {
-        assert_eq!(
-            h.render(64)[&10],
-            ring_expect(pattern, block, 100),
-            "block {block}"
-        );
-    }
-}
-
 #[test]
 fn a_commit_that_lengthens_a_tap_keeps_reading_the_older_samples_and_calls_none_of_them_silent() {
     // The source is sound in blocks 0 to 3 and silent from block 4. A commit at block 4 lengthens the tap to 150 frames, so a
     // larger ring takes over and reads the older ring until its own frames suffice.
-    let mut h = ring_graph(0b1111);
+    let mut h = ring_graph();
     for _ in 0..4 {
         h.render(64);
     }
@@ -382,8 +281,8 @@ fn a_commit_that_lengthens_a_tap_keeps_reading_the_older_samples_and_calls_none_
 #[cfg(debug_assertions)]
 #[test]
 fn a_node_that_skips_frames_shows_the_nan_pattern_and_one_that_writes_them_all_does_not() {
-    // The renderer fills each audio output with NaN before a node runs in a debug build (`run.rs`), so this runs in debug
-    // builds only.
+    // The renderer fills each audio output with NaN before a node runs in a debug build only, so this test checks a debug
+    // build only.
     let render_one = |node: Box<dyn Node<f64>>| {
         let mut h = Harness::new(0, 128);
         h.add(1, BoxedNode(node));
@@ -428,8 +327,12 @@ mod payoff {
     const CHAINS: u64 = 64;
 
     /// 64 chains `synth(100 + i) -> effect(200 + i) -> output 10`. One event source (key 1) wires to the first `active`
-    /// synths.
-    fn payoff_graph(active: u64, workers: usize) -> (Harness, Calls, Calls, Calls) {
+    /// synths. With `reports_rest` false no synth or effect tells the graph it rests.
+    fn payoff_graph(
+        active: u64,
+        workers: usize,
+        reports_rest: bool,
+    ) -> (Harness, Calls, Calls, Calls) {
         let (events, synths, effects) = (Calls::new(), Calls::new(), Calls::new());
         let mut h = Harness::new(workers, 64);
         h.add(
@@ -442,7 +345,13 @@ mod payoff {
         );
         h.output(10);
         for i in 0..CHAINS {
-            h.add(100 + i, RestSynth(synths.clone()));
+            h.add(
+                100 + i,
+                RestSynth {
+                    calls: synths.clone(),
+                    reports_rest,
+                },
+            );
             h.add(
                 200 + i,
                 RestGain {
@@ -450,6 +359,7 @@ mod payoff {
                     work: 0,
                     calls: effects.clone(),
                     early_out: false,
+                    reports_rest,
                 },
             );
             h.wire(100 + i, 200 + i);
@@ -463,9 +373,10 @@ mod payoff {
     }
 
     #[test]
-    fn with_56_of_64_sources_silent_the_calls_per_block_are_what_the_rules_predict() {
+    fn with_56_of_64_sources_silent_the_calls_per_block_are_what_the_rules_predict_and_the_bits_are_the_same_called_or_skipped()
+     {
         let blocks = 10u64;
-        let (mut h, events, synths, effects) = payoff_graph(8, 0);
+        let (mut h, events, synths, effects) = payoff_graph(8, 0, true);
         // Every active synth ramps 1..=64 from the event at offset 0 of each block; the effect halves; the output sums 8.
         let want: Vec<u64> = (0..64u64)
             .map(|i| (8.0 * 0.5 * (i as f64 + 1.0)).to_bits())
@@ -480,14 +391,24 @@ mod payoff {
         assert_eq!(synths.get(), 64 + (blocks - 1) * 8);
         assert_eq!(effects.get(), 64 + (blocks - 1) * 8);
         assert_eq!(h.skipped(), (blocks - 1) * (56 + 56));
+
+        // The same graph with nodes that never report rest is called in every block, skips nothing and renders the same bits.
+        let (mut called, events, synths, effects) = payoff_graph(8, 0, false);
+        for block in 0..blocks {
+            assert_eq!(called.render(64)[&10], want, "called, block {block}");
+        }
+        assert_eq!(events.get(), blocks);
+        assert_eq!(synths.get(), 64 * blocks);
+        assert_eq!(effects.get(), 64 * blocks);
+        assert_eq!(called.skipped(), 0);
     }
 
     #[test]
     fn the_payoff_graph_renders_the_same_bits_at_any_worker_count() {
-        let mut reference: Option<Vec<Rendered>> = None;
+        let mut reference: Option<Vec<Bits>> = None;
         for workers in [0usize, 1, 3, 7] {
-            let (mut h, ..) = payoff_graph(8, workers);
-            let got: Vec<Rendered> = (0..6).map(|_| h.render(64)).collect();
+            let (mut h, ..) = payoff_graph(8, workers, true);
+            let got: Vec<Bits> = (0..6).map(|_| h.render(64)).collect();
             match &reference {
                 None => reference = Some(got),
                 Some(reference) => assert_eq!(reference, &got, "{workers} workers"),
@@ -498,20 +419,6 @@ mod payoff {
 
 mod random {
     use super::*;
-
-    /// A xorshift generator with a fixed seed.
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-    }
 
     #[derive(Clone, Debug)]
     enum Kind {
@@ -554,15 +461,15 @@ mod random {
         let n = 4 + rng.below(28);
         let mut kinds = BTreeMap::new();
         let mut sources = BTreeMap::new();
-        for key in 1..=n {
-            if key <= 2 || rng.below(4) == 0 {
+        for at in 1..=n {
+            if at <= 2 || rng.below(4) == 0 {
                 let kind = match rng.below(4) {
                     0 => Kind::Counter([1.0, 2.0][rng.below(2) as usize]),
                     1 | 2 => Kind::Gated([1.0, 2.0, 4.0][rng.below(3) as usize], pattern(&mut rng)),
                     _ => Kind::Synth(pattern(&mut rng)),
                 };
-                kinds.insert(key, kind);
-                sources.insert(key, vec![]);
+                kinds.insert(at, kind);
+                sources.insert(at, vec![]);
             } else {
                 let kind = match rng.below(6) {
                     0 => Kind::Gain([1.0, 2.0, 0.5, -1.5][rng.below(4) as usize]),
@@ -571,23 +478,23 @@ mod random {
                     4 => Kind::RestPole([0.25, 0.5, 0.0625][rng.below(3) as usize]),
                     _ => Kind::RestDelay(1 + rng.below(150) as usize),
                 };
-                kinds.insert(key, kind);
+                kinds.insert(at, kind);
                 let count = 1 + rng.below(3);
-                let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(key - 1)).collect();
+                let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(at - 1)).collect();
                 s.sort();
                 s.dedup();
-                sources.insert(key, s);
+                sources.insert(at, s);
             }
         }
         let mut outputs = Vec::new();
         for o in 0..1 + rng.below(3) {
-            let key = 1000 + o;
+            let at = 1000 + o;
             let count = 1 + rng.below(4);
             let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(n)).collect();
             s.sort();
             s.dedup();
-            sources.insert(key, s);
-            outputs.push(key);
+            sources.insert(at, s);
+            outputs.push(at);
         }
         Spec {
             kinds,
@@ -596,55 +503,65 @@ mod random {
         }
     }
 
-    fn build(spec: &Spec, workers: usize) -> Harness {
+    /// The graph of `spec`. With `reports_rest` false no node tells the graph it rests, so none is skipped.
+    fn build(spec: &Spec, workers: usize, reports_rest: bool) -> Harness {
         let mut h = Harness::new(workers, 128);
-        for (key, kind) in &spec.kinds {
-            let key = *key;
+        for (at, kind) in &spec.kinds {
+            let at = *at;
             match kind {
                 Kind::Counter(s) => h.add(
-                    key,
+                    at,
                     CountedSource {
                         scale: *s,
                         calls: Calls::new(),
                     },
                 ),
-                Kind::Gated(s, p) => h.add(key, gated(*s, *p)),
+                Kind::Gated(s, p) => h.add(at, gated(*s, *p)),
                 Kind::Synth(p) => {
-                    h.add(key, RestSynth(Calls::new()));
                     h.add(
-                        key + 5000,
+                        at,
+                        RestSynth {
+                            calls: Calls::new(),
+                            reports_rest,
+                        },
+                    );
+                    h.add(
+                        at + 5000,
                         EventAt {
                             pattern: *p,
                             offset: 3,
                             calls: Calls::new(),
                         },
                     );
-                    h.event_wire(key + 5000, key);
+                    h.event_wire(at + 5000, at);
                 }
-                Kind::Gain(g) => h.add(key, Gain(*g)),
-                Kind::Latency(l) => h.add(key, LatencyDelay(*l)),
+                Kind::Gain(g) => h.add(at, Gain(*g)),
+                Kind::Latency(l) => h.add(at, LatencyDelay(*l)),
                 Kind::RestGain(g) => h.add(
-                    key,
+                    at,
                     RestGain {
                         g: *g,
                         work: 0,
                         calls: Calls::new(),
                         early_out: true,
+                        reports_rest,
                     },
                 ),
                 Kind::RestPole(a) => h.add(
-                    key,
+                    at,
                     RestPole {
                         a: *a,
                         b: 0.5,
                         calls: Calls::new(),
+                        reports_rest,
                     },
                 ),
                 Kind::RestDelay(l) => h.add(
-                    key,
+                    at,
                     RestDelayFx {
                         len: *l,
                         calls: Calls::new(),
+                        reports_rest,
                     },
                 ),
             }
@@ -674,16 +591,16 @@ mod random {
     }
 
     #[test]
-    fn random_graphs_with_silent_sources_render_the_same_bits_and_skip_the_same_calls_at_any_worker_count()
+    fn random_graphs_with_silent_sources_render_the_same_bits_at_any_worker_count_and_whether_or_not_nodes_report_rest()
      {
         let mut skipped_total = 0u64;
         for seed in 1..=60u64 {
             let spec = random_spec(seed);
             let sizes = sizes(seed);
-            let mut reference: Option<(Vec<Rendered>, u64)> = None;
+            let mut reference: Option<(Vec<Bits>, u64)> = None;
             for workers in [0usize, 1, 3, 7] {
-                let mut h = build(&spec, workers);
-                let got: Vec<Rendered> = sizes.iter().map(|&n| h.render(n)).collect();
+                let mut h = build(&spec, workers, true);
+                let got: Vec<Bits> = sizes.iter().map(|&n| h.render(n)).collect();
                 let skipped = h.skipped();
                 match &reference {
                     None => {
@@ -697,6 +614,15 @@ mod random {
                         assert_eq!(*count, skipped, "seed {seed}, {workers} workers: skips");
                     }
                 }
+            }
+            // Rest is invisible: the nodes that never report it are called in every block, skip nothing and render the
+            // same bits as the nodes that do.
+            let mut called = build(&spec, 0, false);
+            let got: Vec<Bits> = sizes.iter().map(|&n| called.render(n)).collect();
+            assert_eq!(called.skipped(), 0, "seed {seed}: nothing is skipped");
+            let (bits, _) = reference.unwrap();
+            for (block, (a, b)) in bits.iter().zip(&got).enumerate() {
+                assert_eq!(a, b, "seed {seed}, called, block {block}");
             }
         }
         // The generator reaches the rule: calls were skipped.

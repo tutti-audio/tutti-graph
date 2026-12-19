@@ -1,50 +1,21 @@
-//! The prototype's figures: a chain's analytic figure, latency compensation, events across
-//! blocks, an edit across the swap, a panicking node and the render call's blocks.
+//! Analytic figures of whole graphs: a chain, latency compensation, events across blocks, an edit across a commit,
+//! a panicking node, any worker count, and the render call's blocks.
 
 use crate::nodes::{
-    Counter, EventLatency, EventSource, EventToAudio, FrameStamp, Gain, LatencyDelay, PanicAt,
-    tagged,
+    Counter, EventLatency, EventSource, EventToAudio, EveryTwentieth, FrameStamp, Gain,
+    LatencyDelay, Pair, PanicAt,
 };
-use crate::rig::graph_f64;
+use crate::rig::{audio_wire, event_wire, graph_f64, key};
 use std::collections::BTreeMap;
-use tutti_graph::{
-    AudioInput, AudioOutput, ChannelMap, Declaration, EventOutput, FixedRate, Graph, Io, Latency,
-    Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer, Samples, Timed, Wire,
-};
-
-fn key(n: u64) -> NodeKey {
-    NodeKey::new(n)
-}
+use tutti_graph::{ChannelMap, Graph, Node, Renderer, Samples};
 
 fn add(graph: &mut Graph<f64>, n: u64, node: impl Node<f64> + 'static) {
     graph.add(key(n), Box::new(node)).unwrap();
 }
 
-fn out_of(graph: &Graph<f64>, n: u64) -> Port<AudioOutput> {
-    let [out] = graph
-        .topology()
-        .declaration(key(n))
-        .unwrap()
-        .audio_outputs()
-        .indices()
-        .unwrap();
-    Port::new(key(n), out)
-}
-
-fn in_of(graph: &Graph<f64>, n: u64) -> Port<AudioInput> {
-    let [input] = graph
-        .topology()
-        .declaration(key(n))
-        .unwrap()
-        .audio_inputs()
-        .indices()
-        .unwrap();
-    Port::new(key(n), input)
-}
-
-/// Wires the audio output of node `from` to the input of node or output `to`.
+/// Wires the audio of node `from` to the input of node or output `to`.
 fn wire(graph: &mut Graph<f64>, from: u64, to: u64) {
-    let wire = Wire::audio(out_of(graph, from), in_of(graph, to));
+    let wire = audio_wire(graph, from, to);
     graph.connect(wire).unwrap();
 }
 
@@ -66,7 +37,7 @@ fn render(renderer: &mut Renderer<f64>, frames: usize, n: u64) -> Vec<f64> {
 fn render_many(renderer: &mut Renderer<f64>, sizes: &[usize], n: u64) -> Vec<f64> {
     sizes
         .iter()
-        .flat_map(|&n_| render(renderer, n_, n))
+        .flat_map(|&frames| render(renderer, frames, n))
         .collect()
 }
 
@@ -173,28 +144,8 @@ fn events_are_compensated_and_carried_across_blocks() {
     add(&mut graph, 2, EventLatency(64));
     add(&mut graph, 4, EventToAudio);
     add_output(&mut graph, 3);
-    let event_out = |graph: &Graph<f64>, n: u64| {
-        let [o] = graph
-            .topology()
-            .declaration(key(n))
-            .unwrap()
-            .event_outputs()
-            .indices()
-            .unwrap();
-        Port::new(key(n), o)
-    };
-    let event_in = |graph: &Graph<f64>, n: u64| {
-        let [i] = graph
-            .topology()
-            .declaration(key(n))
-            .unwrap()
-            .event_inputs()
-            .indices()
-            .unwrap();
-        Port::new(key(n), i)
-    };
     for (from, to) in [(1, 2), (1, 4), (2, 4)] {
-        let wire = Wire::event(event_out(&graph, from), event_in(&graph, to));
+        let wire = event_wire(&graph, from, to);
         graph.connect(wire).unwrap();
     }
     wire(&mut graph, 4, 3);
@@ -339,74 +290,13 @@ fn single_thread_and_pool_renders_are_bit_identical() {
     assert!(one.0.iter().any(|v| *v != 0.0));
 }
 
-/// A stereo source: channel 0 is the frame number, channel 1 its negative.
-struct Pair;
-struct PairP(AudioOutput);
-impl Node<f64> for Pair {
-    fn prepare(
-        &mut self,
-        _: &RenderConfig,
-    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .audio_output(ChannelMap::STEREO)
-            .build()?;
-        let [out] = d.audio_outputs().indices().map_err(PrepareError::from)?;
-        Ok((d, Box::new(PairP(out))))
-    }
-}
-impl Processor<f64> for PairP {
-    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let f = io.output_frame().get() as f64;
-        let (_, mut outputs) = io.audio();
-        let mut o = outputs.get_mut(self.0);
-        for (i, x) in o.plane_mut(0).iter_mut().enumerate() {
-            *x = f + i as f64;
-        }
-        for (i, x) in o.plane_mut(1).iter_mut().enumerate() {
-            *x = -(f + i as f64);
-        }
-    }
-}
-
-/// An event on every frame that is a multiple of 20, tagged by the frame number, so the events do
-/// not depend on how the frames are cut into blocks.
-struct EveryTwentieth;
-struct EveryTwentiethP(EventOutput);
-impl Node<f64> for EveryTwentieth {
-    fn prepare(
-        &mut self,
-        _: &RenderConfig,
-    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .event_output(FixedRate::new(8).unwrap())
-            .build()?;
-        let [o] = d.event_outputs().indices().map_err(PrepareError::from)?;
-        Ok((d, Box::new(EveryTwentiethP(o))))
-    }
-}
-impl Processor<f64> for EveryTwentiethP {
-    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let f = io.output_frame().get();
-        let frames = io.block_frames().get();
-        let mut out = io.event_output(self.0);
-        for i in 0..frames {
-            if (f + i as u64).is_multiple_of(20) {
-                let _ = out.push(Timed {
-                    offset: Samples::new(i),
-                    value: tagged(((f + i as u64) % 1000) as u32),
-                });
-            }
-        }
-    }
-}
-
 const LARGEST: usize = 16;
 
 /// A graph with an audio delay line, an event delay line, and two outputs of different widths: a
 /// mono output that sums three paths, and a stereo one.
 fn block_rig(largest: usize) -> (Graph<f64>, Renderer<f64>) {
     let (mut graph, renderer, _log) = graph_f64(0, largest);
-    let stereo = graph.add_output(key(901), ChannelMap::STEREO).unwrap();
+    graph.add_output(key(901), ChannelMap::STEREO).unwrap();
     add_output(&mut graph, 900);
     add(&mut graph, 1, FrameStamp);
     add(&mut graph, 2, LatencyDelay(20));
@@ -417,20 +307,12 @@ fn block_rig(largest: usize) -> (Graph<f64>, Renderer<f64>) {
     wire(&mut graph, 1, 2);
     wire(&mut graph, 2, 900);
     wire(&mut graph, 1, 900);
-    let events = |graph: &Graph<f64>, from: u64, to: u64| {
-        let declaration = |n| graph.topology().declaration(key(n)).unwrap();
-        let [o] = declaration(from).event_outputs().indices().unwrap();
-        let [i] = declaration(to).event_inputs().indices().unwrap();
-        Wire::event(Port::new(key(from), o), Port::new(key(to), i))
-    };
     for (from, to) in [(4, 5), (5, 6), (4, 6)] {
-        let wire = events(&graph, from, to);
+        let wire = event_wire(&graph, from, to);
         graph.connect(wire).unwrap();
     }
     wire(&mut graph, 6, 900);
-    graph
-        .connect(Wire::audio(out_of(&graph, 7), stereo))
-        .unwrap();
+    wire(&mut graph, 7, 901);
     graph.commit().unwrap();
     (graph, renderer)
 }

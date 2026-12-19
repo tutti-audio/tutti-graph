@@ -5,74 +5,12 @@ use crate::nodes::{
     Chord, Counter, EventList, Gain, KeepFrom, LatencyDelay, Log, MutGain, Recorder, Transpose,
     log, note,
 };
-use crate::rig::graph_f64;
+use crate::rig::{Rng, audio_sink, audio_source, event_sink, event_source, graph_f64};
 use std::collections::BTreeMap;
 use tutti_graph::{AllocError, BuildError, CommitError, MaxBlock, RenderConfig, SampleRate};
-use tutti_graph::{
-    AudioSink, AudioSource, ChannelMap, Declaration, EventSink, EventSource, Graph, Node, NodeKey,
-    Port, Renderer, Samples, Wire,
-};
+use tutti_graph::{ChannelMap, Declaration, Graph, Node, NodeKey, Renderer, Samples, Wire};
 
 const WORKERS: [usize; 4] = [0, 1, 3, 7];
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-}
-
-/// The port an audio wire leaves `key` by: its output, or its in-place port.
-fn audio_source(key: NodeKey, declaration: &Declaration) -> Port<AudioSource> {
-    match declaration.audio_outputs().indices::<1>() {
-        Ok([out]) => Port::new(key, out.into()),
-        Err(_) => {
-            let [port] = declaration.audio_muts().indices().unwrap();
-            Port::new(key, port.into())
-        }
-    }
-}
-
-/// The port an audio wire enters `key` by: its input, or its in-place port.
-fn audio_sink(key: NodeKey, declaration: &Declaration) -> Port<AudioSink> {
-    match declaration.audio_inputs().indices::<1>() {
-        Ok([input]) => Port::new(key, input.into()),
-        Err(_) => {
-            let [port] = declaration.audio_muts().indices().unwrap();
-            Port::new(key, port.into())
-        }
-    }
-}
-
-/// The port an event wire leaves `key` by: its output, or its in-place port.
-fn event_source(key: NodeKey, declaration: &Declaration) -> Port<EventSource> {
-    match declaration.event_outputs().indices::<1>() {
-        Ok([out]) => Port::new(key, out.into()),
-        Err(_) => {
-            let [port] = declaration.event_muts().indices().unwrap();
-            Port::new(key, port.into())
-        }
-    }
-}
-
-/// The port an event wire enters `key` by: its input, or its in-place port.
-fn event_sink(key: NodeKey, declaration: &Declaration) -> Port<EventSink> {
-    match declaration.event_inputs().indices::<1>() {
-        Ok([input]) => Port::new(key, input.into()),
-        Err(_) => {
-            let [port] = declaration.event_muts().indices().unwrap();
-            Port::new(key, port.into())
-        }
-    }
-}
 
 // ------------------------------------------------------------------ random audio graphs
 

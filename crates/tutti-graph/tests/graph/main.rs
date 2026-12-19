@@ -1,6 +1,6 @@
-//! The graph's tests: commits, the memory, the rate floors, the log and the prototype's figures,
-//! through the public API. The binary installs `AllocDisabler`, so an allocation or a free inside an
-//! `assert_no_alloc` closure aborts.
+//! The graph's tests through the public API: commits, the memory, the rate floors, the log, silence and rest, in-place
+//! ports, random graphs and the figures of whole graphs. The binary installs `AllocDisabler`, so an allocation or a
+//! free inside an `assert_no_alloc` closure aborts.
 
 use assert_no_alloc::AllocDisabler;
 

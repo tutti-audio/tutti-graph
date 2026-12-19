@@ -5,30 +5,18 @@
 //! nothing for an honest source.
 
 use crate::nodes::{
-    Adder, Burst, Chord, Counter, EventLatency, Gain, Greedy, LatencyDelay, Log, Merge, Overadd,
-    Recorder, Transpose, log, note,
+    Adder, Burst, Bursts, Chord, Counter, EventLatency, Gain, Greedy, LatencyDelay, Log, Merge,
+    Overadd, Pattern, RateSource, Recorder, Transpose, log, note,
 };
-use crate::rig::graph_f64;
+use crate::rig::{
+    Rng, audio_wire, declaration_of, event_source, event_wire, graph_f64, key, speaker,
+};
 use std::sync::{Arc, Mutex};
 use tutti_graph::RateFloors;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, EventInput, EventMut, EventOutput, EventSink,
-    EventSource, FixedRate, Graph, Io, Latency, Node, NodeKey, Port, PrepareError, Processor, Rate,
-    RenderConfig, Renderer, Samples, Timed, Ump, Wire,
+    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io, Latency,
+    Node, Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
 };
-use tutti_graph_memory::UNIT;
-
-fn k(n: u64) -> NodeKey {
-    NodeKey::new(n)
-}
-
-fn tag(frame: u64) -> Ump {
-    Ump::from_words(&[0x2090_0000 | (frame as u32 & 0xffff)]).unwrap()
-}
-
-fn tag_of(value: &Ump) -> u64 {
-    u64::from(value.words()[0] & 0xffff)
-}
 
 fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {
     for &n in plan {
@@ -38,178 +26,23 @@ fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {
 
 /// The event source port of node `n`: its output, or the output side of its in-place port.
 fn source_of(graph: &Graph<f64>, n: u64) -> Port<EventSource> {
-    let declaration = graph.topology().declaration(k(n)).unwrap();
-    match declaration.event_outputs().indices::<1>() {
-        Ok([port]) => Port::new(k(n), EventSource::Output(port)),
-        Err(_) => {
-            let [port]: [EventMut; 1] = declaration.event_muts().indices().unwrap();
-            Port::new(k(n), EventSource::Mut(port))
-        }
-    }
+    event_source(key(n), declaration_of(graph, n))
 }
 
 /// The event sink port of node `n`: its input, or the input side of its in-place port.
 fn sink_of(graph: &Graph<f64>, n: u64) -> Port<EventSink> {
-    let declaration = graph.topology().declaration(k(n)).unwrap();
-    match declaration.event_inputs().indices::<1>() {
-        Ok([port]) => Port::new(k(n), EventSink::Input(port)),
-        Err(_) => {
-            let [port]: [EventMut; 1] = declaration.event_muts().indices().unwrap();
-            Port::new(k(n), EventSink::Mut(port))
-        }
-    }
-}
-
-fn audio_wire(graph: &Graph<f64>, from: u64, to: u64) -> Wire {
-    let [out] = graph
-        .topology()
-        .declaration(k(from))
-        .unwrap()
-        .audio_outputs()
-        .indices()
-        .unwrap();
-    let [input] = graph
-        .topology()
-        .declaration(k(to))
-        .unwrap()
-        .audio_inputs()
-        .indices()
-        .unwrap();
-    Wire::audio(Port::new(k(from), out), Port::new(k(to), input))
+    crate::rig::event_sink(key(n), declaration_of(graph, n))
 }
 
 fn refused(graph: &Graph<f64>, node: u64) -> u64 {
-    graph.node_metrics(k(node)).unwrap().refused_events()
-}
-
-// ---------------------------------------------------------------- sources and sinks of the rate tests
-
-/// Where a source puts its `kappa` events in each window of `mu` frames, by absolute frame.
-#[derive(Clone, Copy, Debug)]
-enum Pattern {
-    /// One event every `mu / kappa` frames.
-    Spread,
-    /// All `kappa` events at the frames that are `phase` past a multiple of `mu`.
-    Bunched(usize),
-}
-
-impl Pattern {
-    /// The events at absolute frame `t`.
-    fn at(self, t: u64, kappa: usize, mu: usize) -> usize {
-        match self {
-            Self::Spread => usize::from(t.is_multiple_of((mu / kappa) as u64)),
-            Self::Bunched(phase) => {
-                if t % mu as u64 == phase as u64 {
-                    kappa
-                } else {
-                    0
-                }
-            }
-        }
-    }
-}
-
-/// An honest source: exactly `kappa` events in every window of `mu` frames, wherever the blocks fall.
-struct RateSource {
-    kappa: usize,
-    pattern: Pattern,
-}
-struct RateSourceP {
-    kappa: usize,
-    mu: usize,
-    pattern: Pattern,
-    frame: u64,
-    out: EventOutput,
-}
-impl Node<f64> for RateSource {
-    fn prepare(
-        &mut self,
-        config: &RenderConfig,
-    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .event_output(FixedRate::new(self.kappa as u32).unwrap())
-            .build()?;
-        let [out] = d.event_outputs().indices()?;
-        Ok((
-            d,
-            Box::new(RateSourceP {
-                kappa: self.kappa,
-                mu: config.max_block.get(),
-                pattern: self.pattern,
-                frame: 0,
-                out,
-            }),
-        ))
-    }
-}
-impl Processor<f64> for RateSourceP {
-    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let n = io.block_frames().get();
-        let mut out = io.event_output(self.out);
-        for offset in 0..n {
-            let t = self.frame + offset as u64;
-            for _ in 0..self.pattern.at(t, self.kappa, self.mu) {
-                let _ = out.push(Timed {
-                    offset: Samples::new(offset),
-                    value: tag(t),
-                });
-            }
-        }
-        self.frame += n as u64;
-    }
-}
-
-/// A source that pushes `kappa` events at the start of each block: of its first `bursts` blocks,
-/// or of every block when `bursts` is `None`.
-struct Bursts {
-    kappa: usize,
-    bursts: Option<u32>,
-}
-struct BurstsP {
-    kappa: usize,
-    bursts: Option<u32>,
-    block: u32,
-    out: EventOutput,
-}
-impl Node<f64> for Bursts {
-    fn prepare(
-        &mut self,
-        _: &RenderConfig,
-    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .event_output(FixedRate::new(self.kappa as u32).unwrap())
-            .build()?;
-        let [out] = d.event_outputs().indices()?;
-        Ok((
-            d,
-            Box::new(BurstsP {
-                kappa: self.kappa,
-                bursts: self.bursts,
-                block: 0,
-                out,
-            }),
-        ))
-    }
-}
-impl Processor<f64> for BurstsP {
-    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let mut out = io.event_output(self.out);
-        if self.bursts.is_none_or(|bursts| self.block < bursts) {
-            for i in 0..self.kappa {
-                let _ = out.push(Timed {
-                    offset: Samples::ZERO,
-                    value: tag(u64::from(self.block) * 100 + i as u64),
-                });
-            }
-        }
-        self.block += 1;
-    }
+    graph.node_metrics(key(node)).unwrap().refused_events()
 }
 
 /// The events a sink saw: the frame each arrived at and its tag.
 type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
 
-/// Records the frame (counted from the first block) and tag of each event, and writes silence.
+/// Records the frame (counted from the first block) and tag of each event, and writes silence. Its audio input gives it
+/// the arrival of the audio path that feeds it, so the frames it counts are the render's.
 struct Sink(Seen);
 struct SinkP {
     seen: Seen,
@@ -247,7 +80,10 @@ impl Processor<f64> for SinkP {
             let mut seen = self.seen.lock().unwrap();
             for e in io.event_input(self.events).iter() {
                 if seen.len() < seen.capacity() {
-                    seen.push((self.frame + e.offset.get() as u64, tag_of(e.value)));
+                    seen.push((
+                        self.frame + e.offset.get() as u64,
+                        u64::from(e.value.words()[0] & 0xffff),
+                    ));
                 }
             }
         }
@@ -267,21 +103,16 @@ enum Blocks {
 
 /// The block lengths that cover `total` frames, the last one cut to fit.
 fn plan_blocks(blocks: Blocks, mu: usize, total: usize) -> Vec<usize> {
-    let mut state = match blocks {
+    let mut rng = Rng(match blocks {
         Blocks::Random(seed) => seed | 1,
         Blocks::Fixed(_) => 1,
-    };
+    });
     let mut plan = Vec::new();
     let mut done = 0;
     while done < total {
         let n = match blocks {
             Blocks::Fixed(n) => n,
-            Blocks::Random(_) => {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                1 + (state >> 33) as usize % mu
-            }
+            Blocks::Random(_) => 1 + (rng.next() >> 33) as usize % mu,
         }
         .min(total - done);
         plan.push(n);
@@ -302,28 +133,19 @@ struct Rendered {
 fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[usize]) -> Rendered {
     let (mut graph, mut renderer, _log) = graph_f64(0, mu);
     let seen: Seen = Arc::new(Mutex::new(Vec::with_capacity(1 << 14)));
-    graph.add(k(1), source).unwrap();
-    graph.add(k(2), Box::new(Counter(1.0))).unwrap();
-    graph.add(k(3), Box::new(LatencyDelay(length))).unwrap();
-    graph.add(k(4), Box::new(Sink(seen.clone()))).unwrap();
-    let speaker = graph.add_output(k(5), ChannelMap::MONO).unwrap();
+    graph.add(key(1), source).unwrap();
+    graph.add(key(2), Box::new(Counter(1.0))).unwrap();
+    graph.add(key(3), Box::new(LatencyDelay(length))).unwrap();
+    graph.add(key(4), Box::new(Sink(seen.clone()))).unwrap();
     for wire in [
-        Wire::event(source_of(&graph, 1), sink_of(&graph, 4)),
+        event_wire(&graph, 1, 4),
         audio_wire(&graph, 2, 3),
         audio_wire(&graph, 3, 4),
     ] {
         graph.connect(wire).unwrap();
     }
-    let [s_out] = graph
-        .topology()
-        .declaration(k(4))
-        .unwrap()
-        .audio_outputs()
-        .indices()
-        .unwrap();
-    graph
-        .connect(Wire::audio(Port::new(k(4), s_out), speaker))
-        .unwrap();
+    let [sink_out] = declaration_of(&graph, 4).audio_outputs().indices().unwrap();
+    speaker(&mut graph, 5, Port::new(key(4), sink_out));
     graph.commit().unwrap();
     render_blocks(&mut renderer, plan);
     let mut seen = seen.lock().unwrap().clone();
@@ -332,7 +154,7 @@ fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[us
         seen,
         refused: refused(&graph, 1),
         lost_line_events: graph.metrics().lost_line_events(),
-        panicked: graph.node_metrics(k(1)).unwrap().panicked(),
+        panicked: graph.node_metrics(key(1)).unwrap().panicked(),
     }
 }
 
@@ -507,12 +329,12 @@ impl Rig {
         }
     }
 
-    fn add(&mut self, key: u64, node: impl Node<f64> + 'static) {
-        self.graph.add(k(key), Box::new(node)).unwrap();
+    fn add(&mut self, n: u64, node: impl Node<f64> + 'static) {
+        self.graph.add(key(n), Box::new(node)).unwrap();
     }
 
     fn ewire(&mut self, from: u64, to: u64) {
-        let wire = Wire::event(source_of(&self.graph, from), sink_of(&self.graph, to));
+        let wire = event_wire(&self.graph, from, to);
         self.graph.connect(wire).unwrap();
     }
 
@@ -521,20 +343,13 @@ impl Rig {
     fn align(&mut self, length: usize) {
         self.add(900, Counter(1.0));
         self.add(901, LatencyDelay(length));
-        let output = self.graph.add_output(k(902), ChannelMap::MONO).unwrap();
         let wire = audio_wire(&self.graph, 900, 901);
         self.graph.connect(wire).unwrap();
-        let [out] = self
-            .graph
-            .topology()
-            .declaration(k(901))
-            .unwrap()
+        let [out] = declaration_of(&self.graph, 901)
             .audio_outputs()
             .indices()
             .unwrap();
-        self.graph
-            .connect(Wire::audio(Port::new(k(901), out), output))
-            .unwrap();
+        speaker(&mut self.graph, 902, Port::new(key(901), out));
     }
 
     fn commit(&mut self) {
@@ -695,16 +510,12 @@ fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_
     rig.add(4, EventLatency(wait));
     rig.add(5, Recorder(seen.clone()));
     rig.align(wait);
-    let [first, second] = rig
-        .graph
-        .topology()
-        .declaration(k(3))
-        .unwrap()
+    let [first, second] = declaration_of(&rig.graph, 3)
         .event_inputs()
         .indices()
         .unwrap();
     for (from, to) in [(1, first), (2, second)] {
-        let wire = Wire::event(source_of(&rig.graph, from), Port::new(k(3), to));
+        let wire = Wire::event(source_of(&rig.graph, from), Port::new(key(3), to));
         rig.graph.connect(wire).unwrap();
     }
     rig.ewire(3, 5);
@@ -822,7 +633,7 @@ fn a_node_that_pushes_past_its_computed_rate_is_refused_at_the_push_and_counted_
     assert_eq!(heard(&from_overadd).len(), 5 * blocks as usize);
     // The honest nodes are refused nothing.
     assert_eq!((rig.refused(1), rig.refused(6)), (0, 0));
-    assert!(!rig.graph.node_metrics(k(2)).unwrap().panicked());
+    assert!(!rig.graph.node_metrics(key(2)).unwrap().panicked());
 }
 
 /// A chord of `a = u32::MAX` after a source of rate 1000 has the exact rate `1000 × (2³² − 1)`,
@@ -900,16 +711,18 @@ fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_a
 /// The largest block of the memory tests.
 const MU: usize = 128;
 
-/// `chains` counters, chain `i` through a gain and a latency node of `13 (i + 1)` frames into one
-/// output, so that every chain but the longest waits for the longest and has a delay line of its
-/// own, `13 (chains - 1 - i)` frames long, read from the output of its latency node.
-fn chains(graph: &mut Graph<f64>, chains: u64) {
-    graph.add_output(k(900), ChannelMap::MONO).unwrap();
-    for i in 0..chains {
+/// `count` counters, chain `i` through a gain and a latency node of `latency(i)` frames into one output. With
+/// latencies `13 (i + 1)`, every chain but the longest waits for the longest and has a delay line of its own, read from
+/// the output of its latency node.
+fn chains(graph: &mut Graph<f64>, count: u64, latency: impl Fn(u64) -> usize) {
+    graph.add_output(key(900), ChannelMap::MONO).unwrap();
+    for i in 0..count {
         let c = 10 * (i + 1);
-        graph.add(k(c), Box::new(Counter(1.0 + i as f64))).unwrap();
-        graph.add(k(c + 1), Box::new(Gain(0.5))).unwrap();
-        latency_node(graph, c + 2, 13 * (i as usize + 1));
+        graph
+            .add(key(c), Box::new(Counter(1.0 + i as f64)))
+            .unwrap();
+        graph.add(key(c + 1), Box::new(Gain(0.5))).unwrap();
+        latency_node(graph, c + 2, latency(i));
         for wire in [audio_wire(graph, c, c + 1), audio_wire(graph, c + 1, c + 2)] {
             graph.connect(wire).unwrap();
         }
@@ -917,37 +730,18 @@ fn chains(graph: &mut Graph<f64>, chains: u64) {
     }
 }
 
-fn latency_node(graph: &mut Graph<f64>, key: u64, frames: usize) {
-    graph.add(k(key), Box::new(LatencyDelay(frames))).unwrap();
+fn latency_node(graph: &mut Graph<f64>, n: u64, frames: usize) {
+    graph.add(key(n), Box::new(LatencyDelay(frames))).unwrap();
 }
 
 fn to_output(graph: &mut Graph<f64>, from: u64) {
-    let [out] = graph
-        .topology()
-        .declaration(k(from))
-        .unwrap()
-        .audio_outputs()
-        .indices()
-        .unwrap();
-    let [input] = graph
-        .topology()
-        .declaration(k(900))
-        .unwrap()
-        .audio_inputs()
-        .indices()
-        .unwrap();
-    graph
-        .connect(Wire::audio(
-            Port::new(k(from), out),
-            Port::new(k(900), input),
-        ))
-        .unwrap();
+    let wire = audio_wire(graph, from, 900);
+    graph.connect(wire).unwrap();
 }
 
-/// The bytes the memory gives a ring of `length` frames of one mono `f64` plane, with the block
-/// being fed: `ℓ + μ` frames, in whole units.
-fn ring_bytes(length: usize) -> usize {
-    ((length + MU) * size_of::<f64>()).div_ceil(UNIT) * UNIT
+/// The latency of chain `i` of eight: `13 (i + 1)` frames, so the alignment is 104.
+fn staggered(i: u64) -> usize {
+    13 * (i as usize + 1)
 }
 
 /// Renders blocks until `frames` frames are fed, so every ring the swap linked to an older one has
@@ -957,23 +751,37 @@ fn render_and_collect(graph: &mut Graph<f64>, renderer: &mut Renderer<f64>, fram
     graph.collect();
 }
 
+/// The bytes of one instance of eight chains: the memory of the same nodes with every latency node of 104 frames, which
+/// has no delay line.
+fn instance_bytes() -> usize {
+    let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
+    chains(&mut graph, 8, |_| 104);
+    graph.commit().unwrap();
+    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    graph.memory().allocated()
+}
+
 /// An edit that moves a line to a shorter length keeps its ring, so the commit takes the new
 /// instance's values and no ring: what the memory holds beyond the old instance is one instance's
 /// values, and once the old instance is freed it holds the old rings and nothing else.
 #[test]
 fn an_edit_takes_only_what_the_old_instance_cannot_give() {
     let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
-    chains(&mut graph, 8);
+    chains(&mut graph, 8, staggered);
     graph.commit().unwrap();
     render_and_collect(&mut graph, &mut renderer, 2 * MU);
     let before = graph.memory().allocated();
-    // The seven shorter chains wait `13 (7 - i)` frames for the longest, of 104.
-    let rings: usize = (0..7).map(|i| ring_bytes(13 * (7 - i))).sum();
-    let instance = before - rings;
+    // The seven shorter chains wait ℓ = 91, 78, 65, 52, 39, 26 and 13 frames for the longest. A ring holds ℓ + μ frames
+    // (μ = 128) of 8 B, rounded up to 64 B:
+    // 219 × 8 = 1752 → 1792; 206 × 8 = 1648 → 1664; 193 × 8 = 1544 → 1600; 180 × 8 = 1440 → 1472;
+    // 167 × 8 = 1336 → 1344; 154 × 8 = 1232 → 1280; 141 × 8 = 1128 → 1152. Together 10304 B.
+    let rings = 10304;
+    let instance = instance_bytes();
+    assert_eq!(before, instance + rings);
 
     // The first chain's latency node becomes one of 26 frames: its line is 78 frames long instead
     // of 91, and the ring of 91 + 128 frames holds it. The alignment stays 104.
-    graph.remove(k(12)).unwrap();
+    graph.remove(key(12)).unwrap();
     latency_node(&mut graph, 12, 26);
     let wire = audio_wire(&graph, 11, 12);
     graph.connect(wire).unwrap();
@@ -995,22 +803,24 @@ fn an_edit_takes_only_what_the_old_instance_cannot_give() {
 #[test]
 fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
     let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
-    chains(&mut graph, 8);
+    chains(&mut graph, 8, staggered);
     graph.commit().unwrap();
     render_and_collect(&mut graph, &mut renderer, 2 * MU);
     let before = graph.memory().allocated();
-    let rings: usize = (0..7).map(|i| ring_bytes(13 * (7 - i))).sum();
-    let instance = before - rings;
+    let instance = instance_bytes();
 
     // The longest chain's latency node goes from 104 to 117 frames: the alignment is 117, and the
-    // seven lines are 13 frames longer.
-    graph.remove(k(82)).unwrap();
+    // seven lines are 13 frames longer, ℓ = 104, 91, 78, 65, 52, 39 and 26. With μ = 128 and 8 B a frame:
+    // 232 × 8 = 1856 → 1856; 219 × 8 = 1752 → 1792; 206 × 8 = 1648 → 1664; 193 × 8 = 1544 → 1600;
+    // 180 × 8 = 1440 → 1472; 167 × 8 = 1336 → 1344; 154 × 8 = 1232 → 1280, each rounded up to 64 B.
+    // Together 11008 B.
+    let longer = 11008;
+    graph.remove(key(82)).unwrap();
     latency_node(&mut graph, 82, 117);
     let wire = audio_wire(&graph, 81, 82);
     graph.connect(wire).unwrap();
     to_output(&mut graph, 82);
     graph.commit().unwrap();
-    let longer: usize = (0..7).map(|i| ring_bytes(13 * (8 - i))).sum();
     assert_eq!(
         graph.memory().allocated() - before,
         instance + longer,

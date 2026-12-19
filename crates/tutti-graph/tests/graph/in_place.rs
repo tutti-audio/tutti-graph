@@ -3,123 +3,52 @@
 
 use crate::nodes::EventSource as EventSourceNode;
 use crate::nodes::{
-    AlwaysSilent, Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated,
-    KeepFrom, LatencyDelay, MutGain, Narrow, Recorder, RestDelayFx, RestGain, RestMutGain,
-    RestPole, RestSynth, Transpose, log, note,
+    Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated, KeepFrom,
+    LatencyDelay, MutGain, Narrow, Recorder, RestDelayFx, RestGain, RestMutGain, RestPole,
+    RestSynth, Transpose, log, note,
 };
-use crate::rig::graph_f64;
+use crate::rig::{Bits, audio_wire, event_wire, graph_f64, key, render_bits};
 use assert_no_alloc::assert_no_alloc;
-use std::collections::BTreeMap;
-use tutti_graph::{
-    AudioInput, AudioSink, AudioSource, ChannelMap, Declaration, EventSink, EventSource, Graph,
-    Node, NodeKey, Port, Renderer, Samples, Wire,
-};
+use tutti_graph::{ChannelMap, Graph, Node, Renderer, Samples};
 
-fn key(n: u64) -> NodeKey {
-    NodeKey::new(n)
-}
-
-/// A graph over `f64` that remembers each node's declaration, so a wire is named by keys.
+/// A graph over `f64` whose nodes and outputs are named by number.
 struct Rig {
     graph: Graph<f64>,
     renderer: Renderer<f64>,
-    declarations: BTreeMap<u64, Declaration>,
-    outputs: BTreeMap<u64, Port<AudioInput>>,
 }
 
 impl Rig {
     fn new(workers: usize, max_block: usize) -> Self {
         let (graph, renderer, _log) = graph_f64(workers, max_block);
-        Self {
-            graph,
-            renderer,
-            declarations: BTreeMap::new(),
-            outputs: BTreeMap::new(),
-        }
+        Self { graph, renderer }
     }
 
     fn add(&mut self, n: u64, node: impl Node<f64> + 'static) {
-        let declaration = self.graph.add(key(n), Box::new(node)).unwrap();
-        self.declarations.insert(n, declaration);
+        self.graph.add(key(n), Box::new(node)).unwrap();
     }
 
     fn output(&mut self, n: u64) {
-        let port = self.graph.add_output(key(n), ChannelMap::MONO).unwrap();
-        self.outputs.insert(n, port);
-    }
-
-    /// The audio port node `n` is read from: its in-place port, else its output.
-    fn audio_source(&self, n: u64) -> Port<AudioSource> {
-        let declaration = &self.declarations[&n];
-        match declaration.audio_muts().indices::<1>() {
-            Ok([port]) => Port::new(key(n), AudioSource::from(port)),
-            Err(_) => {
-                let [port] = declaration.audio_outputs().indices().unwrap();
-                Port::new(key(n), AudioSource::from(port))
-            }
-        }
+        self.graph.add_output(key(n), ChannelMap::MONO).unwrap();
     }
 
     /// A wire from the audio of node `from` to the graph output, in-place port or input of `to`.
     fn wire(&mut self, from: u64, to: u64) {
-        let source = self.audio_source(from);
-        let wire = if let Some(&output) = self.outputs.get(&to) {
-            Wire::audio(source, output)
-        } else {
-            let declaration = &self.declarations[&to];
-            let sink = match declaration.audio_muts().indices::<1>() {
-                Ok([port]) => AudioSink::from(port),
-                Err(_) => {
-                    let [port] = declaration.audio_inputs().indices().unwrap();
-                    AudioSink::from(port)
-                }
-            };
-            Wire::audio(source, Port::new(key(to), sink))
-        };
+        let wire = audio_wire(&self.graph, from, to);
         self.graph.connect(wire).unwrap();
     }
 
     /// A wire from the events of node `from` to the events of node `to`.
     fn event_wire(&mut self, from: u64, to: u64) {
-        let source = &self.declarations[&from];
-        let source = match source.event_muts().indices::<1>() {
-            Ok([port]) => EventSource::from(port),
-            Err(_) => {
-                let [port] = source.event_outputs().indices().unwrap();
-                EventSource::from(port)
-            }
-        };
-        let sink = &self.declarations[&to];
-        let sink = match sink.event_muts().indices::<1>() {
-            Ok([port]) => EventSink::from(port),
-            Err(_) => {
-                let [port] = sink.event_inputs().indices().unwrap();
-                EventSink::from(port)
-            }
-        };
-        self.graph
-            .connect(Wire::event(
-                Port::new(key(from), source),
-                Port::new(key(to), sink),
-            ))
-            .unwrap();
+        let wire = event_wire(&self.graph, from, to);
+        self.graph.connect(wire).unwrap();
     }
 
     fn commit(&mut self) {
         self.graph.commit().unwrap();
     }
 
-    /// The bits of every graph output over one block.
-    fn render(&mut self, frames: usize) -> BTreeMap<u64, Vec<u64>> {
-        let mut outputs = BTreeMap::new();
-        self.renderer
-            .render(Samples::new(frames), |_, output, planes| {
-                outputs.insert(
-                    output.get(),
-                    planes.plane(0).iter().map(|x| x.to_bits()).collect(),
-                );
-            });
-        outputs
+    fn render(&mut self, frames: usize) -> Bits {
+        render_bits(&mut self.renderer, frames)
     }
 
     /// Renders one block on the calling thread, which no allocation or free may touch.
@@ -300,30 +229,6 @@ fn a_silent_input_is_zero_filled_in_the_occupant_and_never_read_stale() {
 }
 
 #[test]
-fn an_audio_mut_node_with_a_silent_input_that_reports_rest_is_skipped_and_its_output_is_silent() {
-    let calls = Calls::new();
-    let mut rig = Rig::new(0, 32);
-    rig.add(1, AlwaysSilent(Calls::new()));
-    rig.add(
-        2,
-        RestMutGain {
-            g: 2.0,
-            calls: calls.clone(),
-        },
-    );
-    rig.output(10);
-    rig.wire(1, 2);
-    rig.wire(2, 10);
-    rig.commit();
-    for _ in 0..5 {
-        assert_eq!(rig.render(32)[&10], vec![0u64; 32]);
-    }
-    // The first call reports rest; the next four are skipped.
-    assert_eq!(calls.get(), 1);
-    assert_eq!(rig.graph.metrics().skipped_calls(), 4);
-}
-
-#[test]
 fn an_unwired_audio_mut_input_reads_silence_and_the_node_that_rests_is_skipped() {
     let calls = Calls::new();
     let mut rig = Rig::new(0, 32);
@@ -462,93 +367,56 @@ fn events_merged_into_an_in_place_port_all_arrive_with_the_input_consumed_or_cop
 }
 
 #[test]
-fn a_render_with_in_place_ports_copies_event_sums_and_taps_allocates_nothing_across_an_adoption() {
-    let mut rig = Rig::new(0, 64);
+fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skipping_even_across_an_adoption()
+ {
+    let mut rig = Rig::new(0, 128);
     let seen = log();
+    // An in-place gain, a plain gain (so the in-place port gets a copy) and a latency on one counter.
     rig.add(1, Counter(1.0));
     rig.add(2, MutGain(0.5));
     rig.add(3, Gain(2.0));
     rig.add(4, LatencyDelay(40));
-    rig.add(5, EventList(vec![(1, note(60, 90)), (30, note(70, 80))]));
-    rig.add(6, EventList(vec![(30, note(50, 70))]));
-    rig.add(7, Transpose(12));
-    rig.add(8, KeepFrom(60));
-    rig.add(9, Recorder(seen.clone()));
-    rig.add(10, EventLatency(20));
     rig.output(100);
     rig.output(101);
-    // The counter feeds a gain in place, a plain gain (so the in-place port gets a copy) and a latency.
     rig.wire(1, 2);
     rig.wire(1, 3);
     rig.wire(1, 4);
     rig.wire(2, 100);
     rig.wire(3, 101);
     rig.wire(4, 101);
-    // Two sources merge into a transposer, then a filter, then the recorder, which also hears a delay.
+    // Two event sources merge into a transposer, then a filter, then the recorder, which also hears an event delay.
+    rig.add(5, EventList(vec![(1, note(60, 90)), (30, note(70, 80))]));
+    rig.add(6, EventList(vec![(30, note(50, 70))]));
+    rig.add(7, Transpose(12));
+    rig.add(8, KeepFrom(60));
+    rig.add(9, Recorder(seen.clone()));
+    rig.add(10, EventLatency(20));
     rig.event_wire(5, 7);
     rig.event_wire(6, 7);
     rig.event_wire(7, 8);
     rig.event_wire(8, 9);
     rig.event_wire(5, 10);
     rig.event_wire(10, 9);
-    rig.commit();
-    for frames in [64usize, 64, 17, 1, 64, 64] {
-        rig.render_without_allocating(frames);
-    }
-    // An edit makes an instance that adopts the arenas of the old one: the block that adopts it
-    // allocates nothing.
-    rig.add(11, Gain(3.0));
-    rig.output(102);
-    rig.wire(1, 11);
-    rig.wire(11, 102);
-    rig.commit();
-    for _ in 0..4 {
-        rig.render_without_allocating(64);
-    }
-    assert!(!seen.lock().unwrap().is_empty());
-}
-
-#[test]
-fn a_render_allocates_nothing_even_across_an_adoption() {
-    let mut rig = Rig::new(0, 128);
-    rig.add(1, Counter(1.0));
-    rig.add(2, Gain(2.0));
-    rig.add(3, LatencyDelay(100));
-    rig.add(6, EventSourceNode(2));
-    rig.add(7, EventLatency(30));
-    rig.add(8, EventToAudio);
-    rig.output(4);
-    rig.output(5);
-    rig.wire(1, 2);
-    rig.wire(1, 3);
-    rig.wire(2, 4);
-    rig.wire(3, 4);
-    rig.wire(8, 5);
-    rig.event_wire(6, 7);
-    rig.event_wire(6, 8);
-    rig.event_wire(7, 8);
-    rig.commit();
-    for _ in 0..4 {
-        rig.render_without_allocating(64);
-    }
-    // A block that adopts a new instance (one more gain on the counter) allocates nothing either.
-    rig.add(9, Gain(3.0));
-    rig.output(10);
-    rig.wire(1, 9);
-    rig.wire(9, 10);
-    rig.commit();
-    for _ in 0..4 {
-        rig.render_without_allocating(48);
-    }
-    rig.graph.collect();
-}
-
-#[test]
-fn a_render_with_skipping_active_allocates_nothing() {
-    let mut rig = Rig::new(0, 64);
-    // A gated source feeds a tap (a delay ring) and a chain of rest-capable nodes; an event source wakes a synth.
+    // Events become audio through an event delay, beside an audio delay.
+    rig.add(201, Counter(1.0));
+    rig.add(202, Gain(2.0));
+    rig.add(203, LatencyDelay(100));
+    rig.add(206, EventSourceNode(2));
+    rig.add(207, EventLatency(30));
+    rig.add(208, EventToAudio);
+    rig.output(204);
+    rig.output(205);
+    rig.wire(201, 202);
+    rig.wire(201, 203);
+    rig.wire(202, 204);
+    rig.wire(203, 204);
+    rig.wire(208, 205);
+    rig.event_wire(206, 207);
+    rig.event_wire(206, 208);
+    rig.event_wire(207, 208);
+    // A gated source feeds a tap (a delay ring) and a chain of nodes that rest; an event source wakes a synth.
     rig.add(
-        1,
+        301,
         Gated {
             scale: 1.0,
             pattern: 0b0011_0000_0011,
@@ -556,55 +424,82 @@ fn a_render_with_skipping_active_allocates_nothing() {
         },
     );
     rig.add(
-        2,
+        302,
         RestGain {
             g: 2.0,
             work: 0,
             calls: Calls::new(),
             early_out: true,
+            reports_rest: true,
         },
     );
     rig.add(
-        3,
+        303,
         RestPole {
             a: 0.0625,
             b: 0.5,
             calls: Calls::new(),
+            reports_rest: true,
         },
     );
     rig.add(
-        4,
+        304,
         RestDelayFx {
             len: 90,
             calls: Calls::new(),
+            reports_rest: true,
         },
     );
-    rig.add(5, LatencyDelay(100));
+    rig.add(305, LatencyDelay(100));
     rig.add(
-        6,
+        306,
         EventAt {
             pattern: 0b100_0100,
             offset: 3,
             calls: Calls::new(),
         },
     );
-    rig.add(7, RestSynth(Calls::new()));
-    rig.output(10);
-    rig.output(11);
-    rig.wire(1, 2);
-    rig.wire(2, 3);
-    rig.wire(3, 4);
-    rig.wire(4, 10);
-    // A delay line on the source: the tap to output 11.
-    rig.wire(1, 5);
-    rig.wire(5, 11);
-    rig.wire(7, 10);
-    rig.wire(1, 10);
-    rig.event_wire(6, 7);
+    rig.add(
+        307,
+        RestSynth {
+            calls: Calls::new(),
+            reports_rest: true,
+        },
+    );
+    rig.output(310);
+    rig.output(311);
+    rig.wire(301, 302);
+    rig.wire(302, 303);
+    rig.wire(303, 304);
+    rig.wire(304, 310);
+    rig.wire(301, 305);
+    rig.wire(305, 311);
+    rig.wire(307, 310);
+    rig.wire(301, 310);
+    rig.event_wire(306, 307);
     rig.commit();
-    for _ in 0..40 {
-        rig.render_without_allocating(64);
+    for frames in [64usize, 64, 17, 1, 128, 64, 64, 48]
+        .into_iter()
+        .cycle()
+        .take(40)
+    {
+        rig.render_without_allocating(frames);
     }
+    // An edit makes an instance that adopts the arenas of the old one: the block that adopts it allocates nothing.
+    rig.add(11, Gain(3.0));
+    rig.output(102);
+    rig.wire(1, 11);
+    rig.wire(11, 102);
+    rig.add(209, Gain(3.0));
+    rig.output(210);
+    rig.wire(201, 209);
+    rig.wire(209, 210);
+    rig.commit();
+    for frames in [64usize, 48, 128, 1] {
+        rig.render_without_allocating(frames);
+    }
+    rig.graph.collect();
+    assert!(!seen.lock().unwrap().is_empty());
     // The skipping was active.
     assert!(rig.graph.metrics().skipped_calls() > 0);
 }

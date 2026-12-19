@@ -1,5 +1,4 @@
 //! Test nodes, all `f64`, all mono audio.
-#![allow(dead_code)]
 
 use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Io,
@@ -340,15 +339,18 @@ impl Processor<f64> for EventToAudioP {
     }
 }
 
-/// A source that spins for a while and records the thread that ran it (a test-only allocation).
-pub(crate) struct SlowSource(
-    pub(crate) std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
-);
-struct SlowP(
-    std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
-    AudioOutput,
-);
-impl Node<f64> for SlowSource {
+/// The threads that ran a `Meeting`'s tasks.
+pub(crate) type Threads =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>;
+
+/// The most turns a `Meeting` waits: it only guards a hang.
+const MEETING_TURNS: usize = 10_000_000;
+
+/// A source that records the thread that runs it, then yields until two distinct threads have run tasks of the same
+/// shared set, so a block finishes only if another thread joins it.
+pub(crate) struct Meeting(pub(crate) Threads);
+struct MeetingP(Threads, AudioOutput);
+impl Node<f64> for Meeting {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -357,58 +359,20 @@ impl Node<f64> for SlowSource {
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [o] = d.audio_outputs().indices().map_err(decl_err)?;
-        Ok((d, Box::new(SlowP(self.0.clone(), o))))
+        Ok((d, Box::new(MeetingP(self.0.clone(), o))))
     }
 }
-impl Processor<f64> for SlowP {
+impl Processor<f64> for MeetingP {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let t = std::time::Instant::now();
-        while t.elapsed() < std::time::Duration::from_micros(300) {
-            std::hint::spin_loop();
-        }
         self.0.lock().unwrap().insert(std::thread::current().id());
+        for _ in 0..MEETING_TURNS {
+            if self.0.lock().unwrap().len() >= 2 {
+                break;
+            }
+            std::thread::yield_now();
+        }
         let (_, mut o) = io.audio();
         o.get_mut(self.1).plane_mut(0).fill(1.0);
-    }
-}
-
-/// A node with a declaration given by the test, whose audio outputs it fills with zero and whose event outputs it leaves empty.
-pub(crate) struct Shaped {
-    pub(crate) latency: usize,
-    pub(crate) audio_in: bool,
-    pub(crate) event_in: bool,
-    pub(crate) event_out: Option<usize>,
-}
-struct ShapedP {
-    outs: Vec<AudioOutput>,
-}
-impl Node<f64> for Shaped {
-    fn prepare(
-        &mut self,
-        _: &RenderConfig,
-    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut b = Declaration::new(Latency::new(Samples::new(self.latency)).unwrap())
-            .audio_output(ChannelMap::MONO);
-        if self.audio_in {
-            b = b.audio_input(ChannelMap::MONO);
-        }
-        if self.event_in {
-            b = b.event_input();
-        }
-        if let Some(capacity) = self.event_out {
-            b = b.event_output(FixedRate::new(capacity as u32).unwrap());
-        }
-        let d = b.build()?;
-        let [out] = d.audio_outputs().indices().map_err(decl_err)?;
-        Ok((d, Box::new(ShapedP { outs: vec![out] })))
-    }
-}
-impl Processor<f64> for ShapedP {
-    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let (_, mut outputs) = io.audio();
-        for out in &self.outs {
-            outputs.get_mut(*out).plane_mut(0).fill(0.0);
-        }
     }
 }
 
@@ -602,11 +566,14 @@ pub(crate) struct RestGain {
     /// Whether a silent input is answered at once (marked output, no work). A node that is not told, or ignores what it is
     /// told, does its work on the zeros it reads and only reports rest.
     pub(crate) early_out: bool,
+    /// Whether the node tells the graph it rests. A node that never does is called in every block, and renders the same bits.
+    pub(crate) reports_rest: bool,
 }
 struct RestGainP {
     g: f64,
     work: usize,
     early_out: bool,
+    reports_rest: bool,
     calls: Calls,
     i: AudioInput,
     o: AudioOutput,
@@ -628,6 +595,7 @@ impl Node<f64> for RestGain {
                 g: self.g,
                 work: self.work,
                 early_out: self.early_out,
+                reports_rest: self.reports_rest,
                 calls: self.calls.clone(),
                 i,
                 o,
@@ -641,7 +609,9 @@ impl Processor<f64> for RestGainP {
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.early_out {
             io.mark_audio_output_silent(self.o);
-            io.report_rest();
+            if self.reports_rest {
+                io.report_rest();
+            }
             return;
         }
         let mut block = io.audio_block(self.i, self.o);
@@ -655,7 +625,7 @@ impl Processor<f64> for RestGainP {
             let _ = acc;
             *y = self.g * *x;
         }
-        if silent {
+        if silent && self.reports_rest {
             io.report_rest();
         }
     }
@@ -666,11 +636,14 @@ pub(crate) struct RestPole {
     pub(crate) a: f64,
     pub(crate) b: f64,
     pub(crate) calls: Calls,
+    /// Whether the node tells the graph it rests.
+    pub(crate) reports_rest: bool,
 }
 struct RestPoleP {
     a: f64,
     b: f64,
     z: f64,
+    reports_rest: bool,
     calls: Calls,
     i: AudioInput,
     o: AudioOutput,
@@ -692,6 +665,7 @@ impl Node<f64> for RestPole {
                 a: self.a,
                 b: self.b,
                 z: 0.0,
+                reports_rest: self.reports_rest,
                 calls: self.calls.clone(),
                 i,
                 o,
@@ -705,7 +679,9 @@ impl Processor<f64> for RestPoleP {
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.z.to_bits() == 0 {
             io.mark_audio_output_silent(self.o);
-            io.report_rest();
+            if self.reports_rest {
+                io.report_rest();
+            }
             return;
         }
         let mut block = io.audio_block(self.i, self.o);
@@ -714,7 +690,7 @@ impl Processor<f64> for RestPoleP {
             self.z = self.b * *x + self.a * self.z;
             *y = self.z;
         }
-        if silent && self.z.to_bits() == 0 {
+        if silent && self.z.to_bits() == 0 && self.reports_rest {
             io.report_rest();
         }
     }
@@ -725,8 +701,11 @@ impl Processor<f64> for RestPoleP {
 pub(crate) struct RestDelayFx {
     pub(crate) len: usize,
     pub(crate) calls: Calls,
+    /// Whether the node tells the graph it rests.
+    pub(crate) reports_rest: bool,
 }
 struct RestDelayFxP {
+    reports_rest: bool,
     ring: Vec<f64>,
     pos: usize,
     /// How many of the latest input frames, up to `len`, were zero in a row.
@@ -749,6 +728,7 @@ impl Node<f64> for RestDelayFx {
         Ok((
             d,
             Box::new(RestDelayFxP {
+                reports_rest: self.reports_rest,
                 ring: vec![0.0; self.len],
                 pos: 0,
                 zeros: self.len,
@@ -766,7 +746,9 @@ impl Processor<f64> for RestDelayFxP {
         let silent = io.audio_input_is_silent(self.i);
         if silent && self.zeros >= len {
             io.mark_audio_output_silent(self.o);
-            io.report_rest();
+            if self.reports_rest {
+                io.report_rest();
+            }
             return;
         }
         let mut block = io.audio_block(self.i, self.o);
@@ -781,7 +763,7 @@ impl Processor<f64> for RestDelayFxP {
                 0
             };
         }
-        if self.zeros >= len {
+        if self.zeros >= len && self.reports_rest {
             io.report_rest();
         }
     }
@@ -790,9 +772,14 @@ impl Processor<f64> for RestDelayFxP {
 /// A synth: an event at offset `k` of a block starts a ramp `1, 2, .., 64` at the output frame `u` of the event, over the
 /// frames `u .. u + 64`; a second event restarts it. With no ramp it marks its output silent and rests. It keeps time by
 /// `output_frame`, so a skipped block costs it nothing.
-pub(crate) struct RestSynth(pub(crate) Calls);
+pub(crate) struct RestSynth {
+    pub(crate) calls: Calls,
+    /// Whether the node tells the graph it rests.
+    pub(crate) reports_rest: bool,
+}
 struct RestSynthP {
     calls: Calls,
+    reports_rest: bool,
     start: Option<u64>,
     i: EventInput,
     o: AudioOutput,
@@ -812,7 +799,8 @@ impl Node<f64> for RestSynth {
         Ok((
             d,
             Box::new(RestSynthP {
-                calls: self.0.clone(),
+                calls: self.calls.clone(),
+                reports_rest: self.reports_rest,
                 start: None,
                 i,
                 o,
@@ -833,7 +821,9 @@ impl Processor<f64> for RestSynthP {
         if !active && offsets[0] == usize::MAX {
             self.start = None;
             io.mark_audio_output_silent(self.o);
-            io.report_rest();
+            if self.reports_rest {
+                io.report_rest();
+            }
             return;
         }
         let mut next = 0;
@@ -851,7 +841,9 @@ impl Processor<f64> for RestSynthP {
         }
         if self.start.is_none_or(|s| s + RAMP <= f + n) {
             self.start = None;
-            io.report_rest();
+            if self.reports_rest {
+                io.report_rest();
+            }
         }
     }
 }
@@ -1392,4 +1384,188 @@ impl Node<f64> for Narrow {
 }
 impl Processor<f64> for NarrowP {
     fn process(&mut self, _: &mut Io<'_, '_, f64>) {}
+}
+
+/// A stereo source: channel 0 is the frame number, channel 1 its negative.
+pub(crate) struct Pair;
+struct PairP(AudioOutput);
+impl Node<f64> for Pair {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let d = Declaration::new(Latency::ZERO)
+            .audio_output(ChannelMap::STEREO)
+            .build()?;
+        let [out] = d.audio_outputs().indices().map_err(decl_err)?;
+        Ok((d, Box::new(PairP(out))))
+    }
+}
+impl Processor<f64> for PairP {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let f = io.output_frame().get() as f64;
+        let (_, mut outputs) = io.audio();
+        let mut o = outputs.get_mut(self.0);
+        for (i, x) in o.plane_mut(0).iter_mut().enumerate() {
+            *x = f + i as f64;
+        }
+        for (i, x) in o.plane_mut(1).iter_mut().enumerate() {
+            *x = -(f + i as f64);
+        }
+    }
+}
+
+/// An event on every frame that is a multiple of 20, tagged by the frame number, so the events do not depend on how the
+/// frames are cut into blocks.
+pub(crate) struct EveryTwentieth;
+struct EveryTwentiethP(EventOutput);
+impl Node<f64> for EveryTwentieth {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let d = Declaration::new(Latency::ZERO)
+            .event_output(FixedRate::new(8).unwrap())
+            .build()?;
+        let [o] = d.event_outputs().indices().map_err(decl_err)?;
+        Ok((d, Box::new(EveryTwentiethP(o))))
+    }
+}
+impl Processor<f64> for EveryTwentiethP {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let f = io.output_frame().get();
+        let frames = io.block_frames().get();
+        let mut out = io.event_output(self.0);
+        for i in 0..frames {
+            if (f + i as u64).is_multiple_of(20) {
+                let _ = out.push(Timed {
+                    offset: Samples::new(i),
+                    value: tagged(((f + i as u64) % 1000) as u32),
+                });
+            }
+        }
+    }
+}
+
+/// Where a source puts its `kappa` events in each window of `mu` frames, by absolute frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pattern {
+    /// One event every `mu / kappa` frames.
+    Spread,
+    /// All `kappa` events at the frames that are `phase` past a multiple of `mu`.
+    Bunched(usize),
+}
+
+impl Pattern {
+    /// The events at absolute frame `t`.
+    pub(crate) fn at(self, t: u64, kappa: usize, mu: usize) -> usize {
+        match self {
+            Self::Spread => usize::from(t.is_multiple_of((mu / kappa) as u64)),
+            Self::Bunched(phase) => {
+                if t % mu as u64 == phase as u64 {
+                    kappa
+                } else {
+                    0
+                }
+            }
+        }
+    }
+}
+
+/// An honest source: exactly `kappa` events in every window of `mu` frames, wherever the blocks fall, each tagged by the
+/// frame it is at.
+pub(crate) struct RateSource {
+    pub(crate) kappa: usize,
+    pub(crate) pattern: Pattern,
+}
+struct RateSourceP {
+    kappa: usize,
+    mu: usize,
+    pattern: Pattern,
+    frame: u64,
+    out: EventOutput,
+}
+impl Node<f64> for RateSource {
+    fn prepare(
+        &mut self,
+        config: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let d = Declaration::new(Latency::ZERO)
+            .event_output(FixedRate::new(self.kappa as u32).unwrap())
+            .build()?;
+        let [out] = d.event_outputs().indices().map_err(decl_err)?;
+        Ok((
+            d,
+            Box::new(RateSourceP {
+                kappa: self.kappa,
+                mu: config.max_block.get(),
+                pattern: self.pattern,
+                frame: 0,
+                out,
+            }),
+        ))
+    }
+}
+impl Processor<f64> for RateSourceP {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let n = io.block_frames().get();
+        let mut out = io.event_output(self.out);
+        for offset in 0..n {
+            let t = self.frame + offset as u64;
+            for _ in 0..self.pattern.at(t, self.kappa, self.mu) {
+                let _ = out.push(Timed {
+                    offset: Samples::new(offset),
+                    value: tagged(t as u32),
+                });
+            }
+        }
+        self.frame += n as u64;
+    }
+}
+
+/// A source that pushes `kappa` events at the start of each block: of its first `bursts` blocks, or of every block when
+/// `bursts` is `None`.
+pub(crate) struct Bursts {
+    pub(crate) kappa: usize,
+    pub(crate) bursts: Option<u32>,
+}
+struct BurstsP {
+    kappa: usize,
+    bursts: Option<u32>,
+    block: u32,
+    out: EventOutput,
+}
+impl Node<f64> for Bursts {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let d = Declaration::new(Latency::ZERO)
+            .event_output(FixedRate::new(self.kappa as u32).unwrap())
+            .build()?;
+        let [out] = d.event_outputs().indices().map_err(decl_err)?;
+        Ok((
+            d,
+            Box::new(BurstsP {
+                kappa: self.kappa,
+                bursts: self.bursts,
+                block: 0,
+                out,
+            }),
+        ))
+    }
+}
+impl Processor<f64> for BurstsP {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let mut out = io.event_output(self.out);
+        if self.bursts.is_none_or(|bursts| self.block < bursts) {
+            for i in 0..self.kappa {
+                let _ = out.push(Timed {
+                    offset: Samples::ZERO,
+                    value: tagged(self.block * 100 + i as u32),
+                });
+            }
+        }
+        self.block += 1;
+    }
 }
