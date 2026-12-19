@@ -17,7 +17,7 @@ use crate::wire::{NodeKey, Port};
 use derive::Derived;
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind};
+use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind, Rate};
 
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
@@ -41,8 +41,22 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         audio_lines: derived.audio_lines,
         event_lines: derived.event_lines,
-        event_rates: derived.source_rates,
+        event_rates: by_node(&derived.source_rates),
     })
+}
+
+/// `rates` grouped by node, each node's sources in port order.
+fn by_node(
+    rates: &BTreeMap<Port<EventSource>, Rate>,
+) -> BTreeMap<NodeKey, Vec<(EventSource, Rate)>> {
+    let mut grouped: BTreeMap<NodeKey, Vec<(EventSource, Rate)>> = BTreeMap::new();
+    for (port, &rate) in rates {
+        grouped
+            .entry(port.node)
+            .or_default()
+            .push((port.index, rate));
+    }
+    grouped
 }
 
 /// The widest of the audio sinks with no wire, the outputs and the audio values: a silent value is

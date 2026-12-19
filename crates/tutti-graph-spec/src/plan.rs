@@ -103,7 +103,8 @@ pub(crate) struct Derived {
     pub(crate) arrivals: BTreeMap<NodeKey, Arrival>,
     pub(crate) audio_lines: DelayLines<AudioSignal>,
     pub(crate) event_lines: DelayLines<EventSignal>,
-    pub(crate) event_rates: BTreeMap<Port<EventSource>, Rate>,
+    /// The rate of each event source, grouped by node, each node's in port order.
+    pub(crate) event_rates: BTreeMap<NodeKey, Vec<(EventSource, Rate)>>,
 }
 
 impl Plan {
@@ -168,7 +169,13 @@ impl Plan {
     /// graph has no such port.
     #[must_use]
     pub fn event_rate<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
-        self.derived.event_rates.get(&port.end()).copied()
+        let port = port.end();
+        self.derived
+            .event_rates
+            .get(&port.node)?
+            .iter()
+            .find(|(source, _)| *source == port.index)
+            .map(|&(_, rate)| rate)
     }
 
     /// The rate of every event source of `node`, in port order: its event outputs by position, then
@@ -176,9 +183,10 @@ impl Plan {
     pub fn event_rates(&self, node: NodeKey) -> impl Iterator<Item = (EventSource, Rate)> + '_ {
         self.derived
             .event_rates
-            .iter()
-            .filter(move |(port, _)| port.node == node)
-            .map(|(port, &rate)| (port.index, rate))
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
     /// The audio delay lines: one for each source a delay reads, as long as its longest read.
