@@ -12,6 +12,7 @@ use crate::topology::Topology;
 use crate::topology::ends::End;
 use crate::wire::{NodeKey, Port};
 use std::collections::BTreeSet;
+use tutti_graph_node::Declaration;
 use tutti_units::Samples;
 
 /// A delay is at every wire and output whose slack is positive, of that length, and nowhere else.
@@ -58,34 +59,12 @@ pub(super) fn check(
         claimed: BTreeSet::new(),
     };
     for (node, declaration) in topology.nodes() {
-        let at = dataflow.process_of[&node];
-        let Some(Operation::Process(process)) = draft.tasks.operation(at) else {
-            unreachable!("process_of names a Process");
-        };
-        for sink in AudioSignal::sinks(declaration) {
-            let silence = AudioSignal::silence(declaration, sink);
-            wiring.check_sink::<AudioSignal>(at, process, &process.audio, sink, silence)?;
-        }
-        for sink in EventSignal::sinks(declaration) {
-            wiring.check_sink::<EventSignal>(at, process, &process.events, sink, ())?;
-        }
+        wiring.check_node(node, declaration)?;
     }
     for output in &draft.program.outputs {
         wiring.check_output(output.node, output.value)?;
     }
-    for (at, operation) in draft.tasks.operations() {
-        let unclaimed = !wiring.claimed.contains(&at);
-        match operation {
-            Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
-                return Err(VerifyError::UnclaimedSum { at });
-            }
-            Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) if unclaimed => {
-                return Err(VerifyError::UnclaimedCopy { at });
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    wiring.check_all_claimed()
 }
 
 struct Wiring<'a> {
@@ -98,6 +77,39 @@ struct Wiring<'a> {
 }
 
 impl Wiring<'_> {
+    /// Every sink of the node `node`, whose declaration is `declaration`, reads what its wires give.
+    fn check_node(&mut self, node: NodeKey, declaration: &Declaration) -> Result<(), VerifyError> {
+        let at = self.dataflow.process_of[&node];
+        let Some(Operation::Process(process)) = self.draft.tasks.operation(at) else {
+            unreachable!("process_of names a Process");
+        };
+        for sink in AudioSignal::sinks(declaration) {
+            let silence = AudioSignal::silence(declaration, sink);
+            self.check_sink::<AudioSignal>(at, process, &process.audio, sink, silence)?;
+        }
+        for sink in EventSignal::sinks(declaration) {
+            self.check_sink::<EventSignal>(at, process, &process.events, sink, ())?;
+        }
+        Ok(())
+    }
+
+    /// Every sum and copy is one that some port read.
+    fn check_all_claimed(&self) -> Result<(), VerifyError> {
+        for (at, operation) in self.draft.tasks.operations() {
+            let unclaimed = !self.claimed.contains(&at);
+            match operation {
+                Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
+                    return Err(VerifyError::UnclaimedSum { at });
+                }
+                Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) if unclaimed => {
+                    return Err(VerifyError::UnclaimedCopy { at });
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The value a wire from `from` to `to` brings: the source's value, or its delay when the wire
     /// has slack.
     fn value_of<K: PerSignal>(
@@ -185,6 +197,25 @@ impl Wiring<'_> {
         })
     }
 
+    /// What `found`, the input of an in-place port, reads through the copy that made it: the copy's
+    /// input, which is claimed. `found` itself when it is no copy's output.
+    fn through_copy<K: PerSignal>(&mut self, found: Input<K>) -> Input<K> {
+        let Input::Value(value) = found else {
+            return found;
+        };
+        let Some(&copy_at) = K::copies(self.dataflow).get(&value) else {
+            return found;
+        };
+        let copy = self
+            .draft
+            .tasks
+            .operation(copy_at)
+            .and_then(Operation::as_duplicate::<K>)
+            .expect("copies names a copy");
+        self.claimed.insert(copy_at);
+        copy.input
+    }
+
     /// The sink `sink` of the call `at` reads what its wires give. An in-place port reads through a
     /// copy when its input is the output of one.
     fn check_sink<K: PerSignal>(
@@ -197,22 +228,13 @@ impl Wiring<'_> {
     ) -> Result<(), VerifyError> {
         let port = Port::new(process.node, sink);
         let expected = self.expected::<K>(port, silence)?;
-        let mut found = sink_input(ports, sink).expect("the form check counted the ports");
+        let found = sink_input(ports, sink).expect("the form check counted the ports");
         let (port_kind, position) = sink.port();
-        if super::is_in_place(port_kind)
-            && found != expected
-            && let Input::Value(value) = found
-            && let Some(&copy_at) = K::copies(self.dataflow).get(&value)
-        {
-            let copy = self
-                .draft
-                .tasks
-                .operation(copy_at)
-                .and_then(Operation::as_duplicate::<K>)
-                .expect("copies names a copy");
-            self.claimed.insert(copy_at);
-            found = copy.input;
-        }
+        let found = if super::is_in_place(port_kind) && found != expected {
+            self.through_copy::<K>(found)
+        } else {
+            found
+        };
         if found == expected {
             Ok(())
         } else {
@@ -241,23 +263,7 @@ impl Wiring<'_> {
             .expect("an output of the graph");
         let slack = self.derived.output_slack(output);
         let expected = match output_line(self.topology, output) {
-            Some(line) if slack > 0 => {
-                if let AudioLineSource::Output(_) = line {
-                    let values: Vec<ValueId<AudioSignal>> =
-                        AudioSignal::sources(self.topology, port)
-                            .into_iter()
-                            .map(|from| self.value_of::<AudioSignal>(from, port))
-                            .collect::<Result<_, _>>()?;
-                    self.sum_value::<AudioSignal>(port, &values)?;
-                }
-                let tap = self.dataflow.audio_taps.get(&(line, slack, ())).ok_or(
-                    VerifyError::MissingDelay {
-                        line: AnyLineSource::Audio(line),
-                        length: Samples::new(slack),
-                    },
-                )?;
-                Input::Value(tap.output)
-            }
+            Some(line) if slack > 0 => self.delayed_output(port, line, slack)?,
             _ => self.expected::<AudioSignal>(port, width)?,
         };
         if found == expected {
@@ -269,5 +275,32 @@ impl Wiring<'_> {
                 found: AudioSignal::reading(found),
             })
         }
+    }
+
+    /// What the output whose sink is `port` reads when it has slack: the delay of `slack` frames on
+    /// `line`. An output with several wires reads the delay of the sum of its wires, which is
+    /// checked here.
+    fn delayed_output(
+        &mut self,
+        port: Port<tutti_graph_node::AudioSink>,
+        line: AudioLineSource,
+        slack: usize,
+    ) -> Result<Input<AudioSignal>, VerifyError> {
+        if let AudioLineSource::Output(_) = line {
+            let values: Vec<ValueId<AudioSignal>> = AudioSignal::sources(self.topology, port)
+                .into_iter()
+                .map(|from| self.value_of::<AudioSignal>(from, port))
+                .collect::<Result<_, _>>()?;
+            self.sum_value::<AudioSignal>(port, &values)?;
+        }
+        let tap =
+            self.dataflow
+                .audio_taps
+                .get(&(line, slack, ()))
+                .ok_or(VerifyError::MissingDelay {
+                    line: AnyLineSource::Audio(line),
+                    length: Samples::new(slack),
+                })?;
+        Ok(Input::Value(tap.output))
     }
 }

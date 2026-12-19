@@ -11,13 +11,19 @@ use tutti_units::Samples;
 /// under its key is another node.
 pub(crate) type Added = BTreeMap<NodeKey, u64>;
 
+/// The adds of the two nodes of a wire.
+#[derive(Clone, Copy, Debug)]
+struct Adds {
+    source: u64,
+    sink: u64,
+}
+
 /// A connected event wire of the plan last sent.
 #[derive(Clone, Copy, Debug)]
 struct Connected {
     from: Port<EventSource>,
     to: Port<EventSink>,
-    /// The adds of its source's node and of its sink's node.
-    nodes: (u64, u64),
+    adds: Adds,
     length: Samples,
     /// The rate of its source in that plan: the most events its sink got over it in a window.
     rate: Rate,
@@ -87,6 +93,11 @@ impl Wires {
 
     /// The wires of the plan of `generation` over `topology`, whose nodes are `added`, at `frames`
     /// rendered, for blocks of at most `largest` frames. The plan last sent is `last`.
+    ///
+    /// Three steps, each over the state of the plan last sent: the retired wires that still deliver
+    /// stay retired ([`Self::still_retiring`]); the connected wires that stay as they were keep
+    /// their `since`, and the rest retire ([`Self::retire_changed`]); the wires of the new plan are
+    /// connected ([`connect_wires`]).
     pub(crate) fn next(
         &self,
         topology: &Topology,
@@ -96,25 +107,39 @@ impl Wires {
         frames: u64,
         largest: Samples,
     ) -> Next {
-        let timing = topology.timing();
-        let length = |wire: Wire| timing.slack(Site::Wire(wire)).unwrap_or(Samples::ZERO);
-        let down = down(topology, &length);
-        let latency = |node: NodeKey| {
-            topology
-                .declaration(node)
-                .map_or(0, |declaration| declaration.latency().get().get())
+        let plan = NextPlan {
+            topology,
+            added,
+            down: down(topology),
         };
-        let mut retiring: Vec<Retiring> = Vec::new();
+        let mut retiring = self.still_retiring(&plan, frames, largest);
+        let kept = self.retire_changed(&plan, last, generation, &mut retiring);
+        let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &retiring);
+        Next {
+            lifetimes,
+            connected,
+            retiring,
+            down: plan.down,
+        }
+    }
+
+    /// The retired wires that can still have an event in the graph at `frames`, each with its `down`
+    /// and `end` brought up to date.
+    ///
+    /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
+    /// has not been adopted yet stays; one that has stays until `end`, which only ever grows.
+    fn still_retiring(&self, plan: &NextPlan, frames: u64, largest: Samples) -> Vec<Retiring> {
+        let mut retiring = Vec::new();
         for old in &self.retiring {
             let mut old = *old;
             let node = old.wire.to().node;
-            if added.get(&node) != Some(&old.sink) {
+            if plan.added.get(&node) != Some(&old.sink) {
                 continue;
             }
-            old.down = old.down.max(down.get(&node).copied().unwrap_or(0));
-            if let Some(start) = old.adopted_at {
-                let end = start
-                    .saturating_add(as_u64(latency(node)))
+            old.down = old.down.max(plan.down_of(node));
+            if let Some(adopted_at) = old.adopted_at {
+                let end = adopted_at
+                    .saturating_add(as_u64(plan.latency(node)))
                     .saturating_add(as_u64(old.wire.length().get()))
                     .saturating_add(as_u64(old.down))
                     .saturating_add(as_u64(largest.get()));
@@ -125,68 +150,63 @@ impl Wires {
             }
             retiring.push(old);
         }
-        let mut kept: BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> = BTreeMap::new();
+        retiring
+    }
+
+    /// Sorts the connected wires of the plan last sent: a wire the new plan has as it was (same
+    /// ends, same nodes, same length) is returned with its `since`; any other whose sink node is
+    /// still the same is pushed onto `retiring`, replaced by `generation`. A wire whose sink node
+    /// changed is dropped.
+    fn retire_changed(
+        &self,
+        plan: &NextPlan,
+        last: Generation,
+        generation: Generation,
+        retiring: &mut Vec<Retiring>,
+    ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
+        let mut kept = BTreeMap::new();
         for wire in &self.connected {
             let same = Wire::Event {
                 from: wire.from,
                 to: wire.to,
             };
-            let nodes = (added.get(&wire.from.node), added.get(&wire.to.node));
-            if topology.contains_wire(same)
-                && nodes == (Some(&wire.nodes.0), Some(&wire.nodes.1))
-                && length(same) == wire.length
-            {
+            let same_sink = plan.added.get(&wire.to.node) == Some(&wire.adds.sink);
+            let same_nodes =
+                same_sink && plan.added.get(&wire.from.node) == Some(&wire.adds.source);
+            if plan.topology.contains_wire(same) && same_nodes && plan.length(same) == wire.length {
                 kept.insert((wire.from, wire.to), wire.since);
-            } else if nodes.1 == Some(&wire.nodes.1) {
-                retiring.push(Retiring {
-                    wire: RetiredWire::new(
-                        wire.from,
-                        wire.to,
-                        wire.length,
-                        wire.rate,
-                        Some(wire.since),
-                        last,
-                    ),
-                    sink: wire.nodes.1,
-                    replaced_by: generation,
-                    adopted_at: None,
-                    down: [&self.down, &down]
-                        .into_iter()
-                        .filter_map(|down| down.get(&wire.to.node).copied())
-                        .max()
-                        .unwrap_or(0),
-                    end: 0,
-                });
+            } else if same_sink {
+                retiring.push(self.retire(wire, plan, last, generation));
             }
         }
-        let mut lifetimes = Lifetimes::new();
-        let mut connected = Vec::new();
-        for wire in topology.wires() {
-            let Wire::Event { from, to } = wire else {
-                continue;
-            };
-            let since = kept.get(&(from, to)).copied().unwrap_or(generation);
-            lifetimes.set_since(from, to, since);
-            connected.push(Connected {
-                from,
-                to,
-                nodes: (
-                    added.get(&from.node).copied().unwrap_or(0),
-                    added.get(&to.node).copied().unwrap_or(0),
-                ),
-                length: length(wire),
-                rate: Rate::ZERO,
-                since,
-            });
-        }
-        for retiring in &retiring {
-            lifetimes.retire(retiring.wire);
-        }
-        Next {
-            lifetimes,
-            connected,
-            retiring,
-            down,
+        kept
+    }
+
+    /// `wire` as a retired wire of the plan last sent, `last`, replaced by `generation`. Its `down`
+    /// is the longer of its path in the plan last sent and in the new one.
+    fn retire(
+        &self,
+        wire: &Connected,
+        plan: &NextPlan,
+        last: Generation,
+        generation: Generation,
+    ) -> Retiring {
+        let node = wire.to.node;
+        let before = self.down.get(&node).copied().unwrap_or(0);
+        Retiring {
+            wire: RetiredWire::new(
+                wire.from,
+                wire.to,
+                wire.length,
+                wire.rate,
+                Some(wire.since),
+                last,
+            ),
+            sink: wire.adds.sink,
+            replaced_by: generation,
+            adopted_at: None,
+            down: before.max(plan.down_of(node)),
+            end: 0,
         }
     }
 
@@ -201,29 +221,112 @@ impl Wires {
     }
 }
 
+/// The plan being made by [`Wires::next`]: its topology, the adds of its nodes and the longest path
+/// after each node.
+struct NextPlan<'a> {
+    topology: &'a Topology,
+    added: &'a Added,
+    down: BTreeMap<NodeKey, usize>,
+}
+
+impl NextPlan<'_> {
+    /// The length of `wire`: its slack, in frames.
+    fn length(&self, wire: Wire) -> Samples {
+        slack(self.topology, wire)
+    }
+
+    /// The latency of `node`, in frames; 0 for a node the graph does not have.
+    fn latency(&self, node: NodeKey) -> usize {
+        latency(self.topology, node)
+    }
+
+    /// The longest path after `node`; 0 for a node with no event wire out.
+    fn down_of(&self, node: NodeKey) -> usize {
+        self.down.get(&node).copied().unwrap_or(0)
+    }
+}
+
+/// The event wires of `plan` as connected wires, with the `since` of each: the one in `kept` when
+/// the wire is there, else `generation`. The lifetimes state those `since`, and each of `retiring`.
+fn connect_wires(
+    plan: &NextPlan,
+    kept: &BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
+    generation: Generation,
+    retiring: &[Retiring],
+) -> (Lifetimes, Vec<Connected>) {
+    let add = |node: NodeKey| plan.added.get(&node).copied().unwrap_or(0);
+    let mut lifetimes = Lifetimes::new();
+    let mut connected = Vec::new();
+    for wire in plan.topology.wires() {
+        let Wire::Event { from, to } = wire else {
+            continue;
+        };
+        let since = kept.get(&(from, to)).copied().unwrap_or(generation);
+        lifetimes.set_since(from, to, since);
+        connected.push(Connected {
+            from,
+            to,
+            adds: Adds {
+                source: add(from.node),
+                sink: add(to.node),
+            },
+            length: plan.length(wire),
+            rate: Rate::ZERO,
+            since,
+        });
+    }
+    for retiring in retiring {
+        lifetimes.retire(retiring.wire);
+    }
+    (lifetimes, connected)
+}
+
+/// The slack of `wire` in `topology`; zero for a wire it does not time.
+fn slack(topology: &Topology, wire: Wire) -> Samples {
+    topology
+        .timing()
+        .slack(Site::Wire(wire))
+        .unwrap_or(Samples::ZERO)
+}
+
+/// The latency of `node` in `topology`, in frames; 0 for a node it does not have.
+fn latency(topology: &Topology, node: NodeKey) -> usize {
+    topology
+        .declaration(node)
+        .map_or(0, |declaration| declaration.latency().get().get())
+}
+
+/// An event wire with the nodes at its two ends.
+struct EventWire {
+    wire: Wire,
+    from: NodeKey,
+    to: NodeKey,
+}
+
 /// For each node of `topology`, the longest path after it of event wires and nodes: each wire's
-/// `length` and the latency of the node it ends at.
-fn down(topology: &Topology, length: &impl Fn(Wire) -> Samples) -> BTreeMap<NodeKey, usize> {
+/// length and the latency of the node it ends at.
+fn down(topology: &Topology) -> BTreeMap<NodeKey, usize> {
     let mut down: BTreeMap<NodeKey, usize> = BTreeMap::new();
-    let wires: Vec<(Wire, NodeKey, NodeKey)> = topology
+    let wires: Vec<EventWire> = topology
         .wires()
         .filter_map(|wire| match wire {
-            Wire::Event { from, to } => Some((wire, from.node, to.node)),
+            Wire::Event { from, to } => Some(EventWire {
+                wire,
+                from: from.node,
+                to: to.node,
+            }),
             Wire::Audio { .. } => None,
         })
         .collect();
     for node in topology.order().into_iter().rev() {
         let longest = wires
             .iter()
-            .filter(|&&(_, from, _)| from == node)
-            .map(|&(wire, _, to)| {
-                let latency = topology
-                    .declaration(to)
-                    .map_or(0, |declaration| declaration.latency().get().get());
-                length(wire)
+            .filter(|out| out.from == node)
+            .map(|out| {
+                slack(topology, out.wire)
                     .get()
-                    .saturating_add(latency)
-                    .saturating_add(down.get(&to).copied().unwrap_or(0))
+                    .saturating_add(latency(topology, out.to))
+                    .saturating_add(down.get(&out.to).copied().unwrap_or(0))
             })
             .max()
             .unwrap_or(0);
