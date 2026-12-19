@@ -4,10 +4,10 @@ use std::io;
 use std::panic::resume_unwind;
 
 use crate::cell::{ExclusiveCell, ExclusiveGuard};
-use crate::dispatch::{Dispatch, PanicSlot};
+use crate::dispatch::{BlockShared, Dispatch, PanicSlot, Worker};
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
 use crate::schedule::{Schedule, TaskIndex};
-use crate::state::{BroadcastState, INSIDE_ONE, Phase};
+use crate::state::{BroadcastState, ONE_INSIDE, Phase};
 use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot};
 
 /// A pool that cannot be built.
@@ -273,7 +273,7 @@ impl Registry {
         struct Leave<'a>(&'a Registry);
         impl Drop for Leave<'_> {
             fn drop(&mut self) {
-                self.0.state.0.fetch_sub(INSIDE_ONE, Ordering::Release);
+                self.0.state.0.fetch_sub(ONE_INSIDE, Ordering::Release);
             }
         }
         let _leave = Leave(self);
@@ -337,7 +337,7 @@ impl Drop for Latch<'_> {
         registry.job.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.schedule
             .live()
-            .finish(self.schedule, registry.dispatch.aborted());
+            .release(self.schedule, registry.dispatch.is_aborted());
         let idle_state = BroadcastState::new(Phase::Idle, self.epoch, 0);
         registry.state.0.store(idle_state.pack(), Ordering::Release);
     }
@@ -446,14 +446,18 @@ impl ThreadPool {
         let registry = &*self.registry;
         let participants = registry.threads.len();
         let work = |participant: usize, role: Role, slot: Option<&ThreadSlot>| {
-            registry.dispatch.work(
-                participant,
-                role,
-                slot,
-                &registry.threads,
-                schedule,
-                &registry.spin,
-                &registry.panics,
+            registry.dispatch.execute_tasks(
+                &Worker {
+                    participant,
+                    role,
+                    slot,
+                },
+                &BlockShared {
+                    threads: &registry.threads,
+                    schedule,
+                    budget: &registry.spin,
+                    panics: &registry.panics,
+                },
                 &enter,
             );
         };
@@ -465,7 +469,7 @@ impl ThreadPool {
             "for_each runs on an idle pool"
         );
         let epoch = idle.epoch.wrapping_add(1);
-        schedule.live().claim();
+        schedule.live().acquire();
         // The latch exists before anything of this block is visible to a worker: whatever
         // unwinds from here on, its drop waits for every worker inside, clears the job, puts the
         // schedule back and leaves the pool `Idle`, so no worker outlives the job on this stack.
@@ -475,7 +479,7 @@ impl ThreadPool {
             epoch,
         };
         registry.dispatch.begin();
-        schedule.live().begin(schedule);
+        schedule.live().reset(schedule);
         // The lifetime of the job is erased to put it in the atomic; the latch keeps the
         // pointer from outliving it.
         registry.job.store(

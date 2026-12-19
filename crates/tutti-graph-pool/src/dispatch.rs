@@ -4,7 +4,7 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
-use crate::schedule::{Schedule, TaskIndex};
+use crate::schedule::{Live, Schedule, TaskIndex};
 use crate::sync::{AtomicBool, Exclusive, Ordering, ThreadSlot};
 
 type Payload = Box<dyn Any + Send>;
@@ -56,6 +56,23 @@ impl PanicSlot {
     }
 }
 
+/// One thread of a block: its participant number, its role, and, for a worker, its own slot.
+pub(crate) struct Worker<'a> {
+    pub(crate) participant: usize,
+    pub(crate) role: Role,
+    /// The worker's own slot, which it sleeps on; the caller has none.
+    pub(crate) slot: Option<&'a ThreadSlot>,
+}
+
+/// What every thread of a block shares: the pool's slots, whom a push wakes, the schedule, the idle budget and
+/// the slot for the first panic.
+pub(crate) struct BlockShared<'a> {
+    pub(crate) threads: &'a [ThreadSlot],
+    pub(crate) schedule: &'a Schedule,
+    pub(crate) budget: &'a SpinBudget,
+    pub(crate) panics: &'a PanicSlot,
+}
+
 /// The flag of a block that a task panicked, and the loop every thread of the block runs.
 ///
 /// A task becomes ready when the last of its predecessors finishes: that thread owns it, and
@@ -74,81 +91,113 @@ impl Dispatch {
     }
 
     /// Whether a task of the block panicked.
-    pub(crate) fn aborted(&self) -> bool {
+    pub(crate) fn is_aborted(&self) -> bool {
         self.aborted.load(Ordering::Acquire)
     }
 
     /// Takes and runs tasks until every task of the block has finished or the block aborts. A
-    /// worker (`slot` is its own) that spends its idle budget sleeps; `threads` are the pool's
-    /// slots, whom a push wakes. `enter` is called once, with `participant`, when the thread
-    /// starts on the block, and the task runner it returns is used for every task the thread runs
-    /// and dropped when the thread leaves the block.
-    pub(crate) fn work<W: FnMut(TaskIndex)>(
+    /// worker that spends its idle budget sleeps on its slot. `enter` is called once, with the
+    /// worker's participant number, when the thread starts on the block, and the task runner it
+    /// returns is used for every task the thread runs and dropped when the thread leaves the block.
+    pub(crate) fn execute_tasks<W: FnMut(TaskIndex)>(
         &self,
-        participant: usize,
-        role: Role,
-        slot: Option<&ThreadSlot>,
-        threads: &[ThreadSlot],
-        schedule: &Schedule,
-        budget: &SpinBudget,
-        panics: &PanicSlot,
+        worker: &Worker<'_>,
+        block: &BlockShared<'_>,
         enter: impl FnOnce(usize) -> W,
     ) {
         // A panic of `enter` is a task's panic: kept, and the block aborts.
-        let mut run = match catch_unwind(AssertUnwindSafe(|| enter(participant))) {
+        let mut run = match catch_unwind(AssertUnwindSafe(|| enter(worker.participant))) {
             Ok(run) => run,
             Err(payload) => {
-                panics.store(payload);
-                self.aborted.store(true, Ordering::Release);
+                self.abort(block.panics, payload);
                 return;
             }
         };
-        let live = schedule.live();
-        let mut spin_wait = SpinWait::new(role, budget, live.remaining().load(Ordering::Relaxed));
+        let live = block.schedule.live();
+        let mut spin_wait = SpinWait::new(
+            worker.role,
+            block.budget,
+            live.unfinished_tasks().load(Ordering::Relaxed),
+        );
         // The task this thread continues with: the ready successor of the one it finished.
-        let mut next = None;
-        loop {
-            if self.aborted() {
-                return;
-            }
-            let task = match next.take() {
-                Some(task) => task,
-                None => match live.queue().pop() {
-                    Some(task) => task,
-                    None => {
-                        // `Acquire` pairs with the `AcqRel` decrement of every finished task:
-                        // at 0, every task's writes happen before this read.
-                        let remaining = live.remaining().load(Ordering::Acquire);
-                        if remaining == 0 {
-                            return;
-                        }
-                        if spin_wait.spin(remaining) == SpinStep::Park {
-                            if let Some(slot) = slot {
-                                slot.sleep(|| {
-                                    live.queue().has_items()
-                                        || live.remaining().load(Ordering::Relaxed) == 0
-                                        || self.aborted()
-                                });
-                            }
-                            spin_wait.reset(remaining);
-                        }
-                        continue;
-                    }
-                },
-            };
+        let mut continuing = None;
+        while let Some(task) = self.next_task(worker, live, &mut spin_wait, continuing.take()) {
             spin_wait.reset(0);
-            let step = catch_unwind(AssertUnwindSafe(|| {
+            let finished = catch_unwind(AssertUnwindSafe(|| {
                 run(TaskIndex::new(task));
-                finish_task(schedule, threads, task)
+                finish_and_release_successors(block.schedule, block.threads, task)
             }));
-            match step {
-                Ok(successor) => next = successor,
+            match finished {
+                Ok(successor) => continuing = successor,
                 Err(payload) => {
-                    panics.store(payload);
-                    self.aborted.store(true, Ordering::Release);
+                    self.abort(block.panics, payload);
                     return;
                 }
             }
+        }
+    }
+
+    /// Keeps the first panic of the block and makes every thread leave.
+    fn abort(&self, panics: &PanicSlot, payload: Payload) {
+        panics.store(payload);
+        self.aborted.store(true, Ordering::Release);
+    }
+
+    /// The task the thread runs next: `continuing`, else one from the queue; when there is none it spins, and a
+    /// worker whose budget is spent sleeps. `None` when the block is done or aborted.
+    fn next_task(
+        &self,
+        worker: &Worker<'_>,
+        live: &Live,
+        spin_wait: &mut SpinWait,
+        mut continuing: Option<u32>,
+    ) -> Option<u32> {
+        loop {
+            if self.is_aborted() {
+                return None;
+            }
+            if let Some(task) = continuing.take().or_else(|| live.queue().pop()) {
+                return Some(task);
+            }
+            // `Acquire` pairs with the `AcqRel` decrement of every finished task:
+            // at 0, every task's writes happen before this read.
+            let remaining = live.unfinished_tasks().load(Ordering::Acquire);
+            if remaining == 0 {
+                return None;
+            }
+            if spin_wait.spin(remaining) == SpinStep::Park {
+                if let Some(slot) = worker.slot {
+                    slot.sleep(|| {
+                        live.queue().has_items()
+                            || live.unfinished_tasks().load(Ordering::Relaxed) == 0
+                            || self.is_aborted()
+                    });
+                }
+                spin_wait.reset(remaining);
+            }
+        }
+    }
+}
+
+/// The ready successor of highest priority a finished task has found so far.
+struct HighestPriority {
+    task: Option<u32>,
+}
+
+impl HighestPriority {
+    /// Offers the ready `task`: it becomes the highest when its priority is above the current one's (the first of
+    /// equals stays). Returns the task that is not the highest, for the caller to queue.
+    fn offer(&mut self, schedule: &Schedule, task: u32) -> Option<u32> {
+        match self.task {
+            None => {
+                self.task = Some(task);
+                None
+            }
+            Some(current) if schedule.priority_of(task) > schedule.priority_of(current) => {
+                self.task = Some(task);
+                Some(current)
+            }
+            Some(_) => Some(task),
         }
     }
 }
@@ -156,14 +205,18 @@ impl Dispatch {
 /// Counts `task`'s successors down after it ran; returns the ready one of highest priority (the
 /// first of equals) for the caller to continue with and queues the other ready ones. Then counts
 /// the task finished.
-fn finish_task(schedule: &Schedule, threads: &[ThreadSlot], task: u32) -> Option<u32> {
+fn finish_and_release_successors(
+    schedule: &Schedule,
+    threads: &[ThreadSlot],
+    task: u32,
+) -> Option<u32> {
     let live = schedule.live();
-    let mut best: Option<u32> = None;
+    let mut highest = HighestPriority { task: None };
     let mut queued = 0usize;
     for &successor in schedule.successor_slice(task) {
         // `AcqRel`: releases this task's writes to the thread that takes the successor, and
         // acquires those of the predecessors that decremented before.
-        let Some(pending) = live.pending(successor) else {
+        let Some(pending) = live.unmet_predecessors(successor) else {
             continue;
         };
         if pending.fetch_sub(1, Ordering::AcqRel) != 1 {
@@ -171,24 +224,15 @@ fn finish_task(schedule: &Schedule, threads: &[ThreadSlot], task: u32) -> Option
         }
         // This thread owns the successor, and no other decrement of it can arrive this block.
         pending.store(schedule.predecessor_count_of(successor), Ordering::Relaxed);
-        let ready = match best {
-            Some(current) if schedule.priority_of(successor) > schedule.priority_of(current) => {
-                best = Some(successor);
-                current
-            }
-            Some(_) => successor,
-            None => {
-                best = Some(successor);
-                continue;
-            }
-        };
-        assert!(live.queue().push(ready).is_ok(), "a push is never refused");
-        queued += 1;
+        if let Some(ready) = highest.offer(schedule, successor) {
+            assert!(live.queue().push(ready).is_ok(), "a push is never refused");
+            queued += 1;
+        }
     }
     // A queued task is waited for by at most one sleeper each.
     ThreadSlot::wake(threads, queued);
-    live.remaining().fetch_sub(1, Ordering::AcqRel);
-    best
+    live.unfinished_tasks().fetch_sub(1, Ordering::AcqRel);
+    highest.task
 }
 
 #[cfg(all(test, loom))]
@@ -264,9 +308,9 @@ mod loom_tests {
             let dispatch = Arc::new(Dispatch::default());
             let budget = Arc::new(SpinBudget::new(StepClock::new(Duration::from_micros(1))));
             let panics = Arc::new(PanicSlot::default());
-            schedule.live().claim();
+            schedule.live().acquire();
             dispatch.begin();
-            schedule.live().begin(&schedule);
+            schedule.live().reset(&schedule);
             let other = {
                 let (schedule, cells, dispatch, budget, panics) = (
                     Arc::clone(&schedule),
@@ -276,26 +320,34 @@ mod loom_tests {
                     Arc::clone(&panics),
                 );
                 loom::thread::spawn(move || {
-                    dispatch.work(
-                        1,
-                        Role::Caller,
-                        None,
-                        &[],
-                        &schedule,
-                        &budget,
-                        &panics,
+                    dispatch.execute_tasks(
+                        &Worker {
+                            participant: 1,
+                            role: Role::Caller,
+                            slot: None,
+                        },
+                        &BlockShared {
+                            threads: &[],
+                            schedule: &schedule,
+                            budget: &budget,
+                            panics: &panics,
+                        },
                         |_| |task| cells.run(task),
                     );
                 })
             };
-            dispatch.work(
-                0,
-                Role::Caller,
-                None,
-                &[],
-                &schedule,
-                &budget,
-                &panics,
+            dispatch.execute_tasks(
+                &Worker {
+                    participant: 0,
+                    role: Role::Caller,
+                    slot: None,
+                },
+                &BlockShared {
+                    threads: &[],
+                    schedule: &schedule,
+                    budget: &budget,
+                    panics: &panics,
+                },
                 |_| |task| cells.run(task),
             );
             other.join().unwrap();
@@ -303,19 +355,19 @@ mod loom_tests {
                 assert_eq!(runs.load(Ordering::Relaxed), 1);
             }
             let live = schedule.live();
-            assert_eq!(live.remaining().load(Ordering::Relaxed), 0);
+            assert_eq!(live.unfinished_tasks().load(Ordering::Relaxed), 0);
             for task in 0..schedule.len() as u32 {
                 assert_eq!(
-                    live.pending(task)
+                    live.unmet_predecessors(task)
                         .map(|pending| pending.load(Ordering::Relaxed)),
                     Some(schedule.predecessor_count_of(task)),
                     "the counter of task {task} is not back at predecessor_counts"
                 );
             }
             assert!(live.queue().pop().is_none());
-            assert!(!dispatch.aborted());
+            assert!(!dispatch.is_aborted());
             assert!(panics.take().is_none());
-            live.finish(&schedule, false);
+            live.release(&schedule, false);
         });
     }
 

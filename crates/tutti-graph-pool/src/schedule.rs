@@ -345,7 +345,7 @@ impl Live {
     /// # Panics
     ///
     /// If another `for_each` uses the schedule.
-    pub(crate) fn claim(&self) {
+    pub(crate) fn acquire(&self) {
         assert!(
             !self.busy.swap(true, Ordering::Acquire),
             "a schedule serves one for_each at a time"
@@ -354,7 +354,7 @@ impl Live {
 
     /// Starts the block: `remaining` is every task, and the roots are ready. The caller makes
     /// both visible to the workers with the `Release` store that opens the block.
-    pub(crate) fn begin(&self, schedule: &Schedule) {
+    pub(crate) fn reset(&self, schedule: &Schedule) {
         self.remaining
             .0
             .store(schedule.len() as u32, Ordering::Relaxed);
@@ -365,7 +365,7 @@ impl Live {
 
     /// Ends the block: after a block that aborted, puts every counter back and empties the queue;
     /// then frees the schedule. No thread is inside the block.
-    pub(crate) fn finish(&self, schedule: &Schedule, aborted: bool) {
+    pub(crate) fn release(&self, schedule: &Schedule, aborted: bool) {
         if aborted {
             while self.queue.pop().is_some() {}
             for (task, pending) in self.pending.iter().enumerate() {
@@ -380,11 +380,11 @@ impl Live {
     }
 
     /// The counter of the predecessors of `task` not yet finished, `None` for a task the schedule does not have.
-    pub(crate) fn pending(&self, task: u32) -> Option<&AtomicU32> {
+    pub(crate) fn unmet_predecessors(&self, task: u32) -> Option<&AtomicU32> {
         self.pending.get(task as usize)
     }
 
-    pub(crate) fn remaining(&self) -> &AtomicU32 {
+    pub(crate) fn unfinished_tasks(&self) -> &AtomicU32 {
         &self.remaining.0
     }
 
@@ -558,15 +558,15 @@ mod tests {
         let schedule = diamond();
         let copy = schedule.clone();
         assert_eq!(copy, schedule);
-        schedule.live().claim();
-        copy.live().claim();
+        schedule.live().acquire();
+        copy.live().acquire();
     }
 
     #[test]
     #[should_panic(expected = "one for_each at a time")]
     fn a_schedule_in_use_is_refused_a_second_claim() {
         let schedule = diamond();
-        schedule.live().claim();
-        schedule.live().claim();
+        schedule.live().acquire();
+        schedule.live().acquire();
     }
 }
