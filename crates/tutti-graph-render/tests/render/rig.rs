@@ -1,0 +1,207 @@
+//! A graph built on the public API: a topology, its nodes' states, the memory and the renderer.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tutti_buffers::{ChannelMap, Float, MaxBlock};
+use tutti_graph_memory::Memory;
+use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSource};
+use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
+use tutti_graph_plan::{Strategy, Weights, compile};
+use tutti_graph_pool::ThreadPoolBuilder;
+use tutti_graph_render::{Control, Instance, NodeHandle, NodeMetrics, NodeState, Renderer};
+use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
+use tutti_rt_log::{LevelFilter, MaxLevel, Record};
+use tutti_rt_seqlock::Generation;
+use tutti_units::{SampleRate, Samples};
+
+/// The largest block of every rig.
+pub(crate) const BLOCK: usize = 16;
+
+/// A processor made of a closure.
+pub(crate) struct FnProcessor<P>(pub(crate) P);
+
+impl<P: FnMut(&mut Io<'_, '_, f32>) + Send> Processor<f32> for FnProcessor<P> {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        (self.0)(io);
+    }
+}
+
+pub(crate) struct Rig {
+    pub(crate) topology: Topology,
+    nodes: BTreeMap<NodeKey, NodeHandle<f32>>,
+    pub(crate) metrics: BTreeMap<NodeKey, NodeMetrics>,
+    memory: Memory,
+    pub(crate) renderer: Renderer<f32>,
+    pub(crate) control: Control<f32>,
+    config: RenderConfig,
+    generation: u32,
+}
+
+pub(crate) fn config() -> RenderConfig {
+    RenderConfig::new(
+        SampleRate::HZ_48000,
+        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+    )
+}
+
+impl Rig {
+    /// A rig whose pool has `workers` threads besides the caller.
+    pub(crate) fn new(workers: usize) -> Self {
+        // Each worker runs on a std thread until the pool, which the renderer owns, is dropped.
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .spawn_handler(|worker| {
+                std::thread::Builder::new()
+                    .name(worker.name())
+                    .spawn(move || worker.run())
+                    .map(drop)
+            })
+            .build()
+            .unwrap();
+        let level = Arc::new(MaxLevel::new(LevelFilter::TRACE));
+        let (renderer, control) = Renderer::new(pool, config(), level, 64);
+        Self {
+            topology: Topology::new(),
+            nodes: BTreeMap::new(),
+            metrics: BTreeMap::new(),
+            memory: Memory::new(),
+            renderer,
+            control,
+            config: config(),
+            generation: 0,
+        }
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        key: u64,
+        declaration: Declaration,
+        processor: impl Processor<f32> + 'static,
+    ) -> NodeKey {
+        let key = NodeKey::new(key);
+        self.topology.add_node(key, declaration).unwrap();
+        let (state, metrics) = NodeState::new(Box::new(processor));
+        self.nodes.insert(key, state.into_handle());
+        self.metrics.insert(key, metrics);
+        key
+    }
+
+    pub(crate) fn output(&mut self, key: u64, map: ChannelMap) -> Port<AudioInput> {
+        self.topology.add_output(NodeKey::new(key), map).unwrap()
+    }
+
+    pub(crate) fn audio<S: Into<AudioSource>, K: Into<AudioSink>>(
+        &mut self,
+        from: Port<S>,
+        to: Port<K>,
+    ) {
+        self.topology.connect(Wire::audio(from, to)).unwrap();
+    }
+
+    pub(crate) fn event<S: Into<EventSource>, K: Into<EventSink>>(
+        &mut self,
+        from: Port<S>,
+        to: Port<K>,
+    ) {
+        self.topology.connect(Wire::event(from, to)).unwrap();
+    }
+
+    /// Compiles the topology and sends its instance; frees what the renderer gave back.
+    pub(crate) fn commit(&mut self) -> Generation {
+        while let Some(old) = self.control.take_back() {
+            old.free(&mut self.memory);
+        }
+        self.generation += 1;
+        let generation = Generation::new(self.generation);
+        let plan = compile(&self.topology, &Weights::default(), &Strategy::default()).unwrap();
+        let instance = Instance::new(
+            plan,
+            &self.config,
+            &self.nodes,
+            &mut self.memory,
+            generation,
+        )
+        .unwrap();
+        assert!(
+            self.control.send(Box::new(instance)).is_ok(),
+            "the last instance was adopted"
+        );
+        generation
+    }
+
+    /// Renders `frames` frames and returns each output's frames, channel by channel, by key.
+    pub(crate) fn render(&mut self, frames: usize) -> BTreeMap<NodeKey, Vec<Vec<f32>>> {
+        let mut seen: BTreeMap<NodeKey, Vec<Vec<f32>>> = BTreeMap::new();
+        self.renderer
+            .render(Samples::new(frames), |_, key, planes| {
+                let channels = seen
+                    .entry(key)
+                    .or_insert_with(|| vec![Vec::new(); planes.channels().count()]);
+                for (channel, plane) in channels.iter_mut().zip(planes.iter()) {
+                    channel.extend_from_slice(plane);
+                }
+            });
+        seen
+    }
+
+    /// Renders `frames` frames inside `assert_no_alloc`, with no output read.
+    pub(crate) fn render_without_allocating(&mut self, frames: usize) {
+        let renderer = &mut self.renderer;
+        assert_no_alloc::assert_no_alloc(|| renderer.render(Samples::new(frames), |_, _, _| {}));
+    }
+
+    /// Every record the participants' channels hold.
+    pub(crate) fn records(&mut self) -> Vec<Record> {
+        self.control
+            .log_receivers()
+            .iter_mut()
+            .flat_map(|receiver| receiver.try_iter().collect::<Vec<_>>())
+            .collect()
+    }
+
+    pub(crate) fn node(&self, key: NodeKey) -> &NodeMetrics {
+        &self.metrics[&key]
+    }
+}
+
+/// A declaration of no latency with these ports.
+pub(crate) fn declare() -> tutti_graph_node::DeclarationBuilder {
+    Declaration::new(tutti_units::Latency::new(Samples::ZERO).unwrap())
+}
+
+/// The value a ramp source writes at frame `frame` of channel `channel`.
+pub(crate) fn ramp<F: Float>(frame: u64, channel: usize) -> F {
+    F::from_f32((frame as f32) + 1000.0 * channel as f32)
+}
+
+impl Rig {
+    pub(crate) fn renderer_frames(&self) -> u64 {
+        self.control.metrics().frames_rendered()
+    }
+}
+
+impl Rig {
+    /// The rig's memory.
+    pub(crate) fn memory(&mut self) -> &mut Memory {
+        &mut self.memory
+    }
+
+    /// Frees every instance the renderer gave back.
+    pub(crate) fn free_returned(&mut self) {
+        while let Some(old) = self.control.take_back() {
+            old.free(&mut self.memory);
+        }
+    }
+
+    /// The instance of the topology as it is, built against the rig's memory.
+    pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_memory::AllocError> {
+        let plan = compile(&self.topology, &Weights::default(), &Strategy::default()).unwrap();
+        Instance::new(
+            plan,
+            &self.config,
+            &self.nodes,
+            &mut self.memory,
+            Generation::new(0),
+        )
+    }
+}

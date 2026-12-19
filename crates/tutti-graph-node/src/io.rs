@@ -181,7 +181,7 @@ pub struct PortViews<'b, F: Float> {
     rest: bool,
     /// Whether the events the in-place event ports hold were counted against their rates: once
     /// per table, by the first [`Io::new`] over it.
-    held_counted: bool,
+    stored_counted: bool,
 }
 
 /// A writable event port: its slots, and the count of events stored in them with its rate.
@@ -216,7 +216,7 @@ impl<'b, F: Float> PortViews<'b, F> {
             event_outputs: ArrayVec::new(),
             event_muts: ArrayVec::new(),
             rest: false,
-            held_counted: false,
+            stored_counted: false,
         }
     }
 
@@ -301,8 +301,9 @@ impl<'b, F: Float> PortViews<'b, F> {
     /// Appends the next in-place event port: its `slots` and its `state`, whose count is that of the
     /// events of the port's wires stored in the slots, sorted, and whose rate is its input's plus the
     /// events it adds.
-    /// The node leaves its output there. The events held count against the rate, once, when the
-    /// first [`Io`] over this table is made, so the node's pushes are checked against what is left.
+    /// The node leaves its output there. The events stored there count against the rate, once,
+    /// when the first [`Io`] over this table is made, so the node's pushes are checked against what
+    /// is left.
     ///
     /// # Errors
     ///
@@ -447,13 +448,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         if frames.is_zero() {
             return Err(EmptyBlock);
         }
-        if !views.held_counted {
-            views.held_counted = true;
+        if !views.stored_counted {
+            views.stored_counted = true;
             let start = output.block_start();
             for EventPort { slots, state } in &mut views.event_muts {
                 let (len, rate) = state.parts();
-                let held = slots.get(..*len).unwrap_or(slots);
-                rate.count(held.iter().map(|event| event.offset), start);
+                let stored = slots.get(..*len).unwrap_or(slots);
+                rate.count(stored.iter().map(|event| event.offset), start);
             }
         }
         Ok(Self {

@@ -1,7 +1,7 @@
 //! The claim table of a shared buffer: which of its pieces are borrowed, and how.
 //!
 //! The buffer is cut into pieces at the boundaries it was given; a claim takes every piece its
-//! range meets. A piece is free, held by one writer, or held by a number of readers. Taking a piece
+//! range meets. A piece is free, borrowed by one writer, or borrowed by any number of readers. Taking a piece
 //! is an `Acquire` and giving it up a `Release`, so a claim sees every write of the claims of its
 //! pieces that ended before it. A claim never waits: one that meets a conflicting piece gives back
 //! what it took and is refused.
@@ -96,7 +96,7 @@ impl Claims {
     }
 
     /// Takes the pieces of `range` for writing, or `None`, having taken nothing, when any of them
-    /// is held.
+    /// is borrowed.
     pub(crate) fn write(&self, range: &Range<usize>) -> Option<Pieces> {
         let pieces = self.pieces(range);
         for piece in pieces.clone() {

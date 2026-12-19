@@ -10,7 +10,7 @@ This repository holds the graph: nodes, ports, edges, the compiler from a descri
 
 ## Crates
 
-Dependencies point only down this order; `tutti-graph-plan` and `tutti-graph-render` do not depend on each other.
+Dependencies point only down this order; `tutti-graph-plan` and `tutti-graph-render` do not depend on each other, but for the renderer's tests, which compile the plans they render.
 
 ```
 tutti-graph-pool, tutti-graph-memory                   (the crates with unsafe; they know no graph)
@@ -21,11 +21,11 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 | Level | Crate | What it is | Status |
 |---|---|---|---|
 | 0 | `tutti-graph-pool` | The worker pool: runs a schedule's tasks on the calling thread and on every worker that joins. It knows no graph, has `unsafe` and carries loom models. | built |
-| 0 | `tutti-graph-memory` | A fixed arena of zeroed memory: allocated once, refusing by name when full, with typed buffers that threads borrow by range. It knows no graph, has `unsafe` and carries loom models. | built |
+| 0 | `tutti-graph-memory` | Zeroed memory for real-time use: a fixed `Arena`, refusing by name when full, and a `Memory` of arenas that grows as a `Vec` does under an optional limit, with typed buffers that threads borrow by range. It knows no graph, has `unsafe` and carries loom models. | built |
 | 0 | `tutti-graph-node` | The node interface: `Node`, `Declaration`, ports, `RenderConfig` and the processor an audio thread runs. | built |
 | 1 | `tutti-graph-spec` | The IR (`Topology`: the nodes and wires, and its edits), the `Plan` and the verifier. | built |
 | 2 | `tutti-graph-plan` | The compiler from a `Topology` to a verified plan: pure functions, no I/O, no thread, no `unsafe`. | built |
-| 2 | `tutti-graph-render` | The renderer: runs a verified plan on the audio thread. | not yet built |
+| 2 | `tutti-graph-render` | The renderer: runs a verified plan block by block over the pool, with no allocation, lock or wait on the audio thread. | built but for delay lines |
 | 3 | `tutti-graph` | The library's front: `Graph<F>`, the control half an application adds, connects, removes and commits through, and `Graph::builder()`, which makes it with its audio half, the `Renderer`. | not yet built |
 
 Every graph crate but the pool and the memory carries `#![forbid(unsafe_code)]`.

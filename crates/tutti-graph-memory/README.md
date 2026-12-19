@@ -66,7 +66,7 @@ assert_eq!(memory.capacity(), 0);
    `Arena::free` takes it by value. An allocation that is dropped instead keeps its range
    taken: it is never freed twice and never freed where its arena is not.
 4. **Fresh memory reads as zeros.** A range is zeroed before it is handed out again, and a
-   `Buffer` made from an allocation that held another buffer is zeroed first, so a value of one
+   `Buffer` made from an allocation that another buffer used is zeroed first, so a value of one
    type is never read as another.
 5. **Typed views are sound.** A buffer holds a `T: Zeroable + Copy`, so memory of zeros is a value
    and nothing is dropped. Every range starts on a `UNIT`, and a `T` aligned past a unit is

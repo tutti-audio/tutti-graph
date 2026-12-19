@@ -65,6 +65,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -239,6 +254,12 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rustversion"
@@ -488,6 +509,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-graph-render"
+version = "0.1.0"
+dependencies = [
+ "arrayvec",
+ "assert_no_alloc",
+ "tutti-buffers",
+ "tutti-events",
+ "tutti-graph-memory",
+ "tutti-graph-node",
+ "tutti-graph-plan",
+ "tutti-graph-pool",
+ "tutti-graph-spec",
+ "tutti-rt-log",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+ "tutti-rt-panic",
+ "tutti-rt-seqlock",
+ "tutti-rt-slot",
+ "tutti-ump",
+ "tutti-units",
+ "web-time",
+]
+
+[[package]]
 name = "tutti-graph-spec"
 version = "0.1.0"
 dependencies = [
@@ -525,6 +569,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-log"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+dependencies = [
+ "rtrb",
+ "tracing",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+ "tutti-rt-panic",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-metrics"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+dependencies = [
+ "atomic",
+ "bytemuck",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
 name = "tutti-rt-metrics"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-rt?rev=59db2d614f11884fb067d356eaf842410b0d9cb3#59db2d614f11884fb067d356eaf842410b0d9cb3"
@@ -535,29 +602,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-metrics"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=8c91fc00e99a4d90972bc112c42c1adb4da227ac#8c91fc00e99a4d90972bc112c42c1adb4da227ac"
-dependencies = [
- "atomic",
- "bytemuck",
- "loom",
- "tutti-rt-scope",
-]
-
-[[package]]
 name = "tutti-rt-panic"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=8c91fc00e99a4d90972bc112c42c1adb4da227ac#8c91fc00e99a4d90972bc112c42c1adb4da227ac"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
 dependencies = [
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=8c91fc00e99a4d90972bc112c42c1adb4da227ac)",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
  "tutti-rt-scope",
 ]
 
 [[package]]
 name = "tutti-rt-scope"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=8c91fc00e99a4d90972bc112c42c1adb4da227ac#8c91fc00e99a4d90972bc112c42c1adb4da227ac"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+
+[[package]]
+name = "tutti-rt-seqlock"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+dependencies = [
+ "bytemuck",
+ "loom",
+ "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3)",
+]
+
+[[package]]
+name = "tutti-rt-slot"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=1ccd00613edba7a70db43a69999bd5c71eba3ca3#1ccd00613edba7a70db43a69999bd5c71eba3ca3"
+dependencies = [
+ "crossbeam-queue",
+ "crossbeam-utils",
+ "tutti-rt-scope",
+]
 
 [[package]]
 name = "tutti-test-support"

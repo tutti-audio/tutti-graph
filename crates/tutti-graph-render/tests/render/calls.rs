@@ -1,0 +1,278 @@
+//! A node's call: what it writes reaches the outputs, rest skips it, a panic fuses it, and the
+//! renderer allocates nothing and renders the same at any participant count.
+
+use crate::rig::{BLOCK, FnProcessor, Rig, declare, ramp};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tutti_buffers::ChannelMap;
+use tutti_graph_node::Io;
+use tutti_graph_spec::{NodeKey, Port};
+use tutti_rt_log::Level;
+use tutti_rt_seqlock::Generation;
+
+/// A stereo source that writes `ramp` at each output frame.
+fn ramp_source(rig: &mut Rig, key: u64) -> Port<tutti_graph_node::AudioOutput> {
+    let declaration = declare().audio_output(ChannelMap::STEREO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(
+        key,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let frame = io.output_frame().get();
+            let (_, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(out);
+            for (channel, plane) in planes.iter_mut().enumerate() {
+                for (i, sample) in plane.iter_mut().enumerate() {
+                    *sample = ramp(frame + i as u64, channel);
+                }
+            }
+        }),
+    );
+    Port::new(node, out)
+}
+
+#[test]
+fn a_renderer_with_no_instance_renders_no_output() {
+    let mut rig = Rig::new(0);
+    assert!(rig.render(BLOCK).is_empty());
+    assert_eq!(rig.renderer_frames(), 0);
+}
+
+#[test]
+fn a_source_reaches_its_output_frame_by_frame_across_blocks_of_any_length() {
+    let mut rig = Rig::new(0);
+    let source = ramp_source(&mut rig, 1);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.audio(source, output);
+    rig.commit();
+    // 2.5 blocks: the renderer cuts them as 16, 16 and 8 frames.
+    let frames = BLOCK * 5 / 2;
+    let seen = rig.render(frames);
+    let channels = &seen[&NodeKey::new(9)];
+    for (channel, plane) in channels.iter().enumerate() {
+        let expected: Vec<f32> = (0..frames as u64).map(|f| ramp(f, channel)).collect();
+        assert_eq!(plane, &expected, "channel {channel}");
+    }
+    assert_eq!(rig.renderer_frames(), frames as u64);
+}
+
+#[test]
+fn the_renderer_publishes_the_ticket_of_the_instance_it_runs_once_it_runs_it() {
+    let mut rig = Rig::new(0);
+    let source = ramp_source(&mut rig, 1);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.audio(source, output);
+    let first = rig.commit();
+    assert!(
+        !rig.control
+            .metrics()
+            .adopted_generation()
+            .has_reached(first)
+    );
+    rig.render(BLOCK);
+    assert_eq!(rig.control.metrics().adopted_generation(), first);
+    let second = rig.commit();
+    assert!(
+        !rig.control
+            .metrics()
+            .adopted_generation()
+            .has_reached(second)
+    );
+    rig.render(BLOCK);
+    assert_eq!(rig.control.metrics().adopted_generation(), second);
+    assert!(second.has_reached(Generation::new(first.get())));
+}
+
+/// A node with one input and one output that writes `value`, counts its calls and reports rest.
+fn resting(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> NodeKey {
+    let declaration = declare()
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let calls = Arc::clone(calls);
+    rig.add(
+        key,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(value);
+            io.report_rest();
+        }),
+    )
+}
+
+#[test]
+fn a_node_at_rest_with_silent_inputs_is_not_called_and_its_output_reads_silence() {
+    let mut rig = Rig::new(0);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let node = resting(&mut rig, 1, 7.0, &calls);
+    let declaration = rig.topology.declaration(node).unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    let seen = rig.render(BLOCK * 3);
+    let plane = &seen[&NodeKey::new(9)][0];
+    // Its first call reports rest; its input has no wire, so the next two blocks skip it.
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(rig.control.metrics().skipped_calls(), 2);
+    assert!(plane[..BLOCK].iter().all(|&x| x == 7.0));
+    assert!(plane[BLOCK..].iter().all(|&x| x.to_bits() == 0));
+}
+
+#[test]
+fn an_output_the_node_marks_silent_reads_silence_whatever_it_wrote() {
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(5.0);
+            io.mark_audio_output_silent(out);
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    let seen = rig.render(BLOCK);
+    assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x.to_bits() == 0));
+}
+
+#[test]
+fn a_node_that_panics_is_not_called_again_its_output_reads_silence_and_its_panic_is_logged() {
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let node = rig.add(
+        4,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            if counted.fetch_add(1, Ordering::Relaxed) == 1 {
+                panic!("the second call panics");
+            }
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(1.0);
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    assert!(!rig.node(node).panicked());
+    let seen = rig.render(BLOCK * 3);
+    let plane = &seen[&NodeKey::new(9)][0];
+    assert!(plane[..BLOCK].iter().all(|&x| x == 1.0));
+    assert!(plane[BLOCK..].iter().all(|&x| x.to_bits() == 0));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(rig.node(node).panicked());
+    let records = rig.records();
+    let panics: Vec<_> = records
+        .iter()
+        .filter(|record| record.target() == "tutti_graph")
+        .collect();
+    assert_eq!(panics.len(), 1, "{records:?}");
+    assert_eq!(panics[0].level(), Level::ERROR);
+    assert_eq!(panics[0].source(), node.get());
+    assert_eq!(panics[0].time(), BLOCK as u64);
+}
+
+#[test]
+fn a_record_a_node_logs_names_the_node_and_the_block_it_was_logged_in() {
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(
+        6,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            tutti_rt_log::warn!(port = 3u64, "a warning");
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(0.0);
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    rig.render(BLOCK * 2);
+    let records = rig.records();
+    let times: Vec<u64> = records.iter().map(|record| record.time()).collect();
+    assert_eq!(times, [0, BLOCK as u64], "{records:?}");
+    assert!(records.iter().all(|record| record.source() == node.get()));
+    assert!(records.iter().all(|record| record.message() == "a warning"));
+}
+
+/// A graph of several sources, a chain and a sum, whose samples are not round numbers.
+fn busy(rig: &mut Rig) {
+    let output = rig.output(99, ChannelMap::STEREO);
+    for key in 1..=6u64 {
+        let declaration = declare()
+            .audio_input(ChannelMap::STEREO)
+            .audio_output(ChannelMap::STEREO)
+            .build()
+            .unwrap();
+        let [input] = declaration.audio_inputs().indices().unwrap();
+        let [out] = declaration.audio_outputs().indices().unwrap();
+        let node = rig.add(
+            key,
+            declaration,
+            FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+                let frame = io.output_frame().get();
+                let (inputs, mut outputs) = io.audio();
+                let source = inputs.get(input);
+                let mut planes = outputs.get_mut(out);
+                for (channel, plane) in planes.iter_mut().enumerate() {
+                    for (i, sample) in plane.iter_mut().enumerate() {
+                        let x = source.plane(channel)[i];
+                        let t = (frame + i as u64) as f32 * 0.013 + key as f32 * 0.7;
+                        *sample = x * 0.91 + t.sin() * 0.37;
+                    }
+                }
+            }),
+        );
+        if key > 1 && key % 2 == 0 {
+            rig.audio(
+                Port::new(NodeKey::new(key - 1), out),
+                Port::new(node, input),
+            );
+        }
+        rig.audio(Port::new(node, out), output);
+    }
+}
+
+#[test]
+fn a_render_is_bit_identical_at_any_participant_count() {
+    let mut renders = Vec::new();
+    for workers in [0, 1, 3] {
+        let mut rig = Rig::new(workers);
+        busy(&mut rig);
+        rig.commit();
+        let seen = rig.render(BLOCK * 7 + 5);
+        let bits: Vec<Vec<u32>> = seen[&NodeKey::new(99)]
+            .iter()
+            .map(|plane| plane.iter().map(|x| x.to_bits()).collect())
+            .collect();
+        renders.push(bits);
+    }
+    assert!(renders.iter().all(|render| *render == renders[0]));
+    assert!(renders[0][0].iter().any(|&bits| bits != 0));
+}
+
+#[test]
+fn rendering_allocates_and_frees_nothing() {
+    for workers in [0, 2] {
+        let mut rig = Rig::new(workers);
+        busy(&mut rig);
+        rig.commit();
+        // The block that adopts an instance allocates nothing either.
+        rig.render_without_allocating(BLOCK * 4 + 3);
+        rig.commit();
+        rig.render_without_allocating(BLOCK * 2);
+    }
+}

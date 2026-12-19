@@ -28,10 +28,10 @@ fn a_new_memory_holds_nothing_until_its_first_allocation() {
 #[test]
 fn each_new_arena_is_at_least_as_large_as_all_the_others_together() {
     let mut memory = Memory::new();
-    let mut held = Vec::new();
+    let mut allocations = Vec::new();
     for _ in 0..200 {
         let before = (memory.arena_count(), memory.capacity());
-        held.push(memory.allocate(units(100)).unwrap());
+        allocations.push(memory.allocate(units(100)).unwrap());
         if memory.arena_count() > before.0 {
             let added = memory.capacity() - before.1;
             assert!(
@@ -197,13 +197,13 @@ fn an_allocation_freed_by_another_memory_panics() {
 #[test]
 fn an_arena_full_of_allocations_makes_the_memory_grow() {
     let mut memory = Memory::with_capacity(MAX_ALLOCATIONS as usize * 2 * UNIT).unwrap();
-    let held: Vec<_> = (0..MAX_ALLOCATIONS)
+    let allocations: Vec<_> = (0..MAX_ALLOCATIONS)
         .map(|_| memory.allocate(units(1)).unwrap())
         .collect();
     assert_eq!(memory.arena_count(), 1);
     let _one_more = memory.allocate(units(1)).unwrap();
     assert_eq!(memory.arena_count(), 2);
-    drop(held);
+    drop(allocations);
 }
 
 #[test]
@@ -258,10 +258,10 @@ fn arenas_full_of_allocations_under_a_limit_are_refused_as_too_many() {
 #[test]
 fn a_shrink_keeps_an_arena_with_a_live_allocation() {
     let mut memory = Memory::new();
-    let held = memory.allocate(units(4)).unwrap();
+    let allocation = memory.allocate(units(4)).unwrap();
     memory.shrink_to_fit();
     assert_eq!(memory.arena_count(), 1);
-    memory.free(held);
+    memory.free(allocation);
     memory.shrink_to_fit();
     assert_eq!(memory.arena_count(), 0);
 }

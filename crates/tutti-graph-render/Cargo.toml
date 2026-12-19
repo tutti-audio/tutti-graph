@@ -1,0 +1,63 @@
+[package]
+name = "tutti-graph-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The audio half of a tutti graph: runs a verified plan block by block over a thread pool, with no allocation, lock or wait on the audio thread"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "real-time", "graph", "dsp"]
+categories = ["multimedia::audio", "concurrency"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# `Arc`, the pool's threads and the global allocator on the control side: the crate needs std.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The node contract: `Processor`, `Io` and the port views a call is given.
+tutti-graph-node.workspace = true
+# The verified `Plan` an instance runs.
+tutti-graph-spec.workspace = true
+# The memory the values live in, borrowed by range on the audio thread.
+tutti-graph-memory.workspace = true
+# The participants that run a block's tasks, and the cell of a node's state.
+tutti-graph-pool.workspace = true
+# Planes, the views of audio a node reads and writes.
+tutti-buffers.workspace = true
+# `Timed` and the event views.
+tutti-events.workspace = true
+# `Ump`, the payload of an event.
+tutti-ump.workspace = true
+# `Samples`, `Frame` and `Seconds`.
+tutti-units.workspace = true
+# The fuse that stops a node after its first panic.
+tutti-rt-panic.workspace = true
+# The slot that hands an instance to the audio thread and the old one back.
+tutti-rt-slot.workspace = true
+# The metrics the audio thread writes.
+tutti-rt-metrics.workspace = true
+# `Generation`, the ticket of an adopted instance.
+tutti-rt-seqlock.workspace = true
+# The records nodes log, flushed into one channel per participant.
+tutti-rt-log.workspace = true
+# The stack tables of a call.
+arrayvec.workspace = true
+# The time a node's call takes.
+web-time.workspace = true
+
+[dev-dependencies]
+tutti-graph-plan = { path = "../tutti-graph-plan" }
+assert_no_alloc.workspace = true
+
+[[test]]
+name = "render"
+path = "tests/render/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

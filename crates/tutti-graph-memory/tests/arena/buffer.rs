@@ -101,9 +101,9 @@ fn a_buffer_of_zero_sized_values_holds_any_number_and_is_borrowed_by_range() {
     let buffer = crate::take(&mut arena, 1).into_buffer::<()>(usize::MAX);
     assert_eq!(buffer.len(), usize::MAX);
     let shared = buffer.into_shared([10]);
-    let held = shared.borrow_mut(0..5);
+    let borrow = shared.borrow_mut(0..5);
     assert_eq!(shared.borrow(10..usize::MAX).len(), usize::MAX - 10);
     assert!(shared.try_borrow(4..6).is_err());
-    drop(held);
+    drop(borrow);
     arena.free(shared.into_buffer().into_allocation());
 }

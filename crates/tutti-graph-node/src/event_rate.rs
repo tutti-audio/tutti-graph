@@ -48,7 +48,7 @@ impl EventRate {
         }
     }
 
-    /// Counts events already held at `offsets` in a block that starts at `block_start` against the
+    /// Counts events already stored at `offsets` in a block that starts at `block_start` against the
     /// rate, as if each had been pushed.
     pub(crate) fn count(&mut self, offsets: impl Iterator<Item = Samples>, block_start: Frame) {
         for offset in offsets {
@@ -204,13 +204,13 @@ impl<'a> EventWriter<'a> {
         self.events.remaining()
     }
 
-    /// The events held.
+    /// The events stored.
     #[must_use]
     pub fn len(&self) -> usize {
         self.events.len()
     }
 
-    /// Whether no event is held.
+    /// Whether no event is stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
@@ -222,13 +222,13 @@ impl<'a> EventWriter<'a> {
         self.events.frames()
     }
 
-    /// The events held, sorted.
+    /// The events stored, sorted.
     #[must_use]
     pub fn as_events(&self) -> Events<'_, Ump> {
         self.events.as_events()
     }
 
-    /// The values of the events held, to edit in place; their offsets stay.
+    /// The values of the events stored, to edit in place; their offsets stay.
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Ump> {
         self.events.values_mut()
     }

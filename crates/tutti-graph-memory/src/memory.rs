@@ -156,8 +156,9 @@ impl Memory {
     /// Makes sure one range of `len` bytes can be allocated without growing: adds an arena for it,
     /// as [`allocate`](Self::allocate) would, unless an arena already gives a range that long.
     ///
-    /// Unlike `Vec::try_reserve`, it reserves one range, not room beside what is held: two calls
-    /// for `len` reserve one range of `len`, as the first one's arena already gives it.
+    /// Unlike `Vec::try_reserve`, it reserves one range, not room beside the ranges already
+    /// allocated: two calls for `len` reserve one range of `len`, as the first one's arena already
+    /// gives it.
     ///
     /// # Errors
     ///
@@ -206,7 +207,7 @@ impl Memory {
         self.arenas.iter().map(Arena::capacity).sum()
     }
 
-    /// The bytes held by live allocations, in every arena together.
+    /// The bytes of the live allocations, in every arena together.
     #[must_use]
     pub fn allocated(&self) -> usize {
         self.arenas.iter().map(Arena::allocated).sum()
@@ -239,17 +240,17 @@ impl Memory {
             largest_free: self.largest_free(),
         };
         let needed = bin_ceil(units);
-        let held = (self.capacity() / UNIT) as u64;
+        let capacity = (self.capacity() / UNIT) as u64;
         let room = self
             .limit
             .map_or(u64::MAX, |limit| {
-                ((limit / UNIT) as u64).saturating_sub(held)
+                ((limit / UNIT) as u64).saturating_sub(capacity)
             })
             .min(u64::from(u32::MAX));
         if needed > room {
             return Err(no_room);
         }
-        let doubled = needed.max(held).min(room);
+        let doubled = needed.max(capacity).min(room);
         let sizes: &[u64] = if doubled == needed {
             &[needed]
         } else {

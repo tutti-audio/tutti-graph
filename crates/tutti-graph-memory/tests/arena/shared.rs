@@ -39,7 +39,7 @@ fn shared_borrows_of_ranges_that_meet_are_granted_together() {
 fn a_mutable_borrow_refuses_any_borrow_of_a_piece_it_meets() {
     let mut arena = crate::arena(1);
     let shared = shared(&mut arena);
-    let held = shared.borrow_mut(4..8);
+    let borrow = shared.borrow_mut(4..8);
     // 7..9 meets the piece 4..8, and 2..5 meets it too, though neither range is within it.
     assert_eq!(
         shared.try_borrow(7..9).unwrap_err(),
@@ -52,7 +52,7 @@ fn a_mutable_borrow_refuses_any_borrow_of_a_piece_it_meets() {
     // The pieces on either side are free.
     assert!(shared.try_borrow_mut(0..4).is_ok());
     assert!(shared.try_borrow(8..16).is_ok());
-    drop(held);
+    drop(borrow);
     arena.free(shared.into_buffer().into_allocation());
 }
 
@@ -72,11 +72,11 @@ fn a_shared_borrow_refuses_a_mutable_one_of_a_piece_it_meets() {
 fn a_refused_borrow_takes_nothing() {
     let mut arena = crate::arena(1);
     let shared = shared(&mut arena);
-    let held = shared.borrow_mut(8..12);
+    let borrow = shared.borrow_mut(8..12);
     // The refusal meets 0..4 and 4..8 before 8..12: it gives them back.
     assert!(shared.try_borrow_mut(0..16).is_err());
     assert!(shared.try_borrow_mut(0..8).is_ok());
-    drop(held);
+    drop(borrow);
     assert!(shared.try_borrow_mut(0..16).is_ok());
     arena.free(shared.into_buffer().into_allocation());
 }

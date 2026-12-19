@@ -1,0 +1,226 @@
+//! [`Renderer`], the audio half of a graph, and [`Control`], the control side's end of it.
+
+use crate::instance::Instance;
+use crate::run::{Block, Participant};
+use std::sync::Arc;
+use tutti_buffers::{Float, Planes};
+use tutti_graph_node::RenderConfig;
+use tutti_graph_pool::{Locals, ThreadPool};
+use tutti_graph_spec::NodeKey;
+use tutti_rt_log::{MaxLevel, Receiver};
+use tutti_rt_metrics::{Gauge, GaugeWriter, SharedCounter, gauge};
+use tutti_rt_seqlock::Generation;
+use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
+use tutti_units::{Frame, Samples};
+
+/// The audio half of a graph: it renders the instance the control side sent last, block by block,
+/// over its thread pool.
+///
+/// It allocates, frees, locks and waits on nothing while it renders. The instance it replaces goes
+/// back to the control side whole, through [`Control::take_back`].
+pub struct Renderer<F: Float> {
+    receiver: SlotReceiver<Box<Instance<F>>>,
+    pool: ThreadPool,
+    participants: Locals<Participant>,
+    max_level: Arc<MaxLevel>,
+    config: RenderConfig,
+    /// The first frame of the next block.
+    frame: Frame,
+    /// The blocks rendered: a participant sets its thread's log level once per block.
+    blocks: u64,
+    frames_writer: GaugeWriter<u64>,
+    adopted_writer: GaugeWriter<Generation>,
+    skipped: SharedCounter<u64>,
+}
+
+impl<F: Float> core::fmt::Debug for Renderer<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Renderer")
+            .field("frame", &self.frame)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The control side's end of a [`Renderer`]: it sends instances, takes the replaced ones back,
+/// reads the renderer's metrics and drains the records its nodes log.
+pub struct Control<F: Float> {
+    sender: SlotSender<Box<Instance<F>>>,
+    metrics: Metrics,
+    logs: Box<[Receiver]>,
+}
+
+impl<F: Float> core::fmt::Debug for Control<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Control")
+            .field("metrics", &self.metrics)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the control side reads of a renderer, written by the audio thread. Each `Clone` reads the
+/// same cells.
+#[derive(Clone, Debug)]
+pub struct Metrics {
+    frames: Gauge<u64>,
+    adopted: Gauge<Generation>,
+    skipped: SharedCounter<u64>,
+}
+
+impl Metrics {
+    /// The frames rendered since the renderer was made.
+    #[must_use]
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames.get()
+    }
+
+    /// The ticket of the instance the renderer runs, published after it adopted it.
+    #[must_use]
+    pub fn adopted_generation(&self) -> Generation {
+        self.adopted.get()
+    }
+
+    /// The calls of nodes skipped because the node was at rest and its inputs silent, since the
+    /// renderer was made: cumulative, never reset on read.
+    #[must_use]
+    pub fn skipped_calls(&self) -> u64 {
+        self.skipped.get()
+    }
+}
+
+impl<F: Float> Renderer<F> {
+    /// A renderer that runs over `pool`, for blocks of `config`, and its control end.
+    ///
+    /// Each participant of the pool logs into a channel of `log_capacity` records, at the level
+    /// `max_level` holds when a block starts. The renderer has no instance until the control end
+    /// sends one; a block it renders before that has no output.
+    #[must_use]
+    pub fn new(
+        pool: ThreadPool,
+        config: RenderConfig,
+        max_level: Arc<MaxLevel>,
+        log_capacity: usize,
+    ) -> (Self, Control<F>) {
+        let (sender, receiver) = slot();
+        let mut logs = Vec::with_capacity(pool.participants());
+        let participants = pool.locals(|| {
+            let (sender, receiver) = tutti_rt_log::channel(log_capacity);
+            logs.push(receiver);
+            Participant {
+                sender,
+                block: u64::MAX,
+            }
+        });
+        let (frames_writer, frames) = gauge(0u64);
+        let (adopted_writer, adopted) = gauge(Generation::new(0));
+        let skipped = SharedCounter::new();
+        let metrics = Metrics {
+            frames,
+            adopted,
+            skipped: skipped.clone(),
+        };
+        let renderer = Self {
+            receiver,
+            pool,
+            participants,
+            max_level,
+            config,
+            frame: Frame::new(0),
+            blocks: 0,
+            frames_writer,
+            adopted_writer,
+            skipped,
+        };
+        let control = Control {
+            sender,
+            metrics,
+            logs: logs.into_boxed_slice(),
+        };
+        (renderer, control)
+    }
+
+    /// Renders `frames` frames, as blocks of at most the largest block of the configuration.
+    ///
+    /// After each block, `outputs` is called once for each output of the graph, with the offset of
+    /// the block in this call, the output's key and its frames. Zero frames render nothing.
+    pub fn render(
+        &mut self,
+        frames: Samples,
+        mut outputs: impl FnMut(Samples, NodeKey, Planes<'_, F>),
+    ) {
+        let largest = self.config.max_block.samples().get();
+        let total = frames.get();
+        let mut done = 0;
+        while done < total {
+            let block = Samples::new((total - done).min(largest));
+            self.render_block(block, Samples::new(done), &mut outputs);
+            done += block.get();
+        }
+    }
+
+    fn render_block(
+        &mut self,
+        frames: Samples,
+        offset: Samples,
+        outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
+    ) {
+        // The new instance, if one was sent, replaces the old one, which goes back whole.
+        let Some(instance) = self.receiver.receive(|_| {}, |_, _| {}) else {
+            return;
+        };
+        let instance: &Instance<F> = instance;
+        self.adopted_writer.set(instance.generation());
+        let level = self.max_level.get();
+        let blocks = self.blocks;
+        let block = Block {
+            start: self.frame,
+            frames,
+            skipped: &self.skipped,
+        };
+        self.pool.for_each_with(
+            &instance.schedule,
+            &mut self.participants,
+            |participant, task| {
+                if participant.block != blocks {
+                    participant.block = blocks;
+                    tutti_rt_log::set_max_level(level);
+                }
+                instance.run_task(participant, task, block);
+            },
+        );
+        self.blocks = blocks.wrapping_add(1);
+        self.frame = Frame::new(self.frame.get() + frames.get() as u64);
+        self.frames_writer.set(self.frame.get());
+        instance.lend_outputs(offset, frames, outputs);
+    }
+}
+
+impl<F: Float> Control<F> {
+    /// Sends `instance` to the renderer, which adopts it at its next block.
+    ///
+    /// # Errors
+    ///
+    /// `instance` back when one sent earlier is not adopted yet.
+    pub fn send(&mut self, instance: Box<Instance<F>>) -> Result<(), Box<Instance<F>>> {
+        self.sender.send(instance)
+    }
+
+    /// An instance the renderer gave back: one it replaced, or each one it had once it is dropped.
+    pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
+        self.sender.take_back().map(|returned| match returned {
+            Returned::Replaced(instance)
+            | Returned::Recalled(instance)
+            | Returned::Dropped(instance) => instance,
+        })
+    }
+
+    /// The renderer's metrics.
+    #[must_use]
+    pub const fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    /// The channels the participants' records arrive in, one per participant.
+    pub fn log_receivers(&mut self) -> &mut [Receiver] {
+        &mut self.logs
+    }
+}

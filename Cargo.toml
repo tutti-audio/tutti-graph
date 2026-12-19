@@ -36,6 +36,8 @@ debug_assert_with_mut_call = "warn"
 # with the crate itself.
 tutti-graph-node = { path = "crates/tutti-graph-node", version = "0.1.0" }
 tutti-graph-spec = { path = "crates/tutti-graph-spec", version = "0.1.0" }
+tutti-graph-memory = { path = "crates/tutti-graph-memory", version = "0.1.0" }
+tutti-graph-pool = { path = "crates/tutti-graph-pool", version = "0.1.0" }
 #
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same revision of each upstream, or its types do not unify.
@@ -45,10 +47,13 @@ tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "2
 tutti-events = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "29f465ee1dd4def12311a442216f12eb053abddc", version = "0.1.0", default-features = false }
 # `Ump`, the payload of a node's events (`Timed<Ump>`).
 tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "21813d2d31bd2772d46944b660bfe4317092fa81", version = "0.1.0", default-features = false }
-tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
-tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
-tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
-tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "8c91fc00e99a4d90972bc112c42c1adb4da227ac", version = "0.1.0" }
+tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "1ccd00613edba7a70db43a69999bd5c71eba3ca3", version = "0.1.0" }
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
 bytemuck = { version = "1.16", default-features = false }

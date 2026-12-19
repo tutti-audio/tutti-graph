@@ -1,0 +1,24 @@
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+// The audio path has no panic of its own: a node may panic and its fuse catches that. What a
+// verified plan guarantees is checked once on the control side, where `Instance::new` resolves it.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing
+    )
+)]
+
+mod instance;
+mod node;
+mod renderer;
+mod run;
+mod value;
+
+pub use instance::Instance;
+pub use node::{NodeHandle, NodeMetrics, NodeState};
+pub use renderer::{Control, Metrics, Renderer};

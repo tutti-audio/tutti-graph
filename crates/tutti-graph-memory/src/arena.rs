@@ -43,7 +43,7 @@ pub struct Arena {
     ranges: offset_allocator::Allocator<u32>,
     /// The capacity in units.
     units: u32,
-    /// The units held by live allocations.
+    /// The units of the live allocations.
     allocated: u32,
     /// The live allocations.
     live: u32,
@@ -123,7 +123,7 @@ impl Arena {
         if !used.is_empty() {
             // SAFETY: the units `used` are inside the block, and no view of them is live: the
             // allocator hands out disjoint ranges, and this one was free, so whatever allocation
-            // held it before was freed, which took it by value and with it every buffer over it.
+            // covered it before was freed, which took it by value and with it every buffer over it.
             unsafe {
                 self.block
                     .base()
@@ -190,7 +190,7 @@ impl Arena {
         self.units as usize * UNIT
     }
 
-    /// The bytes held by live allocations: whole units.
+    /// The bytes of the live allocations: whole units.
     #[must_use]
     pub const fn allocated(&self) -> usize {
         self.allocated as usize * UNIT
@@ -264,7 +264,7 @@ pub struct Allocation {
     block: Arc<Block>,
     range: offset_allocator::Allocation<u32>,
     units: u32,
-    /// Whether a buffer has held the range since it was zeroed.
+    /// Whether a buffer has used the range since it was zeroed.
     written: bool,
 }
 
@@ -290,7 +290,7 @@ impl Allocation {
         self.units == 0
     }
 
-    /// The range as `len` values of `T`, each zero. A range that held a buffer before is zeroed
+    /// The range as `len` values of `T`, each zero. A range a buffer used before is zeroed
     /// first, so a value of one type is never read as another.
     ///
     /// # Panics

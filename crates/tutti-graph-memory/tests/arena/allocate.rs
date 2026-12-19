@@ -6,7 +6,7 @@ use tutti_graph_memory::{AllocError, MAX_ALLOCATIONS, UNIT};
 #[test]
 fn a_range_longer_than_any_free_one_is_refused_with_the_longest_there_is() {
     let mut arena = crate::arena(8);
-    let held = crate::take(&mut arena, 6);
+    let allocation = crate::take(&mut arena, 6);
     let largest = arena.largest_free();
     assert_eq!(
         arena.allocate(crate::units(4)).unwrap_err(),
@@ -16,7 +16,7 @@ fn a_range_longer_than_any_free_one_is_refused_with_the_longest_there_is() {
         }
     );
     assert!(largest < 4 * UNIT);
-    arena.free(held);
+    arena.free(allocation);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn a_size_is_rounded_up_to_whole_units_and_a_zero_size_takes_one() {
 #[test]
 fn past_the_most_allocations_one_more_is_refused_by_name() {
     let mut arena = crate::arena(MAX_ALLOCATIONS as usize + 1);
-    let held: Vec<_> = (0..MAX_ALLOCATIONS)
+    let allocations: Vec<_> = (0..MAX_ALLOCATIONS)
         .map(|_| crate::take(&mut arena, 1))
         .collect();
     assert_eq!(
@@ -61,7 +61,7 @@ fn past_the_most_allocations_one_more_is_refused_by_name() {
             max: MAX_ALLOCATIONS
         }
     );
-    for allocation in held {
+    for allocation in allocations {
         arena.free(allocation);
     }
     // Freed, the slots are there again.
@@ -86,7 +86,7 @@ fn allocate_all_gives_every_range_in_order() {
 #[test]
 fn allocate_all_that_is_refused_leaves_the_arena_as_it_found_it() {
     let mut arena = crate::arena(8);
-    let held = crate::take(&mut arena, 2);
+    let allocation = crate::take(&mut arena, 2);
     let (allocated, largest) = (arena.allocated(), arena.largest_free());
     let error = arena
         .allocate_all([crate::units(2), crate::units(2), crate::units(4)])
@@ -99,7 +99,7 @@ fn allocate_all_that_is_refused_leaves_the_arena_as_it_found_it() {
     // The ranges it took and gave back are free: all six remaining units are one range again.
     let rest = crate::take(&mut arena, 6);
     arena.free(rest);
-    arena.free(held);
+    arena.free(allocation);
 }
 
 /// The most allocations with half of them beside a free hole that no later allocation fits: the
@@ -109,18 +109,18 @@ fn allocate_all_that_is_refused_leaves_the_arena_as_it_found_it() {
 fn past_the_most_allocations_among_holes_one_more_is_refused_by_name() {
     let most = MAX_ALLOCATIONS as usize;
     let mut arena = crate::arena(3 * most + 4);
-    let mut held = Vec::with_capacity(most);
+    let mut allocations = Vec::with_capacity(most);
     let mut spacers = Vec::with_capacity(most / 2);
     for _ in 0..most / 2 {
-        held.push(crate::take(&mut arena, 2));
+        allocations.push(crate::take(&mut arena, 2));
         spacers.push(crate::take(&mut arena, 1));
     }
     for spacer in spacers {
         arena.free(spacer);
     }
     // One-unit holes between the kept ranges, which two-unit ranges do not fit.
-    while held.len() < most {
-        held.push(crate::take(&mut arena, 2));
+    while allocations.len() < most {
+        allocations.push(crate::take(&mut arena, 2));
     }
     assert_eq!(arena.allocated(), 2 * most * UNIT);
     for size in [1, 2] {
@@ -133,7 +133,7 @@ fn past_the_most_allocations_among_holes_one_more_is_refused_by_name() {
     }
     // The readings still see the free memory.
     assert!(arena.largest_free() >= 4 * UNIT);
-    for allocation in held {
+    for allocation in allocations {
         arena.free(allocation);
     }
     // Every range is back as one: the longest it can give is the capacity rounded down to its bin.

@@ -1,4 +1,4 @@
-//! Property 8: the readings say how much there is, how much is taken and the longest free range.
+//! Property 8: the readings say how much there is, how much is second and the longest free range.
 
 use tutti_graph_memory::UNIT;
 
@@ -18,12 +18,12 @@ fn allocated_counts_whole_units_of_live_allocations() {
 #[test]
 fn the_largest_free_range_can_be_allocated_and_one_unit_more_cannot() {
     let mut arena = crate::arena(1000);
-    let held = crate::take(&mut arena, 300);
+    let first = crate::take(&mut arena, 300);
     let largest = arena.largest_free();
     assert!(largest > 0 && largest <= 700 * UNIT);
-    let taken = crate::take(&mut arena, largest / UNIT);
-    arena.free(taken);
-    arena.free(held);
+    let second = crate::take(&mut arena, largest / UNIT);
+    arena.free(second);
+    arena.free(first);
 }
 
 #[test]
