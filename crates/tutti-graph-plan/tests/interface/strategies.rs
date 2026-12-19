@@ -372,7 +372,7 @@ fn the_placement_of_each_strategy_is_offsets_in_one_arena() {
             .iter()
             .zip(plan.draft().program.audio.iter())
         {
-            assert!(offset + width.count() <= storage.audio.len);
+            assert!(*offset as usize + width.count() <= storage.audio.len as usize);
         }
         assert_eq!(
             tutti_graph_spec::AudioSignal::SIGNAL,
@@ -492,7 +492,7 @@ fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
         let graph = random_graph(seed, 3 + seed % 14, 1 + seed % 3);
         let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
         let bound = heaviest_antichain(&plan);
-        let arena = plan.draft().storage.audio.len;
+        let arena = plan.draft().storage.audio.len as usize;
         assert!(
             arena >= bound,
             "seed {seed}: arena {arena} under the bound {bound}"

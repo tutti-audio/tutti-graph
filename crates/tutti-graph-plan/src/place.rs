@@ -327,7 +327,7 @@ fn lengths(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
         .lowered
         .events
         .iter()
-        .map(|rate| usize::try_from(rate.get()).expect("draft checked that the rates fit a usize"))
+        .map(|rate| usize::try_from(rate.get()).expect("draft checked that the rates fit a u32"))
         .collect();
     let mut pinned = vec![false; audio.len()];
     for output in &input.lowered.outputs {
@@ -361,8 +361,8 @@ impl Place for BestFit {
             &reach,
         );
         Storage::new(
-            Arena::new(audio_len, audio_offsets),
-            Arena::new(event_len, event_offsets),
+            arena(audio_len, audio_offsets),
+            arena(event_len, event_offsets),
         )
     }
 }
@@ -467,7 +467,22 @@ fn arena_of_buffers<K: SignalKind>(buffer_of: &[usize], buffer_lengths: &[usize]
         starts.push(len);
         len += buffer;
     }
-    Arena::new(len, buffer_of.iter().map(|&buffer| starts[buffer]))
+    arena(
+        len,
+        buffer_of.iter().map(|&buffer| starts[buffer]).collect(),
+    )
+}
+
+/// The arena of `len` units with these offsets.
+///
+/// # Panics
+///
+/// If `len` passes `u32::MAX`: draft checked that the values fit an arena side by side, and no placement
+/// is longer than that.
+fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> Arena<K> {
+    let unit =
+        |count: usize| u32::try_from(count).expect("draft checked that the arena fits a u32");
+    Arena::new(unit(len), offsets.into_iter().map(unit))
 }
 
 /// The placement of the stage design: values of the same length share a buffer only when their stage intervals are

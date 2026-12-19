@@ -101,9 +101,9 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
     }
     for (value, (&offset, size)) in arena.offsets.iter().zip(sizes.iter()).enumerate() {
         let length = K::units(size);
-        let inside = (offset as u64)
+        let inside = u64::from(offset)
             .checked_add(length)
-            .is_some_and(|end| end <= arena.len as u64);
+            .is_some_and(|end| end <= u64::from(arena.len));
         if !inside {
             return Err(VerifyError::ValueOutsideArena {
                 signal: K::SIGNAL,

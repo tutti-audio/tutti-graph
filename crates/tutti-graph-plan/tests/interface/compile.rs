@@ -210,3 +210,54 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     let big = u64::from(big);
     assert_eq!(sizes, [big, big, big, 3 * big]);
 }
+
+/// `S` emits [`FixedRate::MAX`] events and `M` emits `factor` events for each of them.
+fn multiplied(factor: u32) -> tutti_graph_spec::Graph {
+    use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
+    use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+    use tutti_units::Latency;
+    let source = Declaration::new(Latency::ZERO)
+        .event_output(FixedRate::MAX)
+        .build()
+        .unwrap();
+    let [output] = source.event_outputs().indices().unwrap();
+    let probe = Declaration::new(Latency::ZERO)
+        .event_input()
+        .build()
+        .unwrap();
+    let [input] = probe.event_inputs().indices().unwrap();
+    let multiplier = Declaration::new(Latency::ZERO)
+        .event_input()
+        .event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor))
+        .build()
+        .unwrap();
+    let mut graph = Graph::new();
+    graph.add_node(NodeKey::new(1), source).unwrap();
+    graph.add_node(NodeKey::new(2), multiplier).unwrap();
+    graph
+        .connect(Wire::event(
+            Port::new(NodeKey::new(1), EventSource::from(output)),
+            Port::new(NodeKey::new(2), EventSink::from(input)),
+        ))
+        .unwrap();
+    graph
+}
+
+#[test]
+fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
+    use tutti_graph_plan::CompileError;
+    use tutti_graph_spec::Signal;
+    // 2^20 events in and 4095 out for each: 2^20 + 4095 * 2^20 = 2^32 slots side by side, one past
+    // `u32::MAX`.
+    let error = draft(&multiplied(4095), &Weights::default(), &Strategy::default()).unwrap_err();
+    assert_eq!(
+        error,
+        CompileError::ArenaTooLarge {
+            signal: Signal::Event,
+            units: 1 << 32,
+        }
+    );
+    // 4094 out for each: 2^32 - 2^20 slots, within `u32::MAX`.
+    let fits = 4094;
+    draft(&multiplied(fits), &Weights::default(), &Strategy::default()).unwrap();
+}

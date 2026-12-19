@@ -71,10 +71,7 @@ pub(crate) fn layered(stages: Vec<Vec<Task>>) -> TaskGraph {
 }
 
 /// An arena in which value `i` is at `offsets[i]` and the arena is `len` long.
-pub(crate) fn audio_arena(
-    len: usize,
-    offsets: impl IntoIterator<Item = usize>,
-) -> Arena<AudioSignal> {
+pub(crate) fn audio_arena(len: u32, offsets: impl IntoIterator<Item = u32>) -> Arena<AudioSignal> {
     Arena::new(len, offsets)
 }
 

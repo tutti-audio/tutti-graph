@@ -41,7 +41,7 @@ fn op_at(draft: &Draft, task: u32, index: usize) -> OperationId {
 fn isolate(draft: &mut Draft, value: usize) {
     let size = draft.program.audio.iter().nth(value).unwrap();
     draft.storage.audio.offsets[value] = draft.storage.audio.len;
-    draft.storage.audio.len += size.count();
+    draft.storage.audio.len += u32::try_from(size.count()).unwrap();
 }
 
 /// Adds a stereo audio value `a6` in a place of its own.
@@ -456,7 +456,7 @@ fn an_operation_never_writes_over_a_value_it_reads() {
 fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
     // A tap in a task after M writes a6. At the place of a5, the output value of M, it is refused; at the place
     // of a4, which is free once M has run, it passes V3 (and the draft is refused later for the tap nobody needs).
-    let refuse_late_tap = |offset: usize| {
+    let refuse_late_tap = |offset: u32| {
         let (graph, mut draft) = diamond();
         add_audio_value(&mut draft);
         draft.storage.audio.offsets[6] = offset;
@@ -499,7 +499,7 @@ fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() 
     let (graph, draft) = diamond();
     let mut accepted = 0;
     for value in 0..6 {
-        for place in 0..4usize {
+        for place in 0..4u32 {
             let mut moved = draft.clone();
             moved.storage.audio.offsets[value] = place * 2;
             let others = moved.storage.audio.offsets.clone();
@@ -581,7 +581,7 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::ValueOutsideArena { value: 5, .. }
     ));
-    let error = refuse(|draft| draft.storage.audio.offsets[0] = usize::MAX);
+    let error = refuse(|draft| draft.storage.audio.offsets[0] = u32::MAX);
     assert!(
         matches!(error, VerifyError::ValueOutsideArena { value: 0, .. }),
         "an offset that overflows is outside: {error}"
@@ -996,7 +996,7 @@ fn event_sum_draft(sum_capacity: u64) -> (Graph, Draft) {
     // The values lie side by side: the sum writes its value while it reads the other two.
     let storage = tutti_graph_spec::Storage::new(
         Arena::new(0, []),
-        Arena::new(12 + sum_capacity as usize, [0, 8, 12]),
+        Arena::new(12 + u32::try_from(sum_capacity).unwrap(), [0, 8, 12]),
     );
     (graph, Draft::new(program, tasks, storage))
 }
@@ -1663,7 +1663,7 @@ fn with_wide_event_sum(sources: usize, out: u64) -> (Graph, Draft) {
     let mut offsets = draft.storage.events.offsets.to_vec();
     offsets.push(draft.storage.events.len);
     draft.storage.events.offsets = offsets.into();
-    draft.storage.events.len += out as usize;
+    draft.storage.events.len += u32::try_from(out).unwrap();
     edit_stages(&mut draft, |stages| {
         stages[2][0].1.insert(
             0,

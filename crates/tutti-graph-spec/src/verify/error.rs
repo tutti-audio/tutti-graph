@@ -98,11 +98,11 @@ pub enum VerifyError {
         /// The value.
         value: u32,
         /// Its offset.
-        offset: usize,
+        offset: u32,
         /// Its size.
         length: u64,
         /// The length of the arena.
-        arena_len: usize,
+        arena_len: u32,
     },
     /// An operation names a value the program does not have.
     #[error("{at} names {signal} value {value}, which does not exist")]

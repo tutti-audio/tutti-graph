@@ -21,7 +21,7 @@ pub use strategy::{Cluster, Order, Place, PlaceInput, Strategy};
 pub use tasks::{Dependencies, GroupEdges};
 pub use weights::Weights;
 
-use tutti_graph_spec::{Draft, Graph, Plan, Program, ValueSizes};
+use tutti_graph_spec::{Draft, Graph, Plan, Program, Signal, ValueSizes};
 
 /// The draft of `graph`, made by `strategy`, with `weights` for the priorities. It holds for blocks of
 /// any length.
@@ -29,7 +29,7 @@ use tutti_graph_spec::{Draft, Graph, Plan, Program, ValueSizes};
 /// # Errors
 ///
 /// [`CompileError::EventRateSaturated`] when an event port's rate saturated, and
-/// [`CompileError::EventMemoryTooLarge`] when the event values together pass what a `usize` counts.
+/// [`CompileError::ArenaTooLarge`] when the values of a signal together pass what an arena counts.
 pub fn draft(graph: &Graph, weights: &Weights, strategy: &Strategy) -> Result<Draft, CompileError> {
     let timing = graph.timing();
     let rates = graph.event_rates();
@@ -37,14 +37,14 @@ pub fn draft(graph: &Graph, weights: &Weights, strategy: &Strategy) -> Result<Dr
         return Err(CompileError::EventRateSaturated { node });
     }
     let lowered = lower(graph, &timing, &rates, &graph.order());
-    let slots = lowered
-        .events
-        .iter()
-        .try_fold(0u64, |total, rate| total.checked_add(rate.get()));
-    if slots.is_none_or(|slots| usize::try_from(slots).is_err()) {
-        return Err(CompileError::EventMemoryTooLarge {
-            slots: slots.unwrap_or(u64::MAX),
-        });
+    // An arena is never longer than its values side by side, so values that fit side by side fit any
+    // placement.
+    let audio = total(lowered.audio.iter().map(|width| width.count() as u64));
+    let events = total(lowered.events.iter().map(|rate| rate.get()));
+    for (signal, units) in [(Signal::Audio, audio), (Signal::Event, events)] {
+        if u32::try_from(units).is_err() {
+            return Err(CompileError::ArenaTooLarge { signal, units });
+        }
     }
     let edges = GroupEdges::of(&lowered);
     let chains = strategy.cluster.chains(&edges);
@@ -60,6 +60,11 @@ pub fn draft(graph: &Graph, weights: &Weights, strategy: &Strategy) -> Result<Dr
         lowered.outputs.iter().copied(),
     );
     Ok(Draft::new(program, tasks, storage))
+}
+
+/// The sum of `units`, stopping at `u64::MAX`.
+fn total(units: impl Iterator<Item = u64>) -> u64 {
+    units.fold(0, u64::saturating_add)
 }
 
 /// The plan of `graph`: its draft, made by `strategy` with `weights` for the priorities, verified.

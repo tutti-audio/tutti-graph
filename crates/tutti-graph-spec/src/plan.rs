@@ -16,20 +16,23 @@ use tutti_graph_node::{Alignment, Arrival};
 /// Offsets and the length count units of the signal: planes of the largest block for audio, event
 /// slots for events. A value of size `s` at offset `o` takes the units `o..o + s`. Two values may
 /// share units when no block has both live at once; the verifier checks that they never are.
+///
+/// The counts are `u32` on every target, so a graph compiles to the same plan on a 32-bit and a 64-bit
+/// machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Arena<K: SignalKind> {
     /// The length of the arena, in units.
-    pub len: usize,
+    pub len: u32,
     /// The offset of each value, by value position.
-    pub offsets: Box<[usize]>,
+    pub offsets: Box<[u32]>,
     signal: PhantomData<fn() -> K>,
 }
 
 impl<K: SignalKind> Arena<K> {
     /// An arena of `len` units with these offsets, the first being value 0's.
     #[must_use]
-    pub fn new(len: usize, offsets: impl IntoIterator<Item = usize>) -> Self {
+    pub fn new(len: u32, offsets: impl IntoIterator<Item = u32>) -> Self {
         Self {
             len,
             offsets: offsets.into_iter().collect(),

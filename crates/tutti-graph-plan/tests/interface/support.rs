@@ -248,7 +248,7 @@ impl Readings {
             depth[task] = 1 + after;
         }
         Self {
-            audio_arena_planes: plan.draft().storage.audio.len,
+            audio_arena_planes: plan.draft().storage.audio.len as usize,
             lines: plan.audio_lines().len() + plan.event_lines().len(),
             audio_line_frames: plan
                 .audio_lines()

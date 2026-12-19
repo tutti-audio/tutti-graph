@@ -78,7 +78,7 @@ fn occupants<K: PerSignal>(
     let mut occupants: Vec<Occupant<K>> = Vec::new();
     for (position, size) in K::sizes(draft).iter().enumerate() {
         let value = ValueId::new(id_number(position));
-        let start = arena.offsets[position] as u64;
+        let start = u64::from(arena.offsets[position]);
         let end = start + K::units(size);
         let slot = *occupant_of[root(&mut parent, position)].get_or_insert_with(|| {
             occupants.push(Occupant {

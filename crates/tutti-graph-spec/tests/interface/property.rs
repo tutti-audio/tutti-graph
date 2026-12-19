@@ -237,7 +237,7 @@ fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
             .offsets
             .iter()
             .zip(draft.program.audio.iter())
-            .map(|(&offset, size)| (offset, size.count()))
+            .map(|(&offset, size)| (offset as usize, size.count()))
             .collect(),
         // A line is the instance's own storage, never shared with the arena: garbage until fed.
         lines: lines
@@ -281,7 +281,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
     match rng.below(4) {
         0 => {
             let value = rng.below(draft.storage.audio.offsets.len());
-            draft.storage.audio.offsets[value] = rng.below(13) * 64;
+            draft.storage.audio.offsets[value] = u32::try_from(rng.below(13) * 64).unwrap();
         }
         1 => {
             // Move a task to another place in the order of execution, across a stage boundary or not.
