@@ -37,8 +37,14 @@ tutti-rt-panic.workspace = true
 tutti-rt-seqlock.workspace = true
 # `Float`.
 tutti-buffers.workspace = true
-# `Samples`.
+# `Samples`, `Latency` and `SampleRate`, which a configuration and a declaration take.
 tutti-units.workspace = true
+# `Timed` and `Events`, the events a node reads and writes.
+tutti-events.workspace = true
+# `Ump`, the payload of an event.
+tutti-ump.workspace = true
+# `Record`, `LevelFilter` and `Lost`, which the log drain hands over.
+tutti-rt-log.workspace = true
 # The error types.
 thiserror.workspace = true
 
@@ -47,10 +53,8 @@ thiserror.workspace = true
 thread-priority.workspace = true
 
 [dev-dependencies]
-tutti-graph-node.workspace = true
-tutti-events.workspace = true
-tutti-ump.workspace = true
-tutti-rt-log.workspace = true
+# A subscriber the tests install, to read the level the drain follows.
+tracing.workspace = true
 
 [[test]]
 name = "graph"

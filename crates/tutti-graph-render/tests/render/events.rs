@@ -248,9 +248,9 @@ fn an_in_place_event_port_whose_input_another_node_reads_changes_a_copy() {
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut events = io.event_mut(port);
             let _ = events.push(tagged(5, 8));
-            let held = events.len() as f32;
+            let count = events.len() as f32;
             let (_, mut outputs) = io.audio();
-            outputs.get_mut(audio).plane_mut(0).fill(held);
+            outputs.get_mut(audio).plane_mut(0).fill(count);
             outputs.get_mut(audio).plane_mut(1).fill(0.0);
         }),
     );
@@ -290,10 +290,10 @@ fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count(
             4,
             declaration,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-                let held = io.event_mut(port).len() as f32;
+                let count = io.event_mut(port).len() as f32;
                 let (_, mut outputs) = io.audio();
-                outputs.get_mut(audio).plane_mut(0).fill(held);
-                outputs.get_mut(audio).plane_mut(1).fill(-held);
+                outputs.get_mut(audio).plane_mut(0).fill(count);
+                outputs.get_mut(audio).plane_mut(1).fill(-count);
                 io.report_rest();
             }),
         );

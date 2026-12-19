@@ -9,16 +9,25 @@ mod priority;
 pub use builder::{GraphBuildError, GraphBuilder};
 pub use graph::{AddError, CommitError, Graph};
 
-pub use tutti_buffers::{ChannelMap, Float, MaxBlock, Planes};
-pub use tutti_graph_memory::{AllocError, Memory};
+// The types the graph's API, the renderer's, the drain's and a node's `Declaration` and `Io` name.
+pub use tutti_buffers::{ChannelMap, Float, MaxBlock, Planes, PlanesMut};
+pub use tutti_events::{Events, Timed};
+pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
-    Alignment, AudioInput, Declaration, Io, Node, PrepareError, Processor, RenderConfig, RenderMode,
+    Alignment, Arrival, AudioInput, AudioInputs, AudioMut, AudioOutput, AudioOutputs, AudioSink,
+    AudioSource, Declaration, DeclarationBuilder, DeclarationError, EventInput, EventMut,
+    EventOutput, EventSink, EventSource, EventWriter, FixedRate, Io, MAX_PORTS_PER_KIND, Node,
+    OutputFrame, OutputRate, PortCountError, PortIndex, PortKind, Ports, PrepareError, Processor,
+    Rate, RelativeRate, RenderConfig, RenderMode, TooManyPorts,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
 pub use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
+pub use tutti_rt_log::{Level, LevelFilter, Lost, Record};
 pub use tutti_rt_seqlock::Generation;
+pub use tutti_ump::Ump;
+pub use tutti_units::{Latency, SampleRate, Samples};
 
 // The graph is a resource a control thread owns and others read, as an ECS world holds one.
 const _: () = {

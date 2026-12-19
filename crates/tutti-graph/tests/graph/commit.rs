@@ -1,11 +1,11 @@
 //! Commits: tickets, adoption, the latency, refusals and the order of the tasks.
 
 use crate::rig::{BLOCK, Prepared, config, constant, declare, graph, render, speaker};
+use tutti_graph::Samples;
 use tutti_graph::{
     AddError, ChannelMap, CommitError, EditError, Graph, Node, NodeKey, PrepareError,
 };
-use tutti_graph::{Port, Wire};
-use tutti_units::Samples;
+use tutti_graph::{CompileError, FixedRate, Port, RelativeRate, Wire};
 
 #[test]
 fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_from_then() {
@@ -163,7 +163,7 @@ fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
     let plain = bits(false, 0);
     assert!(plain.iter().any(|&x| x != 0));
     assert_eq!(bits(true, 0), plain);
-    // The graph starts the workers itself, and joins them once the renderer is dropped.
+    // With two workers the graph starts itself.
     assert_eq!(bits(true, 2), plain);
 }
 
@@ -186,4 +186,110 @@ fn a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit() {
     assert!(graph.disconnect(Wire::audio(source, output)).unwrap());
     assert_ne!(graph.commit().unwrap(), ticket);
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.0; BLOCK]);
+}
+
+#[test]
+fn a_refused_edit_leaves_the_graph_and_nothing_to_commit() {
+    let (mut graph, mut renderer, _log) = graph();
+    let source = constant(&mut graph, 1, 0, 0.5);
+    let output = speaker(&mut graph, 9, source);
+    let ticket = graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    let before = graph.topology().clone();
+    assert_eq!(
+        graph.remove(NodeKey::new(5)),
+        Err(EditError::UnknownNode(NodeKey::new(5)))
+    );
+    assert!(graph.add_output(NodeKey::new(9), ChannelMap::MONO).is_err());
+    assert!(graph.add_output(NodeKey::new(1), ChannelMap::MONO).is_err());
+    assert!(graph.connect(Wire::audio(source, output)).is_err());
+    let elsewhere = Port::new(NodeKey::new(5), source.index);
+    assert!(graph.disconnect(Wire::audio(elsewhere, output)).is_err());
+    assert_eq!(*graph.topology(), before);
+    assert_eq!(graph.commit().unwrap(), ticket);
+}
+
+#[test]
+fn a_commit_once_the_renderer_is_dropped_is_refused_by_name_and_frees_what_it_built() {
+    let (mut graph, renderer, _log) = graph();
+    let source = constant(&mut graph, 1, 0, 0.5);
+    speaker(&mut graph, 9, source);
+    drop(renderer);
+    assert!(matches!(graph.commit(), Err(CommitError::Disconnected)));
+    assert_eq!(graph.memory().allocated(), 0);
+}
+
+#[test]
+fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
+    let (mut graph, mut renderer, _log) = graph();
+    let source = constant(&mut graph, 1, 0, 0.5);
+    speaker(&mut graph, 9, source);
+    let ticket = graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
+    let declaration = declare(0)
+        .event_output(FixedRate::new(1 << 20).unwrap())
+        .build()
+        .unwrap();
+    let [out] = declaration.event_outputs().indices().unwrap();
+    graph
+        .add(NodeKey::new(2), Prepared::new(declaration, |_| {}))
+        .unwrap();
+    let mut from = Port::new(NodeKey::new(2), out);
+    for key in [3, 4] {
+        let input = declare(0).event_input().build().unwrap();
+        let [notes] = input.event_inputs().indices().unwrap();
+        let declaration = declare(0)
+            .event_input()
+            .event_output(RelativeRate::new(FixedRate::ZERO).plus(notes, u32::MAX))
+            .build()
+            .unwrap();
+        let [input] = declaration.event_inputs().indices().unwrap();
+        let [next] = declaration.event_outputs().indices().unwrap();
+        graph
+            .add(NodeKey::new(key), Prepared::new(declaration, |_| {}))
+            .unwrap();
+        graph
+            .connect(Wire::event(from, Port::new(NodeKey::new(key), input)))
+            .unwrap();
+        from = Port::new(NodeKey::new(key), next);
+    }
+    let refused = graph.commit();
+    assert!(
+        matches!(
+            refused,
+            Err(CommitError::Compile(
+                CompileError::EventRateSaturated { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
+    assert!(graph.is_adopted(ticket));
+}
+
+#[test]
+fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+        .workers(3)
+        .spawn_handler(move |worker| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            std::thread::Builder::new()
+                .name(worker.name())
+                .spawn(move || worker.run())
+                .map(drop)
+        })
+        .build(config())
+        .unwrap();
+    assert_eq!(started.load(Ordering::Relaxed), 3);
+    let source = constant(&mut graph, 1, 0, 0.5);
+    speaker(&mut graph, 9, source);
+    graph.commit().unwrap();
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
+    // The graph started no thread, so it asked for no priority.
+    assert_eq!(graph.priority_refusals(), 0);
 }

@@ -1,11 +1,11 @@
 //! The drain of the records nodes log.
 
 use crate::rig::{BLOCK, Prepared, declare, graph, render, speaker};
+use tutti_graph::LevelFilter;
 use tutti_graph::{ChannelMap, NodeKey, Port};
-use tutti_rt_log::LevelFilter;
 
 /// Adds under `key` a mono source that logs one warning per call.
-fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph_node::AudioOutput> {
+fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::AudioOutput> {
     let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
     let [out] = declaration.audio_outputs().indices().unwrap();
     graph
@@ -38,21 +38,50 @@ fn the_drain_hands_over_each_record_a_node_logged_once() {
     assert_eq!(log.lost().ring_full, 0);
 }
 
+/// A subscriber that wants events up to `0` and keeps none.
+struct Wants(tracing::Level);
+
+impl tracing::Subscriber for Wants {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= self.0
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(LevelFilter::from_level(self.0))
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 #[test]
 fn with_no_level_fixed_the_audio_thread_logs_at_the_level_tracing_wants() {
-    // No subscriber is installed in this process, so `tracing` wants nothing.
-    assert_eq!(LevelFilter::current(), LevelFilter::OFF);
-    let (mut graph, mut renderer, mut log) = graph();
-    log.set_max_level(Some(LevelFilter::WARN));
-    log.set_max_level(None);
-    let source = warning(&mut graph, 1);
-    speaker(&mut graph, 9, source);
-    graph.commit().unwrap();
-    render(&mut renderer, BLOCK * 2, 9);
-    assert_eq!(log.drain(), 0);
-    // Each drain sets the level again from `tracing`.
-    render(&mut renderer, BLOCK * 2, 9);
-    assert_eq!(log.drain(), 0);
+    // A subscriber that wants warnings: the node's warnings are made.
+    tracing::subscriber::with_default(Wants(tracing::Level::WARN), || {
+        assert_eq!(LevelFilter::current(), LevelFilter::WARN);
+        let (mut graph, mut renderer, mut log) = graph();
+        let source = warning(&mut graph, 1);
+        speaker(&mut graph, 9, source);
+        graph.commit().unwrap();
+        render(&mut renderer, BLOCK * 2, 9);
+        assert_eq!(log.drain(), 2);
+    });
+    // A subscriber that wants only errors: none is.
+    tracing::subscriber::with_default(Wants(tracing::Level::ERROR), || {
+        let (mut graph, mut renderer, mut log) = graph();
+        let source = warning(&mut graph, 1);
+        speaker(&mut graph, 9, source);
+        graph.commit().unwrap();
+        render(&mut renderer, BLOCK * 2, 9);
+        assert_eq!(log.drain(), 0);
+        // Each drain sets the level again from `tracing`.
+        render(&mut renderer, BLOCK * 2, 9);
+        assert_eq!(log.drain(), 0);
+    });
 }
 
 #[test]

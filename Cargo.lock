@@ -494,6 +494,7 @@ version = "0.1.0"
 dependencies = [
  "thiserror",
  "thread-priority",
+ "tracing",
  "tutti-buffers",
  "tutti-events",
  "tutti-graph-memory",

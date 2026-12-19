@@ -287,7 +287,7 @@ impl<F: Float> Graph<F> {
 
     /// The metrics of the node `key`, or `None` when there is no such node.
     #[must_use]
-    pub fn node(&self, key: NodeKey) -> Option<&NodeMetrics> {
+    pub fn node_metrics(&self, key: NodeKey) -> Option<&NodeMetrics> {
         self.nodes.get(&key).map(|entry| &entry.metrics)
     }
 
@@ -402,6 +402,10 @@ impl<F: Float> Drop for Graph<F> {
 }
 
 /// A node [`Graph::add`] refused, with the node given back.
+///
+/// The node is `Send` and not `Sync`, so the error is too: `?` does not turn it into a
+/// `Box<dyn Error + Send + Sync>`. Take the node back with [`into_node`](Self::into_node), or keep
+/// the error on the thread that made it.
 #[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum AddError<F: Float> {

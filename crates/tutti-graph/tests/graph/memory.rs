@@ -66,3 +66,35 @@ fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_pla
     graph.remove(NodeKey::new(2)).unwrap();
     assert!(graph.commit().is_ok());
 }
+
+#[test]
+fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
+    let capacity = 1 << 20;
+    let (mut graph, mut renderer, _log) = Graph::<f32>::builder()
+        .workers(0)
+        .memory_capacity(capacity)
+        .build(config())
+        .unwrap();
+    // Nothing is allocated, and `collect` keeps the capacity all the same.
+    graph.collect();
+    assert!(graph.memory().capacity() >= capacity);
+    let source = constant(&mut graph, 1, 0, 0.5);
+    let output = speaker(&mut graph, 9, source);
+    // A line of ten seconds, 1 920 000 bytes of f32, more than the capacity, then its removal.
+    let late = constant(&mut graph, 2, 480_000, 0.25);
+    graph.connect(Wire::audio(late, output)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    assert!(graph.memory().capacity() > capacity);
+    // Every node and output removed: what stays allocated is the empty graph's few bytes.
+    for key in [1, 2, 9] {
+        graph.remove(NodeKey::new(key)).unwrap();
+    }
+    graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    graph.collect();
+    let kept = graph.memory().capacity();
+    assert!(kept >= capacity && kept < 2 * capacity, "{kept}");
+    graph.reserve(4 * capacity).unwrap();
+    assert!(graph.memory().capacity() >= kept + 4 * capacity);
+}

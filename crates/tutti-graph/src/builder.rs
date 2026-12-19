@@ -19,8 +19,7 @@ type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 /// Builds a [`Graph`] over the float `F` and its [`Renderer`], with a default for every setting.
 ///
 /// ```
-/// use tutti_graph::{Graph, MaxBlock, RenderConfig};
-/// use tutti_units::{SampleRate, Samples};
+/// use tutti_graph::{Graph, MaxBlock, RenderConfig, SampleRate, Samples};
 ///
 /// let config = RenderConfig::new(SampleRate::HZ_48000, MaxBlock::new(Samples::new(256)).unwrap());
 /// let (graph, renderer, log) = Graph::<f32>::builder().workers(0).build(config)?;

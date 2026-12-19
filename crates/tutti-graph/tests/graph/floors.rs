@@ -2,11 +2,11 @@
 //! window and line.
 
 use crate::rig::{BLOCK, Prepared, declare, graph};
-use tutti_events::Timed;
+use tutti_graph::Samples;
+use tutti_graph::Timed;
+use tutti_graph::Ump;
+use tutti_graph::{AudioOutput, EventInput, EventOutput, FixedRate, RelativeRate};
 use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Renderer, Wire};
-use tutti_graph_node::{AudioOutput, EventInput, EventOutput, FixedRate, RelativeRate};
-use tutti_ump::Ump;
-use tutti_units::Samples;
 
 /// Adds under `key` a source that pushes `count` events per block, at its last frames.
 fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
@@ -156,7 +156,13 @@ fn a_lowered_rate_loses_no_event_on_a_line_across_the_swap() {
     // Each block's events arrive two blocks later: four a block from the first source, then one.
     assert_eq!(heard, [0.0, 0.0, 4.0, 4.0, 4.0, 4.0, 1.0, 1.0]);
     assert_eq!(graph.metrics().lost_line_events(), 0);
-    assert_eq!(graph.node(NodeKey::new(2)).unwrap().refused_events(), 0);
+    assert_eq!(
+        graph
+            .node_metrics(NodeKey::new(2))
+            .unwrap()
+            .refused_events(),
+        0
+    );
 }
 
 #[test]

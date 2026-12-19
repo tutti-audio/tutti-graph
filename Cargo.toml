@@ -68,6 +68,8 @@ thiserror = { version = "2", default-features = false }
 web-time = "1.1.0"
 # The real-time priority a worker of the graph asks for.
 thread-priority = "3.1.1"
+# The subscriber the graph's tests install; the drain emits through it.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # The loom models of the pool; a dev-dependency under `cfg(loom)`.
 loom = "0.7.3"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

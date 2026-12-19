@@ -5,8 +5,8 @@ use tutti_graph::{
     AudioInput, ChannelMap, Declaration, Graph, Io, MaxBlock, Node, NodeKey, Port, PrepareError,
     Processor, RenderConfig, Renderer, Wire,
 };
-use tutti_graph_node::{AudioOutput, DeclarationBuilder};
-use tutti_units::{Latency, SampleRate, Samples};
+use tutti_graph::{AudioOutput, DeclarationBuilder};
+use tutti_graph::{Latency, SampleRate, Samples};
 
 /// The largest block of every test graph.
 pub(crate) const BLOCK: usize = 16;

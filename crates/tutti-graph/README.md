@@ -29,9 +29,8 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   handler.
 
 ```rust
-use tutti_graph::{ChannelMap, Declaration, Graph, Io, MaxBlock, Node, NodeKey, Port};
-use tutti_graph::{PrepareError, Processor, RenderConfig, Wire};
-use tutti_units::{Latency, SampleRate, Samples};
+use tutti_graph::{ChannelMap, Declaration, Graph, Io, Latency, MaxBlock, Node, NodeKey, Port};
+use tutti_graph::{PrepareError, Processor, RenderConfig, SampleRate, Samples, Wire};
 
 /// A node that writes one value on every frame.
 struct Constant(f32);
