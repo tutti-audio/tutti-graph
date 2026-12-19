@@ -1,5 +1,6 @@
 //! [`SharedBuffer`], a buffer that threads borrow by range, and its borrows.
 
+use crate::arena::Allocation;
 use crate::buffer::Buffer;
 use crate::claims::{Claims, Pieces};
 use bytemuck::Zeroable;
@@ -146,6 +147,12 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     #[must_use]
     pub fn get_mut(&mut self) -> &mut [T] {
         self.buffer.as_mut_slice()
+    }
+
+    /// The allocation the values are in, to ask which memory made it.
+    #[must_use]
+    pub const fn allocation(&self) -> &Allocation {
+        self.buffer.allocation()
     }
 
     /// The buffer back, unshared. No borrow is live, as each borrows `self`.

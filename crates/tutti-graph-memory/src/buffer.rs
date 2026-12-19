@@ -113,6 +113,12 @@ impl<T: Zeroable + Copy> Buffer<T> {
         unsafe { core::slice::from_raw_parts_mut(self.first(), self.len) }
     }
 
+    /// The allocation the values are in, to ask which memory made it.
+    #[must_use]
+    pub const fn allocation(&self) -> &Allocation {
+        &self.allocation
+    }
+
     /// The allocation back, to free or to hold values of another type (which it zeroes first).
     pub fn into_allocation(self) -> Allocation {
         self.allocation

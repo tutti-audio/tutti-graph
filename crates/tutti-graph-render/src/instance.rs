@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tutti_buffers::Float;
 use tutti_events::Timed;
-use tutti_graph_memory::{AllocError, ForeignAllocation, Memory, SharedBuffer};
+use tutti_graph_memory::{AllocError, Memory, SharedBuffer};
 use tutti_graph_node::{
     Alignment, AudioSource, EventPortState, EventRate, EventSource, PortIndex, RenderConfig,
     RingTooLarge,
@@ -527,11 +527,19 @@ impl<F: Float> Instance<F> {
     ///
     /// # Errors
     ///
-    /// [`ForeignAllocation`] if `memory` is not the memory the instance was built from. The ranges
-    /// stay taken in their own memory then.
-    pub fn free(self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
-        memory.free(self.audio.into_buffer().into_allocation())?;
-        memory.free(self.events.into_buffer().into_allocation())
+    /// The instance itself, untouched, if `memory` is not the memory it was built from: to free in
+    /// its own.
+    pub fn free(self, memory: &mut Memory) -> Result<(), Box<Self>> {
+        if !(memory.owns(self.audio.allocation()) && memory.owns(self.events.allocation())) {
+            return Err(Box::new(self));
+        }
+        let audio = memory.free(self.audio.into_buffer().into_allocation());
+        let events = memory.free(self.events.into_buffer().into_allocation());
+        debug_assert!(
+            audio.is_ok() && events.is_ok(),
+            "both ranges are this memory's"
+        );
+        Ok(())
     }
 }
 

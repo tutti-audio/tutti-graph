@@ -146,6 +146,12 @@ impl Memory {
         Ok(taken)
     }
 
+    /// Whether `allocation` is a range of an arena of this memory.
+    #[must_use]
+    pub fn owns(&self, allocation: &Allocation) -> bool {
+        self.arenas.iter().any(|arena| arena.owns(allocation))
+    }
+
     /// Takes `allocation` back to the arena it came from.
     ///
     /// # Errors

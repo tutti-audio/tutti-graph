@@ -375,3 +375,47 @@ fn a_frame_fed_as_silence_reads_as_zero_after_the_ring_comes_round() {
         .collect();
     assert_eq!(frames, expected);
 }
+
+#[test]
+fn events_in_flight_survive_two_larger_lists_with_no_feed_between() {
+    let mut rig = Rig::new(0);
+    let mut graph = event_delayed(&mut rig, 24, vec![20, 30]);
+    rig.commit();
+    assert!(arrivals(&output(&mut rig, 32), 0).is_empty());
+    // A larger list is built and never sent, so never fed; a still larger one follows it.
+    relengthen(&mut rig, &mut graph.audio, 60);
+    rig.build().unwrap().free(rig.memory()).unwrap();
+    relengthen(&mut rig, &mut graph.audio, 120);
+    rig.commit();
+    let frames = output(&mut rig, 192);
+    assert_eq!(arrivals(&frames, 32), [(140, 20), (150, 30)]);
+}
+
+#[test]
+fn frames_survive_two_larger_rings_with_no_feed_between() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    relengthen(&mut rig, &mut graph, 30);
+    rig.build().unwrap().free(rig.memory()).unwrap();
+    relengthen(&mut rig, &mut graph, 50);
+    rig.commit();
+    assert_eq!(output(&mut rig, 64), expected(48, 112, 50, 8..u64::MAX));
+}
+
+#[test]
+fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
+    let mut rig = Rig::new(0);
+    let mut graph = delayed(&mut rig, 24, always, false);
+    rig.commit();
+    output(&mut rig, 48);
+    relengthen(&mut rig, &mut graph, 30);
+    rig.build().unwrap().free(rig.memory()).unwrap();
+    relengthen(&mut rig, &mut graph, 50);
+    rig.commit();
+    output(&mut rig, 16);
+    rig.free_returned();
+    // The first ring is still read; the one never fed is linked by nothing and freed.
+    assert_eq!(rig.lines().retired_len(), 1);
+}

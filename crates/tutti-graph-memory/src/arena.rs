@@ -205,7 +205,8 @@ impl Arena {
     }
 
     /// Whether `allocation` is a range of this arena.
-    pub(crate) fn owns(&self, allocation: &Allocation) -> bool {
+    #[must_use]
+    pub fn owns(&self, allocation: &Allocation) -> bool {
         Arc::ptr_eq(&allocation.block, &self.block)
     }
 

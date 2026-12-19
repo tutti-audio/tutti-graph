@@ -67,3 +67,19 @@ fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
     assert!(matches!(refused, Err(BuildError::MissingNode(key)) if key == node));
     assert_eq!(rig.memory().allocated(), before);
 }
+
+#[test]
+fn an_instance_freed_into_another_memory_comes_back_whole_and_frees_in_its_own() {
+    let mut rig = Rig::new(0);
+    graph(&mut rig);
+    let before = rig.memory().allocated();
+    let instance = rig.build().unwrap();
+    let mut other = tutti_graph_memory::Memory::new();
+    let refused = instance.free(&mut other).unwrap_err();
+    assert!(
+        rig.memory().allocated() > before,
+        "its ranges are still taken"
+    );
+    refused.free(rig.memory()).unwrap();
+    assert_eq!(rig.memory().allocated(), before);
+}

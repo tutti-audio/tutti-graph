@@ -81,6 +81,16 @@ impl<F: Float> AudioRing<F> {
     ) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
+        if state.switch.is_none() {
+            // A ring never fed holds nothing: link past it to the ring it would have read.
+            // `LineStorage` keeps a clone of each, so neither the drop nor the clone frees.
+            while let Some(next) = state.older.as_ref().and_then(|older| {
+                let older = older.state.borrow();
+                older.switch.is_none().then(|| older.older.clone())
+            }) {
+                state.older = next;
+            }
+        }
         let switch = *state.switch.get_or_insert(start);
         if state.older.is_some() && start >= switch.saturating_add(length as u64) {
             // `LineStorage` keeps a clone of every replaced ring, so this drop never frees it.
@@ -157,8 +167,8 @@ impl<F: Float> AudioRing<F> {
 
     /// Visits the frames `from..to` of the stream, newest ring first: what this ring holds, then
     /// silence for what it has let go, then the older ring for the frames before its first feed. The
-    /// chain is as deep as the rings `LineStorage` linked when the instance was built, and only
-    /// shortens on the audio thread. Every ring of a chain has the width of the newest.
+    /// chain holds only rings that were fed, as a first feed links past the rest; each link goes once
+    /// no tap of its ring reaches past it. Every ring of a chain has the width of the newest.
     fn walk(&self, from: u64, to: u64, visit: &mut impl FnMut(Segment<'_, F>)) {
         if from >= to {
             return;
@@ -309,7 +319,9 @@ struct EventListState {
     kept: Buffer<(u64, Ump)>,
     head: usize,
     len: usize,
-    /// The longest length the line has had: an event is kept this long, so a longer tap finds it.
+    /// The longest length the line has had: an event is kept this long while there is room, so a
+    /// longer tap finds it. A full list lets go first of the events no tap of the line's present
+    /// length reaches.
     horizon: u64,
     /// The list this one replaced, whose events and horizon the first feed takes.
     older: Option<Arc<EventList>>,
@@ -393,6 +405,30 @@ impl EventList {
         })
     }
 
+    /// Gives `newer`, at its first feed, the events and the horizon this list holds, after those of
+    /// the lists before it that this one never took: a list never fed still links to the one before
+    /// it, whose events are the ones in flight. The chain is as deep as the lists `LineStorage`
+    /// linked with no feed between, and nothing in it is fed.
+    fn hand_down(
+        &self,
+        newer: &mut EventListState,
+        start: u64,
+        length: u64,
+        capacity: usize,
+        lost: &SharedCounter<u64>,
+    ) {
+        let state = self.state.borrow();
+        if let Some(older) = &state.older {
+            older.hand_down(newer, start, length, capacity, lost);
+        }
+        newer.horizon = newer.horizon.max(state.horizon);
+        for i in 0..state.len {
+            if let Some((frame, value)) = state.get(i, self.capacity) {
+                newer.keep(frame, value, start, length, capacity, lost);
+            }
+        }
+    }
+
     /// Whether this list holds `needed` events.
     pub(crate) fn fits(&self, needed: usize) -> bool {
         self.capacity >= needed
@@ -413,13 +449,7 @@ impl EventList {
         let (capacity, length) = (self.capacity, length as u64);
         state.horizon = state.horizon.max(length);
         if let Some(older) = state.older.take() {
-            let old = older.state.borrow();
-            state.horizon = state.horizon.max(old.horizon);
-            for i in 0..old.len {
-                if let Some((frame, value)) = old.get(i, older.capacity) {
-                    state.keep(frame, value, start, length, capacity, lost);
-                }
-            }
+            older.hand_down(state, start, length, capacity, lost);
             // `LineStorage` keeps a clone of every replaced list, so dropping `older` never frees it.
         }
         while let Some((oldest, _)) = state.get(0, capacity) {
