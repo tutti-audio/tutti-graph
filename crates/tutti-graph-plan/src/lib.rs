@@ -72,12 +72,10 @@ pub fn draft(
     let chains = strategy.cluster.chains(&edges);
     let dependencies = Dependencies::new(&lowered, &edges, &chains);
     let reach = Reach::new(&dependencies.successors);
-    let Ordered { graph, renumbering } = strategy.order.order(dependencies, &reach, weights);
-    let reach = match renumbering {
-        Some(number) => reach.renumbered(&number),
-        None => reach,
-    };
-    let tasks = graph;
+    let Ordered {
+        graph: tasks,
+        reach,
+    } = strategy.order.order(dependencies, &reach, weights);
     let storage = strategy.place.place(&PlaceInput {
         lowered: &lowered,
         tasks: &tasks,

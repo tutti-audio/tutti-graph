@@ -11,6 +11,7 @@ use crate::reach::Reach;
 use crate::tasks::{Dependencies, GroupEdges};
 use crate::weights::Weights;
 use core::fmt::Debug;
+use std::borrow::Cow;
 use tutti_graph_spec::{Storage, TaskGraph};
 
 /// Cuts the groups of a program into tasks.
@@ -22,33 +23,27 @@ pub trait Cluster: Debug + Send + Sync {
 
 /// Decides the order between tasks and their priorities.
 pub trait Order: Debug + Send + Sync {
-    /// The task graph of `dependencies`: the same tasks (in any order), with edges that put
-    /// every dependency in order, the count of predecessors of each task, and a priority for each. `reach` is the
-    /// reachability of `dependencies`, which the compiler builds once and gives, renumbered as the order says,
-    /// to the [`Place`] strategy.
-    fn order(&self, dependencies: Dependencies, reach: &Reach, weights: &Weights) -> Ordered;
+    /// The task graph of `dependencies`: the same tasks (in any order), with edges that put every dependency in
+    /// order, the count of predecessors of each task, and a priority for each.
+    ///
+    /// `reach` is the reachability of `dependencies`, built once by the compiler. The [`Ordered`] returned carries the
+    /// reachability of the graph made, numbered as that graph numbers its tasks: `reach` itself when the edges made
+    /// lead from a task only to what it already reached, and a larger one when the order adds edges of its own.
+    fn order<'r>(
+        &self,
+        dependencies: Dependencies,
+        reach: &'r Reach,
+        weights: &Weights,
+    ) -> Ordered<'r>;
 }
 
-/// What an [`Order`] strategy makes: the task graph, and how its tasks are numbered against the dependencies.
+/// What an [`Order`] strategy makes: the task graph and its reachability.
 #[derive(Clone, Debug)]
-pub struct Ordered {
+pub struct Ordered<'r> {
     /// The task graph.
     pub graph: TaskGraph,
-    /// The number in `graph` of each task of the dependencies, or `None` when `graph` numbers its tasks as the
-    /// dependencies do. The compiler uses it to hand the [`Place`] strategy the one reachability, in the numbering
-    /// of `graph`.
-    pub renumbering: Option<Vec<usize>>,
-}
-
-impl Ordered {
-    /// A `graph` numbered as the dependencies are.
-    #[must_use]
-    pub const fn kept(graph: TaskGraph) -> Self {
-        Self {
-            graph,
-            renumbering: None,
-        }
-    }
+    /// What each task of `graph` leads to, through the edges of `graph`.
+    pub reach: Cow<'r, Reach>,
 }
 
 /// What a [`Place`] strategy is given.
@@ -58,7 +53,7 @@ pub struct PlaceInput<'a> {
     pub lowered: &'a Lowered,
     /// The task graph the values are placed against.
     pub tasks: &'a TaskGraph,
-    /// The reachability between the tasks, numbered as `tasks` numbers them.
+    /// What each task of `tasks` leads to: the reachability the [`Order`] strategy returned with `tasks`.
     pub reach: &'a Reach,
 }
 

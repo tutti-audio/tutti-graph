@@ -4,6 +4,7 @@ use crate::reach::Reach;
 use crate::strategy::{Order, Ordered};
 use crate::tasks::Dependencies;
 use crate::weights::Weights;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use tutti_graph_spec::{Placed, Priority, Task, TaskGraph};
 
@@ -69,7 +70,12 @@ pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
 pub struct CriticalPath;
 
 impl Order for CriticalPath {
-    fn order(&self, dependencies: Dependencies, reach: &Reach, weights: &Weights) -> Ordered {
+    fn order<'r>(
+        &self,
+        dependencies: Dependencies,
+        reach: &'r Reach,
+        weights: &Weights,
+    ) -> Ordered<'r> {
         let Dependencies { tasks, successors } = dependencies;
         let count = tasks.len();
         // An edge is implied when another successor of its source leads to its target. A successor that
@@ -101,7 +107,11 @@ impl Order for CriticalPath {
             b_level[task] = weights.task_weight_nanos(&tasks[task]) + after;
         }
         let priority = dense_ranks(&b_level);
-        Ordered::kept(assemble(tasks, &reduced, priority))
+        // The reduction reaches what the dependencies reach.
+        Ordered {
+            graph: assemble(tasks, &reduced, priority),
+            reach: Cow::Borrowed(reach),
+        }
     }
 }
 
@@ -114,7 +124,12 @@ impl Order for CriticalPath {
 pub struct StageLayers;
 
 impl Order for StageLayers {
-    fn order(&self, dependencies: Dependencies, _: &Reach, weights: &Weights) -> Ordered {
+    fn order<'r>(
+        &self,
+        dependencies: Dependencies,
+        _: &'r Reach,
+        weights: &Weights,
+    ) -> Ordered<'r> {
         let Dependencies { tasks, successors } = dependencies;
         let count = tasks.len();
         // Every edge leads to a higher number, so one pass in number order finds each longest path.
@@ -163,9 +178,11 @@ impl Order for StageLayers {
             .iter()
             .map(|&task| slots[task].take().expect("each task once"))
             .collect();
+        // The barriers between stages are edges of the graph, so it reaches more than the dependencies do.
+        let reach = Reach::new(&edges);
         Ordered {
             graph: assemble(tasks, &edges, priority),
-            renumbering: Some(new_id),
+            reach: Cow::Owned(reach),
         }
     }
 }

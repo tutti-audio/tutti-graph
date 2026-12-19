@@ -660,3 +660,57 @@ fn two_wires_between_the_same_two_nodes_do_not_cut_a_chain() {
     .unwrap();
     assert_eq!(plan.draft().tasks.len(), 1);
 }
+
+/// Two values ordered only by a stage barrier share memory under `StageLayers` and `BestFit`.
+///
+/// Mono nodes, so every value is one plane. `S1 -> N1 -> O1` is one task `X` (each group has one edge in and one
+/// out), whose value `x` (S1's output) is written and read inside it. `S2` feeds both `N2` and the output `O3`, so
+/// it is a task `Z` of its own, and `N2 -> O2` is a task `Y`. `X` and `Z` have no edge in: stage 0. `Y` follows
+/// `Z`: stage 1. There is no path of edges from `X` to `Y`, but the barrier puts every task of stage 0 before it.
+/// The values are `x`, `n1` (read by output `O1`), `z` (read by `O3`) and `y` (read by `O2`): the three the outputs
+/// read are never reused, `x` is free once `X` is done, and `Y` writes `y` after that, only by the barrier. So the
+/// arena has 3 planes with the barrier counted, and 4 where only the data edges order tasks.
+#[test]
+fn a_stage_barrier_orders_values_for_placement() {
+    use tutti_buffers::ChannelMap;
+    use tutti_graph_node::Declaration;
+    use tutti_graph_plan::{MaximalChains, StageLayers};
+    use tutti_graph_spec::{NodeKey, Port, Wire};
+
+    let map = ChannelMap::MONO;
+    let source = || Declaration::builder().audio_output(map).build().unwrap();
+    let through = || {
+        Declaration::builder()
+            .audio_input(map)
+            .audio_output(map)
+            .build()
+            .unwrap()
+    };
+    let (s1, n1, s2, n2) = (source(), through(), source(), through());
+    let [s1_out] = s1.audio_outputs().indices().unwrap();
+    let [n1_in] = n1.audio_inputs().indices().unwrap();
+    let [n1_out] = n1.audio_outputs().indices().unwrap();
+    let [s2_out] = s2.audio_outputs().indices().unwrap();
+    let [n2_in] = n2.audio_inputs().indices().unwrap();
+    let [n2_out] = n2.audio_outputs().indices().unwrap();
+    let mut topology = Topology::new();
+    let k = NodeKey::new;
+    for (key, declaration) in [(1, s1), (2, n1), (3, s2), (4, n2)] {
+        topology.add_node(k(key), declaration).unwrap();
+    }
+    let o1 = topology.add_output(k(5), map).unwrap();
+    let o2 = topology.add_output(k(6), map).unwrap();
+    let o3 = topology.add_output(k(7), map).unwrap();
+    for wire in [
+        Wire::audio(Port::new(k(1), s1_out), Port::new(k(2), n1_in)),
+        Wire::audio(Port::new(k(2), n1_out), o1),
+        Wire::audio(Port::new(k(3), s2_out), Port::new(k(4), n2_in)),
+        Wire::audio(Port::new(k(3), s2_out), o3),
+        Wire::audio(Port::new(k(4), n2_out), o2),
+    ] {
+        topology.connect(wire).unwrap();
+    }
+    let staged = Strategy::new(MaximalChains, StageLayers, BestFit);
+    assert_eq!(stats(&topology, &staged).audio_arena_planes, 3);
+    assert_eq!(stats(&topology, &Strategy::default()).audio_arena_planes, 4);
+}
