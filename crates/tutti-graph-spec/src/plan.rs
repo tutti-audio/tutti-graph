@@ -20,7 +20,6 @@ use tutti_graph_node::{Alignment, Arrival};
 /// The counts are `u32` on every target, so a graph compiles to the same plan on a 32-bit and a 64-bit
 /// machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Arena<K: SignalKind> {
     /// The length of the arena, in units.
     pub len: u32,
@@ -43,7 +42,6 @@ impl<K: SignalKind> Arena<K> {
 
 /// The arenas of a draft, one per signal.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Storage {
     /// The audio arena.
     pub audio: Arena<AudioSignal>,
@@ -65,7 +63,6 @@ impl Storage {
 /// alignment, the delay lines and the width of the silence buffer) is not in it: the verifier derives
 /// it, and a [`Plan`] holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Draft {
     /// The values and what the outputs read.
     pub program: Program,

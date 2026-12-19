@@ -1,7 +1,7 @@
 //! The first check: the draft is well formed and agrees with the declarations and the rates.
 
 use super::derive::Derived;
-use super::{Dataflow, PerSignal, Tap, Taps, ValueAccess, VerifyError, id_number};
+use super::{AnyValueId, Dataflow, PerSignal, Tap, Taps, ValueAccess, VerifyError, id_number};
 use crate::graph::Graph;
 use crate::plan::Draft;
 use crate::program::{Input, Operation, PortValues, Process, ValueId};
@@ -10,6 +10,7 @@ use crate::taskgraph::OperationId;
 use crate::wire::{NodeKey, Port};
 use core::marker::PhantomData;
 use std::collections::BTreeMap;
+use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Declaration, EventSource, PortKind};
 
 pub(super) fn check(
@@ -61,15 +62,15 @@ fn check_tasks(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
         if items.operations.is_empty() {
             return Err(VerifyError::EmptyTask { task });
         }
-        if graph.declaration(items.source).is_none() {
-            return Err(VerifyError::UnknownTaskSource {
+        if graph.declaration(items.head).is_none() {
+            return Err(VerifyError::UnknownTaskHead {
                 task,
-                node: items.source,
+                node: items.head,
             });
         }
-        if let Some(first) = task_of.insert(items.source, task) {
-            return Err(VerifyError::DuplicateTaskSource {
-                node: items.source,
+        if let Some(first) = task_of.insert(items.head, task) {
+            return Err(VerifyError::DuplicateTaskHead {
+                node: items.head,
                 first,
                 second: task,
             });
@@ -106,8 +107,7 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
             .is_some_and(|end| end <= u64::from(arena.len));
         if !inside {
             return Err(VerifyError::ValueOutsideArena {
-                signal: K::SIGNAL,
-                value: id_number(value),
+                value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
                 offset,
                 length,
                 arena_len: arena.len,
@@ -157,8 +157,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
     let mut readers: Vec<Vec<OperationId>> = vec![Vec::new(); count];
     let unknown = |at, value: ValueId<K>| VerifyError::UnknownValue {
         at,
-        signal: K::SIGNAL,
-        value: value.get(),
+        value: AnyValueId::of(value),
     };
     for (at, operation) in draft.tasks.operations() {
         for value in operation.reads::<K>() {
@@ -173,8 +172,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
                 .ok_or_else(|| unknown(at, value))?;
             if let Some(first) = slot.replace(at) {
                 return Err(VerifyError::DuplicateWriter {
-                    signal: K::SIGNAL,
-                    value: value.get(),
+                    value: AnyValueId::of(value),
                     first,
                     second: at,
                 });
@@ -186,8 +184,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
         .enumerate()
         .map(|(value, at)| {
             at.ok_or(VerifyError::MissingWriter {
-                signal: K::SIGNAL,
-                value: id_number(value),
+                value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -438,8 +435,8 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
             return Err(VerifyError::TapPastLine {
                 at,
                 line: K::any_source(delay.line),
-                length: delay.length.get(),
-                line_length: line.length.get(),
+                length: delay.length,
+                line_length: line.length,
             });
         }
         operation_size::<K>(at, K::units(line.size), K::size(draft, delay.output))?;
@@ -450,7 +447,7 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
         if let Some(first) = taps.insert((delay.line, delay.length.get()), tap) {
             return Err(VerifyError::DuplicateTap {
                 line: K::any_source(delay.line),
-                length: delay.length.get(),
+                length: delay.length,
                 first: first.at,
                 second: at,
             });
@@ -465,7 +462,7 @@ fn check_copies<K: PerSignal>(
 ) -> Result<BTreeMap<ValueId<K>, OperationId>, VerifyError> {
     let mut copies = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {
-        let Some(copy) = K::copy_of(operation) else {
+        let Some(copy) = K::duplicate_of(operation) else {
             continue;
         };
         operation_size::<K>(
@@ -489,7 +486,7 @@ fn check_outputs(graph: &Graph, draft: &Draft) -> Result<Vec<ValueId<AudioSignal
             .audio_inputs()
             .iter()
             .next()
-            .map_or(0, |(_, map)| map.channels().count());
+            .map_or(ChannelCount::EMPTY, |(_, map)| map.channels());
         let found = match output.value {
             Input::Value(value) => {
                 let width =
@@ -499,12 +496,12 @@ fn check_outputs(graph: &Graph, draft: &Draft) -> Result<Vec<ValueId<AudioSignal
                         .get(value)
                         .ok_or(VerifyError::UnknownOutputValue {
                             output: output.node,
-                            value: value.get(),
+                            value,
                         })?;
                 values.push(value);
-                width.count()
+                width
             }
-            Input::Silence(width) => width.count(),
+            Input::Silence(width) => width,
         };
         if found != expected {
             return Err(VerifyError::OutputWidth {

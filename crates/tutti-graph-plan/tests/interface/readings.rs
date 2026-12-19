@@ -213,19 +213,20 @@ fn the_delay_memory_is_one_line_per_source_port() {
     assert_eq!(new.audio_line_frames, ports as usize * SLOW * 2);
 }
 
-/// Point 8: a task's source is the compiler's: the verifier checks that it is a vertex of the graph with one task, and
+/// Point 8: a task's head is the compiler's: the verifier checks that it is a vertex of the graph with one task, and
 /// not that it heads its chain. A wrong one changes no operation.
 #[test]
-fn a_task_source_that_does_not_head_its_chain_is_accepted_and_changes_no_operation() {
+fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation() {
     let graph = diamond();
     let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
-    // The task of M, whose source is 4, takes the source 5: the output, which has no task of its own.
+    // The task of M, whose head is 4, takes the head 5: the output, which has no task of its own.
     let mut other = plan.draft().clone();
-    for task in other.tasks.task_list_mut() {
-        if task.source == NodeKey::new(4) {
-            task.source = NodeKey::new(5);
+    other.tasks = crate::support::rebuild(&other.tasks, |mut task| {
+        if task.head == NodeKey::new(4) {
+            task.head = NodeKey::new(5);
         }
-    }
+        task
+    });
     let other = Plan::verify(&graph, other).unwrap();
     assert!(
         plan.draft().tasks.operations().map(|(_, o)| o).eq(other
@@ -249,15 +250,18 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
         .filter(|(_, operation)| matches!(operation, Operation::DelayAudio(_)))
         .map(|(id, _)| {
             let task = tasks.task(id.task).unwrap();
-            (task.source.get(), id.index() + 1 == task.operations.len())
+            (
+                task.head.get(),
+                id.index() as usize + 1 == task.operations.len(),
+            )
         })
         .collect();
-    // One tap, in the task of the source 1 that feeds the line, as its last operation.
+    // One tap, in the task headed by the source 1 that feeds the line, as its last operation.
     assert_eq!(taps, [(1, true)]);
     let task_of = |source: u64| -> TaskId {
         tasks
             .tasks()
-            .find(|(_, task)| task.source.get() == source)
+            .find(|(_, task)| task.head.get() == source)
             .map(|(id, _)| id)
             .unwrap()
     };
@@ -266,7 +270,7 @@ fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
         let mut seen = std::collections::BTreeSet::new();
         while let Some(task) = stack.pop() {
             if seen.insert(task) {
-                stack.extend(tasks.successors().of(task).iter().copied());
+                stack.extend(tasks.successors(task).iter().copied());
             }
         }
         seen.contains(&to)
@@ -296,7 +300,10 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
     );
     assert_eq!(a.draft().program, b.draft().program);
     assert_eq!(a.draft().storage, b.draft().storage);
-    assert_eq!(a.draft().tasks.successors(), b.draft().tasks.successors());
+    assert_eq!(
+        crate::support::successor_lists(&a.draft().tasks),
+        crate::support::successor_lists(&b.draft().tasks)
+    );
     assert_ne!(
         a.draft().tasks.priority(),
         b.draft().tasks.priority(),

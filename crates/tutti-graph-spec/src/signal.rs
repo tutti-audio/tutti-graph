@@ -67,7 +67,7 @@ pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'st
     fn delay_of(operation: &Operation) -> Option<&Delay<Self>>;
 
     /// `operation` as a copy of this signal.
-    fn copy_of(operation: &Operation) -> Option<&Duplicate<Self>>;
+    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>>;
 }
 
 /// What feeds an audio delay line: an audio source port, or the sum of the wires into a graph output.
@@ -137,9 +137,9 @@ impl SignalKind for AudioSignal {
         }
     }
 
-    fn copy_of(operation: &Operation) -> Option<&Duplicate<Self>> {
+    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>> {
         match operation {
-            Operation::CopyAudio(copy) => Some(copy),
+            Operation::DuplicateAudio(copy) => Some(copy),
             _ => None,
         }
     }
@@ -178,9 +178,9 @@ impl SignalKind for EventSignal {
         }
     }
 
-    fn copy_of(operation: &Operation) -> Option<&Duplicate<Self>> {
+    fn duplicate_of(operation: &Operation) -> Option<&Duplicate<Self>> {
         match operation {
-            Operation::CopyEvents(copy) => Some(copy),
+            Operation::DuplicateEvents(copy) => Some(copy),
             _ => None,
         }
     }

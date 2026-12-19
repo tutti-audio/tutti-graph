@@ -1,15 +1,15 @@
 //! The verifier over plans built by hand: one accepted draft and one seeded break for each check, V1 to V5.
 
 use crate::fixture::{
-    A, B, M, O1, O2, O4, OUT, S, audio_value, budget_draft, diamond, diamond_graph, edit_stages,
-    event_value, layered, operations_of, outputs, refuse,
+    A, B, M, O1, O2, O4, OUT, S, any_audio, any_event, audio_value, budget_draft, diamond,
+    diamond_graph, edit_stages, event_value, layered, operations_of, outputs, refuse,
 };
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{FixedRate, PortKind, Rate};
 use tutti_graph_spec::{
     AnyLineSource, Arena, AudioLineSource, Delay, Draft, EventSignal, Graph, GraphOutput, Input,
     NodeKey, Operation, OperationId, Plan, Port, Priority, Reading, Signal, Sum, Task, TaskGraph,
-    TaskId, VerifyError,
+    TaskId, ValueId, VerifyError,
 };
 use tutti_units::Samples;
 
@@ -23,7 +23,7 @@ fn at(draft: &Draft, stage: u32, task: u32, index: usize) -> OperationId {
         .tasks
         .operations()
         .map(|(id, _)| id)
-        .find(|id| id.task == wanted && id.index() == index)
+        .find(|id| id.task == wanted && id.index() as usize == index)
         .expect("an operation at that place")
 }
 
@@ -33,7 +33,7 @@ fn op_at(draft: &Draft, task: u32, index: usize) -> OperationId {
         .tasks
         .operations()
         .map(|(id, _)| id)
-        .find(|id| id.task == TaskId::new(task) && id.index() == index)
+        .find(|id| id.task == TaskId::new(task) && id.index() as usize == index)
         .expect("an operation at that place")
 }
 
@@ -135,8 +135,7 @@ fn a_read_in_the_same_stage_as_its_write_is_refused() {
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
-            signal: Signal::Audio,
-            value: 0,
+            value: any_audio(0),
             writer: at(&draft, 0, 0, 0),
             reader: at(&draft, 0, 1, 0),
         }
@@ -153,10 +152,8 @@ fn a_read_before_its_write_in_one_task_is_refused() {
         matches!(
             error,
             VerifyError::ReadBeforeWrite {
-                signal: Signal::Audio,
-                value: 3,
-                ..
-            }
+                value, ..
+            } if value == any_audio(3)
         ),
         "{error}"
     );
@@ -176,8 +173,7 @@ fn an_operation_that_reads_its_own_output_is_refused() {
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
-            signal: Signal::Audio,
-            value: 4,
+            value: any_audio(4),
             writer: operation,
             reader: operation,
         }
@@ -225,21 +221,17 @@ fn a_tap_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
     // The new task has an unknown source: the form check refuses it first.
     assert!(matches!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnknownTaskSource { .. }
+        VerifyError::UnknownTaskHead { .. }
     ));
 }
 
 #[test]
 fn the_priority_is_a_hint_and_any_ranks_are_accepted() {
     let (graph, mut draft) = diamond();
-    for (task, rank) in draft
-        .tasks
-        .priority_mut()
-        .iter_mut()
-        .zip([7, 7, 0, u32::MAX])
-    {
-        *task = Priority::new(rank);
-    }
+    let ranks = [7, 7, 0, u32::MAX];
+    draft.tasks = crate::fixture::rebuild(&draft.tasks, |id, task, _| {
+        (task, Priority::new(ranks[id.index()]))
+    });
     Plan::verify(&graph, draft).unwrap();
 }
 
@@ -251,7 +243,7 @@ fn diamond_with_edges(edges: &[(u32, u32)]) -> (Graph, Draft) {
     let tasks: Vec<Task> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| Task::new(task.source, task.operations.to_vec()))
+        .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     draft.tasks = crate::fixture::task_graph(tasks, edges);
     (graph, draft)
@@ -265,8 +257,7 @@ fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
-            signal: Signal::Audio,
-            value: 0,
+            value: any_audio(0),
             writer: op_at(&draft, 0, 0),
             reader: op_at(&draft, 2, 0),
         }
@@ -300,7 +291,7 @@ fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
     let mut reversed: Vec<Task> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| Task::new(task.source, task.operations.to_vec()))
+        .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     reversed.reverse();
     draft.tasks = crate::fixture::task_graph(reversed, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
@@ -332,7 +323,7 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
     let mut tasks: Vec<Task> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| Task::new(task.source, task.operations.to_vec()))
+        .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     let mut m = tasks[3].operations.to_vec();
     let tap = m.remove(0);
@@ -411,9 +402,8 @@ fn two_values_that_are_live_together_in_one_place_are_refused() {
     assert_eq!(
         error,
         VerifyError::UnorderedOverlap {
-            signal: Signal::Audio,
-            first: 2,
-            second: 3,
+            first: any_audio(2),
+            second: any_audio(3),
         }
     );
 }
@@ -425,11 +415,8 @@ fn a_value_is_in_use_until_its_last_read() {
     assert!(
         matches!(
             error,
-            VerifyError::UnorderedOverlap {
-                first: 0,
-                second: 2,
-                ..
-            }
+            VerifyError::UnorderedOverlap { first, second }
+            if first == any_audio(0) && second == any_audio(2)
         ),
         "{error}"
     );
@@ -442,11 +429,8 @@ fn an_operation_never_writes_over_a_value_it_reads() {
     assert!(
         matches!(
             error,
-            VerifyError::UnorderedOverlap {
-                first: 4,
-                second: 5,
-                ..
-            }
+            VerifyError::UnorderedOverlap { first, second }
+            if first == any_audio(4) && second == any_audio(5)
         ),
         "{error}"
     );
@@ -475,9 +459,8 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
     assert_eq!(
         refuse_late_tap(6),
         VerifyError::UnorderedOverlap {
-            signal: Signal::Audio,
-            first: 5,
-            second: 6,
+            first: any_audio(5),
+            second: any_audio(6),
         }
     );
     assert!(!matches!(
@@ -528,9 +511,8 @@ fn values_may_share_memory_exactly_when_the_edges_of_the_task_graph_order_them()
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::UnorderedOverlap {
-            signal: Signal::Audio,
-            first: 1,
-            second: 2,
+            first: any_audio(1),
+            second: any_audio(2),
         }
     );
     // With the edge A to B added, A's value is free before B writes: they may share, though S, A, B and M
@@ -567,8 +549,7 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
     assert_eq!(
         error,
         VerifyError::ValueOutsideArena {
-            signal: Signal::Audio,
-            value: 5,
+            value: any_audio(5),
             offset: 7,
             length: 2,
             arena_len: 8,
@@ -579,11 +560,11 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
     draft.storage.audio.len = 7;
     assert!(matches!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::ValueOutsideArena { value: 5, .. }
+        VerifyError::ValueOutsideArena { value, .. } if value == any_audio(5)
     ));
     let error = refuse(|draft| draft.storage.audio.offsets[0] = u32::MAX);
     assert!(
-        matches!(error, VerifyError::ValueOutsideArena { value: 0, .. }),
+        matches!(error, VerifyError::ValueOutsideArena { value, .. } if value == any_audio(0)),
         "an offset that overflows is outside: {error}"
     );
 }
@@ -594,8 +575,7 @@ fn an_event_value_is_as_long_as_its_capacity() {
     assert_eq!(
         error,
         VerifyError::ValueOutsideArena {
-            signal: Signal::Event,
-            value: 1,
+            value: any_event(1),
             offset: 17,
             length: 16,
             arena_len: 32,
@@ -613,9 +593,8 @@ fn the_event_values_are_checked_for_overlap_too() {
     assert_eq!(
         Plan::verify(&graph, shared).unwrap_err(),
         VerifyError::UnorderedOverlap {
-            signal: Signal::Event,
-            first: 0,
-            second: 1,
+            first: any_event(0),
+            second: any_event(1),
         }
     );
     // The sum's value over the slots of the first value it reads: an operation never writes over what it reads.
@@ -623,10 +602,7 @@ fn the_event_values_are_checked_for_overlap_too() {
     draft.storage.events.offsets[2] = 0;
     assert!(matches!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnorderedOverlap {
-            signal: Signal::Event,
-            ..
-        }
+        VerifyError::UnorderedOverlap { .. }
     ));
 }
 
@@ -686,8 +662,7 @@ fn a_value_nobody_writes_is_refused() {
     assert_eq!(
         error,
         VerifyError::MissingWriter {
-            signal: Signal::Audio,
-            value: 3
+            value: any_audio(3)
         }
     );
 }
@@ -706,10 +681,8 @@ fn a_value_with_two_writers_is_refused() {
         matches!(
             error,
             VerifyError::DuplicateWriter {
-                signal: Signal::Audio,
-                value: 3,
-                ..
-            }
+                value, ..
+            } if value == any_audio(3)
         ),
         "{error}"
     );
@@ -729,8 +702,7 @@ fn an_id_out_of_range_is_refused() {
         error,
         VerifyError::UnknownValue {
             at: diamond_at(2, 0, 2),
-            signal: Signal::Audio,
-            value: 9
+            value: any_audio(9)
         }
     );
 }
@@ -887,8 +859,8 @@ fn an_output_of_the_wrong_width_is_refused() {
         error,
         VerifyError::OutputWidth {
             output: OUT,
-            expected: 2,
-            found: 1
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO,
         }
     );
 }
@@ -906,7 +878,7 @@ fn an_output_that_reads_a_missing_value_is_refused() {
         error,
         VerifyError::UnknownOutputValue {
             output: OUT,
-            value: 9
+            value: ValueId::new(9),
         }
     );
 }
@@ -915,12 +887,12 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
     let error = refuse(|draft| edit_stages(draft, |stages| stages[1][0].0 = NodeKey::new(99)));
     assert!(
-        matches!(error, VerifyError::UnknownTaskSource { node, .. } if node == NodeKey::new(99)),
+        matches!(error, VerifyError::UnknownTaskHead { node, .. } if node == NodeKey::new(99)),
         "{error}"
     );
     let error = refuse(|draft| edit_stages(draft, |stages| stages[1][1].0 = A));
     assert!(
-        matches!(error, VerifyError::DuplicateTaskSource { node, .. } if node == A),
+        matches!(error, VerifyError::DuplicateTaskHead { node, .. } if node == A),
         "{error}"
     );
 }
@@ -1068,8 +1040,8 @@ fn a_tap_longer_than_its_line_is_refused() {
         VerifyError::TapPastLine {
             at: diamond_at(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
-            length: 200,
-            line_length: 192,
+            length: Samples::new(200),
+            line_length: Samples::new(192),
         }
     );
 }
@@ -1091,7 +1063,7 @@ fn two_taps_of_one_line_and_length_are_refused() {
         error,
         VerifyError::DuplicateTap {
             line: AnyLineSource::Audio(audio_line_a()),
-            length: 192,
+            length: Samples::new(192),
             first: at(&draft, 2, 0, 0),
             second: at(&draft, 2, 0, 1),
         }
@@ -1142,7 +1114,7 @@ fn a_tap_of_the_wrong_length_leaves_the_needed_tap_missing() {
         error,
         VerifyError::MissingDelay {
             line: AnyLineSource::Audio(audio_line_a()),
-            length: 192
+            length: Samples::new(192)
         }
     );
 }
@@ -1163,8 +1135,8 @@ fn a_tap_on_a_wire_leaves_out_the_latency_of_its_source() {
         VerifyError::TapPastLine {
             at: diamond_at(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
-            length: 256,
-            line_length: 192,
+            length: Samples::new(256),
+            line_length: Samples::new(192),
         }
     );
 }
@@ -1189,7 +1161,7 @@ fn a_tap_nobody_needs_is_refused() {
         VerifyError::ExtraDelay {
             at: operation,
             line: AnyLineSource::Audio(audio_line_a()),
-            length: 50
+            length: Samples::new(50)
         }
     );
 }
@@ -1208,7 +1180,7 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::MissingDelay {
             line: AnyLineSource::Audio(lines.after_sum),
-            length: 200
+            length: Samples::new(200)
         }
     );
 }
@@ -1251,7 +1223,7 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
         VerifyError::WrongOutput {
             output: O4,
             expected: Reading::Silence(1),
-            found: Reading::Value(0),
+            found: Reading::Value(any_audio(0)),
         }
     );
 }
@@ -1263,7 +1235,7 @@ fn a_tap_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_
     Plan::verify(&graph, draft).unwrap();
     let (graph, draft) = budget_draft(budget + 1);
     assert!(
-        matches!(Plan::verify(&graph, draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == budget + 1 && line_length == budget)
+        matches!(Plan::verify(&graph, draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
     );
 }
 
@@ -1287,8 +1259,8 @@ fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
             node: M,
             port_kind: PortKind::EventInput,
             position: 0,
-            expected: Reading::Value(1),
-            found: Reading::Value(0),
+            expected: Reading::Value(any_event(1)),
+            found: Reading::Value(any_event(0)),
         }
     );
 }
@@ -1309,9 +1281,8 @@ fn a_wire_that_waits_reads_the_tap_and_not_the_value_of_its_source() {
         error,
         VerifyError::WrongSumInputs {
             at: diamond_at(2, 0, 2),
-            signal: Signal::Audio,
-            expected: [3, 2].into(),
-            found: [1, 2].into(),
+            expected: [3, 2].map(any_audio).into(),
+            found: [1, 2].map(any_audio).into(),
         }
     );
 }
@@ -1329,7 +1300,7 @@ fn a_sum_in_the_wrong_order_is_refused() {
     });
     assert!(
         matches!(error, VerifyError::WrongSumInputs { ref expected, ref found, .. }
-        if **expected == [3, 2] && **found == [2, 3]),
+        if **expected == [3, 2].map(any_audio) && **found == [2, 3].map(any_audio)),
         "{error}"
     );
 }
@@ -1348,7 +1319,7 @@ fn a_tap_of_another_wire_in_a_sum_is_refused() {
     });
     assert!(
         matches!(error, VerifyError::WrongSumInputs { ref expected, ref found, .. }
-        if **expected == [3, 2] && **found == [0, 2]),
+        if **expected == [3, 2].map(any_audio) && **found == [0, 2].map(any_audio)),
         "{error}"
     );
 }
@@ -1371,8 +1342,8 @@ fn a_port_with_several_wires_that_reads_no_sum_is_refused() {
             node: M,
             port_kind: PortKind::AudioInput,
             position: 0,
-            expected: Reading::Value(4),
-            found: Reading::Value(3),
+            expected: Reading::Value(any_audio(4)),
+            found: Reading::Value(any_audio(3)),
         }
     );
 }
@@ -1395,7 +1366,7 @@ fn a_port_with_no_wire_reads_silence_and_a_port_with_one_wire_reads_its_value() 
             node: A,
             port_kind: PortKind::AudioInput,
             position: 0,
-            expected: Reading::Value(0),
+            expected: Reading::Value(any_audio(0)),
             found: Reading::Silence(2),
         }
     );
@@ -1414,8 +1385,8 @@ fn an_output_that_reads_another_value_than_its_wire_gives_is_refused() {
         error,
         VerifyError::WrongOutput {
             output: OUT,
-            expected: Reading::Value(5),
-            found: Reading::Value(4)
+            expected: Reading::Value(any_audio(5)),
+            found: Reading::Value(any_audio(4))
         }
     );
 }
@@ -1438,8 +1409,8 @@ fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::WrongOutput {
             output: O1,
-            expected: Reading::Value(4),
-            found: Reading::Value(3)
+            expected: Reading::Value(any_audio(4)),
+            found: Reading::Value(any_audio(3))
         }
     );
 }
@@ -1498,9 +1469,8 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::WrongSumInputs {
             at: operation,
-            signal: Signal::Audio,
-            expected: [0, 1].into(),
-            found: [1, 1].into(),
+            expected: [0, 1].map(any_audio).into(),
+            found: [1, 1].map(any_audio).into(),
         }
     );
 }
@@ -1645,8 +1615,8 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
             node: crate::fixture::TWIN,
             port_kind: PortKind::AudioInput,
             position: 1,
-            expected: Reading::Value(3),
-            found: Reading::Value(2),
+            expected: Reading::Value(any_audio(3)),
+            found: Reading::Value(any_audio(2)),
         }
     );
 }
@@ -1741,7 +1711,7 @@ fn an_event_tap_of_the_wrong_length_leaves_the_needed_tap_missing() {
         error,
         VerifyError::MissingDelay {
             line: AnyLineSource::Event(event_line_s()),
-            length: 256
+            length: Samples::new(256)
         }
     );
 }
@@ -1756,8 +1726,7 @@ fn a_missing_sum_leaves_its_value_without_a_writer() {
     assert_eq!(
         error,
         VerifyError::MissingWriter {
-            signal: Signal::Audio,
-            value: 4
+            value: any_audio(4)
         }
     );
 }

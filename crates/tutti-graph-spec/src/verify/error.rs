@@ -1,10 +1,13 @@
 //! [`VerifyError`], and the names it uses for the lines and readings it refuses.
 
-use crate::signal::{AudioLineSource, Signal};
+use crate::program::ValueId;
+use crate::signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
 use crate::taskgraph::{OperationId, TaskId};
 use crate::wire::{NodeKey, Port};
 use core::fmt;
+use tutti_buffers::ChannelCount;
 use tutti_graph_node::{EventSource, PortKind};
+use tutti_units::Samples;
 
 /// What feeds a delay line of either signal, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -24,21 +27,49 @@ impl fmt::Display for AnyLineSource {
     }
 }
 
-/// What a port or an output reads, as an error names it: a value by its position, or silence of a
-/// width (0 for events).
+/// A value of either signal, as an error names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnyValueId {
+    /// An audio value.
+    Audio(ValueId<AudioSignal>),
+    /// An event value.
+    Event(ValueId<EventSignal>),
+}
+
+impl AnyValueId {
+    /// The value `value` of signal `K`.
+    pub(crate) const fn of<K: SignalKind>(value: ValueId<K>) -> Self {
+        match K::SIGNAL {
+            Signal::Audio => Self::Audio(ValueId::new(value.get())),
+            Signal::Event => Self::Event(ValueId::new(value.get())),
+        }
+    }
+}
+
+impl fmt::Display for AnyValueId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Audio(value) => write!(f, "audio value {}", value.get()),
+            Self::Event(value) => write!(f, "event value {}", value.get()),
+        }
+    }
+}
+
+/// What a port or an output reads, as an error names it: a value, or silence of a number of units
+/// (channels for audio, none for events).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
-    /// The value at this position.
-    Value(u32),
-    /// Silence of this width.
-    Silence(usize),
+    /// The value.
+    Value(AnyValueId),
+    /// Silence of this many units.
+    Silence(u64),
 }
 
 impl fmt::Display for Reading {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Value(value) => write!(f, "value {value}"),
-            Self::Silence(width) => write!(f, "silence of width {width}"),
+            Self::Value(value) => value.fmt(f),
+            Self::Silence(units) => write!(f, "silence of {units} units"),
         }
     }
 }
@@ -57,18 +88,18 @@ pub enum VerifyError {
         /// The task.
         task: TaskId,
     },
-    /// A task's source is not a node or output of the graph.
-    #[error("{task} has the source {node}, which is not a node or output of the graph")]
-    UnknownTaskSource {
+    /// A task's head is not a node or output of the graph.
+    #[error("{task} has the head {node}, which is not a node or output of the graph")]
+    UnknownTaskHead {
         /// The task.
         task: TaskId,
-        /// The source it names.
+        /// The head it names.
         node: NodeKey,
     },
-    /// Two tasks have the same source.
-    #[error("{first} and {second} both have the source {node}")]
-    DuplicateTaskSource {
-        /// The source.
+    /// Two tasks have the same head.
+    #[error("{first} and {second} both have the head {node}")]
+    DuplicateTaskHead {
+        /// The head.
         node: NodeKey,
         /// The first task.
         first: TaskId,
@@ -89,14 +120,10 @@ pub enum VerifyError {
         values: usize,
     },
     /// A value runs past the end of its arena.
-    #[error(
-        "{signal} value {value} takes {length} units from {offset}, past the arena's {arena_len}"
-    )]
+    #[error("{value} takes {length} units from {offset}, past the arena's {arena_len}")]
     ValueOutsideArena {
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
         /// Its offset.
         offset: u32,
         /// Its size.
@@ -105,38 +132,32 @@ pub enum VerifyError {
         arena_len: u32,
     },
     /// An operation names a value the program does not have.
-    #[error("{at} names {signal} value {value}, which does not exist")]
+    #[error("{at} names {value}, which does not exist")]
     UnknownValue {
         /// The operation.
         at: OperationId,
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
     },
     /// An output reads a value the program does not have.
-    #[error("the output {output} reads audio value {value}, which does not exist")]
+    #[error("the output {output} reads {value}, which does not exist")]
     UnknownOutputValue {
         /// The output.
         output: NodeKey,
         /// The value.
-        value: u32,
+        value: ValueId<AudioSignal>,
     },
     /// No operation writes a value.
-    #[error("{signal} value {value} has no writer")]
+    #[error("{value} has no writer")]
     MissingWriter {
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
     },
     /// Two operations write one value.
-    #[error("{signal} value {value} is written by {first} and by {second}")]
+    #[error("{value} is written by {first} and by {second}")]
     DuplicateWriter {
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
         /// The first writer.
         first: OperationId,
         /// The second writer.
@@ -215,14 +236,18 @@ pub enum VerifyError {
         output: u64,
     },
     /// An output reads a value of a different width than its port.
-    #[error("the output {output} reads width {found}, its port has {expected}")]
+    #[error(
+        "the output {output} reads width {}, its port has {}",
+        found.count(),
+        expected.count()
+    )]
     OutputWidth {
         /// The output.
         output: NodeKey,
         /// The port's width.
-        expected: usize,
+        expected: ChannelCount,
         /// The width read.
-        found: usize,
+        found: ChannelCount,
     },
     /// A sum, delay or copy writes a value of the wrong size.
     #[error("{at}: a {signal} operation needs size {expected} and finds {found}")]
@@ -252,9 +277,9 @@ pub enum VerifyError {
         /// The line.
         line: AnyLineSource,
         /// How far back it reads.
-        length: usize,
+        length: Samples,
         /// How far back the line holds.
-        line_length: usize,
+        line_length: Samples,
     },
     /// Two delays read one line the same length back.
     #[error("{first} and {second} both read {length} frames back on {line}")]
@@ -262,7 +287,7 @@ pub enum VerifyError {
         /// The line.
         line: AnyLineSource,
         /// How far back.
-        length: usize,
+        length: Samples,
         /// The first delay.
         first: OperationId,
         /// The second delay.
@@ -279,14 +304,10 @@ pub enum VerifyError {
         second: OperationId,
     },
     /// A value is read by an operation no edge orders after its writer.
-    #[error(
-        "{signal} value {value} is written by {writer} and read by {reader}, which may run first"
-    )]
+    #[error("{value} is written by {writer} and read by {reader}, which may run first")]
     ReadBeforeWrite {
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
         /// The writer.
         writer: OperationId,
         /// The reader.
@@ -303,60 +324,48 @@ pub enum VerifyError {
         feeder: OperationId,
     },
     /// The input of an in-place port is read by an operation not ordered before the call.
-    #[error(
-        "{at} changes {signal} value {value} in place, which {reader} reads and does not precede it"
-    )]
+    #[error("{at} changes {value} in place, which {reader} reads and does not precede it")]
     InPlaceInputStillRead {
         /// The call.
         at: OperationId,
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
         /// The other reader.
         reader: OperationId,
     },
     /// The input of an in-place port is a value an output reads after the block.
-    #[error("{at} changes audio value {value} in place, which an output reads after the block")]
+    #[error("{at} changes {value} in place, which an output reads after the block")]
     InPlaceOnOutput {
         /// The call.
         at: OperationId,
         /// The value.
-        value: u32,
+        value: ValueId<AudioSignal>,
     },
     /// The input of an in-place port is a value that feeds a delay line.
-    #[error("{at} changes {signal} value {value} in place, which feeds {line}")]
+    #[error("{at} changes {value} in place, which feeds {line}")]
     InPlaceOnLine {
         /// The call.
         at: OperationId,
-        /// The signal.
-        signal: Signal,
         /// The value.
-        value: u32,
+        value: AnyValueId,
         /// The line.
         line: AnyLineSource,
     },
     /// The input and output of an in-place port are at different offsets.
-    #[error(
-        "{signal} values {input} and {output} are one in-place port and are at different offsets"
-    )]
+    #[error("{input} and {output} are one in-place port and are at different offsets")]
     InPlaceOffsets {
-        /// The signal.
-        signal: Signal,
         /// The input.
-        input: u32,
+        input: AnyValueId,
         /// The output.
-        output: u32,
+        output: AnyValueId,
     },
     /// Two values share units of an arena and may be live at once.
-    #[error("{signal} values {first} and {second} share units and may be live at once")]
+    #[error("{first} and {second} share units and may be live at once")]
     UnorderedOverlap {
-        /// The signal.
-        signal: Signal,
         /// The first value.
-        first: u32,
+        first: AnyValueId,
         /// The second value.
-        second: u32,
+        second: AnyValueId,
     },
     /// A delay the timing needs is not in the draft.
     #[error("no delay of {length} frames on {line}")]
@@ -364,7 +373,7 @@ pub enum VerifyError {
         /// The line.
         line: AnyLineSource,
         /// The length.
-        length: usize,
+        length: Samples,
     },
     /// A delay is in the draft where the timing needs none.
     #[error("{at}: a delay of {length} frames on {line}, which no wire or output needs")]
@@ -374,7 +383,7 @@ pub enum VerifyError {
         /// The line.
         line: AnyLineSource,
         /// The length.
-        length: usize,
+        length: Samples,
     },
     /// A port reads something other than what its wires give.
     #[error("{at}: {port_kind} port {position} of {node} reads {found}, its wires give {expected}")]
@@ -403,16 +412,14 @@ pub enum VerifyError {
         found: Reading,
     },
     /// A sum adds other values than its port's wires give, or in another order.
-    #[error("{at}: a {signal} sum adds values {found:?}, its port's wires give {expected:?}")]
+    #[error("{at}: a sum adds {found:?}, its port's wires give {expected:?}")]
     WrongSumInputs {
         /// The sum.
         at: OperationId,
-        /// The signal.
-        signal: Signal,
         /// The values the wires give, in source order.
-        expected: Vec<u32>,
+        expected: Vec<AnyValueId>,
         /// The values the sum adds.
-        found: Vec<u32>,
+        found: Vec<AnyValueId>,
     },
     /// A port with several wires has no sum.
     #[error("{port_kind} port {position} of {node} has several wires and no sum")]

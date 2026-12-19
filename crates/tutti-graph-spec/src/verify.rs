@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind};
 
-pub use error::{AnyLineSource, Reading, VerifyError};
+pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
 pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<PlanDerived, VerifyError> {
@@ -143,10 +143,8 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
 
     fn reading(input: Input<Self>) -> Reading {
         match input {
-            Input::Value(value) => Reading::Value(value.get()),
-            Input::Silence(silence) => Reading::Silence(
-                usize::try_from(Self::silence_units(silence)).unwrap_or(usize::MAX),
-            ),
+            Input::Value(value) => Reading::Value(AnyValueId::of(value)),
+            Input::Silence(silence) => Reading::Silence(Self::silence_units(silence)),
         }
     }
 }

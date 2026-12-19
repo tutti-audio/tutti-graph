@@ -37,7 +37,7 @@ pub struct LoweredOperation {
 #[derive(Clone, Debug)]
 pub struct Group {
     /// The node or output.
-    pub source: NodeKey,
+    pub node: NodeKey,
     /// The operations.
     pub operations: Vec<LoweredOperation>,
 }
@@ -82,7 +82,7 @@ pub fn lower(graph: &Graph, timing: &Timing, rates: &EventRates, order: &[NodeKe
     for &node in order {
         let group = lowerer.groups.len();
         lowerer.groups.push(Group {
-            source: node,
+            node,
             operations: Vec::new(),
         });
         lowerer.lower_vertex(group, node);
@@ -251,7 +251,7 @@ impl Lowerer<'_> {
             Input::Value(value) => value,
             Input::Silence(_) => {
                 let copy = self.new_audio(width);
-                let operation = Operation::CopyAudio(Duplicate {
+                let operation = Operation::DuplicateAudio(Duplicate {
                     input: reading,
                     output: copy,
                 });
@@ -271,7 +271,7 @@ impl Lowerer<'_> {
             Input::Value(value) => value,
             Input::Silence(()) => {
                 let copy = self.new_event(Rate::ZERO);
-                let operation = Operation::CopyEvents(Duplicate {
+                let operation = Operation::DuplicateEvents(Duplicate {
                     input: reading,
                     output: copy,
                 });
@@ -523,7 +523,7 @@ impl Lowerer<'_> {
                 let kept = audio_reads[value.get() as usize] > 1 || self.audio_fed.contains(&value);
                 if kept {
                     let copy = self.new_audio(self.audio[value.get() as usize]);
-                    copies.push(Operation::CopyAudio(Duplicate {
+                    copies.push(Operation::DuplicateAudio(Duplicate {
                         input: Input::Value(value),
                         output: copy,
                     }));
@@ -535,7 +535,7 @@ impl Lowerer<'_> {
                 let kept = event_reads[value.get() as usize] > 1 || self.event_fed.contains(&value);
                 if kept {
                     let copy = self.new_event(self.events[value.get() as usize]);
-                    copies.push(Operation::CopyEvents(Duplicate {
+                    copies.push(Operation::DuplicateEvents(Duplicate {
                         input: Input::Value(value),
                         output: copy,
                     }));

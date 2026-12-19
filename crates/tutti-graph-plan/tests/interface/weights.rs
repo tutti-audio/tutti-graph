@@ -24,14 +24,14 @@ fn a_node_that_was_never_measured_weighs_more_than_every_measured_time() {
     assert!(Weights::UNMEASURED > Duration::from_secs(u64::MAX / 2));
 }
 
-/// The task with the source `source` of the diamond's plan.
-fn task_of(source: NodeKey) -> Task {
+/// The task with the head `head` of the diamond's plan.
+fn task_of(head: NodeKey) -> Task {
     let plan = compile(&diamond(), &Weights::default(), &Strategy::default()).unwrap();
     plan.draft()
         .tasks
         .tasks()
         .map(|(_, task)| task)
-        .find(|task| task.source == source)
+        .find(|task| task.head == head)
         .unwrap()
         .clone()
 }
@@ -122,10 +122,13 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
     for plan in [&plan_a, &plan_b] {
         assert_eq!(base.draft().storage, plan.draft().storage);
         assert_eq!(
-            base.draft().tasks.successors(),
-            plan.draft().tasks.successors()
+            crate::support::successor_lists(&base.draft().tasks),
+            crate::support::successor_lists(&plan.draft().tasks)
         );
-        assert_eq!(base.draft().tasks.required(), plan.draft().tasks.required());
+        assert_eq!(
+            base.draft().tasks.in_degrees(),
+            plan.draft().tasks.in_degrees()
+        );
     }
     let (a, b) = (&base.draft().program, &plan_b.draft().program);
     assert_eq!(
@@ -152,13 +155,13 @@ fn the_baseline_lists_the_heavier_task_of_a_stage_first() {
             .draft()
             .tasks
             .tasks()
-            .map(|(_, task)| task.source.get())
+            .map(|(_, task)| task.head.get())
             .collect()
     };
     assert_eq!(
         sources(&Weights::default()),
         [1, 2, 3, 4],
-        "unmeasured tasks tie, the lower source first"
+        "unmeasured tasks tie, the lower head first"
     );
     assert_eq!(
         sources(&heavy_b),

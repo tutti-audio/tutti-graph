@@ -20,9 +20,7 @@ pub use program::{
 };
 pub use rates::EventRates;
 pub use signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
-pub use taskgraph::{
-    OperationId, Placed, Priority, Successors, Task, TaskGraph, TaskGraphBuilder, TaskId,
-};
+pub use taskgraph::{OperationId, Placed, Priority, Task, TaskGraph, TaskGraphBuilder, TaskId};
 pub use timing::{Site, Timing};
-pub use verify::{AnyLineSource, Reading, VerifyError};
+pub use verify::{AnyLineSource, AnyValueId, Reading, VerifyError};
 pub use wire::{NodeKey, Port, Wire};

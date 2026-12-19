@@ -8,7 +8,7 @@ use tutti_graph_spec::{TaskGraph, TaskId};
 /// order and a walk over a task graph needs no other.
 pub(crate) fn successors(tasks: &TaskGraph, task: usize) -> impl Iterator<Item = usize> + '_ {
     let id = TaskId::new(u32::try_from(task).expect("fewer than u32::MAX tasks"));
-    tasks.successors().of(id).iter().map(|next| next.index())
+    tasks.successors(id).iter().map(|next| next.index())
 }
 
 /// An order of the tasks in which every task follows the tasks that lead to it directly: Kahn's algorithm, ties by

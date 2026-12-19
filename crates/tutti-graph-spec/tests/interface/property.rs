@@ -133,12 +133,13 @@ fn run_task(
                 memory.set(d.output, mix(d.length.get() as u64 + 1000, x));
                 reads.insert(place, vec![x]);
             }
-            Operation::CopyAudio(c) => {
+            Operation::DuplicateAudio(c) => {
                 let x = memory.input(c.input);
                 memory.set(c.output, x);
                 reads.insert(place, vec![x]);
             }
-            Operation::SumEvents(_) | Operation::DelayEvents(_) | Operation::CopyEvents(_) => {}
+            Operation::SumEvents(_) | Operation::DelayEvents(_) | Operation::DuplicateEvents(_) => {
+            }
         }
     }
 }
@@ -175,13 +176,13 @@ fn linear_extensions(draft: &Draft, limit: usize) -> Vec<Order> {
             if waiting[task] != 0 || order.contains(&task) {
                 continue;
             }
-            for &next in draft.tasks.successors().of(TaskId::new(task as u32)) {
+            for &next in draft.tasks.successors(TaskId::new(task as u32)) {
                 waiting[next.index()] -= 1;
             }
             order.push(task);
             extend(draft, waiting, order, all, limit);
             order.pop();
-            for &next in draft.tasks.successors().of(TaskId::new(task as u32)) {
+            for &next in draft.tasks.successors(TaskId::new(task as u32)) {
                 waiting[next.index()] += 1;
             }
         }
@@ -189,7 +190,7 @@ fn linear_extensions(draft: &Draft, limit: usize) -> Vec<Order> {
     let mut all = Vec::new();
     extend(
         draft,
-        &mut draft.tasks.required().to_vec(),
+        &mut draft.tasks.in_degrees().to_vec(),
         &mut Vec::new(),
         &mut all,
         limit,

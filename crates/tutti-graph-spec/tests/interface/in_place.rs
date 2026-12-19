@@ -5,7 +5,7 @@
 //! changes both in place (audio `a0 -> a1` at one offset, events `e0 -> e1`, adding 2), and the
 //! output reads `a1`.
 
-use crate::fixture::{audio_value, event_value, layered};
+use crate::fixture::{any_audio, audio_value, event_value, layered};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioMut, AudioOutput, AudioSource, Declaration, EventMut, EventOutput, FixedRate, PortKind,
@@ -14,8 +14,7 @@ use tutti_graph_node::{
 use tutti_graph_spec::{
     AnyLineSource, Arena, AudioLineSource, AudioSignal, Delay, Draft, Duplicate, EditError,
     EventSignal, Graph, GraphOutput, InPlace, Input, NodeKey, Operation, OperationId, Plan, Port,
-    PortValues, Process, Program, Reading, Signal, Storage, Sum, Task, ValueSizes, VerifyError,
-    Wire,
+    PortValues, Process, Program, Reading, Storage, Sum, Task, ValueSizes, VerifyError, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -111,27 +110,27 @@ fn op(draft: &Draft, node: NodeKey, index: usize) -> OperationId {
     let (task, _) = draft
         .tasks
         .tasks()
-        .find(|(_, task)| task.source == node)
+        .find(|(_, task)| task.head == node)
         .unwrap();
     draft
         .tasks
         .operations()
         .map(|(id, _)| id)
-        .find(|id| id.task == task && id.index() == index)
+        .find(|id| id.task == task && id.index() as usize == index)
         .unwrap()
 }
 
 /// Edits the operations of the task headed by `node`.
 fn edit(draft: &mut Draft, node: NodeKey, change: impl FnOnce(&mut Vec<Operation>)) {
-    let task = draft
-        .tasks
-        .task_list_mut()
-        .iter_mut()
-        .find(|task| task.source == node)
-        .unwrap();
-    let mut list = core::mem::take(&mut task.operations).into_vec();
-    change(&mut list);
-    task.operations = list.into();
+    let mut change = Some(change);
+    draft.tasks = crate::fixture::rebuild(&draft.tasks, |_, mut task, priority| {
+        if task.head == node {
+            let mut list = core::mem::take(&mut task.operations).into_vec();
+            (change.take().unwrap())(&mut list);
+            task.operations = list.into();
+        }
+        (task, priority)
+    });
 }
 
 fn process_of(list: &mut [Operation]) -> &mut Process {
@@ -239,7 +238,7 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
         Plan::verify(&graph, draft.clone()).unwrap_err(),
         VerifyError::InPlaceOnOutput {
             at: op(&draft, N, 0),
-            value: 0,
+            value: tutti_graph_spec::ValueId::new(0),
         }
     );
 }
@@ -251,9 +250,8 @@ fn an_in_place_input_and_output_at_different_offsets_are_refused() {
     assert_eq!(
         Plan::verify(&graph, draft).unwrap_err(),
         VerifyError::InPlaceOffsets {
-            signal: Signal::Audio,
-            input: 0,
-            output: 1,
+            input: any_audio(0),
+            output: any_audio(1),
         }
     );
 }
@@ -293,8 +291,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         Plan::verify(&graph, unordered.clone()).unwrap_err(),
         VerifyError::InPlaceInputStillRead {
             at: op(&unordered, N, 0),
-            signal: Signal::Audio,
-            value: 0,
+            value: any_audio(0),
             reader: op(&unordered, t_key, 0),
         }
     );
@@ -307,7 +304,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         process_of(list).audio.in_place = [in_place(3, 1)].into();
         list.insert(
             0,
-            Operation::CopyAudio(Duplicate {
+            Operation::DuplicateAudio(Duplicate {
                 input: Input::Value(audio_value(0)),
                 output: audio_value(3),
             }),
@@ -327,11 +324,11 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         PortValues::new([], [], [in_place(0, 1)]),
     );
     let copies = [
-        Operation::CopyAudio(Duplicate {
+        Operation::DuplicateAudio(Duplicate {
             input: Input::Silence(ChannelCount::STEREO),
             output: audio_value(0),
         }),
-        Operation::CopyEvents(Duplicate {
+        Operation::DuplicateEvents(Duplicate {
             input: Input::Silence(()),
             output: event_value(0),
         }),
@@ -352,7 +349,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     Plan::verify(&graph, draft(copies.to_vec(), ChannelCount::STEREO)).unwrap();
     // A copy of silence narrower than the port does not fit the port's buffer.
     let mut narrow = copies.to_vec();
-    narrow[0] = Operation::CopyAudio(Duplicate {
+    narrow[0] = Operation::DuplicateAudio(Duplicate {
         input: Input::Silence(ChannelCount::MONO),
         output: audio_value(0),
     });
@@ -375,12 +372,12 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     edit(&mut wrong, N, |list| {
         list.insert(
             0,
-            Operation::CopyAudio(Duplicate {
+            Operation::DuplicateAudio(Duplicate {
                 input: Input::Silence(ChannelCount::STEREO),
                 output: audio_value(2),
             }),
         );
-        list[1] = Operation::CopyAudio(Duplicate {
+        list[1] = Operation::DuplicateAudio(Duplicate {
             input: Input::Value(audio_value(2)),
             output: audio_value(0),
         });
@@ -393,7 +390,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
             port_kind: PortKind::AudioMut,
             position: 0,
             expected: Reading::Silence(2),
-            found: Reading::Value(2),
+            found: Reading::Value(any_audio(2)),
         }
     );
 }
@@ -404,7 +401,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
     draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
     draft.storage.audio = Arena::new(4, [0, 0, 2]);
     edit(&mut draft, N, |list| {
-        list.push(Operation::CopyAudio(Duplicate {
+        list.push(Operation::DuplicateAudio(Duplicate {
             input: Input::Value(audio_value(1)),
             output: audio_value(2),
         }));
@@ -480,11 +477,11 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         vec![Task::new(
             N,
             [
-                Operation::CopyAudio(Duplicate {
+                Operation::DuplicateAudio(Duplicate {
                     input: Input::Value(audio_value(0)),
                     output: audio_value(6),
                 }),
-                Operation::CopyEvents(Duplicate {
+                Operation::DuplicateEvents(Duplicate {
                     input: Input::Silence(()),
                     output: event_value(1),
                 }),
@@ -548,8 +545,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         Plan::verify(&graph, direct.clone()).unwrap_err(),
         VerifyError::InPlaceOnLine {
             at: op(&direct, N, 2),
-            signal: Signal::Audio,
-            value: 0,
+            value: any_audio(0),
             line: AnyLineSource::Audio(s_line),
         }
     );
@@ -573,7 +569,7 @@ fn beside(added: u32) -> (Graph, Draft) {
         PortValues::new([], [event_value(0)], []),
     );
     let z_ops = [
-        Operation::CopyEvents(Duplicate {
+        Operation::DuplicateEvents(Duplicate {
             input: Input::Silence(()),
             output: event_value(1),
         }),
@@ -603,9 +599,6 @@ fn a_value_of_no_units_overlaps_nothing() {
     let (graph, draft) = beside(1);
     assert!(matches!(
         Plan::verify(&graph, draft).unwrap_err(),
-        VerifyError::UnorderedOverlap {
-            signal: Signal::Event,
-            ..
-        }
+        VerifyError::UnorderedOverlap { .. }
     ));
 }

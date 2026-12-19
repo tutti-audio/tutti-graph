@@ -2,7 +2,7 @@
 
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate};
-use tutti_graph_spec::{Graph, NodeKey, Operation, Plan, Port, TaskId, Wire};
+use tutti_graph_spec::{Graph, NodeKey, Operation, Plan, Port, Task, TaskGraph, TaskId, Wire};
 use tutti_units::{Latency, Samples};
 
 pub(crate) struct Rng(pub(crate) u64);
@@ -239,8 +239,7 @@ impl Readings {
         // Every edge leads to a later task, so one pass from the last task back finds each depth.
         for task in (0..tasks.len()).rev() {
             let after = tasks
-                .successors()
-                .of(TaskId::new(task as u32))
+                .successors(TaskId::new(task as u32))
                 .iter()
                 .map(|next| depth[next.index()])
                 .max()
@@ -267,4 +266,29 @@ impl Readings {
             depth: depth.into_iter().max().unwrap_or(0),
         }
     }
+}
+
+/// `tasks` with the same edges and priorities, each task replaced by what `change` makes of it.
+pub(crate) fn rebuild(tasks: &TaskGraph, mut change: impl FnMut(Task) -> Task) -> TaskGraph {
+    let mut before = vec![Vec::new(); tasks.len()];
+    for (id, _) in tasks.tasks() {
+        for &next in tasks.successors(id) {
+            before[next.index()].push(id.index());
+        }
+    }
+    TaskGraph::build(|builder| {
+        let mut placed = Vec::new();
+        for (id, task) in tasks.tasks() {
+            let after: Vec<_> = before[id.index()].iter().map(|&at| placed[at]).collect();
+            placed.push(builder.push(change(task.clone()), tasks.priority()[id.index()], after));
+        }
+    })
+}
+
+/// The successors of each task of `tasks`, in task order.
+pub(crate) fn successor_lists(tasks: &TaskGraph) -> Vec<Vec<TaskId>> {
+    tasks
+        .tasks()
+        .map(|(id, _)| tasks.successors(id).to_vec())
+        .collect()
 }

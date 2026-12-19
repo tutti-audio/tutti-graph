@@ -1,6 +1,7 @@
 //! The last two checks: the delays are the ones the timing needs, and every port and output reads
 //! what its wires give.
 
+use super::AnyValueId;
 use super::derive::{Derived, output_line, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, sink_input, source_value};
 use crate::graph::Graph;
@@ -11,6 +12,7 @@ use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::taskgraph::OperationId;
 use crate::wire::{NodeKey, Port};
 use std::collections::BTreeSet;
+use tutti_units::Samples;
 
 /// A delay is at every wire and output whose slack is positive, of that length, and nowhere else.
 pub(super) fn check_delays(derived: &Derived, dataflow: &Dataflow) -> Result<(), VerifyError> {
@@ -27,14 +29,14 @@ fn check_delays_of<K: PerSignal>(
     if let Some(&(line, length)) = needed.iter().find(|key| !taps.contains_key(*key)) {
         return Err(VerifyError::MissingDelay {
             line: K::any_source(line),
-            length,
+            length: Samples::new(length),
         });
     }
     if let Some((&(line, length), tap)) = taps.iter().find(|(key, _)| !needed.contains(*key)) {
         return Err(VerifyError::ExtraDelay {
             at: tap.at,
             line: K::any_source(line),
-            length,
+            length: Samples::new(length),
         });
     }
     Ok(())
@@ -77,7 +79,7 @@ pub(super) fn check(
             Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
                 return Err(VerifyError::UnclaimedSum { at });
             }
-            Operation::CopyAudio(_) | Operation::CopyEvents(_) if unclaimed => {
+            Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) if unclaimed => {
                 return Err(VerifyError::UnclaimedCopy { at });
             }
             _ => {}
@@ -118,7 +120,7 @@ impl Wiring<'_> {
             .map(|tap| tap.output)
             .ok_or(VerifyError::MissingDelay {
                 line: K::any_source(line),
-                length: slack,
+                length: Samples::new(slack),
             })
     }
 
@@ -149,9 +151,8 @@ impl Wiring<'_> {
         if *sum.inputs != *expected {
             return Err(VerifyError::WrongSumInputs {
                 at,
-                signal: K::SIGNAL,
-                expected: expected.iter().map(|value| value.get()).collect(),
-                found: sum.inputs.iter().map(|value| value.get()).collect(),
+                expected: expected.iter().copied().map(AnyValueId::of).collect(),
+                found: sum.inputs.iter().copied().map(AnyValueId::of).collect(),
             });
         }
         self.claimed.insert(at);
@@ -195,7 +196,7 @@ impl Wiring<'_> {
                 .draft
                 .tasks
                 .operation(copy_at)
-                .and_then(K::copy_of)
+                .and_then(K::duplicate_of)
                 .expect("copies names a copy");
             self.claimed.insert(copy_at);
             found = copy.input;
@@ -236,7 +237,7 @@ impl Wiring<'_> {
                 let tap = self.dataflow.audio_taps.get(&(line, slack)).ok_or(
                     VerifyError::MissingDelay {
                         line: AnyLineSource::Audio(line),
-                        length: slack,
+                        length: Samples::new(slack),
                     },
                 )?;
                 Input::Value(tap.output)

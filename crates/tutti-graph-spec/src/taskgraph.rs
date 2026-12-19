@@ -7,25 +7,22 @@ use core::marker::PhantomData;
 
 /// A task: a chain of operations that one thread executes without a break.
 ///
-/// The `source` is the node or output at the head of the chain; it names the task in errors and breaks
+/// The `head` is the node or output at the head of the chain; it names the task in errors and breaks
 /// ties when a compiler orders tasks of equal weight.
-///
-/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Task {
-    /// The source vertex: the node or output at the head of the chain.
-    pub source: NodeKey,
+    /// The node or output at the head of the chain.
+    pub head: NodeKey,
     /// The operations in the order they run.
     pub operations: Box<[Operation]>,
 }
 
 impl Task {
-    /// A task headed by `source`, of the `operations` in the order they run.
+    /// A task headed by `head`, of the `operations` in the order they run.
     #[must_use]
-    pub fn new(source: NodeKey, operations: impl IntoIterator<Item = Operation>) -> Self {
+    pub fn new(head: NodeKey, operations: impl IntoIterator<Item = Operation>) -> Self {
         Self {
-            source,
+            head,
             operations: operations.into_iter().collect(),
         }
     }
@@ -86,7 +83,7 @@ impl Priority {
 /// The successors of task `t` are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry more than
 /// there are tasks. A table is made only by a [`TaskGraph`], which derives it from the edges, so it is consistent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Successors {
+struct Successors {
     offsets: Box<[u32]>,
     targets: Box<[TaskId]>,
 }
@@ -113,27 +110,8 @@ impl Successors {
         }
     }
 
-    /// The offsets array.
-    #[must_use]
-    pub fn offsets(&self) -> &[u32] {
-        &self.offsets
-    }
-
-    /// The targets array.
-    #[must_use]
-    pub fn targets(&self) -> &[TaskId] {
-        &self.targets
-    }
-
-    /// The number of tasks the table has a row for.
-    #[must_use]
-    pub fn rows(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
     /// The successors of `task`: empty for a task past the last.
-    #[must_use]
-    pub fn of(&self, task: TaskId) -> &[TaskId] {
+    fn of(&self, task: TaskId) -> &[TaskId] {
         let row = task.index();
         let (Some(&start), Some(&end)) = (self.offsets.get(row), self.offsets.get(row + 1)) else {
             return &[];
@@ -150,13 +128,13 @@ impl Successors {
 pub struct OperationId {
     /// The task that has the operation.
     pub task: TaskId,
-    index: usize,
+    index: u32,
 }
 
 impl OperationId {
     /// The operation's position in its task.
     #[must_use]
-    pub const fn index(self) -> usize {
+    pub const fn index(self) -> u32 {
         self.index
     }
 }
@@ -169,13 +147,13 @@ impl fmt::Display for OperationId {
 
 /// The tasks of one block and the order they must run in.
 ///
-/// Task `t` may start once every task that lists it as a successor has finished: `required[t]` is how many
-/// there are, and `successors` lists the tasks that wait for `t`. Tasks that no edge orders may run together,
+/// Task `t` may start once every task that lists it as a successor has finished: its in-degree is how many
+/// there are, and its successors are the tasks that wait for it. Tasks that no edge orders may run together,
 /// on any number of threads. `priority[t]` says which ready task to take first.
 ///
 /// A task graph is made only by [`build`](Self::build), which takes the tasks in an order in which each follows the tasks
 /// it waits for, so its edges lead from a task to a later one and it has no cycle. It derives the successor table and the
-/// `required` counts from those edges and holds a priority for each task, so every table has a row for every task and
+/// in-degrees from those edges and holds a priority for each task, so every table has a row for every task and
 /// the counts are the edges into each task. What a strategy chooses is the tasks, the edges and the priorities; the
 /// verifier asks whether the edges put every data edge of the program in order.
 ///
@@ -184,7 +162,7 @@ impl fmt::Display for OperationId {
 ///
 /// // The tables are private: a graph cannot be made with counts that disagree with its edges.
 /// let mut graph = TaskGraph::default();
-/// graph.required = Box::new([1]);
+/// graph.in_degrees = Box::new([1]);
 /// ```
 ///
 /// A handle of one build cannot name a task of another, so an edge cannot lead to a task that is not there yet:
@@ -202,7 +180,7 @@ impl fmt::Display for OperationId {
 pub struct TaskGraph {
     tasks: Box<[Task]>,
     successors: Successors,
-    required: Box<[u32]>,
+    in_degrees: Box<[u32]>,
     priority: Box<[Priority]>,
 }
 
@@ -281,23 +259,23 @@ impl TaskGraph {
             }
         }
         Self {
-            required: after.iter().map(|waits| id_number(waits.len())).collect(),
+            in_degrees: after.iter().map(|waits| id_number(waits.len())).collect(),
             successors: Successors::from_lists(lists),
             tasks: tasks.into(),
             priority: priority.into(),
         }
     }
 
-    /// The tasks that wait for each task.
+    /// The tasks that wait for `task`, in task order: empty for a task past the last.
     #[must_use]
-    pub fn successors(&self) -> &Successors {
-        &self.successors
+    pub fn successors(&self, task: TaskId) -> &[TaskId] {
+        self.successors.of(task)
     }
 
-    /// The number of predecessors of each task: how many times it is a target of the successors.
+    /// The in-degree of each task: how many tasks it waits for.
     #[must_use]
-    pub fn required(&self) -> &[u32] {
-        &self.required
+    pub fn in_degrees(&self) -> &[u32] {
+        &self.in_degrees
     }
 
     /// The priority of each task.
@@ -306,20 +284,10 @@ impl TaskGraph {
         &self.priority
     }
 
-    /// The priority of each task, to change: the count stays the number of tasks.
-    pub fn priority_mut(&mut self) -> &mut [Priority] {
-        &mut self.priority
-    }
-
     /// The tasks by [`TaskId`]. They partition the operations of the program.
     #[must_use]
     pub fn task_list(&self) -> &[Task] {
         &self.tasks
-    }
-
-    /// The tasks, to change what they hold: the count stays the number of tasks.
-    pub fn task_list_mut(&mut self) -> &mut [Task] {
-        &mut self.tasks
     }
 
     /// The number of tasks.
@@ -343,7 +311,9 @@ impl TaskGraph {
     /// The operation `operation`.
     #[must_use]
     pub fn operation(&self, operation: OperationId) -> Option<&Operation> {
-        self.task(operation.task)?.operations.get(operation.index)
+        self.task(operation.task)?
+            .operations
+            .get(operation.index as usize)
     }
 
     /// Every task with its id, in task order.
@@ -361,16 +331,24 @@ impl TaskGraph {
                 .operations
                 .iter()
                 .enumerate()
-                .map(move |(index, operation)| (OperationId { task, index }, operation))
+                .map(move |(index, operation)| {
+                    (
+                        OperationId {
+                            task,
+                            index: id_number(index),
+                        },
+                        operation,
+                    )
+                })
         })
     }
 
     /// The tasks with no predecessor, in task order: where a block starts.
     pub fn roots(&self) -> impl Iterator<Item = TaskId> + '_ {
-        self.required
+        self.in_degrees
             .iter()
             .enumerate()
-            .filter(|&(_, &required)| required == 0)
+            .filter(|&(_, &in_degree)| in_degree == 0)
             .map(|(index, _)| TaskId::new(id_number(index)))
     }
 }

@@ -162,14 +162,7 @@ fn heaviest_path(weight: &[u128], edges: &[Vec<usize>]) -> u128 {
 fn task_lists(tasks: &TaskGraph) -> Vec<Vec<usize>> {
     tasks
         .tasks()
-        .map(|(id, _)| {
-            tasks
-                .successors()
-                .of(id)
-                .iter()
-                .map(|t| t.index())
-                .collect()
-        })
+        .map(|(id, _)| tasks.successors(id).iter().map(|t| t.index()).collect())
         .collect()
 }
 
@@ -403,7 +396,7 @@ fn live_values(plan: &Plan) -> Vec<Live> {
         })
         .collect();
     for (id, operation) in draft.tasks.operations() {
-        let place = (id.task.index(), id.index());
+        let place = (id.task.index(), id.index() as usize);
         for value in operation.writes::<tutti_graph_spec::AudioSignal>() {
             values[value.get() as usize].writer = place;
             values[value.get() as usize].uses.push(place);

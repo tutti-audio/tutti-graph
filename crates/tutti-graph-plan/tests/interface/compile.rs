@@ -14,22 +14,21 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
     let sources: Vec<u64> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| task.source.get())
+        .map(|(_, task)| task.head.get())
         .collect();
     assert_eq!(sources, [1, 2, 3, 4]);
     let successors: Vec<Vec<u32>> = (0..4)
         .map(|task| {
             draft
                 .tasks
-                .successors()
-                .of(tutti_graph_spec::TaskId::new(task))
+                .successors(tutti_graph_spec::TaskId::new(task))
                 .iter()
                 .map(|t| t.get())
                 .collect()
         })
         .collect();
     assert_eq!(successors, [vec![1, 2], vec![3], vec![3], vec![]]);
-    assert_eq!(draft.tasks.required(), [0, 1, 1, 2]);
+    assert_eq!(draft.tasks.in_degrees(), [0, 1, 1, 2]);
     // Seven operations: four Process, two taps and one sum.
     let (mut processes, mut taps, mut sums) = (0, 0, 0);
     for (_, operation) in draft.tasks.operations() {
@@ -37,7 +36,9 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
             Operation::Process(_) => processes += 1,
             Operation::DelayAudio(_) | Operation::DelayEvents(_) => taps += 1,
             Operation::SumAudio(_) | Operation::SumEvents(_) => sums += 1,
-            Operation::CopyAudio(_) | Operation::CopyEvents(_) => unreachable!("no in-place port"),
+            Operation::DuplicateAudio(_) | Operation::DuplicateEvents(_) => {
+                unreachable!("no in-place port")
+            }
         }
     }
     assert_eq!((processes, taps, sums), (4, 2, 1));

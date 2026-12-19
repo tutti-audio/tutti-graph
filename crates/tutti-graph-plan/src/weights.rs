@@ -11,7 +11,7 @@ use tutti_graph_spec::{NodeKey, Operation, Task};
 /// [`UNMEASURED`](Self::UNMEASURED), `Duration::MAX`: more than every measured time, so a list sorted
 /// longest first starts with it. An operation that is not a `Process` weighs zero, and a task weighs the
 /// saturating sum of its operations, so a task with an unmeasured operation is unmeasured too. The
-/// source vertex of a task is the tie-break when the compiler orders tasks of equal weight.
+/// head of a task is the tie-break when the compiler orders tasks of equal weight.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Weights {
     measured: BTreeMap<NodeKey, Duration>,

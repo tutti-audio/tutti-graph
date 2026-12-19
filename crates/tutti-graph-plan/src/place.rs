@@ -39,7 +39,7 @@ fn values_of<K: SignalKind>(tasks: &TaskGraph, lengths: &[usize], pinned: &[bool
         None => value.uses.push((task, position)),
     };
     for (at, operation) in tasks.operations() {
-        let (task, position) = (at.task.index(), at.index());
+        let (task, position) = (at.task.index(), at.index() as usize);
         for value in operation.writes::<K>() {
             let value = &mut values[value.get() as usize];
             value.writer = (task, position);

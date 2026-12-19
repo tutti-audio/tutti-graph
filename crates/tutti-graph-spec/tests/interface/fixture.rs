@@ -19,7 +19,7 @@ use tutti_graph_node::{
 use tutti_graph_spec::{
     Arena, AudioLineSource, AudioSignal, Delay, Draft, EventSignal, Graph, GraphOutput, Input,
     NodeKey, Operation, Plan, Port, PortValues, Priority, Process, Program, Storage, Sum, Task,
-    TaskGraph, ValueId, ValueSizes, Wire,
+    TaskGraph, TaskId, ValueId, ValueSizes, Wire,
 };
 use tutti_units::{Latency, Samples};
 
@@ -255,14 +255,14 @@ pub(crate) fn operations_of(draft: &Draft) -> Layers {
     let tasks = &draft.tasks;
     let mut level = vec![0usize; tasks.len()];
     for (task, _) in tasks.tasks() {
-        for &next in tasks.successors().of(task) {
+        for &next in tasks.successors(task) {
             level[next.index()] = level[next.index()].max(level[task.index()] + 1);
         }
     }
     let stages = level.iter().max().map_or(0, |top| top + 1);
     let mut layers: Layers = vec![Vec::new(); stages];
     for (task, items) in tasks.tasks() {
-        layers[level[task.index()]].push((items.source, items.operations.to_vec()));
+        layers[level[task.index()]].push((items.head, items.operations.to_vec()));
     }
     layers
 }
@@ -590,4 +590,35 @@ pub(crate) fn twin_sums() -> (Graph, Draft) {
     let program = Program::new(ValueSizes::new([width; 4]), ValueSizes::new([]), []);
     let storage = Storage::new(audio_arena(4, [0, 1, 2, 3]), Arena::new(0, []));
     (graph, Draft::new(program, tasks, storage))
+}
+
+/// `tasks` with the same edges, each task and its priority replaced by what `change` makes of them.
+pub(crate) fn rebuild(
+    tasks: &TaskGraph,
+    mut change: impl FnMut(TaskId, Task, Priority) -> (Task, Priority),
+) -> TaskGraph {
+    let mut before = vec![Vec::new(); tasks.len()];
+    for (id, _) in tasks.tasks() {
+        for &next in tasks.successors(id) {
+            before[next.index()].push(id.index());
+        }
+    }
+    TaskGraph::build(|builder| {
+        let mut placed = Vec::new();
+        for (id, task) in tasks.tasks() {
+            let (task, priority) = change(id, task.clone(), tasks.priority()[id.index()]);
+            let after: Vec<_> = before[id.index()].iter().map(|&at| placed[at]).collect();
+            placed.push(builder.push(task, priority, after));
+        }
+    })
+}
+
+/// Audio value `n`, as an error names it.
+pub(crate) fn any_audio(n: u32) -> tutti_graph_spec::AnyValueId {
+    tutti_graph_spec::AnyValueId::Audio(ValueId::new(n))
+}
+
+/// Event value `n`, as an error names it.
+pub(crate) fn any_event(n: u32) -> tutti_graph_spec::AnyValueId {
+    tutti_graph_spec::AnyValueId::Event(ValueId::new(n))
 }

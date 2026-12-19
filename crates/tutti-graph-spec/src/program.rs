@@ -139,7 +139,6 @@ pub struct InPlace<K: SignalKind> {
 
 /// The values of a process's ports of one signal, each list in the order of the node's declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct PortValues<K: SignalKind> {
     /// What each input port reads.
     pub inputs: Box<[Input<K>]>,
@@ -167,7 +166,6 @@ impl<K: SignalKind> PortValues<K> {
 
 /// A call of one node over the values of its ports.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Process {
     /// The node called.
     pub node: NodeKey,
@@ -238,9 +236,9 @@ pub enum Operation {
     /// A read of an event delay line.
     DelayEvents(Delay<EventSignal>),
     /// A copy of audio.
-    CopyAudio(Duplicate<AudioSignal>),
+    DuplicateAudio(Duplicate<AudioSignal>),
     /// A copy of events.
-    CopyEvents(Duplicate<EventSignal>),
+    DuplicateEvents(Duplicate<EventSignal>),
 }
 
 impl Operation {
@@ -261,7 +259,7 @@ impl Operation {
         let summed = K::sum_of(self)
             .into_iter()
             .flat_map(|sum| sum.inputs.iter().copied());
-        let copied = K::copy_of(self).and_then(|copy| match copy.input {
+        let copied = K::duplicate_of(self).and_then(|copy| match copy.input {
             Input::Value(value) => Some(value),
             Input::Silence(_) => None,
         });
@@ -280,7 +278,7 @@ impl Operation {
         });
         let summed = K::sum_of(self).map(|sum| sum.output);
         let delayed = K::delay_of(self).map(|delay| delay.output);
-        let copied = K::copy_of(self).map(|copy| copy.output);
+        let copied = K::duplicate_of(self).map(|copy| copy.output);
         outputs.chain(summed).chain(delayed).chain(copied)
     }
 }
@@ -297,7 +295,6 @@ pub struct GraphOutput {
 /// The values of a block and what the graph outputs read: the program's data, apart from its
 /// operations, which a [`TaskGraph`](crate::TaskGraph) holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Program {
     /// The size of every audio value.
     pub audio: ValueSizes<AudioSignal>,

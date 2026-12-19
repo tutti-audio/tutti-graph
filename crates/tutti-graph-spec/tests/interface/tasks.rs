@@ -2,45 +2,34 @@
 //! operations.
 
 use crate::fixture::{A, B, M, S, diamond, task_graph};
-use tutti_graph_spec::{Operation, Priority, Successors, Task, TaskGraph, TaskId};
+use tutti_graph_spec::{Operation, Priority, Task, TaskGraph, TaskId};
 
 #[test]
 fn the_diamond_has_four_tasks_and_the_edges_between_its_layers() {
     let (_, draft) = diamond();
     let tasks = &draft.tasks;
     assert_eq!(tasks.len(), 4);
-    let sources: Vec<_> = tasks.tasks().map(|(_, task)| task.source).collect();
+    let sources: Vec<_> = tasks.tasks().map(|(_, task)| task.head).collect();
     assert_eq!(sources, [S, A, B, M]);
     let successors: Vec<Vec<u32>> = (0..4)
         .map(|task| {
             tasks
-                .successors()
-                .of(TaskId::new(task))
+                .successors(TaskId::new(task))
                 .iter()
                 .map(|t| t.get())
                 .collect()
         })
         .collect();
     assert_eq!(successors, [vec![1, 2], vec![3], vec![3], vec![]]);
-    assert_eq!(tasks.required(), [0, 1, 1, 2]);
+    assert_eq!(tasks.in_degrees(), [0, 1, 1, 2]);
     assert_eq!(tasks.roots().collect::<Vec<_>>(), [TaskId::new(0)]);
 }
 
 #[test]
-fn the_successors_are_one_offsets_array_and_one_targets_array() {
+fn a_task_past_the_last_has_no_successor() {
     let (_, draft) = diamond();
-    assert_eq!(draft.tasks.successors().offsets(), [0, 2, 3, 4, 4]);
-    let targets: Vec<u32> = draft
-        .tasks
-        .successors()
-        .targets()
-        .iter()
-        .map(|t| t.get())
-        .collect();
-    assert_eq!(targets, [1, 2, 3, 3]);
-    assert_eq!(draft.tasks.successors().rows(), 4);
-    // A task past the last has no successor.
-    assert!(draft.tasks.successors().of(TaskId::new(7)).is_empty());
+    assert!(draft.tasks.successors(TaskId::new(4)).is_empty());
+    assert!(draft.tasks.successors(TaskId::new(7)).is_empty());
 }
 
 #[test]
@@ -49,7 +38,7 @@ fn no_task_at_all_is_the_default_and_holds_nothing() {
     assert!(tasks.is_empty());
     assert_eq!(tasks.operations().count(), 0);
     assert_eq!(tasks.roots().count(), 0);
-    assert_eq!(tasks.successors(), &Successors::default());
+    assert!(tasks.successors(TaskId::new(0)).is_empty());
 }
 
 #[test]
@@ -73,8 +62,7 @@ fn the_tasks_edges_and_priorities_of_a_task_graph_rebuild_it() {
         .tasks()
         .flat_map(|(from, _)| {
             tasks
-                .successors()
-                .of(from)
+                .successors(from)
                 .iter()
                 .map(move |to| (from.get(), to.get()))
         })
@@ -89,7 +77,7 @@ fn the_tasks_edges_and_priorities_of_a_task_graph_rebuild_it() {
                 .collect();
             let priority = tasks.priority()[id.index()];
             placed.push(graph.push(
-                Task::new(task.source, task.operations.to_vec()),
+                Task::new(task.head, task.operations.to_vec()),
                 priority,
                 after,
             ));
@@ -104,7 +92,7 @@ fn the_tables_of_a_task_graph_are_derived_from_its_edges() {
     let tasks: Vec<Task> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| Task::new(task.source, task.operations.to_vec()))
+        .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     // 0 leads to 1 and to 2, 1 and 2 lead to 3, and 0 leads to 3 twice: the edge named twice is one edge.
     let graph = TaskGraph::build(|graph| {
@@ -117,15 +105,12 @@ fn the_tables_of_a_task_graph_are_derived_from_its_edges() {
             [second, third, first, first],
         );
     });
-    assert_eq!(graph.successors().offsets(), [0, 3, 4, 5, 5]);
-    let targets: Vec<u32> = graph
-        .successors()
-        .targets()
-        .iter()
-        .map(|t| t.get())
+    let successors: Vec<Vec<u32>> = graph
+        .tasks()
+        .map(|(id, _)| graph.successors(id).iter().map(|t| t.get()).collect())
         .collect();
-    assert_eq!(targets, [1, 2, 3, 3, 3]);
-    assert_eq!(graph.required(), [0, 1, 1, 3]);
+    assert_eq!(successors, [vec![1, 2, 3], vec![3], vec![3], vec![]]);
+    assert_eq!(graph.in_degrees(), [0, 1, 1, 3]);
     assert_eq!(graph.priority().len(), graph.len());
     assert_eq!(graph.roots().collect::<Vec<_>>(), [TaskId::new(0)]);
 }
@@ -136,10 +121,10 @@ fn a_task_graph_counts_each_edge_into_a_task() {
     let tasks: Vec<Task> = draft
         .tasks
         .tasks()
-        .map(|(_, task)| Task::new(task.source, task.operations.to_vec()))
+        .map(|(_, task)| Task::new(task.head, task.operations.to_vec()))
         .collect();
     // A chain with a shortcut edge: 0 to 1, 1 to 2 and 0 to 2.
     let graph = task_graph(tasks[..3].to_vec(), &[(0, 1), (1, 2), (0, 2)]);
-    assert_eq!(graph.required(), [0, 1, 2]);
+    assert_eq!(graph.in_degrees(), [0, 1, 2]);
     assert_eq!(graph.priority()[0], Priority::new(3));
 }

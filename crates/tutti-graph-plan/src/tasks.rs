@@ -87,7 +87,7 @@ impl GroupEdges {
             .groups
             .iter()
             .enumerate()
-            .map(|(index, group)| (group.source, index))
+            .map(|(index, group)| (group.node, index))
             .collect();
         let mut edges = Self {
             feeders: vec![Vec::new(); groups],
@@ -158,7 +158,7 @@ impl Dependencies {
             for &member in chain {
                 task_of_group[member] = tasks.len();
             }
-            tasks.push(Task::new(lowered.groups[chain[0]].source, operations));
+            tasks.push(Task::new(lowered.groups[chain[0]].node, operations));
         }
         let mut successors = vec![Vec::new(); tasks.len()];
         for (to, feeders) in edges.feeders.iter().enumerate() {

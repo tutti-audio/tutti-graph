@@ -1,6 +1,7 @@
 //! The second check: every read follows its write, every delay follows what feeds its line, and the
 //! input of an in-place port is read by nothing after the call.
 
+use super::AnyValueId;
 use super::derive::{Derived, output_port};
 use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, id_number, source_value};
 use crate::graph::Graph;
@@ -27,7 +28,7 @@ impl Reach {
         let mut bits = vec![0u64; count * words_per_row];
         for index in (0..count).rev() {
             let row = index * words_per_row;
-            for &next in draft.tasks.successors().of(TaskId::new(id_number(index))) {
+            for &next in draft.tasks.successors(TaskId::new(id_number(index))) {
                 let other = next.index() * words_per_row;
                 for word in 0..words_per_row {
                     bits[row + word] |= bits[other + word];
@@ -91,8 +92,7 @@ fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), V
         for &reader in &access.readers[value] {
             if !reach.before(writer, reader) {
                 return Err(VerifyError::ReadBeforeWrite {
-                    signal: K::SIGNAL,
-                    value: id_number(value),
+                    value: AnyValueId::of(ValueId::<K>::new(id_number(value))),
                     writer,
                     reader,
                 });
@@ -208,8 +208,7 @@ fn check_in_place<K: PerSignal>(
             if still_read {
                 return Err(VerifyError::InPlaceInputStillRead {
                     at,
-                    signal: K::SIGNAL,
-                    value: value.get(),
+                    value: AnyValueId::of(value),
                     reader,
                 });
             }
@@ -217,8 +216,7 @@ fn check_in_place<K: PerSignal>(
         if let Some(&line) = feeds.get(&value) {
             return Err(VerifyError::InPlaceOnLine {
                 at,
-                signal: K::SIGNAL,
-                value: value.get(),
+                value: AnyValueId::of(value),
                 line,
             });
         }
@@ -230,7 +228,7 @@ fn check_in_place<K: PerSignal>(
         {
             return Err(VerifyError::InPlaceOnOutput {
                 at,
-                value: value.get(),
+                value: ValueId::new(value.get()),
             });
         }
     }

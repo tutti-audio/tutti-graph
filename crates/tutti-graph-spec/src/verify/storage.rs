@@ -1,5 +1,6 @@
 //! The third check: values that share units of an arena are never live at once.
 
+use super::AnyValueId;
 use super::order::Reach;
 use super::{Dataflow, PerSignal, VerifyError, id_number};
 use crate::plan::Draft;
@@ -64,9 +65,8 @@ fn occupants<K: PerSignal>(
             let (input, output) = (port.input.get() as usize, port.output.get() as usize);
             if arena.offsets[input] != arena.offsets[output] {
                 return Err(VerifyError::InPlaceOffsets {
-                    signal: K::SIGNAL,
-                    input: port.input.get(),
-                    output: port.output.get(),
+                    input: AnyValueId::of(port.input),
+                    output: AnyValueId::of(port.output),
                 });
             }
             is_output[output] = true;
@@ -136,9 +136,8 @@ fn check_signal<K: PerSignal>(
                     (occupant.head, other.head)
                 };
                 return Err(VerifyError::UnorderedOverlap {
-                    signal: K::SIGNAL,
-                    first: first.get(),
-                    second: second.get(),
+                    first: AnyValueId::of(first),
+                    second: AnyValueId::of(second),
                 });
             }
         }

@@ -137,7 +137,7 @@ impl Order for StageLayers {
                         .nanos_of_task(&tasks[b])
                         .cmp(&weights.nanos_of_task(&tasks[a])),
                 )
-                .then(tasks[a].source.cmp(&tasks[b].source))
+                .then(tasks[a].head.cmp(&tasks[b].head))
         });
         let mut new_id = vec![0usize; count];
         for (at, &task) in listed.iter().enumerate() {
