@@ -396,22 +396,22 @@ impl ThreadPool {
     /// a second panic in the same block is leaked, because dropping it would run its destructor
     /// on a pool thread (SPEC R34). The pool and the schedule are usable afterwards.
     pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskId) + Sync) {
-        self.broadcast(schedule, |_, task| work(task));
+        self.broadcast(schedule, |_| |task| work(task));
     }
 
     /// One value for each participant of this pool, for [`for_each_with`](Self::for_each_with).
     pub fn locals<T: Send>(&self, mut make: impl FnMut() -> T) -> Locals<T> {
         Locals {
             cells: (0..self.participants())
-                .map(|_| ExclusiveCell::new(make()))
+                .map(|_| Padded(ExclusiveCell::new(make())))
                 .collect(),
         }
     }
 
     /// Runs `work` once for every task of `schedule` as [`for_each`](Self::for_each) does, and hands each task the
     /// value of `locals` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
-    /// one task at a time, so the value is the task's alone for its length: it is claimed once per task, uncontended, and
-    /// nothing is searched.
+    /// one task at a time, so the value is the task's alone for its length: a thread claims its value once for the block,
+    /// uncontended, and nothing is searched.
     ///
     /// # Panics
     ///
@@ -427,14 +427,19 @@ impl ThreadPool {
             self.participants(),
             "the locals are made by a pool with as many participants"
         );
-        let cells = &*locals.cells;
-        self.broadcast(schedule, |participant, task| {
+        let (cells, work) = (&*locals.cells, &work);
+        // A participant takes its value once for the block, and gives it up when it leaves.
+        self.broadcast(schedule, |participant| {
             let mut local = Locals::of(cells, participant);
-            work(&mut local, task);
+            move |task| work(&mut local, task)
         });
     }
 
-    fn broadcast(&mut self, schedule: &Schedule, work: impl Fn(usize, TaskId) + Sync) {
+    fn broadcast<W: FnMut(TaskId)>(
+        &mut self,
+        schedule: &Schedule,
+        enter: impl Fn(usize) -> W + Sync,
+    ) {
         if schedule.is_empty() {
             return;
         }
@@ -449,7 +454,7 @@ impl ThreadPool {
                 schedule,
                 &registry.spin,
                 &registry.panics,
-                &work,
+                &enter,
             );
         };
         let job = Job { work: &work };
@@ -494,13 +499,13 @@ impl ThreadPool {
 /// [`ThreadPool::for_each_with`].
 #[derive(Debug)]
 pub struct Locals<T> {
-    cells: Box<[ExclusiveCell<T>]>,
+    cells: Box<[Padded<ExclusiveCell<T>>]>,
 }
 
 impl<T> Locals<T> {
     /// The values, between blocks.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.cells.iter_mut().map(ExclusiveCell::get_mut)
+        self.cells.iter_mut().map(|cell| cell.0.get_mut())
     }
 
     /// The value of `participant`, a number below the length of `cells`: the pool numbers its threads from 0 to the
@@ -509,8 +514,8 @@ impl<T> Locals<T> {
         clippy::indexing_slicing,
         reason = "a participant number is below the number of participants, which `for_each_with` checked against the length"
     )]
-    fn of(cells: &[ExclusiveCell<T>], participant: usize) -> ExclusiveGuard<'_, T> {
-        cells[participant].lock()
+    fn of(cells: &[Padded<ExclusiveCell<T>>], participant: usize) -> ExclusiveGuard<'_, T> {
+        cells[participant].0.lock()
     }
 }
 
