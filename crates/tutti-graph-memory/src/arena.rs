@@ -20,7 +20,7 @@ pub const MAX_ALLOCATIONS: u32 = 64 * 1024;
 /// allocations leave at most `n + 1` free ranges; the bookkeeping also keeps one node spare and
 /// refuses with none. An arena holds at most [`MAX_ALLOCATIONS`], and at most one for each unit,
 /// so with this many the allocations always run out before the nodes do.
-const fn nodes(units: u32) -> u32 {
+const fn bookkeeping_nodes(units: u32) -> u32 {
     let live = if units < MAX_ALLOCATIONS {
         units
     } else {
@@ -78,7 +78,7 @@ impl Arena {
         let block = Block::zeroed(len).ok_or(CapacityError::Refused { capacity: len })?;
         Ok(Self {
             block: Arc::new(block),
-            ranges: offset_allocator::Allocator::with_max_allocs(units, nodes(units)),
+            ranges: offset_allocator::Allocator::with_max_allocs(units, bookkeeping_nodes(units)),
             units,
             allocated: 0,
             live: 0,
@@ -217,8 +217,8 @@ impl Arena {
 
     /// Whether [`allocate`](Self::allocate) gives a range of `units` now: one more allocation fits
     /// and a free range's bin reaches the units' bin.
-    pub(crate) fn gives(&self, units: u64) -> bool {
-        self.live < MAX_ALLOCATIONS && (self.largest_free() / UNIT) as u64 >= bin_ceil(units)
+    pub(crate) fn can_allocate(&self, units: u64) -> bool {
+        self.live < MAX_ALLOCATIONS && (self.largest_free() / UNIT) as u64 >= round_up_to_bin(units)
     }
 }
 
@@ -227,13 +227,14 @@ impl Arena {
 /// free range is found by the bin its length rounds down to, and a request by the bin its size
 /// rounds up to, so an arena of exactly this many units gives the range and one unit fewer does
 /// not, whenever `units` is not itself a bin.
-pub(crate) const fn bin_ceil(units: u64) -> u64 {
-    const STEPS: u64 = 8;
+pub(crate) const fn round_up_to_bin(units: u64) -> u64 {
+    const STEP_BITS: u32 = 3;
+    const STEPS: u64 = 1 << STEP_BITS;
     if units < STEPS {
         return units;
     }
-    // The bit below the three that pick a step within the doubling.
-    let shift = 63 - units.leading_zeros() - 3;
+    // The bit below the `STEP_BITS` that pick a step within the doubling.
+    let shift = units.ilog2() - STEP_BITS;
     let step = 1u64 << shift;
     units.div_ceil(step) * step
 }

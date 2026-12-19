@@ -2,7 +2,7 @@
 
 use crate::arena::Allocation;
 use crate::buffer::Buffer;
-use crate::claims::{Claims, Pieces};
+use crate::claims::{Claims, PieceRange};
 use bytemuck::Zeroable;
 use core::fmt;
 use core::marker::PhantomData;
@@ -218,7 +218,7 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
 pub struct Region {
     buffer: u64,
     range: Range<usize>,
-    pieces: Pieces,
+    pieces: PieceRange,
 }
 
 impl Region {
@@ -244,7 +244,7 @@ impl Region {
 /// A shared borrow of a range of a [`SharedBuffer`]: it reads as `&[T]` and ends when dropped.
 pub struct Ref<'a, T: Zeroable + Copy> {
     shared: &'a SharedBuffer<T>,
-    pieces: Pieces,
+    pieces: PieceRange,
     range: Range<usize>,
 }
 
@@ -260,7 +260,7 @@ impl<T: Zeroable + Copy> Deref for Ref<'_, T> {
 
 impl<T: Zeroable + Copy> Drop for Ref<'_, T> {
     fn drop(&mut self) {
-        self.shared.claims.give_up_reads(self.pieces.clone());
+        self.shared.claims.release_reads(self.pieces.clone());
     }
 }
 
@@ -274,7 +274,7 @@ impl<T: Zeroable + Copy + fmt::Debug> fmt::Debug for Ref<'_, T> {
 /// publishing its writes, when dropped.
 pub struct RefMut<'a, T: Zeroable + Copy> {
     shared: &'a SharedBuffer<T>,
-    pieces: Pieces,
+    pieces: PieceRange,
     range: Range<usize>,
     /// `Sync` only when `T` is, as `&mut [T]` is.
     exclusive: PhantomData<&'a mut [T]>,
@@ -301,7 +301,7 @@ impl<T: Zeroable + Copy> DerefMut for RefMut<'_, T> {
 
 impl<T: Zeroable + Copy> Drop for RefMut<'_, T> {
     fn drop(&mut self) {
-        self.shared.claims.give_up_write(self.pieces.clone());
+        self.shared.claims.release_write(self.pieces.clone());
     }
 }
 

@@ -1,7 +1,7 @@
 //! [`Memory`], a set of arenas that grows.
 
 use crate::arena::{
-    AllocError, Allocation, Arena, CapacityError, ForeignAllocation, UNIT, bin_ceil,
+    AllocError, Allocation, Arena, CapacityError, ForeignAllocation, UNIT, round_up_to_bin,
 };
 use core::fmt;
 use std::alloc::Layout;
@@ -177,7 +177,7 @@ impl Memory {
     /// `u32::MAX` units, and [`AllocError::Refused`] when the global allocator gives none.
     pub fn try_reserve_range(&mut self, len: usize) -> Result<(), AllocError> {
         let units = units_of(len);
-        if self.arenas.iter().any(|arena| arena.gives(units)) {
+        if self.arenas.iter().any(|arena| arena.can_allocate(units)) {
             return Ok(());
         }
         let arena = self.grow(units, len)?;
@@ -252,7 +252,7 @@ impl Memory {
             requested,
             largest_free: self.largest_free(),
         };
-        let needed = bin_ceil(units);
+        let needed = round_up_to_bin(units);
         let capacity = (self.capacity() / UNIT) as u64;
         let room = self
             .limit
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     /// A fresh arena of a size's bin gives a range of that size, and one unit fewer does not when
-    /// the size is not a bin: the bins `bin_ceil` computes are offset-allocator's.
+    /// the size is not a bin: the bins `round_up_to_bin` computes are offset-allocator's.
     #[test]
     fn a_fresh_arena_of_the_bin_gives_the_range_and_one_unit_less_does_not() {
         let mut sizes: Vec<u64> = (1..=600).collect();
@@ -311,7 +311,7 @@ mod tests {
             ]);
         }
         for units in sizes {
-            let bin = bin_ceil(units);
+            let bin = round_up_to_bin(units);
             assert!(
                 bin >= units && bin - units <= units / 8 + 1,
                 "{units} -> {bin}"

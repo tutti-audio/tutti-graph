@@ -24,7 +24,7 @@ pub(crate) struct Claims {
 }
 
 /// The pieces a claim holds, by index: given back to the claim table when the claim ends.
-pub(crate) type Pieces = Range<usize>;
+pub(crate) type PieceRange = Range<usize>;
 
 impl Claims {
     /// The pieces of `len` values cut at `boundaries`.
@@ -53,7 +53,7 @@ impl Claims {
     /// # Panics
     ///
     /// If `range` ends before it starts or past the last value.
-    pub(crate) fn pieces(&self, range: &Range<usize>) -> Pieces {
+    pub(crate) fn pieces(&self, range: &Range<usize>) -> PieceRange {
         let len = self.len;
         assert!(
             range.start <= range.end && range.end <= len,
@@ -70,7 +70,7 @@ impl Claims {
 
     /// Takes `pieces` for reading, or `None`, having taken nothing, when a writer holds one of
     /// them.
-    pub(crate) fn read(&self, pieces: &Pieces) -> Option<Pieces> {
+    pub(crate) fn read(&self, pieces: &PieceRange) -> Option<PieceRange> {
         let pieces = pieces.clone();
         for piece in pieces.clone() {
             let state = &self.states[piece];
@@ -78,7 +78,7 @@ impl Claims {
             loop {
                 // A writer, or a count of readers one short of the writer's mark.
                 if seen >= WRITER - 1 {
-                    self.give_up_reads(pieces.start..piece);
+                    self.release_reads(pieces.start..piece);
                     return None;
                 }
                 match state.compare_exchange_weak(
@@ -96,14 +96,14 @@ impl Claims {
     }
 
     /// Takes `pieces` for writing, or `None`, having taken nothing, when any of them is borrowed.
-    pub(crate) fn write(&self, pieces: &Pieces) -> Option<Pieces> {
+    pub(crate) fn write(&self, pieces: &PieceRange) -> Option<PieceRange> {
         let pieces = pieces.clone();
         for piece in pieces.clone() {
             if self.states[piece]
                 .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
             {
-                self.give_up_write(pieces.start..piece);
+                self.release_write(pieces.start..piece);
                 return None;
             }
         }
@@ -111,14 +111,14 @@ impl Claims {
     }
 
     /// Gives up a read of `pieces`, publishing nothing it did not see.
-    pub(crate) fn give_up_reads(&self, pieces: Pieces) {
+    pub(crate) fn release_reads(&self, pieces: PieceRange) {
         for piece in pieces {
             self.states[piece].fetch_sub(1, Ordering::Release);
         }
     }
 
     /// Gives up a write of `pieces`, publishing what it wrote to the next claim of each.
-    pub(crate) fn give_up_write(&self, pieces: Pieces) {
+    pub(crate) fn release_write(&self, pieces: PieceRange) {
         for piece in pieces {
             self.states[piece].store(0, Ordering::Release);
         }
@@ -135,7 +135,7 @@ mod models {
     //! Run with `cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-memory
     //! --release --lib`.
 
-    use super::{Claims, Pieces};
+    use super::{Claims, PieceRange};
     use core::ops::Range;
     use loom::cell::UnsafeCell;
     use loom::sync::Arc;
@@ -179,7 +179,7 @@ mod models {
         }
 
         /// Takes `range`, reading or writing, or `None`.
-        fn claim(&self, range: &Range<usize>, reading: bool) -> Option<Pieces> {
+        fn claim(&self, range: &Range<usize>, reading: bool) -> Option<PieceRange> {
             let pieces = self.claims.pieces(range);
             if reading {
                 self.claims.read(&pieces)
@@ -188,11 +188,11 @@ mod models {
             }
         }
 
-        fn give_up(&self, pieces: Pieces, reading: bool) {
+        fn release(&self, pieces: PieceRange, reading: bool) {
             if reading {
-                self.claims.give_up_reads(pieces);
+                self.claims.release_reads(pieces);
             } else {
-                self.claims.give_up_write(pieces);
+                self.claims.release_write(pieces);
             }
         }
     }
@@ -222,7 +222,7 @@ mod models {
                             .write(&shared.claims.pieces(&range))
                             .expect("disjoint writes");
                         shared.write(range, id);
-                        shared.claims.give_up_write(pieces);
+                        shared.claims.release_write(pieces);
                         done.fetch_add(1, Ordering::Relaxed);
                     })
                 })
@@ -238,7 +238,7 @@ mod models {
                 loom::thread::yield_now();
             };
             assert_eq!(shared.read(0..8), [1, 1, 1, 1, 2, 2, 2, 2]);
-            shared.claims.give_up_reads(pieces);
+            shared.claims.release_reads(pieces);
             for handle in handles {
                 handle.join().unwrap();
             }
@@ -275,7 +275,7 @@ mod models {
                             loom::thread::yield_now();
                             assert_eq!(shared.read(2..6), [id; 4]);
                         }
-                        shared.give_up(pieces, reading);
+                        shared.release(pieces, reading);
                     })
                 })
                 .collect();
@@ -328,7 +328,7 @@ mod models {
                             .expect("readers share");
                         holding.fetch_add(1, Ordering::Relaxed);
                         let _ = shared.read(range);
-                        shared.claims.give_up_reads(pieces);
+                        shared.claims.release_reads(pieces);
                     })
                 })
                 .collect();
@@ -342,7 +342,7 @@ mod models {
                 loom::thread::yield_now();
             };
             shared.write(0..8, 9);
-            shared.claims.give_up_write(pieces);
+            shared.claims.release_write(pieces);
             for handle in handles {
                 handle.join().unwrap();
             }
