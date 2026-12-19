@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use tutti_graph_pool::testing::step_budget;
+use tutti_graph_pool::testing::{staged_schedule, step_budget};
 use tutti_graph_pool::{Schedule, SpinBudget, ThreadPool, ThreadPoolBuilder};
 
 /// The worker counts every property runs at: none, one, an odd few, and more than the schedules
@@ -62,9 +62,9 @@ impl Drop for Rig {
     }
 }
 
-/// A schedule of stages of the given widths, tasks numbered in schedule order.
+/// A schedule of stages of the given widths, tasks numbered stage by stage.
 pub(crate) fn schedule_of(widths: &[u32]) -> Schedule {
-    Schedule::new(widths.iter().map(|&width| width as usize)).unwrap()
+    staged_schedule(widths.iter().map(|&width| width as usize))
 }
 
 /// Work that takes a task-dependent number of steps, so tasks overlap in different orders.

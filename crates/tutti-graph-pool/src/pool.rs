@@ -3,11 +3,12 @@
 use std::io;
 use std::panic::resume_unwind;
 
+use crate::cell::{ExclusiveCell, ExclusiveGuard};
 use crate::dispatch::{Dispatch, PanicSlot};
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
 use crate::schedule::{Schedule, TaskId};
 use crate::state::{BroadcastState, INSIDE_ONE, Phase};
-use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot, fence, park_worker};
+use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot};
 
 /// A pool that cannot be built.
 #[derive(Debug, thiserror::Error)]
@@ -81,7 +82,7 @@ impl ThreadPoolBuilder {
         }
     }
 
-    /// The budget by which the caller and the workers idle at a stage boundary.
+    /// The budget by which the caller and the workers idle while no task is ready.
     pub fn spin_budget(mut self, budget: SpinBudget) -> Self {
         self.spin = budget;
         self
@@ -200,14 +201,10 @@ impl ThreadBuilder {
     /// thread's park, and only while it is outside a block.
     pub fn run(self) {
         let registry = &*self.registry;
-        registry.threads[self.index].publish();
-        // The caller stores its state and then reads the slot; this thread stores the slot and
-        // then reads the state. With a fence between each pair one of them sees the other, so a
-        // wake-up sent before this thread was known is never missed. Two store-then-load pairs
-        // on different words need `SeqCst` fences: acquire and release order neither. The loom
-        // models `a_worker_that_registered_before_the_block_joins_it` and
-        // `a_worker_that_registered_before_the_drop_returns` fail without this fence.
-        fence(Ordering::SeqCst);
+        let Some(slot) = registry.threads.get(self.index) else {
+            return;
+        };
+        slot.publish();
         let mut seen = None;
         loop {
             let word = registry.state.0.load(Ordering::Acquire);
@@ -228,10 +225,18 @@ impl ThreadBuilder {
                         .is_ok()
                     {
                         seen = Some(state.epoch);
-                        registry.join();
+                        registry.join(self.index);
                     }
                 }
-                Phase::Idle | Phase::Running | Phase::Finishing => park_worker(),
+                // The caller stores the state and then reads the slot's sleep flag; this
+                // thread sets the flag and then reads the state, which `sleep` does after a
+                // `SeqCst` fence. One of them sees the other, so the wake-up sent before this
+                // thread slept is never missed. The loom models
+                // `a_worker_that_registered_before_the_block_joins_it` and
+                // `a_worker_that_registered_before_the_drop_returns` fail without the fences.
+                Phase::Idle | Phase::Running | Phase::Finishing => {
+                    slot.sleep(|| registry.state.0.load(Ordering::Acquire) != word)
+                }
             }
         }
     }
@@ -251,7 +256,8 @@ struct Registry {
 
 /// The work of one block as a thread runs it, on the caller's stack.
 struct Job<'a> {
-    work: &'a (dyn Fn(Role) + Sync),
+    /// What a thread runs: its participant number, its side of the block and, for a worker, its slot.
+    work: &'a (dyn for<'s> Fn(usize, Role, Option<&'s ThreadSlot>) + Sync),
 }
 
 impl std::fmt::Debug for Job<'_> {
@@ -262,7 +268,7 @@ impl std::fmt::Debug for Job<'_> {
 
 impl Registry {
     /// Runs the current block's job on a worker that is counted inside it, and leaves.
-    fn join(&self) {
+    fn join(&self, index: usize) {
         /// Leaves the block, also if the job unwinds.
         struct Leave<'a>(&'a Registry);
         impl Drop for Leave<'_> {
@@ -271,6 +277,9 @@ impl Registry {
             }
         }
         let _leave = Leave(self);
+        let Some(slot) = self.threads.get(index) else {
+            return;
+        };
         // The compare-exchange that counted this worker `Acquire`d the caller's `Release` of the
         // state, which follows the store of `job`.
         let job = self.job.load(Ordering::Relaxed);
@@ -280,20 +289,16 @@ impl Registry {
         // lifetime, until `inside` is 0 (`Latch::drop`), and this worker leaves the count only
         // after the last use of the reference, in `Leave::drop`.
         let job = unsafe { &*job };
-        (job.work)(Role::Worker);
-    }
-
-    fn wake_all(&self) {
-        for thread in &*self.threads {
-            thread.unpark();
-        }
+        (job.work)(index, Role::Worker, Some(slot));
     }
 }
 
-/// Ends a block, also on unwind: moves to `Finishing`, waits for the workers still inside, clears
-/// the job and moves to `Idle`.
+/// Ends a block, also on unwind: moves to `Finishing`, wakes the workers asleep inside the block,
+/// waits for the workers still inside, clears the job, puts the schedule back and moves to
+/// `Idle`.
 struct Latch<'a> {
     registry: &'a Registry,
+    schedule: &'a Schedule,
     epoch: u32,
 }
 
@@ -315,8 +320,12 @@ impl Drop for Latch<'_> {
                 Err(current) => word = current,
             }
         }
+        // A worker asleep inside the block leaves when it wakes, because the block is over (every
+        // task finished, or it aborted): the caller stored that before this fence, and the worker
+        // reads it after its own (`ThreadSlot::sleep`).
+        ThreadSlot::wake(&registry.threads, usize::MAX);
         // The wait is for workers already inside, each of which leaves once it finishes the task
-        // it holds: it is bounded by the longest task, never by a worker that has not entered.
+        // it is running: it is bounded by the longest task, never by a worker that has not entered.
         let mut spin_wait = SpinWait::new(Role::Caller, &registry.spin, 0);
         loop {
             let state = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
@@ -326,6 +335,9 @@ impl Drop for Latch<'_> {
             let _: SpinStep = spin_wait.spin(u32::from(state.inside));
         }
         registry.job.store(std::ptr::null_mut(), Ordering::Relaxed);
+        self.schedule
+            .live()
+            .finish(self.schedule, registry.dispatch.aborted());
         let idle_state = BroadcastState::new(Phase::Idle, self.epoch, 0);
         registry.state.0.store(idle_state.pack(), Ordering::Release);
     }
@@ -360,33 +372,84 @@ impl ThreadPool {
 
     /// Runs `work` once for every task of `schedule`, on the calling thread and on every worker
     /// that joins before the block finishes, and returns once every task has finished and no
-    /// worker is inside `work`. A task starts only after every task of an earlier stage has
-    /// finished, and its tasks' writes are visible to it.
+    /// worker is inside `work`. A task starts only after every predecessor of it in the schedule
+    /// has finished, and its predecessors' writes are visible to it.
     ///
-    /// With no worker, or none that joins, the calling thread runs the tasks in schedule order.
+    /// A thread that finishes a task continues with the ready successor of highest priority and
+    /// queues the other ready ones; a thread that finds none ready takes from the queue. With no
+    /// worker, or none that joins, the calling thread runs every task.
+    ///
     /// The call allocates, frees and locks nothing and never waits for a worker that has not
-    /// entered. It waits only for a task already running on another thread, in two places: the
-    /// caller spins (and yields, see [`SpinBudget`]) at a stage boundary until the tasks of the
-    /// stage before it have finished, and after its own share it spins until the workers inside
-    /// have left. Each wait ends when the slowest task in flight on those threads ends.
+    /// entered. Every loop of it is bounded by the schedule: a thread takes each task at most once
+    /// and counts each edge once. It waits only for a task already running on another thread: the
+    /// caller spins (and yields, see [`SpinBudget`]) while no task is ready, and after its own
+    /// share until the workers inside have left. Each wait ends when the slowest task in flight
+    /// on those threads ends, which holds only while the workers run at a priority that the system
+    /// does not preempt below the caller's.
     ///
     /// # Panics
     ///
-    /// If `work` panics on any thread, the other threads leave the block, the call waits for the
-    /// workers inside, and the panic of the first task to fail resumes on the calling thread. The
-    /// pool locks nothing to keep it and frees no payload: the only allocation is the one made
-    /// while panicking (SPEC R90), and the payload of a second panic in the same block is leaked,
-    /// because dropping it would run its destructor on a pool thread (SPEC R34). The pool is
-    /// usable afterwards.
+    /// If another `for_each` is using `schedule`. If `work` panics on any thread, the other
+    /// threads leave the block, the call waits for the workers inside, and the panic of the first
+    /// task to fail resumes on the calling thread. The pool locks nothing to keep it and frees no
+    /// payload: the only allocation is the one made while panicking (SPEC R90), and the payload of
+    /// a second panic in the same block is leaked, because dropping it would run its destructor
+    /// on a pool thread (SPEC R34). The pool and the schedule are usable afterwards.
     pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskId) + Sync) {
+        self.broadcast(schedule, |_, task| work(task));
+    }
+
+    /// One value for each participant of this pool, for [`for_each_with`](Self::for_each_with).
+    pub fn locals<T: Send>(&self, mut make: impl FnMut() -> T) -> Locals<T> {
+        Locals {
+            cells: (0..self.participants())
+                .map(|_| ExclusiveCell::new(make()))
+                .collect(),
+        }
+    }
+
+    /// Runs `work` once for every task of `schedule` as [`for_each`](Self::for_each) does, and hands each task the
+    /// value of `locals` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
+    /// one task at a time, so the value is the task's alone for its length and nothing is claimed or searched.
+    ///
+    /// # Panics
+    ///
+    /// As [`for_each`](Self::for_each), and if `locals` was made by a pool with another number of participants.
+    pub fn for_each_with<T: Send>(
+        &mut self,
+        schedule: &Schedule,
+        locals: &mut Locals<T>,
+        work: impl Fn(&mut T, TaskId) + Sync,
+    ) {
+        assert_eq!(
+            locals.cells.len(),
+            self.participants(),
+            "the locals are made by a pool with as many participants"
+        );
+        let cells = &*locals.cells;
+        self.broadcast(schedule, |participant, task| {
+            let mut local = Locals::of(cells, participant);
+            work(&mut local, task);
+        });
+    }
+
+    fn broadcast(&mut self, schedule: &Schedule, work: impl Fn(usize, TaskId) + Sync) {
         if schedule.is_empty() {
             return;
         }
         let registry = &*self.registry;
-        let work = |role: Role| {
-            registry
-                .dispatch
-                .work(role, schedule, &registry.spin, &registry.panics, &work);
+        let participants = registry.threads.len();
+        let work = |participant: usize, role: Role, slot: Option<&ThreadSlot>| {
+            registry.dispatch.work(
+                participant,
+                role,
+                slot,
+                &registry.threads,
+                schedule,
+                &registry.spin,
+                &registry.panics,
+                &work,
+            );
         };
         let job = Job { work: &work };
         let idle = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
@@ -396,11 +459,17 @@ impl ThreadPool {
             "for_each runs on an idle pool"
         );
         let epoch = idle.epoch.wrapping_add(1);
+        schedule.live().claim();
         // The latch exists before anything of this block is visible to a worker: whatever
-        // unwinds from here on, its drop waits for every worker inside, clears the job and leaves
-        // the pool `Idle`, so no worker outlives the job on this stack.
-        let latch = Latch { registry, epoch };
+        // unwinds from here on, its drop waits for every worker inside, clears the job, puts the
+        // schedule back and leaves the pool `Idle`, so no worker outlives the job on this stack.
+        let latch = Latch {
+            registry,
+            schedule,
+            epoch,
+        };
         registry.dispatch.begin();
+        schedule.live().begin(schedule);
         // The lifetime of the job is erased to put it in the atomic; the latch keeps the
         // pointer from outliving it.
         registry.job.store(
@@ -409,16 +478,38 @@ impl ThreadPool {
         );
         let running = BroadcastState::new(Phase::Running, epoch, 0);
         registry.state.0.store(running.pack(), Ordering::Release);
-        // The workers store their slot and then read the state; this stores the state and then
-        // reads the slots (see `ThreadBuilder::run`). The loom model
-        // `a_worker_that_registered_before_the_block_joins_it` fails without this fence.
-        fence(Ordering::SeqCst);
-        registry.wake_all();
-        work(Role::Caller);
+        // The caller takes one root; each other root may have a worker. A worker that sleeps
+        // outside the block joins when woken (see `ThreadBuilder::run`); later pushes wake more.
+        ThreadSlot::wake(&registry.threads, schedule.roots_slice().len() - 1);
+        work(participants, Role::Caller, None);
         drop(latch);
         if let Some(payload) = registry.panics.take() {
             resume_unwind(payload);
         }
+    }
+}
+
+/// One value for each participant of a pool, made by [`ThreadPool::locals`] and lent to the tasks by
+/// [`ThreadPool::for_each_with`].
+#[derive(Debug)]
+pub struct Locals<T> {
+    cells: Box<[ExclusiveCell<T>]>,
+}
+
+impl<T> Locals<T> {
+    /// The values, between blocks.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.cells.iter_mut().map(ExclusiveCell::get_mut)
+    }
+
+    /// The value of `participant`, a number below the length of `cells`: the pool numbers its threads from 0 to the
+    /// worker count, and `for_each_with` checked the length.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a participant number is below the number of participants, which `for_each_with` checked against the length"
+    )]
+    fn of(cells: &[ExclusiveCell<T>], participant: usize) -> ExclusiveGuard<'_, T> {
+        cells[participant].lock()
     }
 }
 
@@ -430,9 +521,8 @@ impl Drop for ThreadPool {
         let stopped = BroadcastState::new(Phase::Stopped, epoch, 0);
         registry.state.0.store(stopped.pack(), Ordering::Release);
         // The same pairing as in `for_each`; the loom model
-        // `a_worker_that_registered_before_the_drop_returns` fails without this fence.
-        fence(Ordering::SeqCst);
-        registry.wake_all();
+        // `a_worker_that_registered_before_the_drop_returns` fails without the fence of `wake`.
+        ThreadSlot::wake(&registry.threads, usize::MAX);
     }
 }
 

@@ -33,8 +33,14 @@ fn every_task_runs_exactly_once_per_call() {
 }
 
 #[test]
-fn with_no_worker_the_caller_runs_the_tasks_in_schedule_order_on_its_own_thread() {
-    let schedule = schedule_of(&[3, 1, 4, 1, 5]);
+fn with_no_worker_the_caller_runs_every_task_on_its_own_thread_in_dependency_order() {
+    let widths = [3u32, 1, 4, 1, 5];
+    let schedule = schedule_of(&widths);
+    let stage_of: Vec<usize> = widths
+        .iter()
+        .enumerate()
+        .flat_map(|(stage, &width)| std::iter::repeat_n(stage, width as usize))
+        .collect();
     let mut rig = Rig::new(0);
     let caller = std::thread::current().id();
     let seen = Mutex::new(Vec::new());
@@ -42,7 +48,15 @@ fn with_no_worker_the_caller_runs_the_tasks_in_schedule_order_on_its_own_thread(
         assert_eq!(std::thread::current().id(), caller);
         seen.lock().unwrap().push(task.get());
     });
-    assert_eq!(seen.into_inner().unwrap(), (0..14).collect::<Vec<_>>());
+    let seen = seen.into_inner().unwrap();
+    let mut sorted = seen.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..14).collect::<Vec<_>>(), "every task once");
+    assert!(
+        seen.windows(2)
+            .all(|pair| stage_of[pair[0] as usize] <= stage_of[pair[1] as usize]),
+        "a task ran before an earlier stage finished: {seen:?}"
+    );
 }
 
 #[test]
@@ -108,5 +122,38 @@ fn workers_started_between_calls_join_later_calls() {
     drop(pool);
     for thread in threads {
         thread.join().unwrap();
+    }
+}
+
+/// A task gets the local value of the thread that runs it: every value is used by one thread only, and every task is
+/// recorded once, whatever the number of workers.
+#[test]
+fn a_task_gets_the_local_of_the_thread_that_runs_it() {
+    let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
+    for workers in WORKER_COUNTS {
+        let mut rig = Rig::new(workers);
+        let mut locals = rig.pool().locals(Vec::<(std::thread::ThreadId, u32)>::new);
+        for call in 0..100 {
+            rig.pool()
+                .for_each_with(&schedule, &mut locals, |local, task| {
+                    busy(task.get() ^ call);
+                    local.push((std::thread::current().id(), task.get()));
+                });
+        }
+        let mut tasks = Vec::new();
+        for local in locals.iter_mut() {
+            let threads: std::collections::HashSet<_> = local.iter().map(|(id, _)| *id).collect();
+            assert!(
+                threads.len() <= 1,
+                "a local was used by {} threads",
+                threads.len()
+            );
+            tasks.extend(local.drain(..).map(|(_, task)| task));
+        }
+        tasks.sort_unstable();
+        let expected: Vec<u32> = (0..schedule.num_tasks() as u32)
+            .flat_map(|task| std::iter::repeat_n(task, 100))
+            .collect();
+        assert_eq!(tasks, expected, "{workers} workers");
     }
 }

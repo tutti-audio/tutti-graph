@@ -6,10 +6,11 @@
 //! --tests` (nextest does not take the cfg from a `--config` before its subcommand). The models
 //! cover: one caller with two workers; a worker that misses a block (it arrives in `Finishing` or
 //! `Idle`, or after the tasks are taken) and joins the next, which the model asserts happened; a
-//! panic on the caller and on a worker; the dispatcher with two stages of two tasks; the wake-up
-//! pairing of a block and of shutdown (a worker parked on a stale state is always woken); and
-//! shutdown. The model of a worker that leaves at a stage boundary needs the dispatcher alone and
-//! lives in `src/dispatch.rs`.
+//! panic on the caller and on a worker; two stages of two tasks; the wake-up pairing of a block,
+//! of a push and of shutdown (a worker asleep on a stale state is always woken); and shutdown.
+//! The models of the counter protocol and of the ready queue need no pool and live in
+//! `src/dispatch.rs` and `src/queue.rs`. The last models are of the exclusive cell. The claims of a
+//! shared buffer are `tutti-graph-memory`'s, with its own models.
 #![cfg(loom)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,7 +20,7 @@ use std::time::Duration;
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use loom::sync::{Arc, Mutex};
 use loom::thread::{JoinHandle, ThreadId};
-use tutti_graph_pool::testing::StepClock;
+use tutti_graph_pool::testing::{StepClock, staged_schedule};
 use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
 
 const STEP: Duration = Duration::from_micros(1);
@@ -33,6 +34,16 @@ fn budget() -> SpinBudget {
     SpinBudget::new(StepClock::new(STEP))
         .caller_yield_after(STEP)
         .worker_leave_after(STEP * 2)
+}
+
+/// Runs `model` with at most `preemptions` preemptions. The pool's models are bounded because a
+/// worker's spin, sleep and wake-up add schedule points to every task: a bound of 1 reaches the
+/// interleavings of one worker's join, wait and wake-up against the caller's; 2 is used where the
+/// model is small enough to afford it.
+fn bounded(preemptions: usize, model: impl Fn() + Sync + Send + 'static) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(preemptions);
+    builder.check(model);
 }
 
 type Workers = Arc<Mutex<Vec<JoinHandle<()>>>>;
@@ -63,7 +74,7 @@ fn shut_down(pool: ThreadPool, handles: &Workers) {
 }
 
 fn schedule(widths: &[u32]) -> Schedule {
-    Schedule::new(widths.iter().map(|&width| width as usize)).unwrap()
+    staged_schedule(widths.iter().map(|&width| width as usize))
 }
 
 fn counters(len: usize) -> Arc<Vec<AtomicU32>> {
@@ -85,7 +96,7 @@ fn assert_each_ran_once(runs: &[AtomicU32], calls: u32) {
 fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
     static RAN_ON_WORKER: StdBool = StdBool::new(false);
     static RAN_ON_CALLER_ONLY: StdBool = StdBool::new(false);
-    loom::model(|| {
+    bounded(1, || {
         let (mut pool, handles) = pool(2);
         let schedule = schedule(&[2]);
         let runs = counters(2);
@@ -116,6 +127,21 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
     assert!(RAN_ON_CALLER_ONLY.load(StdOrdering::Relaxed));
 }
 
+/// A task is handed the local value of the thread that runs it: one caller and a worker that may join run two
+/// tasks, each adds to its local with no atomic, and the caller reads every local after the block. A local used by two
+/// threads at once fails the model, and so does a local that a thread leaves without the caller seeing its writes.
+#[test]
+fn a_task_uses_the_local_of_its_own_thread_and_the_caller_sees_every_write_after_the_block() {
+    bounded(1, || {
+        let (mut pool, handles) = pool(1);
+        let schedule = schedule(&[2]);
+        let mut locals = pool.locals(|| 0u32);
+        pool.for_each_with(&schedule, &mut locals, |local, _| *local += 1);
+        assert_eq!(locals.iter_mut().map(|local| *local).sum::<u32>(), 2);
+        shut_down(pool, &handles);
+    });
+}
+
 /// Two tasks that each wait for the other: the block ends only if a worker joins the caller.
 fn rendezvous(arrived: &[AtomicU32], task: TaskId) {
     let me = task.get() as usize;
@@ -132,7 +158,7 @@ fn rendezvous(arrived: &[AtomicU32], task: TaskId) {
 /// caller's task waits for it, and the model does not finish.
 #[test]
 fn a_worker_that_registered_before_the_block_joins_it() {
-    loom::model(|| {
+    bounded(2, || {
         let (mut pool, handles) = pool(1);
         let arrived = counters(2);
         pool.for_each(&schedule(&[2]), |task| rendezvous(&arrived, task));
@@ -144,7 +170,7 @@ fn a_worker_that_registered_before_the_block_joins_it() {
 /// `Stopped`. Without the caller's fence a worker can park for good and the join deadlocks.
 #[test]
 fn a_worker_that_registered_before_the_drop_returns() {
-    loom::model(|| {
+    bounded(2, || {
         let (pool, handles) = pool(1);
         shut_down(pool, &handles);
     });
@@ -158,7 +184,7 @@ fn a_worker_that_registered_before_the_drop_returns() {
 fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
     static JOINED_ONLY_THE_SECOND: StdBool = StdBool::new(false);
     static JOINED_THE_FIRST: StdBool = StdBool::new(false);
-    loom::model(|| {
+    bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 1]);
         let runs = counters(3);
@@ -199,21 +225,50 @@ fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
 }
 
 #[test]
-fn with_no_worker_the_caller_runs_the_tasks_in_schedule_order() {
-    loom::model(|| {
+fn with_no_worker_the_caller_runs_every_task_in_dependency_order() {
+    bounded(2, || {
         let (mut pool, handles) = pool(0);
         let order = Arc::new(Mutex::new(Vec::new()));
         pool.for_each(&schedule(&[2, 2, 1]), |task| {
             order.lock().unwrap().push(task.get());
         });
-        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
+        let order = order.lock().unwrap();
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1, 2, 3, 4]);
+        assert_eq!(order[4], 4, "the last stage runs last");
+        assert!(order[..2].iter().all(|&task| task < 2));
+        shut_down(pool, &handles);
+    });
+}
+
+/// A worker that sleeps because no task is ready is woken by the push of one. Task 0 makes tasks 1
+/// and 2 ready; they wait for each other, so the block ends only if the worker takes one. The caller
+/// continues with one and queues the other, and its wake-up pairs with the worker's sleep: with a
+/// fence of either weakened the worker can sleep for good and the model deadlocks.
+#[test]
+fn a_sleeping_worker_is_woken_by_a_push() {
+    bounded(2, || {
+        let (mut pool, handles) = pool(1);
+        let fan_out = Schedule::from_successors([
+            (0, vec![TaskId::new(1), TaskId::new(2)]),
+            (0, vec![]),
+            (0, vec![]),
+        ])
+        .unwrap();
+        let arrived = counters(3);
+        pool.for_each(&fan_out, |task| {
+            if task.get() > 0 {
+                rendezvous(&arrived[1..], TaskId::new(task.get() - 1));
+            }
+        });
         shut_down(pool, &handles);
     });
 }
 
 #[test]
 fn two_stages_of_two_tasks_run_once_and_a_task_sees_every_write_of_the_earlier_stage() {
-    loom::model(|| {
+    bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
         let runs = counters(4);
@@ -246,7 +301,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
     silence_panics();
     static ON_CALLER: StdBool = StdBool::new(false);
     static ON_WORKER: StdBool = StdBool::new(false);
-    loom::model(|| {
+    bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
         let runs = counters(4);
@@ -296,7 +351,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
 #[test]
 fn two_tasks_that_panic_together_resume_one_payload_on_the_caller() {
     silence_panics();
-    loom::model(|| {
+    bounded(1, || {
         let (mut pool, handles) = pool(1);
         let arrived = counters(2);
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -317,7 +372,7 @@ fn two_tasks_that_panic_together_resume_one_payload_on_the_caller() {
 #[test]
 fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
     silence_panics();
-    loom::model(|| {
+    bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[1, 2]);
         let runs = counters(3);
@@ -337,7 +392,7 @@ fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
 
 #[test]
 fn dropping_the_pool_returns_every_workers_run_whether_or_not_it_started() {
-    loom::model(|| {
+    bounded(1, || {
         let (pool, handles) = pool(2);
         shut_down(pool, &handles);
     });
@@ -345,7 +400,7 @@ fn dropping_the_pool_returns_every_workers_run_whether_or_not_it_started() {
 
 #[test]
 fn dropping_the_pool_after_a_block_returns_every_workers_run() {
-    loom::model(|| {
+    bounded(1, || {
         let (mut pool, handles) = pool(2);
         let runs = counters(2);
         pool.for_each(&schedule(&[2]), |task| {
@@ -353,5 +408,50 @@ fn dropping_the_pool_after_a_block_returns_every_workers_run() {
         });
         assert_each_ran_once(&runs, 1);
         shut_down(pool, &handles);
+    });
+}
+
+/// The cell of a node's processor: two participants try it, the one that gets it writes, and a later guard
+/// sees every earlier write. Loom's `UnsafeCell` fails the model if the guard's release and the next
+/// entry's acquire do not order the two accesses.
+#[test]
+fn two_participants_never_use_the_cell_at_once_and_a_guard_sees_the_last_ones_writes() {
+    loom::model(|| {
+        let cell = Arc::new(tutti_graph_pool::ExclusiveCell::new(0u32));
+        let entered = Arc::new(AtomicU32::new(0));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let (cell, entered) = (Arc::clone(&cell), Arc::clone(&entered));
+                loom::thread::spawn(move || {
+                    if let Some(mut guard) = cell.try_lock() {
+                        *guard += 1;
+                        entered.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        // Whoever entered added one, in a state the earlier guard left; neither lost the other's write.
+        let mut guard = cell.lock();
+        assert_eq!(*guard, entered.load(Ordering::Relaxed));
+        *guard += 1;
+    });
+}
+
+/// A conflicting entry panics with the named message, and never waits.
+#[test]
+fn an_entry_while_another_participant_is_inside_panics_by_name() {
+    loom::model(|| {
+        let cell = Arc::new(tutti_graph_pool::ExclusiveCell::new(0u32));
+        let guard = cell.lock();
+        let other = Arc::clone(&cell);
+        let caught = loom::thread::spawn(move || {
+            std::panic::catch_unwind(AssertUnwindSafe(|| drop(other.lock()))).is_err()
+        });
+        assert!(caught.join().unwrap(), "a conflicting entry panics");
+        drop(guard);
+        drop(cell.lock());
     });
 }

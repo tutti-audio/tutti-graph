@@ -6,7 +6,7 @@ pub(crate) use loom::{
     hint::spin_loop,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence},
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
     },
     thread::{Thread, current, park},
 };
@@ -15,7 +15,7 @@ pub(crate) use std::{
     hint::spin_loop,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence},
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
     },
     thread::{Thread, current},
 };
@@ -62,6 +62,9 @@ pub(crate) struct Padded<T>(pub(crate) T);
 /// so the model sees the same bare store and load as `OnceLock` gives.
 #[derive(Debug, Default)]
 pub(crate) struct ThreadSlot {
+    /// Set while the worker is, or is about to be, parked: the wake-up reads it to pick whom to
+    /// unpark.
+    sleeping: AtomicBool,
     #[cfg(not(loom))]
     thread: std::sync::OnceLock<Thread>,
     #[cfg(loom)]
@@ -86,8 +89,44 @@ impl ThreadSlot {
         }
     }
 
+    /// Parks the worker's thread unless `give_up` says there is something to do.
+    ///
+    /// The worker announces it sleeps, fences, and only then looks at what it waits for through
+    /// `give_up`; a thread that produces what it waits for stores that, fences, and only then
+    /// reads the announcement ([`wake`](Self::wake)). With a `SeqCst` fence between each pair one of
+    /// the two sees the other, so a wake-up is never missed. The loom models
+    /// `a_worker_that_registered_before_the_block_joins_it` and `a_sleeping_worker_is_woken_by_a_push`
+    /// fail without either fence.
+    pub(crate) fn sleep(&self, give_up: impl FnOnce() -> bool) {
+        self.sleeping.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
+        if !give_up() {
+            park_worker();
+        }
+        self.sleeping.store(false, Ordering::Relaxed);
+    }
+
+    /// Wakes up to `count` sleeping workers of `slots`; never blocks. The caller has stored what
+    /// the workers wait for before the call.
+    pub(crate) fn wake(slots: &[Self], count: usize) {
+        if count == 0 {
+            return;
+        }
+        fence(Ordering::SeqCst);
+        let mut left = count;
+        for slot in slots {
+            if slot.sleeping.load(Ordering::Acquire) {
+                slot.unpark();
+                left -= 1;
+                if left == 0 {
+                    return;
+                }
+            }
+        }
+    }
+
     /// Wakes the worker if it has published itself; never blocks.
-    pub(crate) fn unpark(&self) {
+    fn unpark(&self) {
         #[cfg(not(loom))]
         if let Some(thread) = self.thread.get() {
             thread.unpark();

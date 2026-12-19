@@ -3,15 +3,16 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
 
-The worker pool of the tutti graph. A `Schedule` says how many tasks each stage of one block has, the tasks being numbered in the order they run; `ThreadPool::for_each` runs every task once, on the calling thread and on every worker that joins before the block ends, and a task starts only after every task of an earlier stage has finished. The pool knows no graph: a task is its position in the schedule, which the caller's closure turns into work.
+The worker pool of the tutti graph. A `Schedule` is a directed acyclic graph of tasks with a priority per task, built from the successors of each task; `ThreadPool::for_each` runs every task once, on the calling thread and on every worker that joins before the block ends, and a task starts when its last predecessor finishes. The pool knows no graph beyond that: a task is its number in the schedule, which the caller's closure turns into work.
 
 ```rust
-use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
+use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
 
-// Two stages: tasks 0 and 1 are independent, task 2 runs after both.
-let schedule = Schedule::new([2, 1]).unwrap();
+// Tasks 0 and 1 are independent, task 2 runs after both. Priorities are 0.
+let successors = [vec![TaskId::new(2)], vec![TaskId::new(2)], vec![]];
+let schedule = Schedule::from_successors(successors.map(|list| (0, list))).unwrap();
 
-// No workers: the calling thread runs the tasks in schedule order. A pool with workers starts
+// No workers: the calling thread runs every task. A pool with workers starts
 // them through `spawn_handler`; the pool starts no thread itself.
 // `.spin_budget(budget)` sets the idle budget; the default is `SpinBudget::default()`.
 let mut pool = ThreadPoolBuilder::new().build().unwrap();
@@ -23,7 +24,7 @@ pool.for_each(&schedule, |_task| {
 assert_eq!(ran.into_inner(), 3);
 ```
 
-A thread that waits at a stage boundary spins for a `SpinBudget`, in time on a `Clock`: the caller yields after 250 µs and a worker leaves the block after 15 µs, unless set otherwise. The default budget reads a `MonotonicClock` (`web_time::Instant`, so it also runs on the web); `ThreadPoolBuilder::spin_budget` sets another. The crate's `testing` module has a clock that steps a fixed time at each read, for tests.
+Each task counts its unfinished predecessors; the thread that finishes the last one owns the task, continues with the ready successor of highest priority and queues the other ready ones in a bounded queue sized by the schedule. A thread that finds no ready task spins for a `SpinBudget`, in time on a `Clock`: the caller yields after 250 µs and never sleeps, and a worker parks after 15 µs, unless set otherwise; a push wakes at most as many workers as it queued. The default budget reads a `MonotonicClock` (`web_time::Instant`, so it also runs on the web); `ThreadPoolBuilder::spin_budget` sets another. The crate's `testing` module has a clock that steps a fixed time at each read, and a schedule of stages, for tests.
 
 `for_each` allocates, frees, locks and waits for nothing but the tasks in flight on threads that already entered: it never waits for a worker that has not joined. Dropping the pool stops it and wakes every worker, whose `run` then returns; the executor that started the threads joins them.
 

@@ -1,4 +1,4 @@
-//! The idle policy: what a thread does while the task it needs is not takeable yet.
+//! The idle policy: what a thread does while no task is ready.
 
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use crate::sync::spin_loop;
 mod yielding;
 
 /// How many empty waits pass between two reads of the clock. A loom model switches threads at
-/// every spin, so a worker that must reach its leave inside the model's preemption bound reads the
+/// every spin, so a worker that must reach its sleep inside the model's preemption bound reads the
 /// clock at every wait there.
 #[cfg(not(loom))]
 const CLOCK_EVERY: u32 = 64;
@@ -79,13 +79,12 @@ impl Clock for MonotonicClock {
     }
 }
 
-/// How long a thread that waits at a stage boundary spins before it gives way, in time on a
-/// [`Clock`].
+/// How long a thread that finds no ready task spins before it gives way, in time on a [`Clock`].
 ///
 /// The caller yields once after [`CALLER_YIELD_AFTER`](Self::CALLER_YIELD_AFTER) of waiting, on
-/// Linux and Android, and spins on elsewhere; it never leaves while tasks remain. A worker leaves
-/// the block after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER): it takes no task then,
-/// because it takes one only when its stage is open. The clock is read at the first empty wait and
+/// Linux and Android, and spins on elsewhere; it never sleeps while tasks remain. A worker parks
+/// its thread after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER), and a push of a ready task
+/// wakes it. The clock is read at the first empty wait and
 /// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at
 /// most that many spins.
 ///
@@ -95,7 +94,7 @@ impl Clock for MonotonicClock {
 ///
 /// A pool keeps its budget for its life. The caller's yield is a share of the block period, so
 /// the owner builds the budget from the driver's buffer period and builds a new pool when the
-/// device, rate or buffer size changes. The worker's leave follows how fast the OS wakes a parked
+/// device, rate or buffer size changes. The worker's park follows how fast the OS wakes a parked
 /// thread, not the driver.
 #[derive(Clone)]
 pub struct SpinBudget {
@@ -107,7 +106,7 @@ pub struct SpinBudget {
 impl SpinBudget {
     /// The time the caller spins before one yield, by default.
     pub const CALLER_YIELD_AFTER: Duration = Duration::from_micros(250);
-    /// The time a worker spins at a stage boundary before it leaves the block, by default.
+    /// The time a worker spins with no ready task before it parks, by default.
     pub const WORKER_LEAVE_AFTER: Duration = Duration::from_micros(15);
 
     /// A budget with the default times, read from `clock`.
@@ -165,8 +164,8 @@ pub(crate) enum Role {
 pub(crate) enum SpinStep {
     /// Keep waiting.
     Stay,
-    /// Leave the block: the thread holds no task.
-    Leave,
+    /// Sleep: the thread has no task.
+    Park,
 }
 
 /// One thread's wait for progress. It restarts whenever the progress count it is shown moves.
@@ -202,7 +201,7 @@ impl<'a> SpinWait<'a> {
     }
 
     /// One empty wait while the progress count reads `progress`. A caller whose budget is spent
-    /// yields once and starts over; a worker whose budget is spent leaves.
+    /// yields once and starts over; a worker whose budget is spent parks.
     pub(crate) fn spin(&mut self, progress: u32) -> SpinStep {
         if progress != self.progress {
             self.reset(progress);
@@ -213,7 +212,7 @@ impl<'a> SpinWait<'a> {
             return SpinStep::Stay;
         }
         match self.role {
-            Role::Worker => SpinStep::Leave,
+            Role::Worker => SpinStep::Park,
             Role::Caller => {
                 yielding::yield_once();
                 self.reset(progress);
@@ -271,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_leaves_on_its_third_clock_read() {
+    fn a_worker_parks_on_its_third_clock_read() {
         let clock = StepClock::new(STEP);
         let budget = budget(&clock, 1, 2);
         let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
@@ -279,16 +278,16 @@ mod tests {
         for _ in 0..(2 * CLOCK_EVERY - 1) {
             assert_eq!(spin_wait.spin(0), SpinStep::Stay);
         }
-        assert_eq!(spin_wait.spin(0), SpinStep::Leave);
+        assert_eq!(spin_wait.spin(0), SpinStep::Park);
         assert_eq!(clock.reads(), 3);
     }
 
     #[test]
-    fn a_worker_with_a_budget_of_zero_leaves_on_its_first_wait() {
+    fn a_worker_with_a_budget_of_zero_parks_on_its_first_wait() {
         let clock = StepClock::new(STEP);
         let budget = SpinBudget::new(clock.clone()).worker_leave_after(Duration::ZERO);
         let mut spin_wait = SpinWait::new(Role::Worker, &budget, 0);
-        assert_eq!(spin_wait.spin(0), SpinStep::Leave);
+        assert_eq!(spin_wait.spin(0), SpinStep::Park);
         assert_eq!(clock.reads(), 1);
     }
 
@@ -324,7 +323,7 @@ mod tests {
         for _ in 0..(2 * CLOCK_EVERY - 2) {
             assert_eq!(spin_wait.spin(1), SpinStep::Stay);
         }
-        assert_eq!(spin_wait.spin(1), SpinStep::Leave);
+        assert_eq!(spin_wait.spin(1), SpinStep::Park);
     }
 
     #[test]

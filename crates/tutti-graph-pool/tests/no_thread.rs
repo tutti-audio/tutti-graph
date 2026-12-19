@@ -7,8 +7,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use tutti_graph_pool::testing::step_budget;
-use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
+use tutti_graph_pool::ThreadPoolBuilder;
+use tutti_graph_pool::testing::{staged_schedule, step_budget};
 
 /// The number of threads in this process, read from the kernel.
 fn threads() -> usize {
@@ -43,7 +43,7 @@ fn the_pool_starts_no_thread_of_its_own() {
     assert_eq!(threads(), before, "building the pool started a thread");
 
     // The caller runs the whole block while no worker has been started.
-    let schedule = Schedule::new([2, 1]).unwrap();
+    let schedule = staged_schedule([2, 1]);
     let ran = std::sync::atomic::AtomicU32::new(0);
     pool.for_each(&schedule, |_| {
         ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

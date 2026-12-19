@@ -2,17 +2,15 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tutti_graph_pool::Schedule;
-
-use crate::rig::{Rig, WORKER_COUNTS, busy};
+use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
 
 const WIDTH: u32 = 8;
 const STAGES: u32 = 6;
 
 /// A wide fixed graph: task `(stage, column)` folds the previous stage's cells, in column order,
 /// with a float expression whose result depends on the order of its operands.
-fn schedule() -> Schedule {
-    Schedule::new((0..STAGES).map(|_| WIDTH as usize)).unwrap()
+fn schedule() -> tutti_graph_pool::Schedule {
+    schedule_of(&[WIDTH; STAGES as usize])
 }
 
 fn render(rig: &mut Rig, input: f64) -> Vec<u64> {

@@ -1,13 +1,13 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tutti_graph_pool::testing::step_budget;
+use tutti_graph_pool::testing::{staged_schedule, step_budget};
 use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
 
 use crate::{COUNTED, WINDOW, opt_in};
 
 fn schedule() -> Schedule {
-    Schedule::new([4, 1, 8, 2, 6]).unwrap()
+    staged_schedule([4, 1, 8, 2, 6])
 }
 
 #[test]

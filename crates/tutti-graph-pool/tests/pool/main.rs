@@ -7,6 +7,7 @@
 #![cfg(not(loom))]
 
 mod build;
+mod dag;
 mod determinism;
 mod panics;
 mod rig;

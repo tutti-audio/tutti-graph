@@ -1,11 +1,11 @@
-//! The dispatcher: hands a schedule's tasks to the threads of a block, a stage at a time.
+//! The dispatcher: hands a schedule's tasks to the threads of a block as their predecessors finish.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
 use crate::schedule::{Schedule, TaskId};
-use crate::sync::{AtomicBool, AtomicU32, Exclusive, Ordering, Padded};
+use crate::sync::{AtomicBool, Exclusive, Ordering, ThreadSlot};
 
 type Payload = Box<dyn Any + Send>;
 
@@ -56,68 +56,82 @@ impl PanicSlot {
     }
 }
 
-/// Two counters and a flag. A task is taken by a compare-exchange on `next` only once its stage is
-/// open, so no thread holds a task it cannot start. Eager and without work stealing.
+/// The flag of a block that a task panicked, and the loop every thread of the block runs.
+///
+/// A task becomes ready when the last of its predecessors finishes: that thread owns it, and
+/// either continues with it or queues it. Eager and without work stealing: a thread that finds the
+/// queue empty spins, and a worker whose budget is spent sleeps until a push wakes it.
 #[derive(Debug, Default)]
 pub(crate) struct Dispatch {
-    /// The position of the next task to take.
-    next: Padded<AtomicU32>,
-    /// The number of tasks that have finished.
-    finished: Padded<AtomicU32>,
     /// A task panicked: every thread leaves.
     aborted: AtomicBool,
 }
 
 impl Dispatch {
-    /// Starts a block: both counters at 0. Called while no thread is inside a block.
+    /// Starts a block: the flag is down. Called while no thread is inside a block.
     pub(crate) fn begin(&self) {
-        self.next.0.store(0, Ordering::Relaxed);
-        self.finished.0.store(0, Ordering::Relaxed);
         self.aborted.store(false, Ordering::Relaxed);
     }
 
-    /// Takes and runs tasks until every task is taken, the block aborts, or (for a worker) the
-    /// idle budget is spent at a stage boundary.
+    /// Whether a task of the block panicked.
+    pub(crate) fn aborted(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+    }
+
+    /// Takes and runs tasks until every task of the block has finished or the block aborts. A
+    /// worker (`slot` is its own) that spends its idle budget sleeps; `threads` are the pool's
+    /// slots, whom a push wakes.
     pub(crate) fn work(
         &self,
+        participant: usize,
         role: Role,
+        slot: Option<&ThreadSlot>,
+        threads: &[ThreadSlot],
         schedule: &Schedule,
         budget: &SpinBudget,
         panics: &PanicSlot,
-        run: impl Fn(TaskId),
+        run: impl Fn(usize, TaskId),
     ) {
-        let len = schedule.num_tasks();
-        let mut spin_wait = SpinWait::new(role, budget, self.finished.0.load(Ordering::Relaxed));
+        let live = schedule.live();
+        let mut spin_wait = SpinWait::new(role, budget, live.remaining().load(Ordering::Relaxed));
+        // The task this thread continues with: the ready successor of the one it finished.
+        let mut next = None;
         loop {
-            if self.aborted.load(Ordering::Acquire) {
+            if self.aborted() {
                 return;
             }
-            let next = self.next.0.load(Ordering::Relaxed);
-            if next as usize >= len {
-                return;
-            }
-            // `Acquire` pairs with the `Release` of every finished task: once the count has
-            // reached the stage's start, every earlier task's writes happen before this read.
-            let finished = self.finished.0.load(Ordering::Acquire);
-            if finished < schedule.stage_start_of(next) {
-                match spin_wait.spin(finished) {
-                    SpinStep::Stay => continue,
-                    SpinStep::Leave => return,
-                }
-            }
-            if self
-                .next
-                .0
-                .compare_exchange_weak(next, next + 1, Ordering::Relaxed, Ordering::Relaxed)
-                .is_err()
-            {
-                continue;
-            }
-            spin_wait.reset(finished);
-            match catch_unwind(AssertUnwindSafe(|| run(TaskId::new(next)))) {
-                Ok(()) => {
-                    self.finished.0.fetch_add(1, Ordering::Release);
-                }
+            let task = match next.take() {
+                Some(task) => task,
+                None => match live.queue().pop() {
+                    Some(task) => task,
+                    None => {
+                        // `Acquire` pairs with the `AcqRel` decrement of every finished task:
+                        // at 0, every task's writes happen before this read.
+                        let remaining = live.remaining().load(Ordering::Acquire);
+                        if remaining == 0 {
+                            return;
+                        }
+                        if spin_wait.spin(remaining) == SpinStep::Park {
+                            if let Some(slot) = slot {
+                                slot.sleep(|| {
+                                    live.queue().has_items()
+                                        || live.remaining().load(Ordering::Relaxed) == 0
+                                        || self.aborted()
+                                });
+                            }
+                            spin_wait.reset(remaining);
+                        }
+                        continue;
+                    }
+                },
+            };
+            spin_wait.reset(0);
+            let step = catch_unwind(AssertUnwindSafe(|| {
+                run(participant, TaskId::new(task));
+                finish_task(schedule, threads, task)
+            }));
+            match step {
+                Ok(successor) => next = successor,
                 Err(payload) => {
                     panics.store(payload);
                     self.aborted.store(true, Ordering::Release);
@@ -128,67 +142,186 @@ impl Dispatch {
     }
 }
 
+/// Counts `task`'s successors down after it ran; returns the ready one of highest priority (the
+/// first of equals) for the caller to continue with and queues the other ready ones. Then counts
+/// the task finished.
+fn finish_task(schedule: &Schedule, threads: &[ThreadSlot], task: u32) -> Option<u32> {
+    let live = schedule.live();
+    let mut best: Option<u32> = None;
+    let mut queued = 0usize;
+    for &successor in schedule.successor_slice(task) {
+        // `AcqRel`: releases this task's writes to the thread that takes the successor, and
+        // acquires those of the predecessors that decremented before.
+        let Some(pending) = live.pending(successor) else {
+            continue;
+        };
+        if pending.fetch_sub(1, Ordering::AcqRel) != 1 {
+            continue;
+        }
+        // This thread owns the successor, and no other decrement of it can arrive this block.
+        pending.store(schedule.required_of(successor), Ordering::Relaxed);
+        let ready = match best {
+            Some(current) if schedule.priority_of(successor) > schedule.priority_of(current) => {
+                best = Some(successor);
+                current
+            }
+            Some(_) => successor,
+            None => {
+                best = Some(successor);
+                continue;
+            }
+        };
+        assert!(live.queue().push(ready).is_ok(), "a push is never refused");
+        queued += 1;
+    }
+    // A queued task is waited for by at most one sleeper each.
+    ThreadSlot::wake(threads, queued);
+    live.remaining().fetch_sub(1, Ordering::AcqRel);
+    best
+}
+
 #[cfg(all(test, loom))]
 mod loom_tests {
-    use std::sync::atomic::{AtomicBool as StdBool, Ordering as StdOrdering};
-
     use std::time::Duration;
 
     use loom::sync::Arc;
 
     use super::*;
+    use crate::sync::AtomicU32;
     use crate::testing::StepClock;
 
-    /// A worker whose budget is spent at a stage boundary returns from `work` while tasks remain
-    /// untaken, and the caller then runs the rest: each task runs once. The model reaches the
-    /// leave, which the final assertion needs. The budget is zero steps, so a worker leaves on
-    /// its first empty wait: loom switches threads at every spin, so with a budget of a step or
-    /// more the caller finishes its task between the waits and the leave is out of reach at three
-    /// preemptions. The clock reads at every wait under loom, and is fresh in each execution.
-    #[test]
-    fn a_worker_whose_budget_is_spent_at_a_stage_boundary_leaves_and_the_caller_finishes_the_block()
-    {
-        static LEFT_EARLY: StdBool = StdBool::new(false);
-        loom::model(|| {
-            let dispatch = Arc::new(Dispatch::default());
-            let schedule = Arc::new(Schedule::new([2, 1]).unwrap());
-            let budget = Arc::new(
-                SpinBudget::new(StepClock::new(Duration::from_micros(1)))
-                    .worker_leave_after(Duration::ZERO),
+    /// What a model checks about each task: it reads each predecessor's cell (a relaxed cell, so
+    /// only the counter protocol orders the write before the read), asserts it is 1, and writes its
+    /// own.
+    struct Cells {
+        written: Vec<AtomicU32>,
+        runs: Vec<AtomicU32>,
+        preds: Vec<Vec<usize>>,
+    }
+
+    impl Cells {
+        fn new(preds: Vec<Vec<usize>>) -> Self {
+            let tasks = preds.len();
+            Self {
+                written: (0..tasks).map(|_| AtomicU32::new(0)).collect(),
+                runs: (0..tasks).map(|_| AtomicU32::new(0)).collect(),
+                preds,
+            }
+        }
+
+        fn run(&self, task: TaskId) {
+            let me = task.get() as usize;
+            for &pred in &self.preds[me] {
+                assert_eq!(
+                    self.written[pred].load(Ordering::Relaxed),
+                    1,
+                    "task {me} saw no write of its predecessor {pred}"
+                );
+            }
+            self.runs[me].fetch_add(1, Ordering::Relaxed);
+            self.written[me].store(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Two threads run the block of `successors` through `work`, then the model checks the
+    /// protocol: every task ran once and saw its predecessors' writes, `remaining` is 0, every
+    /// counter is back at `required`, and the queue is empty.
+    fn model_two_threads(successors: &'static [&'static [u32]]) {
+        let mut builder = loom::model::Builder::new();
+        builder.preemption_bound = Some(3);
+        builder.check(|| {
+            let mut preds = vec![Vec::new(); successors.len()];
+            for (task, targets) in successors.iter().enumerate() {
+                for &target in *targets {
+                    preds[target as usize].push(task);
+                }
+            }
+            let schedule = Arc::new(
+                Schedule::from_successors(successors.iter().map(|targets| {
+                    (
+                        0,
+                        targets.iter().map(|&t| TaskId::new(t)).collect::<Vec<_>>(),
+                    )
+                }))
+                .unwrap(),
             );
+            let cells = Arc::new(Cells::new(preds));
+            let dispatch = Arc::new(Dispatch::default());
+            let budget = Arc::new(SpinBudget::new(StepClock::new(Duration::from_micros(1))));
             let panics = Arc::new(PanicSlot::default());
-            let runs: Arc<Vec<AtomicU32>> = Arc::new((0..3).map(|_| AtomicU32::new(0)).collect());
+            schedule.live().claim();
             dispatch.begin();
-            let worker = {
-                let (dispatch, schedule, budget, panics, runs) = (
-                    Arc::clone(&dispatch),
+            schedule.live().begin(&schedule);
+            let other = {
+                let (schedule, cells, dispatch, budget, panics) = (
                     Arc::clone(&schedule),
+                    Arc::clone(&cells),
+                    Arc::clone(&dispatch),
                     Arc::clone(&budget),
                     Arc::clone(&panics),
-                    Arc::clone(&runs),
                 );
                 loom::thread::spawn(move || {
-                    dispatch.work(Role::Worker, &schedule, &budget, &panics, |task| {
-                        runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
-                    });
-                    // Tasks still untaken when `work` returned: the worker left at the boundary.
-                    (dispatch.next.0.load(Ordering::Relaxed) as usize) < schedule.num_tasks()
+                    dispatch.work(
+                        1,
+                        Role::Caller,
+                        None,
+                        &[],
+                        &schedule,
+                        &budget,
+                        &panics,
+                        |_, task| {
+                            cells.run(task);
+                        },
+                    );
                 })
             };
-            dispatch.work(Role::Caller, &schedule, &budget, &panics, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
-            });
-            if worker.join().unwrap() {
-                LEFT_EARLY.store(true, StdOrdering::Relaxed);
+            dispatch.work(
+                0,
+                Role::Caller,
+                None,
+                &[],
+                &schedule,
+                &budget,
+                &panics,
+                |_, task| {
+                    cells.run(task);
+                },
+            );
+            other.join().unwrap();
+            for runs in &cells.runs {
+                assert_eq!(runs.load(Ordering::Relaxed), 1);
             }
-            for count in runs.iter() {
-                assert_eq!(count.load(Ordering::Relaxed), 1);
+            let live = schedule.live();
+            assert_eq!(live.remaining().load(Ordering::Relaxed), 0);
+            for task in 0..schedule.num_tasks() as u32 {
+                assert_eq!(
+                    live.pending(task)
+                        .map(|pending| pending.load(Ordering::Relaxed)),
+                    Some(schedule.required_of(task)),
+                    "the counter of task {task} is not back at required"
+                );
             }
+            assert!(live.queue().pop().is_none());
+            assert!(!dispatch.aborted());
             assert!(panics.take().is_none());
+            live.finish(&schedule, false);
         });
-        assert!(
-            LEFT_EARLY.load(StdOrdering::Relaxed),
-            "no execution had the worker leave at the stage boundary"
-        );
+    }
+
+    /// A diamond: the two middle tasks can run on two threads and decrement the last task's
+    /// counter concurrently. Exactly one brings it to 0 and owns it, and that one sees both
+    /// writes. With the decrement `Relaxed` the owner can miss the other's write and the model
+    /// fails.
+    #[test]
+    fn a_diamond_has_one_owner_of_its_join_who_sees_both_writes_and_the_counters_reset() {
+        model_two_threads(&[&[1, 2], &[3], &[3], &[]]);
+    }
+
+    /// Two roots on two threads fan in to one task, and a last task follows it: both roots
+    /// decrement concurrently, one owns the join, and the counter it resets is the one the next
+    /// block starts from.
+    #[test]
+    fn a_fan_in_has_one_owner_who_sees_both_roots_writes_and_the_counters_reset() {
+        model_two_threads(&[&[2], &[2], &[3], &[]]);
     }
 }

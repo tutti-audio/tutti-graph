@@ -1,4 +1,5 @@
-//! Helpers for testing code that builds a pool: a clock that steps a fixed time at each read.
+//! Helpers for testing code that builds a pool: a clock that steps a fixed time at each read, and
+//! a schedule of stages.
 
 use std::sync::Arc;
 // std's atomic, not the crate's `sync` one: under `--cfg loom` a model creates the clock inside its
@@ -7,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::{Clock, SpinBudget};
+use crate::{Clock, Schedule, SpinBudget, TaskId};
 
 /// A [`Clock`] that advances by a fixed step at every read: the first `now` returns zero, the
 /// second one step, and so on, whichever thread reads. A clone shares the count, so a test keeps
@@ -51,4 +52,31 @@ impl Clock for StepClock {
 #[must_use]
 pub fn step_budget() -> SpinBudget {
     SpinBudget::new(StepClock::new(Duration::from_micros(1)))
+}
+
+/// A schedule of stages that run in order: the tasks are numbered stage by stage, every task of a
+/// stage has an edge to every task of the next, and every priority is 0. An empty stage is
+/// dropped.
+///
+/// # Panics
+///
+/// If the stages have more than `u32::MAX` tasks.
+#[must_use]
+pub fn staged_schedule(tasks_per_stage: impl IntoIterator<Item = usize>) -> Schedule {
+    let stages: Vec<u32> = tasks_per_stage
+        .into_iter()
+        .filter(|&len| len > 0)
+        .map(|len| u32::try_from(len).expect("fewer than u32::MAX tasks"))
+        .collect();
+    let mut start = 0u32;
+    let mut tasks = Vec::new();
+    for (index, &len) in stages.iter().enumerate() {
+        let next_start = start + len;
+        let next_len = stages.get(index + 1).copied().unwrap_or(0);
+        for _ in 0..len {
+            tasks.push((0u32, (next_start..next_start + next_len).map(TaskId::new)));
+        }
+        start = next_start;
+    }
+    Schedule::from_successors(tasks).expect("stages form a valid schedule")
 }
