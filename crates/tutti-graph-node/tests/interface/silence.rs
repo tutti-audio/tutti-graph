@@ -8,7 +8,7 @@ use tutti_graph_node::{
     PortViews, Processor, Rate, RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at_zero() -> OutputFrame {
     OutputFrame::new(
@@ -29,7 +29,7 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     views
         .push_audio_mut(in_place.as_planes_mut(), true)
         .unwrap();
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::MONO)
         .audio_mut(ChannelMap::MONO)
@@ -66,7 +66,7 @@ impl<F: Float> Processor<F> for Quiet {
 
 #[test]
 fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -103,7 +103,7 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
     );
     let mut views = PortViews::<f32>::new();
     views.push_event_output(&mut slots, &mut state).unwrap();
-    let other = Declaration::new(Latency::ZERO)
+    let other = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .build()
         .unwrap();

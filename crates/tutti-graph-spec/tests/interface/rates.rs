@@ -4,14 +4,14 @@
 use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate, RelativeRate};
 use tutti_graph_spec::{Lifetimes, NodeKey, Port, RetiredWire, Topology, Wire};
 use tutti_rt_seqlock::Generation;
-use tutti_units::{Latency, Samples};
+use tutti_units::Samples;
 
 fn key(n: u64) -> NodeKey {
     NodeKey::new(n)
 }
 
 fn source(kappa: u32) -> Declaration {
-    Declaration::new(Latency::ZERO)
+    Declaration::builder()
         .event_output(FixedRate::new(kappa).unwrap())
         .build()
         .unwrap()
@@ -19,7 +19,7 @@ fn source(kappa: u32) -> Declaration {
 
 /// `a` events out for each event in, plus `b`.
 fn relative(a: u32, b: u32) -> Declaration {
-    let chain = Declaration::new(Latency::ZERO).event_input();
+    let chain = Declaration::builder().event_input();
     let [input] = chain
         .clone()
         .build()
@@ -78,7 +78,7 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
     topology
         .add_node(
             key(5),
-            Declaration::new(Latency::ZERO)
+            Declaration::builder()
                 .event_mut(FixedRate::new(4).unwrap())
                 .build()
                 .unwrap(),
@@ -134,7 +134,7 @@ fn a_rate_that_passes_usize_saturates_and_is_named() {
 /// the verifier's own pass reaches the same figure (the graph is the one a plan is verified against).
 #[test]
 fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
-    let chain = Declaration::new(Latency::ZERO).event_input().event_input();
+    let chain = Declaration::builder().event_input().event_input();
     let [first, second] = chain
         .clone()
         .build()

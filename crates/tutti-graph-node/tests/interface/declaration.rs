@@ -21,7 +21,7 @@ fn too_many(port_kind: PortKind, count: usize) -> Result<Declaration, Declaratio
 
 /// A builder with `count` ports of `kind`.
 fn with_ports(kind: PortKind, count: usize) -> DeclarationBuilder {
-    (0..count).fold(Declaration::new(Latency::ZERO), |chain, _| match kind {
+    (0..count).fold(Declaration::builder(), |chain, _| match kind {
         PortKind::AudioInput => chain.audio_input(ChannelMap::MONO),
         PortKind::AudioOutput => chain.audio_output(ChannelMap::MONO),
         PortKind::AudioMut => chain.audio_mut(ChannelMap::MONO),
@@ -93,7 +93,7 @@ fn too_many_ports_reaches_prepare_error_through_the_question_mark() {
 
 #[test]
 fn indices_are_refused_unless_the_count_is_n() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::STEREO)
         .build()
@@ -135,7 +135,7 @@ fn indices_are_refused_unless_the_count_is_n() {
 #[test]
 fn a_port_count_error_reaches_prepare_error_through_the_question_mark() {
     fn prepare() -> Result<[AudioInput; 2], PrepareError> {
-        let declaration = Declaration::new(Latency::ZERO)
+        let declaration = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .build()?;
         Ok(declaration.audio_inputs().indices()?)
@@ -148,7 +148,7 @@ fn indices_and_iter_give_the_positions_in_order_with_their_maps() {
     let maps = [ChannelMap::MONO, ChannelMap::STEREO, ChannelMap::EMPTY];
     let declaration = maps
         .iter()
-        .fold(Declaration::new(Latency::ZERO), |chain, map| {
+        .fold(Declaration::builder(), |chain, map| {
             chain.audio_output(*map)
         })
         .build()
@@ -167,7 +167,7 @@ fn indices_and_iter_give_the_positions_in_order_with_their_maps() {
 #[test]
 fn an_index_of_another_declaration_names_the_position_in_this_one() {
     let wide = with_ports(PortKind::AudioInput, 3).build().unwrap();
-    let narrow = Declaration::new(Latency::ZERO)
+    let narrow = Declaration::builder()
         .audio_input(ChannelMap::STEREO)
         .build()
         .unwrap();
@@ -180,7 +180,8 @@ fn an_index_of_another_declaration_names_the_position_in_this_one() {
 
 #[test]
 fn the_declaration_states_what_the_chain_gave() {
-    let declaration = Declaration::new(Latency::new(Samples::new(128)).unwrap())
+    let declaration = Declaration::builder()
+        .latency(Latency::new(Samples::new(128)).unwrap())
         .audio_input(ChannelMap::STEREO)
         .event_input()
         .event_input()
@@ -204,7 +205,8 @@ fn the_declaration_states_what_the_chain_gave() {
 #[test]
 fn two_declarations_are_equal_when_every_fact_is() {
     let build = |latency: u64| {
-        Declaration::new(Latency::new(Samples::new(latency as usize)).unwrap())
+        Declaration::builder()
+            .latency(Latency::new(Samples::new(latency as usize)).unwrap())
             .audio_input(ChannelMap::STEREO)
             .build()
             .unwrap()
@@ -225,7 +227,7 @@ fn a_fixed_rate_keeps_its_range() {
 
 #[test]
 fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::STEREO)
         .audio_input(ChannelMap::MONO)
@@ -283,7 +285,7 @@ fn the_indices_of_a_full_list_are_its_positions_up_to_the_last() {
 
 #[test]
 fn a_port_index_prints_its_kind_and_position() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
@@ -299,7 +301,7 @@ fn a_port_index_prints_its_kind_and_position() {
     assert_eq!(output.to_string(), "audio output 1");
     assert_eq!(event_input.to_string(), "event input 0");
     assert_eq!(event_output.to_string(), "event output 0");
-    let in_place = Declaration::new(Latency::ZERO)
+    let in_place = Declaration::builder()
         .audio_mut(ChannelMap::MONO)
         .event_mut(FixedRate::ZERO)
         .event_mut(FixedRate::ZERO)

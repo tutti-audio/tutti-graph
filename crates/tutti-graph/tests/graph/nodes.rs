@@ -21,7 +21,7 @@ impl Node<f64> for Counter {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -54,7 +54,7 @@ impl Node<f64> for FrameStamp {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -84,7 +84,7 @@ impl Node<f64> for Gain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -116,7 +116,8 @@ impl Node<f64> for LatencyDelay {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::new(Samples::new(self.0)).unwrap())
+        let d = Declaration::builder()
+            .latency(Latency::new(Samples::new(self.0)).unwrap())
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -159,7 +160,7 @@ impl Node<f64> for PanicAt {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -206,7 +207,7 @@ impl Node<f64> for EventSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(8).unwrap())
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
@@ -246,7 +247,9 @@ impl Node<f64> for EventLatency {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let chain = Declaration::new(Latency::new(Samples::new(self.0)).unwrap()).event_input();
+        let chain = Declaration::builder()
+            .latency(Latency::new(Samples::new(self.0)).unwrap())
+            .event_input();
         let [i] = chain
             .clone()
             .build()?
@@ -307,7 +310,7 @@ impl Node<f64> for EventToAudio {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_input()
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -355,7 +358,7 @@ impl Node<f64> for Meeting {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [o] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -387,7 +390,7 @@ impl Node<f64> for Sloppy {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -443,7 +446,7 @@ impl Node<f64> for Gated {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -489,7 +492,7 @@ impl Node<f64> for NegativeZero {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -511,7 +514,7 @@ impl Node<f64> for AlwaysSilent {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -536,7 +539,7 @@ impl Node<f64> for CountedSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -583,7 +586,7 @@ impl Node<f64> for RestGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -653,7 +656,7 @@ impl Node<f64> for RestPole {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -719,7 +722,7 @@ impl Node<f64> for RestDelayFx {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -790,7 +793,7 @@ impl Node<f64> for RestSynth {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_input()
             .audio_output(ChannelMap::MONO)
             .build()?;
@@ -866,7 +869,7 @@ impl Node<f64> for EventAt {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(8).unwrap())
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
@@ -909,9 +912,7 @@ impl Node<f64> for MutGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .audio_mut(ChannelMap::MONO)
-            .build()?;
+        let d = Declaration::builder().audio_mut(ChannelMap::MONO).build()?;
         let [port] = d.audio_muts().indices().map_err(decl_err)?;
         Ok((d, Box::new(MutGainP { g: self.0, port })))
     }
@@ -940,9 +941,7 @@ impl Node<f64> for RestMutGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
-            .audio_mut(ChannelMap::MONO)
-            .build()?;
+        let d = Declaration::builder().audio_mut(ChannelMap::MONO).build()?;
         let [port] = d.audio_muts().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -979,7 +978,7 @@ impl Node<f64> for Transpose {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_mut(FixedRate::new(0).unwrap())
             .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
@@ -1013,7 +1012,7 @@ impl Node<f64> for KeepFrom {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_mut(FixedRate::new(0).unwrap())
             .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
@@ -1044,7 +1043,7 @@ impl Node<f64> for EventList {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(8).unwrap())
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
@@ -1084,7 +1083,7 @@ impl Node<f64> for Burst {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(self.0 as u32).unwrap())
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
@@ -1120,7 +1119,7 @@ impl Node<f64> for Chord {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let chain = Declaration::new(Latency::ZERO).event_input();
+        let chain = Declaration::builder().event_input();
         let [i] = chain
             .clone()
             .build()?
@@ -1180,7 +1179,7 @@ impl Node<f64> for Merge {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let chain = Declaration::new(Latency::ZERO).event_input().event_input();
+        let chain = Declaration::builder().event_input().event_input();
         let inputs: [EventInput; 2] = chain
             .clone()
             .build()?
@@ -1235,7 +1234,7 @@ impl Node<f64> for Adder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_mut(FixedRate::new(self.0).unwrap())
             .build()?;
         Ok((d, Box::new(AdderP)))
@@ -1257,7 +1256,7 @@ impl Node<f64> for Greedy {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let chain = Declaration::new(Latency::ZERO).event_input();
+        let chain = Declaration::builder().event_input();
         let [i] = chain
             .clone()
             .build()?
@@ -1306,7 +1305,7 @@ impl Node<f64> for Overadd {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_mut(FixedRate::new(1).unwrap())
             .build()?;
         let [port] = d.event_muts().indices().map_err(decl_err)?;
@@ -1345,7 +1344,7 @@ impl Node<f64> for Recorder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_input().build()?;
+        let d = Declaration::builder().event_input().build()?;
         let [i] = d.event_inputs().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -1381,7 +1380,7 @@ impl Node<f64> for RenderedRecorder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO).event_input().build()?;
+        let d = Declaration::builder().event_input().build()?;
         let [i] = d.event_inputs().indices().map_err(decl_err)?;
         Ok((
             d,
@@ -1413,7 +1412,7 @@ impl Node<f64> for Narrow {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_mut(FixedRate::new(0).unwrap())
             .build()?;
         Ok((d, Box::new(NarrowP)))
@@ -1431,7 +1430,7 @@ impl Node<f64> for Pair {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_output(ChannelMap::STEREO)
             .build()?;
         let [out] = d.audio_outputs().indices().map_err(decl_err)?;
@@ -1461,7 +1460,7 @@ impl Node<f64> for EveryTwentieth {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(8).unwrap())
             .build()?;
         let [o] = d.event_outputs().indices().map_err(decl_err)?;
@@ -1527,7 +1526,7 @@ impl Node<f64> for RateSource {
         &mut self,
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(self.kappa as u32).unwrap())
             .build()?;
         let [out] = d.event_outputs().indices().map_err(decl_err)?;
@@ -1577,7 +1576,7 @@ impl Node<f64> for Bursts {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .event_output(FixedRate::new(self.kappa as u32).unwrap())
             .build()?;
         let [out] = d.event_outputs().indices().map_err(decl_err)?;

@@ -95,7 +95,8 @@ fn wide_output_graph(wires: u64, slack: usize) -> Topology {
     let mut topology = new_graph();
     let mut ports = Vec::new();
     let source = |latency: usize| -> (Declaration, tutti_graph_node::AudioOutput) {
-        let declaration = Declaration::new(Latency::new(Samples::new(latency)).unwrap())
+        let declaration = Declaration::builder()
+            .latency(Latency::new(Samples::new(latency)).unwrap())
             .audio_output(map)
             .build()
             .unwrap();
@@ -171,7 +172,11 @@ fn worst_case_graph(ports: u64) -> Topology {
     let mut topology = new_graph();
     let mut outs = Vec::new();
     let source = |latency: Latency| {
-        let declaration = Declaration::new(latency).audio_output(map).build().unwrap();
+        let declaration = Declaration::builder()
+            .latency(latency)
+            .audio_output(map)
+            .build()
+            .unwrap();
         let [out] = declaration.audio_outputs().indices().unwrap();
         (declaration, out)
     };
@@ -182,7 +187,7 @@ fn worst_case_graph(ports: u64) -> Topology {
     }
     let (slow, slow_out) = source(Latency::new(Samples::new(SLOW)).unwrap());
     topology.add_node(NodeKey::new(1000), slow).unwrap();
-    let mixer = Declaration::new(Latency::ZERO)
+    let mixer = Declaration::builder()
         .audio_input(map)
         .audio_input(map)
         .build()
@@ -353,7 +358,9 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     let k = NodeKey::new;
     let m = ChannelMap::MONO;
     let decl = |latency: usize, audio_in: bool, event_in: bool, event_out: Option<u32>| {
-        let mut b = Declaration::new(Latency::new(Samples::new(latency)).unwrap()).audio_output(m);
+        let mut b = Declaration::builder()
+            .latency(Latency::new(Samples::new(latency)).unwrap())
+            .audio_output(m);
         if audio_in {
             b = b.audio_input(m);
         }

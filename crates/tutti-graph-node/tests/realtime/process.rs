@@ -9,7 +9,7 @@ use tutti_graph_node::{
     Io, OutputFrame, Processor, RenderConfig, RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 /// Visits every entry point of `Io` once per call.
 struct Everything {
@@ -71,7 +71,7 @@ fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
         .mode(mode)
         .build()
         .unwrap();
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .event_input()
@@ -153,7 +153,7 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
         .mode(RenderMode::Realtime)
         .build()
         .unwrap();
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();

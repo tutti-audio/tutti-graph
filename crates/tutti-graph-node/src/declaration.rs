@@ -92,7 +92,7 @@ pub struct PortCountError {
 /// use tutti_graph_node::Declaration;
 /// use tutti_units::Latency;
 ///
-/// let declaration = Declaration::new(Latency::ZERO)
+/// let declaration = Declaration::builder()
 ///     .audio_input(ChannelMap::MONO)
 ///     .audio_input(ChannelMap::STEREO)
 ///     .build()?;
@@ -143,7 +143,7 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// use tutti_graph_node::Declaration;
     /// use tutti_units::Latency;
     ///
-    /// let declaration = Declaration::new(Latency::ZERO)
+    /// let declaration = Declaration::builder()
     ///     .audio_output(ChannelMap::MONO)
     ///     .audio_output(ChannelMap::STEREO)
     ///     .build()?;
@@ -187,7 +187,7 @@ impl<P: PortIndex, V> Ports<P, V> {
 ///
 /// It is the only copy of the shape the graph reads: the [`ChannelMap`] of each audio port, the
 /// count of event inputs, the rate of each event output, the events each in-place event port may add,
-/// and the latency. Its fields are private and the chain that builds it ([`Declaration::new`]) is the
+/// and the latency. Its fields are private and the chain that builds it ([`Declaration::builder`]) is the
 /// only way to make one. It states no tail, cost, param, smoothing, subscription or wake request.
 ///
 /// The port indices come only from a finished declaration, through [`Ports::indices`] and
@@ -198,7 +198,7 @@ impl<P: PortIndex, V> Ports<P, V> {
 /// use tutti_graph_node::{Declaration, FixedRate, OutputRate};
 /// use tutti_units::{Latency, Samples};
 ///
-/// let declaration = Declaration::new(Latency::new(Samples::new(64)).unwrap())
+/// let declaration = Declaration::builder().latency(Latency::new(Samples::new(64)).unwrap())
 ///     .audio_input(ChannelMap::STEREO)
 ///     .audio_output(ChannelMap::STEREO)
 ///     .event_input()
@@ -226,26 +226,9 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    /// Starts the chain that builds a declaration of a node with processing latency `latency`.
-    ///
-    /// Latency is processing delay only: a musical delay is not latency.
-    #[expect(
-        clippy::new_ret_no_self,
-        reason = "the declaration is built by a chain that starts here, and only `build` makes one"
-    )]
-    pub fn new(latency: Latency) -> DeclarationBuilder {
-        DeclarationBuilder {
-            declaration: Declaration {
-                latency,
-                audio_inputs: Ports::new(),
-                audio_outputs: Ports::new(),
-                audio_muts: Ports::new(),
-                event_inputs: Ports::new(),
-                event_outputs: Ports::new(),
-                event_muts: Ports::new(),
-            },
-            asked: [0; PortKind::ALL.len()],
-        }
+    /// A builder of a declaration with no ports and no latency.
+    pub fn builder() -> DeclarationBuilder {
+        DeclarationBuilder::new()
     }
 
     /// The node's processing latency.
@@ -300,7 +283,7 @@ impl Declaration {
     /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
     /// use tutti_units::Latency;
     ///
-    /// let declaration = Declaration::new(Latency::ZERO)
+    /// let declaration = Declaration::builder()
     ///     .event_mut(FixedRate::new(2).unwrap())
     ///     .build()?;
     /// let [port] = declaration.event_muts().indices()?;
@@ -397,7 +380,38 @@ fn keep<P, V>(ports: &mut Ports<P, V>, value: V) {
     let _ = ports.values.try_push(value);
 }
 
+impl Default for DeclarationBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DeclarationBuilder {
+    /// A builder of a declaration with no ports and no latency.
+    pub fn new() -> Self {
+        Self {
+            declaration: Declaration {
+                latency: Latency::ZERO,
+                audio_inputs: Ports::new(),
+                audio_outputs: Ports::new(),
+                audio_muts: Ports::new(),
+                event_inputs: Ports::new(),
+                event_outputs: Ports::new(),
+                event_muts: Ports::new(),
+            },
+            asked: [0; PortKind::ALL.len()],
+        }
+    }
+
+    /// The node's processing latency: how many frames later than its input its output comes
+    /// out. The default is none.
+    ///
+    /// Latency is processing delay only: a musical delay is not latency.
+    pub const fn latency(mut self, latency: Latency) -> Self {
+        self.declaration.latency = latency;
+        self
+    }
+
     /// Counts one more port of `kind` asked for.
     fn ask(&mut self, kind: PortKind) {
         if let Some(asked) = self.asked.get_mut(kind as usize) {

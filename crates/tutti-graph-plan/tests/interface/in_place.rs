@@ -25,7 +25,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
         0
     };
     let shape = rng.below(3);
-    let mut builder = Declaration::new(Latency::new(Samples::new(latency)).unwrap());
+    let mut builder = Declaration::builder().latency(Latency::new(Samples::new(latency)).unwrap());
     if shape != 1 {
         builder = builder
             .audio_input(ChannelMap::MONO)
@@ -233,12 +233,12 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
 
 /// `S` (a mono source) wired into the in-place port of `N`, and `extra` more wires from `S`.
 fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> Plan {
-    let source = Declaration::new(Latency::ZERO)
+    let source = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
     let [out] = source.audio_outputs().indices().unwrap();
-    let changer = Declaration::new(Latency::ZERO)
+    let changer = Declaration::builder()
         .audio_mut(ChannelMap::MONO)
         .build()
         .unwrap();
@@ -271,7 +271,7 @@ fn a_port_that_is_its_inputs_only_reader_changes_it_and_shares_its_place() {
 #[test]
 fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
     let read_elsewhere = source_into_changer(|topology, from| {
-        let reader = Declaration::new(Latency::ZERO)
+        let reader = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .build()
             .unwrap();
@@ -293,7 +293,7 @@ fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
 
 #[test]
 fn a_port_with_no_wire_changes_a_copy_of_silence() {
-    let changer = Declaration::new(Latency::ZERO)
+    let changer = Declaration::builder()
         .audio_mut(ChannelMap::STEREO)
         .event_mut(FixedRate::new(3).unwrap())
         .build()

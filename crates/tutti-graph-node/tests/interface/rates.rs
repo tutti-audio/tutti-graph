@@ -4,7 +4,6 @@ use tutti_graph_node::{
     Declaration, DeclarationError, EventSink, EventSource, FixedRate, OutputRate, Rate,
     RelativeRate,
 };
-use tutti_units::Latency;
 
 fn rate(events: u32) -> FixedRate {
     FixedRate::new(events).unwrap()
@@ -12,7 +11,7 @@ fn rate(events: u32) -> FixedRate {
 
 /// A node with two event inputs and one in-place event port that adds two events per window.
 fn two_inputs_and_a_mut() -> Declaration {
-    Declaration::new(Latency::ZERO)
+    Declaration::builder()
         .event_input()
         .event_input()
         .event_mut(rate(2))
@@ -52,7 +51,7 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     let ports = two_inputs_and_a_mut();
     let [first, second] = ports.event_inputs().indices().unwrap();
     let [edit] = ports.event_muts().indices().unwrap();
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_input()
         .event_input()
         .event_mut(rate(2))
@@ -87,14 +86,14 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
 
 #[test]
 fn the_rate_of_a_port_the_node_lacks_is_none() {
-    let wide = Declaration::new(Latency::ZERO)
+    let wide = Declaration::builder()
         .event_output(rate(1))
         .event_output(rate(1))
         .build()
         .unwrap();
     let [_, second] = wide.event_outputs().indices().unwrap();
     let [edit] = two_inputs_and_a_mut().event_muts().indices().unwrap();
-    let narrow = Declaration::new(Latency::ZERO)
+    let narrow = Declaration::builder()
         .event_output(rate(1))
         .build()
         .unwrap();
@@ -115,7 +114,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
     let [edit] = wide.event_muts().indices().unwrap();
     // The node below has one event input and no in-place port.
     let one_input = |rate: RelativeRate| {
-        Declaration::new(Latency::ZERO)
+        Declaration::builder()
             .event_input()
             .event_output(rate)
             .build()
@@ -143,7 +142,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
 fn a_rate_that_names_one_port_twice_is_refused_at_build_by_name() {
     let ports = two_inputs_and_a_mut();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let refused = Declaration::new(Latency::ZERO)
+    let refused = Declaration::builder()
         .event_input()
         .event_input()
         .event_output(

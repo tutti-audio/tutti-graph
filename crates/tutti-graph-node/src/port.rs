@@ -121,7 +121,7 @@ port_index!(
 /// use tutti_graph_node::{AudioSource, Declaration};
 /// use tutti_units::Latency;
 ///
-/// let declaration = Declaration::new(Latency::ZERO)
+/// let declaration = Declaration::builder()
 ///     .audio_output(ChannelMap::MONO)
 ///     .audio_mut(ChannelMap::MONO)
 ///     .build()?;

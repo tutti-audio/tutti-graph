@@ -10,7 +10,7 @@ use tutti_graph_node::{
     Processor, RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at(offset: usize) -> Timed<Ump> {
     Timed {
@@ -67,7 +67,7 @@ impl<F: Float> Processor<F> for Pusher {
 
 #[test]
 fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
@@ -99,7 +99,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
 
 #[test]
 fn an_event_that_is_past_the_block_and_out_of_order_is_past_the_block() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
@@ -144,7 +144,7 @@ impl<F: Float> Processor<F> for Relay {
 
 #[test]
 fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_input()
         .event_output(FixedRate::new(8).unwrap())
         .build()
@@ -193,7 +193,7 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
             }
         }
     }
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(2).unwrap())
         .build()
         .unwrap();

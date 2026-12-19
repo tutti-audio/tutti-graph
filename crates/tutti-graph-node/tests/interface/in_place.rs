@@ -10,7 +10,7 @@ use tutti_graph_node::{
     EventSource, FixedRate, Io, OutputFrame, Processor, RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at_zero() -> OutputFrame {
     OutputFrame::new(
@@ -34,7 +34,7 @@ impl<F: Float> Processor<F> for Double {
 
 #[test]
 fn an_in_place_audio_port_holds_the_input_on_entry_and_the_output_after() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_mut(ChannelMap::STEREO)
         .build()
         .unwrap();
@@ -93,7 +93,7 @@ fn event(offset: usize, word: u32) -> Timed<Ump> {
 
 #[test]
 fn an_in_place_event_port_holds_the_input_events_on_entry_and_the_output_after() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_mut(FixedRate::new(1).unwrap())
         .build()
         .unwrap();
@@ -131,7 +131,7 @@ impl<F: Float> Processor<F> for Panics {
 
 #[test]
 fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_mut(ChannelMap::MONO)
         .event_mut(FixedRate::ZERO)
         .build()
@@ -158,7 +158,7 @@ fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
 
 #[test]
 fn each_port_index_converts_into_the_wire_end_that_holds_it_and_prints_as_its_port() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .audio_mut(ChannelMap::MONO)

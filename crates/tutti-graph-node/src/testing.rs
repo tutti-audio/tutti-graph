@@ -26,7 +26,7 @@
 //! }
 //!
 //! let config = RenderConfig::builder().max_block(64).build()?;
-//! let declaration = Declaration::new(Latency::ZERO).audio_output(ChannelMap::MONO).build()?;
+//! let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;

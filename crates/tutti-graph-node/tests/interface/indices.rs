@@ -10,7 +10,7 @@ use tutti_graph_node::{
     Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate,
     Io, OutputFrame, Processor, RenderMode,
 };
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at_zero() -> OutputFrame {
     OutputFrame::new(
@@ -22,7 +22,7 @@ fn at_zero() -> OutputFrame {
 
 /// A node with one port of each kind.
 fn narrow() -> Declaration {
-    Declaration::new(Latency::ZERO)
+    Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .event_input()
@@ -33,7 +33,7 @@ fn narrow() -> Declaration {
 
 /// A node with two ports of each kind, whose second index is out of range for a node of one.
 fn wide() -> Declaration {
-    Declaration::new(Latency::ZERO)
+    Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)

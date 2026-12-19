@@ -24,7 +24,7 @@ const N: NodeKey = NodeKey::new(2);
 const OUT: NodeKey = NodeKey::new(3);
 
 fn source() -> (Declaration, AudioOutput, EventOutput) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::STEREO)
         .event_output(FixedRate::new(4).unwrap())
         .build()
@@ -36,7 +36,7 @@ fn source() -> (Declaration, AudioOutput, EventOutput) {
 
 /// A node with one in-place stereo port and one in-place event port that adds 2 events.
 fn changer() -> (Declaration, AudioMut, EventMut) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_mut(ChannelMap::STEREO)
         .event_mut(FixedRate::new(2).unwrap())
         .build()
@@ -186,7 +186,7 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
     ));
     // A port the node does not have is named by its kind.
     let (_, s_audio, _) = source();
-    let [_, other] = Declaration::new(Latency::ZERO)
+    let [_, other] = Declaration::builder()
         .audio_mut(ChannelMap::STEREO)
         .audio_mut(ChannelMap::STEREO)
         .build()
@@ -464,7 +464,8 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     let (l_key, m_key) = (NodeKey::new(4), NodeKey::new(5));
     let (s, s_audio, _) = source();
     let (n, n_audio, _) = changer();
-    let l = Declaration::new(Latency::new(Samples::new(64)).unwrap())
+    let l = Declaration::builder()
+        .latency(Latency::new(Samples::new(64)).unwrap())
         .audio_input(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .build()
@@ -472,7 +473,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     let [l_in] = l.audio_inputs().indices().unwrap();
     let [l_out] = l.audio_outputs().indices().unwrap();
     let (m, m_in) = {
-        let m = Declaration::new(Latency::ZERO)
+        let m = Declaration::builder()
             .audio_input(ChannelMap::STEREO)
             .build()
             .unwrap();
@@ -610,7 +611,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
 /// that adds `added`: it changes a copy of no event. Both values sit at offset 0.
 fn beside(added: u32) -> (Topology, Draft) {
     let (s, _, _) = source();
-    let z = Declaration::new(Latency::ZERO)
+    let z = Declaration::builder()
         .event_mut(FixedRate::new(added).unwrap())
         .build()
         .unwrap();

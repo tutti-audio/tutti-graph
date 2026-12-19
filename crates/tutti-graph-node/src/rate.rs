@@ -118,7 +118,7 @@ impl FixedRate {
 /// use tutti_units::Latency;
 ///
 /// // A chord of three notes for every note in, and one more event per window.
-/// let declaration = Declaration::new(Latency::ZERO).event_input().build()?;
+/// let declaration = Declaration::builder().event_input().build()?;
 /// let [notes] = declaration.event_inputs().indices()?;
 /// let chord = RelativeRate::new(FixedRate::new(1).unwrap()).plus(notes, 3);
 /// assert_eq!(chord.apply(|_| Rate::new(10)), Rate::new(31));

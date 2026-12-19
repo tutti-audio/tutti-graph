@@ -14,7 +14,7 @@ use crate::rig::{
 use std::sync::{Arc, Mutex};
 use tutti_graph::Lifetimes;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io, Latency,
+    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io,
     Node, Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
 };
 
@@ -55,7 +55,7 @@ impl Node<f64> for Sink {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::new(Latency::ZERO)
+        let d = Declaration::builder()
             .audio_input(ChannelMap::MONO)
             .event_input()
             .audio_output(ChannelMap::MONO)

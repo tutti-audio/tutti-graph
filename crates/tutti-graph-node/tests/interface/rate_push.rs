@@ -11,7 +11,7 @@ use tutti_graph_node::{
     RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at(offset: usize) -> Timed<Ump> {
     Timed {
@@ -55,7 +55,7 @@ impl<F: Float> Processor<F> for Pusher {
 }
 
 fn pusher(rate: u32, offsets: Vec<usize>) -> (NodeRig<f32>, Answers) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(rate).unwrap())
         .build()
         .unwrap();
@@ -134,7 +134,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     // The rig's in-place input runs at one event per frame of the largest block, 64, and the node
     // adds 1: a rate of 65. Holding 64 input events, the node's first push is taken and its second
     // is refused by the rate, which counts it; uncounted, the input would leave the rate room.
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_mut(FixedRate::new(1).unwrap())
         .build()
         .unwrap();
@@ -163,7 +163,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
 
 #[test]
 fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_mut(FixedRate::new(1).unwrap())
         .build()
         .unwrap();

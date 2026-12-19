@@ -217,17 +217,14 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
 fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     use tutti_graph_node::{Declaration, FixedRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-    use tutti_units::Latency;
+    
     let big = FixedRate::MAX.get();
     let mut topology = Topology::new();
-    let sink = Declaration::new(Latency::ZERO)
-        .event_input()
-        .build()
-        .unwrap();
+    let sink = Declaration::builder().event_input().build().unwrap();
     let [input] = sink.event_inputs().indices().unwrap();
     topology.add_node(NodeKey::new(100), sink).unwrap();
     for n in 0..3u64 {
-        let source = Declaration::new(Latency::ZERO)
+        let source = Declaration::builder()
             .event_output(FixedRate::new(big).unwrap())
             .build()
             .unwrap();
@@ -257,18 +254,15 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
 fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-    use tutti_units::Latency;
-    let source = Declaration::new(Latency::ZERO)
+    
+    let source = Declaration::builder()
         .event_output(FixedRate::MAX)
         .build()
         .unwrap();
     let [output] = source.event_outputs().indices().unwrap();
-    let probe = Declaration::new(Latency::ZERO)
-        .event_input()
-        .build()
-        .unwrap();
+    let probe = Declaration::builder().event_input().build().unwrap();
     let [input] = probe.event_inputs().indices().unwrap();
-    let multiplier = Declaration::new(Latency::ZERO)
+    let multiplier = Declaration::builder()
         .event_input()
         .event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor))
         .build()

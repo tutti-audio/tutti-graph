@@ -34,7 +34,8 @@ pub(crate) struct Ports {
 }
 
 pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Declaration, Ports) {
-    let declaration = Declaration::new(Latency::new(Samples::new(latency)).unwrap())
+    let declaration = Declaration::builder()
+        .latency(Latency::new(Samples::new(latency)).unwrap())
         .audio_input(map)
         .audio_output(map)
         .event_input()
@@ -61,8 +62,9 @@ pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Decl
 pub(crate) fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
     let build = |latency: usize, event_in: bool, event_out: bool| {
-        let mut builder =
-            Declaration::new(Latency::new(Samples::new(latency)).unwrap()).audio_output(map);
+        let mut builder = Declaration::builder()
+            .latency(Latency::new(Samples::new(latency)).unwrap())
+            .audio_output(map);
         if latency > 0 || event_in || !event_out {
             builder = builder.audio_input(map);
         }
@@ -170,7 +172,7 @@ pub(crate) fn mixed_graph(seed: u64, pipelines: u64, hops: u64) -> Topology {
     ];
     let width = ChannelMap::STEREO;
     let node = |input: Option<ChannelMap>, output: ChannelMap| {
-        let mut builder = D::new(Latency::new(Samples::new(0)).unwrap()).audio_output(output);
+        let mut builder = D::builder().audio_output(output);
         if let Some(input) = input {
             builder = builder.audio_input(input);
         }

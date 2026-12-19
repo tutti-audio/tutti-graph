@@ -6,7 +6,6 @@ use tutti_graph_node::{
     AudioInput, AudioOutput, AudioSource, Declaration, EventInput, EventOutput, FixedRate, PortKind,
 };
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
-use tutti_units::Latency;
 
 fn key(n: u64) -> NodeKey {
     NodeKey::new(n)
@@ -109,7 +108,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
         EditError::UnknownNode(key(7))
     );
     // A wide node whose second port indices are out of range for a pass-through node.
-    let wide = Declaration::new(Latency::ZERO)
+    let wide = Declaration::builder()
         .audio_output(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .audio_input(ChannelMap::STEREO)
@@ -155,7 +154,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
         Port::new(key(3), event_out),
         Port::new(
             key(0),
-            tutti_graph_node::Declaration::new(Latency::ZERO)
+            tutti_graph_node::Declaration::builder()
                 .event_input()
                 .build()
                 .unwrap()
@@ -222,7 +221,7 @@ fn connect_adds_no_node() {
 
 #[test]
 fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
-    let two = Declaration::new(Latency::ZERO)
+    let two = Declaration::builder()
         .audio_output(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .audio_input(ChannelMap::STEREO)
@@ -273,7 +272,7 @@ fn a_wire_from_a_node_to_itself_is_a_cycle() {
 
 #[test]
 fn an_event_wire_closes_a_cycle_with_wires() {
-    let both = Declaration::new(Latency::ZERO)
+    let both = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .event_input()
@@ -331,7 +330,7 @@ fn disconnect_names_a_missing_node_then_a_missing_port_and_changes_nothing() {
         EditError::UnknownNode(key(1))
     );
     // A port past the node's ports names the node, the kind, the position and the count.
-    let wide = Declaration::new(Latency::ZERO)
+    let wide = Declaration::builder()
         .audio_output(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .audio_input(ChannelMap::STEREO)
@@ -460,7 +459,7 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
 
 /// A node with one event output of `capacity` events.
 fn event_source(capacity: u32) -> (Declaration, tutti_graph_node::EventOutput) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(capacity).unwrap())
         .build()
         .unwrap();
@@ -471,7 +470,7 @@ fn event_source(capacity: u32) -> (Declaration, tutti_graph_node::EventOutput) {
 #[test]
 fn a_sum_of_event_wires_past_the_capacity_of_one_output_is_accepted() {
     let mut topology = crate::fixture::new_graph();
-    let sink = Declaration::new(Latency::ZERO)
+    let sink = Declaration::builder()
         .event_input()
         .event_input()
         .build()
@@ -505,7 +504,7 @@ fn parallel() -> (
     EventInput,
     EventOutput,
 ) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)

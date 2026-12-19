@@ -39,7 +39,7 @@ pub use error::EditError;
 /// use tutti_units::Latency;
 ///
 /// let mut topology = Topology::new();
-/// let source = Declaration::new(Latency::ZERO).audio_output(ChannelMap::STEREO).build()?;
+/// let source = Declaration::builder().audio_output(ChannelMap::STEREO).build()?;
 /// let [from] = source.audio_outputs().indices()?;
 /// topology.add_node(NodeKey::new(1), source)?;
 /// let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;

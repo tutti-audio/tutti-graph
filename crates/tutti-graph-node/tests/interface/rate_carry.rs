@@ -9,7 +9,7 @@ use tutti_graph_node::{
     PortViews, Rate, RenderMode,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 /// The window of every rate here: the test configuration's largest block, 64 frames.
 const WINDOW: u64 = 64;
@@ -26,7 +26,7 @@ fn rate(rate: u64, capacity: u64) -> EventRate {
 /// Pushes one event at each of `offsets` in a block of 16 frames that starts at `start`, through
 /// an event output whose rate is `state`'s, and says which were taken.
 fn push(state: &mut EventPortState, start: u64, offsets: &[usize]) -> Vec<bool> {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_output(FixedRate::new(1).unwrap())
         .build()
         .unwrap();

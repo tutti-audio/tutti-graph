@@ -42,7 +42,7 @@ impl Node<f32> for Constant {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::new(Latency::new(Samples::ZERO).unwrap())
+        let declaration = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         let [out] = declaration.audio_outputs().indices()?;

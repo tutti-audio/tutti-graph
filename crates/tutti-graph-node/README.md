@@ -9,7 +9,7 @@ use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, FixedRate};
 use tutti_units::Latency;
 
-let declaration = Declaration::new(Latency::ZERO)
+let declaration = Declaration::builder()
     .audio_input(ChannelMap::STEREO)
     .audio_output(ChannelMap::STEREO)
     .event_input()

@@ -92,7 +92,8 @@ fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
     } else {
         graph.late_key + 1
     };
-    let declaration = Declaration::new(Latency::new(Samples::new(length)).unwrap())
+    let declaration = Declaration::builder()
+        .latency(Latency::new(Samples::new(length)).unwrap())
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -464,7 +465,8 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
             next += frames as u64;
         }),
     );
-    let late = Declaration::new(Latency::new(Samples::new(24)).unwrap())
+    let late = Declaration::builder()
+        .latency(Latency::new(Samples::new(24)).unwrap())
         .audio_input(map)
         .audio_output(map)
         .build()

@@ -7,7 +7,7 @@ use tutti_units::Samples;
 
 /// A retired wire that entered at `since` and was last in the plan of `until`.
 fn range(since: u32, until: u32) -> Sent {
-    let declaration = tutti_graph_node::Declaration::new(tutti_units::Latency::ZERO)
+    let declaration = tutti_graph_node::Declaration::builder()
         .event_input()
         .event_output(tutti_graph_node::FixedRate::new(1).unwrap())
         .build()

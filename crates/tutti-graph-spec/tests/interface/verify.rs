@@ -947,12 +947,12 @@ fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
 fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
     let source = |capacity: u32| {
-        tutti_graph_node::Declaration::new(tutti_units::Latency::ZERO)
+        tutti_graph_node::Declaration::builder()
             .event_output(FixedRate::new(capacity).unwrap())
             .build()
             .unwrap()
     };
-    let sink = tutti_graph_node::Declaration::new(tutti_units::Latency::ZERO)
+    let sink = tutti_graph_node::Declaration::builder()
         .event_input()
         .build()
         .unwrap();

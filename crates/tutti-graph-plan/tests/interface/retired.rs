@@ -16,18 +16,19 @@ use tutti_units::{Latency, Samples};
 /// frames' latency: the event wire is delayed 64 frames, through a line of S.
 fn delayed_events() -> (Topology, Port<EventSource>, Port<EventSink>) {
     let mut topology = Topology::new();
-    let source = Declaration::new(Latency::ZERO)
+    let source = Declaration::builder()
         .event_output(FixedRate::new(2).unwrap())
         .build()
         .unwrap();
     let [events] = source.event_outputs().indices().unwrap();
-    let late = Declaration::new(Latency::new(Samples::new(64)).unwrap())
+    let late = Declaration::builder()
+        .latency(Latency::new(Samples::new(64)).unwrap())
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
     let [late_out] = late.audio_outputs().indices().unwrap();
-    let sink = Declaration::new(Latency::ZERO)
+    let sink = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .event_input()
         .audio_output(ChannelMap::MONO)
@@ -134,27 +135,25 @@ fn a_retired_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_lim
 #[test]
 fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_retired_wire_widens_the_line() {
     let mut topology = Topology::new();
-    let source = Declaration::new(Latency::ZERO)
+    let source = Declaration::builder()
         .event_output(FixedRate::new(2).unwrap())
         .build()
         .unwrap();
     let [events] = source.event_outputs().indices().unwrap();
-    let late = Declaration::new(Latency::new(Samples::new(64)).unwrap())
+    let late = Declaration::builder()
+        .latency(Latency::new(Samples::new(64)).unwrap())
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
     let [late_out] = late.audio_outputs().indices().unwrap();
-    let edit = Declaration::new(Latency::ZERO)
+    let edit = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .event_mut(FixedRate::ZERO)
         .build()
         .unwrap();
     let [edit_audio] = edit.audio_inputs().indices().unwrap();
     let [edit_events] = edit.event_muts().indices().unwrap();
-    let other = Declaration::new(Latency::ZERO)
-        .event_input()
-        .build()
-        .unwrap();
+    let other = Declaration::builder().event_input().build().unwrap();
     let [other_events] = other.event_inputs().indices().unwrap();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), late).unwrap();
@@ -251,7 +250,7 @@ fn a_retired_wire_with_no_line_has_no_delay() {
 fn later_feeder() -> (Topology, Lifetimes) {
     let mut topology = Topology::new();
     for n in [1, 2] {
-        let declaration = Declaration::new(Latency::ZERO)
+        let declaration = Declaration::builder()
             .event_input()
             .event_output(FixedRate::new(2).unwrap())
             .build()
@@ -345,7 +344,7 @@ fn a_retired_wires_delay_runs_before_or_after_the_feed_of_its_line_but_never_bes
 
 #[test]
 fn a_nodes_event_rates_come_in_port_order_outputs_then_in_place_ports() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .event_mut(FixedRate::new(7).unwrap())
         .event_output(FixedRate::new(3).unwrap())
         .event_output(FixedRate::new(4).unwrap())

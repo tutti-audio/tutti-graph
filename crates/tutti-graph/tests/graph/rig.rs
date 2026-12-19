@@ -28,7 +28,7 @@ pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
 
 /// A declaration of `latency` frames, to be given ports.
 pub(crate) fn declare(latency: usize) -> DeclarationBuilder {
-    Declaration::new(Latency::new(Samples::new(latency)).unwrap())
+    Declaration::builder().latency(Latency::new(Samples::new(latency)).unwrap())
 }
 
 /// A processor made of a closure.

@@ -124,19 +124,20 @@ impl Ports {
 /// The graph of the diamond and its ports.
 pub(crate) fn diamond_graph() -> (Topology, Ports) {
     let map = ChannelMap::STEREO;
-    let source = Declaration::new(Latency::ZERO)
+    let source = Declaration::builder()
         .audio_output(map)
         .event_output(FixedRate::new(16).unwrap())
         .build()
         .unwrap();
     let path = |latency: usize| {
-        Declaration::new(Latency::new(Samples::new(latency)).unwrap())
+        Declaration::builder()
+            .latency(Latency::new(Samples::new(latency)).unwrap())
             .audio_input(map)
             .audio_output(map)
             .build()
             .unwrap()
     };
-    let mixer = Declaration::new(Latency::ZERO)
+    let mixer = Declaration::builder()
         .audio_input(map)
         .event_input()
         .audio_output(map)
@@ -336,13 +337,9 @@ pub(crate) struct OutputLines {
 pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
-    let source = || {
-        Declaration::new(Latency::ZERO)
-            .audio_output(mono)
-            .build()
-            .unwrap()
-    };
-    let latent = Declaration::new(Latency::new(Samples::new(200)).unwrap())
+    let source = || Declaration::builder().audio_output(mono).build().unwrap();
+    let latent = Declaration::builder()
+        .latency(Latency::new(Samples::new(200)).unwrap())
         .audio_input(mono)
         .audio_output(mono)
         .build()
@@ -456,12 +453,13 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     );
     let latency = Latency::new(Samples::new(LONG)).unwrap();
     let source = |latency| {
-        Declaration::new(latency)
+        Declaration::builder()
+            .latency(latency)
             .audio_output(mono)
             .build()
             .unwrap()
     };
-    let mixer = Declaration::new(Latency::ZERO)
+    let mixer = Declaration::builder()
         .audio_input(mono)
         .audio_output(mono)
         .build()
@@ -525,7 +523,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
 
 /// A node with one input and one output of `map`.
 pub(crate) fn pass(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(map)
         .audio_output(map)
         .build()
@@ -545,13 +543,8 @@ pub(crate) const TWIN: NodeKey = NodeKey::new(3);
 pub(crate) fn twin_sums() -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
-    let source = || {
-        Declaration::new(Latency::ZERO)
-            .audio_output(mono)
-            .build()
-            .unwrap()
-    };
-    let twin = Declaration::new(Latency::ZERO)
+    let source = || Declaration::builder().audio_output(mono).build().unwrap();
+    let twin = Declaration::builder()
         .audio_input(mono)
         .audio_input(mono)
         .build()

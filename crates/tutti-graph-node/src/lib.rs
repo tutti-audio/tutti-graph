@@ -46,7 +46,7 @@
 //!         &mut self,
 //!         _config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
-//!         let declaration = Declaration::new(Latency::ZERO)
+//!         let declaration = Declaration::builder()
 //!             .audio_input(ChannelMap::STEREO)
 //!             .audio_output(ChannelMap::STEREO)
 //!             .build()?;

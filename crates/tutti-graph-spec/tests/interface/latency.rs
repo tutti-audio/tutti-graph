@@ -17,7 +17,8 @@ fn latency(frames: usize) -> Latency {
 
 /// A node with one mono input and one mono output that states `frames` of latency.
 pub(crate) fn pass(frames: usize) -> Declaration {
-    Declaration::new(latency(frames))
+    Declaration::builder()
+        .latency(latency(frames))
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -117,11 +118,13 @@ fn removing_a_wire_or_a_node_shortens_the_arrivals() {
 
 #[test]
 fn an_event_wire_counts_in_the_arrival() {
-    let events = Declaration::new(latency(LONG))
+    let events = Declaration::builder()
+        .latency(latency(LONG))
         .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
-    let sink = Declaration::new(latency(1))
+    let sink = Declaration::builder()
+        .latency(latency(1))
         .event_input()
         .audio_output(ChannelMap::MONO)
         .build()

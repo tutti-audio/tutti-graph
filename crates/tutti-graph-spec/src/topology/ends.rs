@@ -7,7 +7,6 @@ use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
     AudioInput, AudioSink, AudioSource, Declaration, EventSink, EventSource, PortIndex, PortKind,
 };
-use tutti_units::Latency;
 
 /// The channel map of the audio source `end`, or `None` if the node has no such port.
 pub(crate) fn audio_source_map(declaration: &Declaration, end: AudioSource) -> Option<&ChannelMap> {
@@ -149,7 +148,7 @@ pub(crate) fn unknown_port(node: NodeKey, declaration: &Declaration, end: impl E
 
 /// The declaration of an output of channel map `map`, and its one audio input.
 pub(crate) fn output_declaration(map: ChannelMap) -> (Declaration, AudioInput) {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(map)
         .build()
         .expect("one port is within MAX_PORTS_PER_KIND");

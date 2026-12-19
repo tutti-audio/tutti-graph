@@ -9,7 +9,7 @@ use tutti_graph_node::{
     Alignment, Arrival, Declaration, Io, IoError, Node, OutputFrame, PrepareError, Processor,
     RenderConfig, RenderMode,
 };
-use tutti_units::{Frame, Latency, Samples};
+use tutti_units::{Frame, Samples};
 
 fn at_zero() -> OutputFrame {
     OutputFrame::new(
@@ -52,7 +52,7 @@ fn port_number(port: tutti_graph_node::AudioOutput) -> f64 {
 
 #[test]
 fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(six())
         .audio_output(ChannelMap::STEREO)
@@ -77,7 +77,7 @@ fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block()
 
 #[test]
 fn a_port_with_no_channels_is_an_empty_view() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::EMPTY)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -95,7 +95,7 @@ fn a_port_with_no_channels_is_an_empty_view() {
 
 #[test]
 fn each_output_is_as_long_as_the_block_and_carries_its_ports_number() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .build()
@@ -144,7 +144,7 @@ impl<F: Float> Processor<F> for Fill {
 }
 
 fn fill_node_rig(mode: Mode) -> NodeRig<f32> {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::STEREO)
         .build()
         .unwrap();
@@ -243,7 +243,7 @@ impl<F: Float> Processor<F> for PanicsOn {
 
 #[test]
 fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
@@ -274,7 +274,7 @@ impl<F: Float> Node<F> for Counting {
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
         self.prepared.push(*config);
-        let declaration = Declaration::new(Latency::ZERO)
+        let declaration = Declaration::builder()
             .audio_output(ChannelMap::MONO)
             .build()?;
         Ok((declaration, Box::new(Fill(Mode::Writes))))
@@ -333,7 +333,7 @@ impl<F: Float> Processor<F> for Loops {
 
 #[test]
 fn the_audio_inputs_and_outputs_loop_by_reference_in_port_order() {
-    let declaration = Declaration::new(Latency::ZERO)
+    let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
