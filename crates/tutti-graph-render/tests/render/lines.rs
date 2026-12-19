@@ -419,3 +419,92 @@ fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
     // The first ring is still read; the one never fed is linked by nothing and freed.
     assert_eq!(rig.lines().retired_len(), 1);
 }
+
+/// A graph whose output, of `map`, is its source delayed 24 frames: the source, key 1, writes
+/// `u + 1` at each of its frames `u` counted from its first call, on every channel.
+fn delayed_of(rig: &mut Rig, map: ChannelMap) {
+    let declaration = declare().audio_output(map).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut next = 0u64;
+    let source = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(out);
+            let mut frames = 0;
+            for plane in planes.iter_mut() {
+                for (i, sample) in plane.iter_mut().enumerate() {
+                    *sample = (next + i as u64 + 1) as f32;
+                }
+                frames = plane.len();
+            }
+            next += frames as u64;
+        }),
+    );
+    let late = Declaration::new(Latency::new(Samples::new(24)).unwrap())
+        .audio_input(map)
+        .audio_output(map)
+        .build()
+        .unwrap();
+    let [late_in] = late.audio_inputs().indices().unwrap();
+    let [late_out] = late.audio_outputs().indices().unwrap();
+    let late = rig.add(
+        2,
+        late,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs
+                .get_mut(late_out)
+                .iter_mut()
+                .for_each(|plane| plane.fill(0.0));
+        }),
+    );
+    let mix = declare()
+        .audio_input(map)
+        .audio_input(map)
+        .audio_output(map)
+        .build()
+        .unwrap();
+    let [direct, delayed] = mix.audio_inputs().indices().unwrap();
+    let [mixed] = mix.audio_outputs().indices().unwrap();
+    let mix = rig.add(
+        3,
+        mix,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (inputs, mut outputs) = io.audio();
+            let source = inputs.get(direct);
+            let mut planes = outputs.get_mut(mixed);
+            for (channel, plane) in planes.iter_mut().enumerate() {
+                plane.copy_from_slice(source.plane(channel));
+            }
+        }),
+    );
+    let source = Port::new(source, out);
+    rig.audio(source, Port::new(mix, direct));
+    rig.audio(source, Port::new(late, late_in));
+    rig.audio(Port::new(late, late_out), Port::new(mix, delayed));
+    let output = rig.output(9, map);
+    rig.audio(Port::new(mix, mixed), output);
+}
+
+#[test]
+fn an_audio_line_of_a_new_width_starts_silent() {
+    let mut rig = Rig::new(0);
+    delayed_of(&mut rig, ChannelMap::MONO);
+    rig.commit();
+    output(&mut rig, 48);
+    // The same line source, now stereo: its ring is new, and it reads nothing of the mono one.
+    for key in [1, 2, 3] {
+        rig.remove(NodeKey::new(key));
+    }
+    rig.topology.remove(NodeKey::new(9)).unwrap();
+    delayed_of(&mut rig, ChannelMap::STEREO);
+    rig.commit();
+    let seen = rig.render(48).remove(&NodeKey::new(9)).unwrap();
+    // The new source's frames start at 48 and count from 1.
+    let expected: Vec<f32> = (48..96u64)
+        .map(|u| if u >= 72 { (u - 72 + 1) as f32 } else { 0.0 })
+        .collect();
+    assert_eq!(seen, [expected.clone(), expected]);
+}

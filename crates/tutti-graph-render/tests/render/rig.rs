@@ -255,3 +255,14 @@ impl Rig {
         self.nodes.remove(&key);
     }
 }
+
+impl Rig {
+    /// Renders `frames` frames, lending each output to `outputs`.
+    pub(crate) fn render_with(
+        &mut self,
+        frames: usize,
+        outputs: impl FnMut(Samples, NodeKey, tutti_buffers::Planes<'_, f32>),
+    ) {
+        self.renderer.render(Samples::new(frames), outputs);
+    }
+}

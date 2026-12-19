@@ -276,3 +276,17 @@ fn rendering_allocates_and_frees_nothing() {
         rig.render_without_allocating(BLOCK * 2);
     }
 }
+
+#[test]
+fn each_output_is_lent_at_the_offset_of_its_block_in_the_call() {
+    let mut rig = Rig::new(0);
+    let from = ramp_source(&mut rig, 1);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.audio(from, output);
+    rig.commit();
+    let mut lent = Vec::new();
+    rig.render_with(BLOCK * 2 + 5, |offset, _, planes| {
+        lent.push((offset.get(), planes.frames().get()));
+    });
+    assert_eq!(lent, [(0, BLOCK), (BLOCK, BLOCK), (BLOCK * 2, 5)]);
+}
