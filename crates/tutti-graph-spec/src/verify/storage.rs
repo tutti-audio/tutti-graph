@@ -46,6 +46,48 @@ fn root(parent: &mut [usize], mut at: usize) -> usize {
     at
 }
 
+/// The values of one signal joined by the in-place ports: each joined pair is at one offset.
+struct Joined {
+    /// A union-find forest over the values: the chain each value is in.
+    parent: Vec<usize>,
+    /// Whether the value is the output of an in-place port.
+    is_output: Vec<bool>,
+}
+
+impl Joined {
+    /// Joins the input and output of every in-place port of every process, refusing a pair at two
+    /// offsets.
+    fn of<K: PerSignal>(draft: &Draft) -> Result<Self, VerifyError> {
+        let arena = K::arena(draft);
+        let count = arena.offsets.len();
+        let mut joined = Self {
+            parent: (0..count).collect(),
+            is_output: vec![false; count],
+        };
+        for (_, operation) in draft.tasks.operations() {
+            let Operation::Process(process) = operation else {
+                continue;
+            };
+            for port in crate::signal::in_place::<K>(process) {
+                let (input, output) = (port.input.get() as usize, port.output.get() as usize);
+                if arena.offsets[input] != arena.offsets[output] {
+                    return Err(VerifyError::InPlaceOffsets {
+                        input: AnyValueId::from(port.input),
+                        output: AnyValueId::from(port.output),
+                    });
+                }
+                joined.is_output[output] = true;
+                let (input_root, output_root) = (
+                    root(&mut joined.parent, input),
+                    root(&mut joined.parent, output),
+                );
+                joined.parent[output_root] = input_root;
+            }
+        }
+        Ok(joined)
+    }
+}
+
 /// The buffers of one signal: the in-place ports' values joined, each joined pair at one offset.
 fn occupants<K: PerSignal>(
     draft: &Draft,
@@ -54,33 +96,14 @@ fn occupants<K: PerSignal>(
 ) -> Result<Vec<Occupant<K>>, VerifyError> {
     let arena = K::arena(draft);
     let access = K::access(dataflow);
-    let count = arena.offsets.len();
-    let mut parent: Vec<usize> = (0..count).collect();
-    let mut is_output = vec![false; count];
-    for (_, operation) in draft.tasks.operations() {
-        let Operation::Process(process) = operation else {
-            continue;
-        };
-        for port in crate::signal::in_place::<K>(process) {
-            let (input, output) = (port.input.get() as usize, port.output.get() as usize);
-            if arena.offsets[input] != arena.offsets[output] {
-                return Err(VerifyError::InPlaceOffsets {
-                    input: AnyValueId::from(port.input),
-                    output: AnyValueId::from(port.output),
-                });
-            }
-            is_output[output] = true;
-            let (input_root, output_root) = (root(&mut parent, input), root(&mut parent, output));
-            parent[output_root] = input_root;
-        }
-    }
-    let mut occupant_of: Vec<Option<usize>> = vec![None; count];
+    let mut joined = Joined::of::<K>(draft)?;
+    let mut occupant_of: Vec<Option<usize>> = vec![None; arena.offsets.len()];
     let mut occupants: Vec<Occupant<K>> = Vec::new();
     for (position, size) in K::sizes(draft).iter().enumerate() {
         let value = ValueId::new(id_number(position));
         let start = u64::from(arena.offsets[position]);
         let end = start + K::units(size);
-        let slot = *occupant_of[root(&mut parent, position)].get_or_insert_with(|| {
+        let slot = *occupant_of[root(&mut joined.parent, position)].get_or_insert_with(|| {
             occupants.push(Occupant {
                 head: value,
                 writer: access.writer_of(value),
@@ -96,7 +119,7 @@ fn occupants<K: PerSignal>(
         occupant.pinned |= pinned[position];
         occupant.uses.push(access.writer_of(value));
         occupant.uses.extend_from_slice(access.readers_of(value));
-        if !is_output[position] {
+        if !joined.is_output[position] {
             occupant.head = value;
             occupant.writer = access.writer_of(value);
         }

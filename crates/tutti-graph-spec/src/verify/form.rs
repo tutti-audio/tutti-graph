@@ -1,9 +1,11 @@
 //! The first check: the draft is well formed and agrees with the declarations and the rates.
 
 use super::derive::Derived;
-use super::{AnyValueId, Dataflow, PerSignal, Tap, Taps, ValueAccess, VerifyError, id_number};
+use super::{
+    AnyValueId, Dataflow, PerSignal, Tap, TapKey, Taps, ValueAccess, VerifyError, id_number,
+};
 use crate::plan::Draft;
-use crate::program::{Input, Operation, PortValues, Process, ValueId};
+use crate::program::{InPlace, Input, Operation, PortValues, Process, ValueId};
 use crate::signal::{AudioSignal, EventSignal, Signal};
 use crate::taskgraph::OperationId;
 use crate::topology::Topology;
@@ -25,15 +27,7 @@ pub(super) fn check(
     let process_of = check_processes(topology, draft)?;
     let audio = accesses::<AudioSignal>(draft)?;
     let events = accesses::<EventSignal>(draft)?;
-    for (at, operation) in draft.tasks.operations() {
-        if let Operation::Process(process) = operation {
-            let declaration = topology
-                .declaration(process.node)
-                .expect("a node, checked above");
-            check_audio_ports(draft, at, process, declaration)?;
-            check_event_ports(draft, at, process, declaration, derived)?;
-        }
-    }
+    check_process_ports(topology, draft, derived)?;
     let audio_sums = check_sums::<AudioSignal>(draft)?;
     let event_sums = check_sums::<EventSignal>(draft)?;
     let audio_taps = check_taps::<AudioSignal>(draft, derived)?;
@@ -53,6 +47,24 @@ pub(super) fn check(
         event_copies,
         output_values,
     })
+}
+
+/// The ports of every `Process` have the counts and sizes its node's declaration needs.
+fn check_process_ports(
+    topology: &Topology,
+    draft: &Draft,
+    derived: &Derived,
+) -> Result<(), VerifyError> {
+    for (at, operation) in draft.tasks.operations() {
+        if let Operation::Process(process) = operation {
+            let declaration = topology
+                .declaration(process.node)
+                .expect("a node, checked above");
+            check_audio_ports(draft, at, process, declaration)?;
+            check_event_ports(draft, at, process, declaration, derived)?;
+        }
+    }
+    Ok(())
 }
 
 /// Every task has an operation and a source of its own in the graph.
@@ -347,23 +359,52 @@ fn check_ports<K: PerSignal>(
     {
         let output = K::size(draft, port.output);
         size(needs.in_place.kind, position, expected, output)?;
-        let input = K::size(draft, port.input);
-        let fits = match K::SIGNAL {
-            Signal::Audio => input == output,
-            Signal::Event => input <= output,
-        };
-        if !fits {
-            return Err(VerifyError::InPlaceSize {
-                at,
-                node,
-                port_kind: needs.in_place.kind,
+        check_in_place_fit::<K>(
+            draft,
+            at,
+            node,
+            InPlacePort {
+                kind: needs.in_place.kind,
                 position,
-                input,
-                output,
-            });
-        }
+            },
+            port,
+        )?;
     }
     Ok(())
+}
+
+/// Which in-place port of a process: its kind and its position among the ports of that kind.
+struct InPlacePort {
+    kind: PortKind,
+    position: usize,
+}
+
+/// The input of the in-place `port` is no larger than its output, and as large for audio.
+fn check_in_place_fit<K: PerSignal>(
+    draft: &Draft,
+    at: OperationId,
+    node: NodeKey,
+    which: InPlacePort,
+    port: &InPlace<K>,
+) -> Result<(), VerifyError> {
+    let input = K::size(draft, port.input);
+    let output = K::size(draft, port.output);
+    let fits = match K::SIGNAL {
+        Signal::Audio => input == output,
+        Signal::Event => input <= output,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(VerifyError::InPlaceSize {
+            at,
+            node,
+            port_kind: which.kind,
+            position: which.position,
+            input,
+            output,
+        })
+    }
 }
 
 fn operation_size<K: PerSignal>(
@@ -439,13 +480,13 @@ fn check_taps<K: PerSignal>(draft: &Draft, derived: &Derived) -> Result<Taps<K>,
                 line_length: line.length,
             });
         }
-        let key = (delay.line, delay.length.get(), delay.sent);
+        let key: TapKey<K> = (delay.line, delay.length.get(), delay.sent);
         operation_size::<K>(at, K::tap_size(derived, key), K::size(draft, delay.output))?;
         let tap = Tap {
             at,
             output: delay.output,
         };
-        if let Some(first) = taps.insert((delay.line, delay.length.get(), delay.sent), tap) {
+        if let Some(first) = taps.insert(key, tap) {
             return Err(VerifyError::DuplicateTap {
                 line: K::any_source(delay.line),
                 length: delay.length,

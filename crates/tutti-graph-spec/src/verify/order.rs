@@ -68,18 +68,38 @@ pub(super) fn check(
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
     let feeds = Feeds::new(topology, draft, derived, dataflow)?;
+    check_audio_taps(dataflow, &feeds, &reach)?;
+    check_event_taps(dataflow, &feeds, &reach)?;
+    for (at, operation) in draft.tasks.operations() {
+        if let Operation::Process(process) = operation {
+            check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
+            check_in_place::<EventSignal>(at, process, dataflow, &feeds.event_values, &reach)?;
+        }
+    }
+    Ok(reach)
+}
+
+/// Every audio delay runs after the operation that feeds its line.
+fn check_audio_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result<(), VerifyError> {
     for (&(line, _, ()), tap) in &dataflow.audio_taps {
         let feeder = feeds.audio[&line];
-        check_tap(AnyLineSource::Audio(line), tap.at, feeder, &reach)?;
+        check_tap(AnyLineSource::Audio(line), tap.at, feeder, reach)?;
     }
-    // An event line whose source the graph no longer has is fed by nothing: its retired wires
-    // deliver what it holds. A retired wire's delay delivers only what earlier plans fed, so it
-    // needs only an order with the feed, either way.
+    Ok(())
+}
+
+/// Every event delay runs after the operation that feeds its line, or for a retired wire's delay,
+/// is ordered with it either way.
+///
+/// An event line whose source the graph no longer has is fed by nothing: its retired wires deliver
+/// what it holds. A retired wire's delay delivers only what earlier plans fed, so it needs only an
+/// order with the feed.
+fn check_event_taps(dataflow: &Dataflow, feeds: &Feeds, reach: &Reach) -> Result<(), VerifyError> {
     for (&(line, _, sent), tap) in &dataflow.event_taps {
         let feeder = feeds.events.get(&line).copied();
         if sent.last().is_none() {
             let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
-            check_tap(AnyLineSource::Event(line), tap.at, feeder, &reach)?;
+            check_tap(AnyLineSource::Event(line), tap.at, feeder, reach)?;
         } else if let Some(feeder) = feeder
             && !(reach.before(feeder, tap.at) || reach.before(tap.at, feeder))
         {
@@ -90,13 +110,7 @@ pub(super) fn check(
             });
         }
     }
-    for (at, operation) in draft.tasks.operations() {
-        if let Operation::Process(process) = operation {
-            check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
-            check_in_place::<EventSignal>(at, process, dataflow, &feeds.event_values, &reach)?;
-        }
-    }
-    Ok(reach)
+    Ok(())
 }
 
 /// Every reader of a value runs after its writer.
@@ -153,46 +167,76 @@ impl Feeds {
             event_values: BTreeMap::new(),
         };
         for line in derived.audio_lines.iter() {
-            let (at, value) = match line.source {
-                AudioLineSource::Source(port) => {
-                    let (at, process) = process(draft, dataflow, port.node);
-                    let value = source_value(&process.audio, port.index)
-                        .expect("the form check counted the ports");
-                    (at, value)
-                }
-                AudioLineSource::Output(output) => {
-                    let sink: Port<tutti_graph_node::AudioSink> =
-                        output_port(topology, output).end();
-                    let at = *dataflow
-                        .audio_sums
-                        .get(&sink)
-                        .ok_or_else(|| missing_output_sum(topology, output))?;
-                    match draft.tasks.operation(at) {
-                        Some(Operation::SumAudio(sum)) => (at, sum.output),
-                        _ => unreachable!("audio_sums names a SumAudio"),
-                    }
-                }
-            };
-            feeds.audio.insert(line.source, at);
+            let feed = audio_feed(topology, draft, dataflow, line.source)?;
+            feeds.audio.insert(line.source, feed.at);
             feeds
                 .audio_values
-                .insert(value, AnyLineSource::Audio(line.source));
+                .insert(feed.value, AnyLineSource::Audio(line.source));
         }
         for line in derived.event_lines.iter() {
-            if !dataflow.process_of.contains_key(&line.source.node) {
-                continue;
-            }
-            let (at, process) = process(draft, dataflow, line.source.node);
-            let Some(value) = source_value(&process.events, line.source.index) else {
+            let Some(feed) = event_feed(draft, dataflow, line.source) else {
                 continue;
             };
-            feeds.events.insert(line.source, at);
+            feeds.events.insert(line.source, feed.at);
             feeds
                 .event_values
-                .insert(value, AnyLineSource::Event(line.source));
+                .insert(feed.value, AnyLineSource::Event(line.source));
         }
         Ok(feeds)
     }
+}
+
+/// The operation that feeds a line, and the value it writes into it.
+struct Feed<K> {
+    at: OperationId,
+    value: ValueId<K>,
+}
+
+/// The feed of the audio line `source`: a source port's value is written by its node's call, an
+/// output's by the sum of its wires.
+fn audio_feed(
+    topology: &Topology,
+    draft: &Draft,
+    dataflow: &Dataflow,
+    source: AudioLineSource,
+) -> Result<Feed<AudioSignal>, VerifyError> {
+    match source {
+        AudioLineSource::Source(port) => {
+            let (at, process) = process(draft, dataflow, port.node);
+            let value =
+                source_value(&process.audio, port.index).expect("the form check counted the ports");
+            Ok(Feed { at, value })
+        }
+        AudioLineSource::Output(output) => {
+            let sink: Port<tutti_graph_node::AudioSink> = output_port(topology, output).end();
+            let at = *dataflow
+                .audio_sums
+                .get(&sink)
+                .ok_or_else(|| missing_output_sum(topology, output))?;
+            match draft.tasks.operation(at) {
+                Some(Operation::SumAudio(sum)) => Ok(Feed {
+                    at,
+                    value: sum.output,
+                }),
+                _ => unreachable!("audio_sums names a SumAudio"),
+            }
+        }
+    }
+}
+
+/// The feed of the event line `source`, or `None` when its node has no call or the call has no such
+/// port: the line is fed by nothing.
+fn event_feed(
+    draft: &Draft,
+    dataflow: &Dataflow,
+    source: Port<EventSource>,
+) -> Option<Feed<EventSignal>> {
+    if !dataflow.process_of.contains_key(&source.node) {
+        return None;
+    }
+    let (at, process) = process(draft, dataflow, source.node);
+    let value = source_value(&process.events, source.index)?;
+    Some(Feed { at, value })
 }
 
 /// The process that calls `node`.
@@ -213,25 +257,9 @@ fn check_in_place<K: PerSignal>(
     feeds: &BTreeMap<ValueId<K>, AnyLineSource>,
     reach: &Reach,
 ) -> Result<(), VerifyError> {
-    let access = K::access(dataflow);
     for port in crate::signal::in_place::<K>(process) {
         let value = port.input;
-        let mut own = 0;
-        for &reader in access.readers_of(value) {
-            own += usize::from(reader == at);
-            let still_read = if reader == at {
-                own > 1
-            } else {
-                !reach.before(reader, at)
-            };
-            if still_read {
-                return Err(VerifyError::InPlaceInputStillRead {
-                    at,
-                    value: AnyValueId::from(value),
-                    reader,
-                });
-            }
-        }
+        check_not_read_after(at, value, dataflow, reach)?;
         if let Some(&line) = feeds.get(&value) {
             return Err(VerifyError::InPlaceOnLine {
                 at,
@@ -248,6 +276,33 @@ fn check_in_place<K: PerSignal>(
             return Err(VerifyError::InPlaceOnOutput {
                 at,
                 value: ValueId::new(value.get()),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// No operation reads `value`, the input of the call `at`, after the call: no other reader may run
+/// at or after it, and the call itself reads it once.
+fn check_not_read_after<K: PerSignal>(
+    at: OperationId,
+    value: ValueId<K>,
+    dataflow: &Dataflow,
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    let mut reads_by_call = 0;
+    for &reader in K::access(dataflow).readers_of(value) {
+        reads_by_call += usize::from(reader == at);
+        let still_read = if reader == at {
+            reads_by_call > 1
+        } else {
+            !reach.before(reader, at)
+        };
+        if still_read {
+            return Err(VerifyError::InPlaceInputStillRead {
+                at,
+                value: AnyValueId::from(value),
+                reader,
             });
         }
     }
