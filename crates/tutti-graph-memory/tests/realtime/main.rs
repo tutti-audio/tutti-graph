@@ -82,13 +82,13 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
         .unwrap()
         .into_shared((0..=256).step_by(32));
     let made = counted(|| {
-        let input = shared.borrow(0..64);
-        let mut output = shared.borrow_mut(64..128);
+        let input = shared.borrow(&shared.region(0..64));
+        let mut output = shared.borrow_mut(&shared.region(64..128));
         output.copy_from_slice(&input);
-        assert!(shared.try_borrow_mut(32..96).is_err());
-        assert!(shared.try_borrow(100..110).is_err());
+        assert!(shared.try_borrow_mut(&shared.region(32..96)).is_err());
+        assert!(shared.try_borrow(&shared.region(100..110)).is_err());
         drop((input, output));
-        let mut all = shared.try_borrow_mut(0..256).unwrap();
+        let mut all = shared.try_borrow_mut(&shared.region(0..256)).unwrap();
         all.fill(1.0);
     });
     assert_eq!(made, 0, "borrowing allocated or freed");

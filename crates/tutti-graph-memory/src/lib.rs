@@ -15,4 +15,4 @@ pub use arena::{
 };
 pub use buffer::Buffer;
 pub use memory::Memory;
-pub use shared::{BorrowError, BorrowMutError, Ref, RefMut, SharedBuffer};
+pub use shared::{BorrowError, BorrowMutError, Ref, RefMut, Region, SharedBuffer};

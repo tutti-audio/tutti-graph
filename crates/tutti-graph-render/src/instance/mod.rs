@@ -8,7 +8,7 @@
 //! 2. [`ArenaSizes`] sizes the audio and event arenas.
 //! 3. [`LinePlans`] decides, for each delay line, to keep the ring or list of the instance before or
 //!    to grow a new one, and builds the lines from the memory taken for them.
-//! 4. [`Values`] resolves a value id to its range of memory and its cell.
+//! 4. [`Values`] resolves a value id to its region of memory and its cell.
 //! 5. [`Feeds`] finds the value each line is fed from.
 //! 6. [`OpBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
 
@@ -25,12 +25,11 @@ use crate::run::{Call, Op};
 use crate::value::AudioIn;
 use core::alloc::Layout;
 use core::alloc::LayoutError;
-use core::ops::Range;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_events::Timed;
-use tutti_graph_memory::{AllocError, Memory, SharedBuffer};
+use tutti_graph_memory::{AllocError, Memory, Region, SharedBuffer};
 use tutti_graph_node::{Alignment, RenderConfig, RingTooLarge};
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
@@ -59,7 +58,7 @@ pub struct Instance<F: Float> {
     /// The event values, cut at their boundaries.
     pub(crate) events: SharedBuffer<Timed<Ump>>,
     /// The silence buffer in `audio`: whole planes of the largest block, never written.
-    pub(crate) silence: Range<usize>,
+    pub(crate) silence: Region,
     /// The frames of the largest block: the length of every plane of a value.
     pub(crate) block: usize,
     /// The graph's outputs and what each reads.
@@ -139,7 +138,7 @@ impl<F: Float> Instance<F> {
         let event_range = verified(ranges.next());
         let built_lines = line_plans.materialise(draft, &mut ranges);
 
-        let values = Values::new(&draft.program, &draft.storage, block);
+        let mut values = Values::new(&draft.program, &draft.storage, block);
         let audio = verified(audio_range.into_buffer::<F>(sizes.audio_len.max(1)).ok())
             .into_shared(values.audio_boundaries(&sizes.silence));
         let events = verified(
@@ -148,6 +147,8 @@ impl<F: Float> Instance<F> {
                 .ok(),
         )
         .into_shared(values.event_boundaries());
+        values.place(&audio, &events);
+        let silence = audio.region(sizes.silence);
 
         let feeds = Feeds::new(draft, &built_lines);
         let ops = OpBuilder {
@@ -182,7 +183,7 @@ impl<F: Float> Instance<F> {
             tasks: ops.tasks,
             audio,
             events,
-            silence: sizes.silence,
+            silence,
             block,
             outputs,
             alignment,

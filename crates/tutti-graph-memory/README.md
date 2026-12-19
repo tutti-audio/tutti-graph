@@ -21,10 +21,12 @@ let mut buffer = allocation.into_buffer::<f32>(256).unwrap();
 assert!(buffer.as_slice().iter().all(|&x| x == 0.0));
 buffer.as_mut_slice()[0] = 1.0;
 
-// Shared, it is borrowed by range: two ranges that do not meet are borrowed at once.
+// Shared, it is borrowed by region, a range resolved once: two regions that do not meet are
+// borrowed at once.
 let shared = buffer.into_shared([0, 128, 256]);
-let mut low = shared.borrow_mut(0..128);
-let high = shared.borrow(128..256);
+let (low, high) = (shared.region(0..128), shared.region(128..256));
+let mut low = shared.borrow_mut(&low);
+let high = shared.borrow(&high);
 low[1] = high[0];
 drop((low, high));
 
@@ -74,15 +76,16 @@ assert_eq!(memory.capacity(), 0);
 6. **An owner reads and writes without checks.** A `Buffer` is one range with one owner:
    `Buffer::as_slice` and `Buffer::as_mut_slice` cost what a slice costs.
 7. **Shared ranges are borrowed at run time, without waiting.** A `SharedBuffer` is cut at the
-   boundaries it is given; a borrow takes every piece its range meets. A range has any number of
-   shared borrows or one mutable borrow. A borrow that meets a conflicting one panics by name, as
+   boundaries it is given; `SharedBuffer::region` resolves a range once to a `Region`, the range
+   and the pieces it meets, and a borrow of the region takes every one of them and searches
+   nothing. A region has any number of shared borrows or one mutable borrow. A borrow that meets a conflicting one panics by name, as
    `RefCell` does, or is refused by `SharedBuffer::try_borrow` and `SharedBuffer::try_borrow_mut`.
    A borrow is also refused while another borrow of a piece it meets is being refused and gives
    back what it took, so a program whose borrows never conflict sees no refusal. Borrowing never
    waits for another borrow to end and never allocates: a mutable borrow takes one atomic step for
-   each piece its range meets, and a shared one retries its step for a piece only while other
+   each piece its region meets, and a shared one retries its step for a piece only while other
    shared borrows of that piece change it at the same time. Giving a borrow up publishes its writes
-   (`Release`) to the next borrow of the range (`Acquire`).
+   (`Release`) to the next borrow of the region (`Acquire`).
 8. **Readings.** `Arena::capacity`, `Arena::allocated` and
    `Arena::largest_free` say how much there is, how much is taken, and the longest
    range `Arena::allocate` can give now; `Memory` has the same three, over all its arenas, and

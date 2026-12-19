@@ -1,10 +1,10 @@
 //! The values of an instance as the audio path finds them: each resolved once, on the control side,
 //! to its range of memory and the cell that says whether it holds anything this block.
 
-use core::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tutti_buffers::ChannelCount;
+use tutti_graph_memory::Region;
 
 // The cells below are written once per block by the one operation that writes the value, and read by
 // the operations that read it. The task graph orders every reader after the writer: the pool's
@@ -12,14 +12,14 @@ use tutti_buffers::ChannelCount;
 // operations of one task are in program order. So a cell needs no ordering of its own, and its loads
 // and stores are `Relaxed`.
 
-/// An audio value: its samples, a range of the instance's audio memory that is whole planes of the
+/// An audio value: its samples, a region of the instance's audio memory that is whole planes of the
 /// largest block, its width, and whether it is silent this block.
 ///
 /// A silent value is exact `+0.0`; its memory is not written and no reader looks at it: a reader is
 /// given the silence buffer.
 #[derive(Clone, Debug)]
 pub(crate) struct AudioValue {
-    pub(crate) range: Range<usize>,
+    pub(crate) region: Region,
     pub(crate) channels: ChannelCount,
     pub(crate) silent: Arc<AtomicBool>,
 }
@@ -51,11 +51,11 @@ impl AudioIn {
     }
 }
 
-/// An event value: its slots, a range of the instance's event memory as long as its rate, and the
+/// An event value: its slots, a region of the instance's event memory as long as its rate, and the
 /// number of events stored in them this block. A value with no event is silent.
 #[derive(Clone, Debug)]
 pub(crate) struct EventValue {
-    pub(crate) slots: Range<usize>,
+    pub(crate) slots: Region,
     pub(crate) len: Arc<AtomicUsize>,
 }
 
@@ -68,10 +68,9 @@ impl EventValue {
         self.len.store(len, Ordering::Relaxed);
     }
 
-    /// The slots that hold this block's events.
-    pub(crate) fn filled(&self) -> Range<usize> {
-        let len = self.len().min(self.slots.len());
-        self.slots.start..self.slots.start + len
+    /// The number of slots that hold this block's events.
+    pub(crate) fn filled(&self) -> usize {
+        self.len().min(self.slots.len())
     }
 }
 

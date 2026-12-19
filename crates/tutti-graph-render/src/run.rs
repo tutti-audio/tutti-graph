@@ -135,6 +135,19 @@ enum AudioBorrow<'a, F: Float + 'a> {
     Silence(ChannelCount),
 }
 
+/// The slots of an event value, borrowed to read, and how many hold this block's events.
+struct EventsRead<'a> {
+    slots: Ref<'a, Timed<Ump>>,
+    len: usize,
+}
+
+impl EventsRead<'_> {
+    /// The events of the block, in order.
+    fn as_slice(&self) -> &[Timed<Ump>] {
+        self.slots.get(..self.len).unwrap_or_default()
+    }
+}
+
 /// An in-place port's memory, borrowed to write, and whether its input was silent.
 struct InPlaceAudio<'a, F: Float> {
     samples: RefMut<'a, F>,
@@ -146,7 +159,7 @@ struct Borrowed<'a, F: Float> {
     audio_in: ArrayVec<AudioBorrow<'a, F>, MAX_PORTS_PER_KIND>,
     audio_out: ArrayVec<RefMut<'a, F>, MAX_PORTS_PER_KIND>,
     audio_in_place: ArrayVec<InPlaceAudio<'a, F>, MAX_PORTS_PER_KIND>,
-    event_in: ArrayVec<Option<Ref<'a, Timed<Ump>>>, MAX_PORTS_PER_KIND>,
+    event_in: ArrayVec<Option<EventsRead<'a>>, MAX_PORTS_PER_KIND>,
     event_out: ArrayVec<RefMut<'a, Timed<Ump>>, MAX_PORTS_PER_KIND>,
     event_in_place: ArrayVec<RefMut<'a, Timed<Ump>>, MAX_PORTS_PER_KIND>,
 }
@@ -192,7 +205,7 @@ impl<F: Float> Instance<F> {
         if value.is_silent() {
             AudioBorrow::Silence(value.channels)
         } else {
-            AudioBorrow::Memory(self.audio.borrow(value.range.clone()), value.channels)
+            AudioBorrow::Memory(self.audio.borrow(&value.region), value.channels)
         }
     }
 
@@ -219,10 +232,18 @@ impl<F: Float> Instance<F> {
     }
 
     /// The events `read` holds this block.
-    fn borrow_events(&self, read: &EventIn) -> Option<Ref<'_, Timed<Ump>>> {
+    fn borrow_events(&self, read: &EventIn) -> Option<EventsRead<'_>> {
         match read {
-            EventIn::Value(value) if value.len() > 0 => Some(self.events.borrow(value.filled())),
+            EventIn::Value(value) if value.len() > 0 => Some(self.read_events(value)),
             _ => None,
+        }
+    }
+
+    /// The events `value` holds this block: its whole region is borrowed, and the filled slots read.
+    fn read_events(&self, value: &EventValue) -> EventsRead<'_> {
+        EventsRead {
+            slots: self.events.borrow(&value.slots),
+            len: value.filled(),
         }
     }
 
@@ -292,14 +313,26 @@ impl<F: Float> Instance<F> {
             block.skipped.add(1);
             return;
         }
-        let silence = self.audio.borrow(self.silence.clone());
         let mut borrowed = self.borrow_ports(call);
+        // The silence buffer is claimed only for a call that reads it.
+        let silence = borrowed
+            .audio_in
+            .iter()
+            .any(|input| matches!(input, AudioBorrow::Silence(_)))
+            .then(|| self.audio.borrow(&self.silence));
         let mut state = call.state.lock();
         reset_event_ports(&mut state.ports, call);
 
         let node = &mut *node;
         let start = web_time::Instant::now();
-        let processed = self.process(call, node, &mut borrowed, &mut state.ports, &silence, block);
+        let processed = self.process(
+            call,
+            node,
+            &mut borrowed,
+            &mut state.ports,
+            silence.as_deref().unwrap_or_default(),
+            block,
+        );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
         publish(call, node, &state.ports, processed, elapsed);
         count_refused_events(node, &mut state);
@@ -318,7 +351,7 @@ impl<F: Float> Instance<F> {
             borrowed.audio_in.push(self.borrow_audio(read));
         }
         for value in &call.audio_outputs {
-            let mut samples = self.audio.borrow_mut(value.range.clone());
+            let mut samples = self.audio.borrow_mut(&value.region);
             if cfg!(debug_assertions) {
                 samples.fill(F::from_f32(f32::NAN));
             }
@@ -326,7 +359,7 @@ impl<F: Float> Instance<F> {
         }
         for port in &call.audio_in_place {
             let silent = port.input.is_silent();
-            let mut samples = self.audio.borrow_mut(port.output.range.clone());
+            let mut samples = self.audio.borrow_mut(&port.output.region);
             if silent {
                 planes_mut(&mut samples, port.output.channels).silence();
             }
@@ -340,12 +373,12 @@ impl<F: Float> Instance<F> {
         for value in &call.event_outputs {
             borrowed
                 .event_out
-                .push(self.events.borrow_mut(value.slots.clone()));
+                .push(self.events.borrow_mut(&value.slots));
         }
         for port in &call.event_in_place {
             borrowed
                 .event_in_place
-                .push(self.events.borrow_mut(port.output.slots.clone()));
+                .push(self.events.borrow_mut(&port.output.slots));
         }
         borrowed
     }
@@ -375,7 +408,7 @@ impl<F: Float> Instance<F> {
             let _ = views.push_audio_mut(planes, port.silent);
         }
         for events in &borrowed.event_in {
-            let _ = views.push_event_input(events.as_deref().unwrap_or_default());
+            let _ = views.push_event_input(events.as_ref().map_or(&[][..], EventsRead::as_slice));
         }
         let (out_ports, mut_ports) = ports.split_at_mut(call.event_outputs.len());
         for (slots, port) in borrowed.event_out.iter_mut().zip(out_ports) {
@@ -403,10 +436,10 @@ impl<F: Float> Instance<F> {
         if silent {
             return;
         }
-        let silence = self.audio.borrow(self.silence.clone());
+        // The input is not silent, so its planes are memory and the silence buffer is not read.
         let source = self.borrow_audio(input);
-        let source = self.input_planes(&source, &silence);
-        let mut samples = self.audio.borrow_mut(output.range.clone());
+        let source = self.input_planes(&source, &[]);
+        let mut samples = self.audio.borrow_mut(&output.region);
         let mut target = planes_mut(&mut samples, output.channels);
         for (dst, src) in target.iter_mut().zip(source.iter()) {
             copy_frames(dst, src, frames);
@@ -420,9 +453,10 @@ impl<F: Float> Instance<F> {
             output.set_len(0);
             return;
         };
-        let mut slots = self.events.borrow_mut(output.slots.clone());
+        let events = events.as_slice();
+        let mut slots = self.events.borrow_mut(&output.slots);
         let len = events.len().min(slots.len());
-        for (slot, event) in slots.iter_mut().zip(events.iter()) {
+        for (slot, event) in slots.iter_mut().zip(events) {
             *slot = *event;
         }
         output.set_len(len);
@@ -437,11 +471,11 @@ impl<F: Float> Instance<F> {
         if !any {
             return;
         }
-        let mut samples = self.audio.borrow_mut(output.range.clone());
+        let mut samples = self.audio.borrow_mut(&output.region);
         let mut target = planes_mut(&mut samples, output.channels);
         let mut first = true;
         for input in inputs.iter().filter(|input| !input.is_silent()) {
-            let source = self.audio.borrow(input.range.clone());
+            let source = self.audio.borrow(&input.region);
             let source = planes(&source, input.channels);
             for (dst, src) in target.iter_mut().zip(source.iter()) {
                 if first {
@@ -461,10 +495,11 @@ impl<F: Float> Instance<F> {
     /// a later input goes after the earlier events at its offset. The output's rate is the sum of
     /// the inputs', so its slots hold them all.
     fn sum_events(&self, inputs: &[EventValue], output: &EventValue) {
-        let mut slots = self.events.borrow_mut(output.slots.clone());
+        let mut slots = self.events.borrow_mut(&output.slots);
         let mut len = 0usize;
         for input in inputs.iter().filter(|input| input.len() > 0) {
-            let events = self.events.borrow(input.filled());
+            let events = self.read_events(input);
+            let events = events.as_slice();
             let total = (len + events.len()).min(slots.len());
             let (mut a, mut b) = (len, events.len());
             let mut at = total;
@@ -502,7 +537,7 @@ impl<F: Float> Instance<F> {
         if value.is_silent() {
             ring.feed(start, block.frames.get(), None);
         } else {
-            let samples = self.audio.borrow(value.range.clone());
+            let samples = self.audio.borrow(&value.region);
             let source = planes(&samples, value.channels);
             ring.feed(start, block.frames.get(), Some(source));
         }
@@ -522,8 +557,8 @@ impl<F: Float> Instance<F> {
         if value.len() == 0 {
             list.feed(start, plan, length, &[], lost);
         } else {
-            let events = self.events.borrow(value.filled());
-            list.feed(start, plan, length, &events, lost);
+            let events = self.read_events(value);
+            list.feed(start, plan, length, events.as_slice(), lost);
         }
     }
 
@@ -539,7 +574,7 @@ impl<F: Float> Instance<F> {
         let sound = ring.has_sound(start, frames, length);
         output.set_silent(!sound);
         if sound {
-            let mut samples = self.audio.borrow_mut(output.range.clone());
+            let mut samples = self.audio.borrow_mut(&output.region);
             let mut target = planes_mut(&mut samples, output.channels);
             ring.read(start, frames, length, &mut target);
         }
@@ -554,7 +589,7 @@ impl<F: Float> Instance<F> {
         output: &EventValue,
         block: Block<'_>,
     ) {
-        let mut slots = self.events.borrow_mut(output.slots.clone());
+        let mut slots = self.events.borrow_mut(&output.slots);
         let (start, frames) = (block.start.get(), block.frames.get());
         let len = list.read(
             start,
@@ -574,11 +609,13 @@ impl<F: Float> Instance<F> {
         frames: Samples,
         outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        let silence = self.audio.borrow(self.silence.clone());
         for output in &*self.outputs {
             let (key, read) = (&output.node, &output.read);
             let input = self.borrow_audio(read);
-            let planes = self.input_planes(&input, &silence);
+            let silence =
+                matches!(input, AudioBorrow::Silence(_)).then(|| self.audio.borrow(&self.silence));
+            let silence = silence.as_deref().unwrap_or_default();
+            let planes = self.input_planes(&input, silence);
             let planes = planes.get_slice(..frames.get()).unwrap_or(planes);
             outputs(offset, *key, planes);
         }

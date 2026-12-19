@@ -80,8 +80,10 @@ impl Dispatch {
 
     /// Takes and runs tasks until every task of the block has finished or the block aborts. A
     /// worker (`slot` is its own) that spends its idle budget sleeps; `threads` are the pool's
-    /// slots, whom a push wakes.
-    pub(crate) fn work(
+    /// slots, whom a push wakes. `enter` is called once, with `participant`, when the thread
+    /// starts on the block, and the task runner it returns is used for every task the thread runs
+    /// and dropped when the thread leaves the block.
+    pub(crate) fn work<W: FnMut(TaskId)>(
         &self,
         participant: usize,
         role: Role,
@@ -90,8 +92,9 @@ impl Dispatch {
         schedule: &Schedule,
         budget: &SpinBudget,
         panics: &PanicSlot,
-        run: impl Fn(usize, TaskId),
+        enter: impl FnOnce(usize) -> W,
     ) {
+        let mut run = enter(participant);
         let live = schedule.live();
         let mut spin_wait = SpinWait::new(role, budget, live.remaining().load(Ordering::Relaxed));
         // The task this thread continues with: the ready successor of the one it finished.
@@ -127,7 +130,7 @@ impl Dispatch {
             };
             spin_wait.reset(0);
             let step = catch_unwind(AssertUnwindSafe(|| {
-                run(participant, TaskId::new(task));
+                run(TaskId::new(task));
                 finish_task(schedule, threads, task)
             }));
             match step {
@@ -269,9 +272,7 @@ mod loom_tests {
                         &schedule,
                         &budget,
                         &panics,
-                        |_, task| {
-                            cells.run(task);
-                        },
+                        |_| |task| cells.run(task),
                     );
                 })
             };
@@ -283,9 +284,7 @@ mod loom_tests {
                 &schedule,
                 &budget,
                 &panics,
-                |_, task| {
-                    cells.run(task);
-                },
+                |_| |task| cells.run(task),
             );
             other.join().unwrap();
             for runs in &cells.runs {

@@ -125,7 +125,7 @@ impl<T: Zeroable + Copy> Buffer<T> {
     }
 
     /// The buffer shared, cut at `boundaries`: positions up to [`len`](Self::len), in any order.
-    /// A borrow of a [`SharedBuffer`] takes every piece between two cuts that its range meets.
+    /// A borrow of a [`Region`](crate::Region) of a [`SharedBuffer`] takes every piece between two cuts that its range meets.
     ///
     /// # Panics
     ///
