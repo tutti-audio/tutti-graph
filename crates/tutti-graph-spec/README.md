@@ -35,7 +35,7 @@ A port with no wire reads silence. The operations sit in the tasks of a `TaskGra
 
 ## The plan
 
-`Plan::verify(&graph, draft)` is the only way to make a `Plan`. It derives the timing, the rates and the lines from the graph by its own walk, shares no code with a compiler, and makes five checks in order; the first that fails is the error (`VerifyError`):
+`Plan::verify(&graph, &floors, draft)` is the only way to make a `Plan`. It derives the timing, the rates and the lines from the graph by its own walk, with `floors` (`RateFloors`) under the event sources, shares no code with a compiler, and makes five checks in order; the first that fails is the error (`VerifyError`):
 
 1. the draft is well formed: every id is in range, every value has one writer and lies inside its arena, every node has one `Process`, and every port, value and delay agrees with the declarations and the rates;
 2. every read follows its write on any number of threads, every delay follows what feeds its line, and the input of an in-place port is read by nothing after the call;
@@ -50,7 +50,7 @@ use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::Declaration;
 use tutti_graph_spec::{
     Arena, Draft, GraphOutput, Input, NodeKey, Operation, Plan, Port, PortValues, Priority, Process,
-    Program, Storage, Task, TaskGraph, Topology, ValueId, ValueSizes, Wire,
+    Program, RateFloors, Storage, Task, TaskGraph, Topology, ValueId, ValueSizes, Wire,
 };
 use tutti_units::Latency;
 
@@ -77,7 +77,7 @@ let program = Program::new(
     [GraphOutput { node: NodeKey::new(2), value: Input::Value(ValueId::new(0)) }],
 );
 let storage = Storage::new(Arena::new(2, [0]), Arena::new(0, []));
-let plan = Plan::verify(&graph, Draft::new(program, tasks, storage))?;
+let plan = Plan::verify(&graph, &RateFloors::new(), Draft::new(program, tasks, storage))?;
 assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```

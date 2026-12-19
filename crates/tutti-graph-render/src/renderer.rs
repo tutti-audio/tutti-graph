@@ -163,8 +163,12 @@ impl<F: Float> Renderer<F> {
         offset: Samples,
         outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        // The new instance, if one was sent, replaces the old one, which goes back whole.
-        let Some(instance) = self.receiver.receive(|_| {}, |_, _| {}) else {
+        // The new instance, if one was sent, replaces the old one, which goes back whole; each event
+        // port's rate carries the frames the old one kept.
+        let Some(instance) = self
+            .receiver
+            .receive(|_| {}, |old, new| new.carry_rates_from(old))
+        else {
             return;
         };
         let instance: &Instance<F> = instance;

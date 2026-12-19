@@ -8,7 +8,13 @@ use tutti_graph_spec::{AudioLineSource, Operation, Plan};
 #[test]
 fn the_diamond_compiles_to_the_numbers_of_the_model() {
     let topology = diamond();
-    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     let draft = plan.draft();
     // Four tasks, whose sources are S, A, B, M, and the edges of the diamond: S to A and B, A and B to M.
     let sources: Vec<u64> = draft
@@ -72,10 +78,22 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
 #[test]
 fn the_compiler_is_deterministic() {
     let topology = random_graph(5, 20, 2);
-    let first = draft(&topology, &Weights::default(), &Strategy::default()).unwrap();
+    let first = draft(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     assert_eq!(
         first,
-        draft(&topology, &Weights::default(), &Strategy::default()).unwrap()
+        draft(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default()
+        )
+        .unwrap()
     );
 }
 
@@ -86,10 +104,20 @@ fn every_random_graph_compiles_to_a_plan() {
         let nodes = 3 + seed % 40;
         let topology = random_graph(seed, nodes, 1 + seed % 3);
         // The baseline's draft is a plan too: the verifier checks every strategy's output.
-        compile(&topology, &Weights::default(), &Strategy::baseline())
-            .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
-        let plan = compile(&topology, &Weights::default(), &Strategy::default())
-            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::baseline(),
+        )
+        .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         taps += plan
             .draft()
             .tasks
@@ -166,7 +194,14 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
             for strategy in [Strategy::default(), Strategy::baseline()] {
                 Plan::verify(
                     &topology,
-                    tutti_graph_plan::draft(&topology, &Weights::default(), &strategy).unwrap(),
+                    &tutti_graph_spec::RateFloors::new(),
+                    tutti_graph_plan::draft(
+                        &topology,
+                        &tutti_graph_spec::RateFloors::new(),
+                        &Weights::default(),
+                        &strategy,
+                    )
+                    .unwrap(),
                 )
                 .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
             }
@@ -205,7 +240,13 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
             ))
             .unwrap();
     }
-    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     let mut sizes: Vec<u64> = plan.draft().program.events.iter().map(Rate::get).collect();
     sizes.sort_unstable();
     let big = u64::from(big);
@@ -250,7 +291,13 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
     use tutti_graph_spec::Signal;
     // 2^20 events in and 4095 out for each: 2^20 + 4095 * 2^20 = 2^32 slots side by side, one past
     // `u32::MAX`.
-    let error = draft(&multiplied(4095), &Weights::default(), &Strategy::default()).unwrap_err();
+    let error = draft(
+        &multiplied(4095),
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         CompileError::ArenaTooLarge {
@@ -260,5 +307,11 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
     );
     // 4094 out for each: 2^32 - 2^20 slots, within `u32::MAX`.
     let fits = 4094;
-    draft(&multiplied(fits), &Weights::default(), &Strategy::default()).unwrap();
+    draft(
+        &multiplied(fits),
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
 }

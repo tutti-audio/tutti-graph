@@ -21,9 +21,15 @@ use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind}
 
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
+use crate::rates::RateFloors;
+
 /// Runs every check on `draft`, and returns what was derived from `graph` on the way.
-pub(crate) fn check(topology: &Topology, draft: &Draft) -> Result<PlanDerived, VerifyError> {
-    let derived = Derived::new(topology);
+pub(crate) fn check(
+    topology: &Topology,
+    floors: &RateFloors,
+    draft: &Draft,
+) -> Result<PlanDerived, VerifyError> {
+    let derived = Derived::new(topology, floors);
     let dataflow = form::check(topology, draft, &derived)?;
     let reach = order::check(topology, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
@@ -35,6 +41,7 @@ pub(crate) fn check(topology: &Topology, draft: &Draft) -> Result<PlanDerived, V
         arrivals: derived.arrivals(),
         audio_lines: derived.audio_lines,
         event_lines: derived.event_lines,
+        push_limits: derived.push_limits,
     })
 }
 

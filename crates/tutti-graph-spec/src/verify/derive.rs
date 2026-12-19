@@ -2,6 +2,7 @@
 //! needs and the lines they read.
 
 use crate::program::{DelayLine, DelayLines};
+use crate::rates::RateFloors;
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
 use crate::timing::{length, through};
 use crate::topology::Topology;
@@ -18,6 +19,8 @@ pub(super) struct Derived {
     arrival: BTreeMap<NodeKey, u64>,
     alignment: u64,
     source_rates: BTreeMap<Port<EventSource>, Rate>,
+    /// What each source's node may push: its rate without its own floor.
+    pub(super) push_limits: BTreeMap<Port<EventSource>, Rate>,
     pub(super) audio_taps: BTreeSet<(AudioLineSource, usize)>,
     pub(super) event_taps: BTreeSet<(Port<EventSource>, usize)>,
     pub(super) audio_lines: DelayLines<AudioSignal>,
@@ -25,7 +28,7 @@ pub(super) struct Derived {
 }
 
 impl Derived {
-    pub(super) fn new(topology: &Topology) -> Self {
+    pub(super) fn new(topology: &Topology, floors: &RateFloors) -> Self {
         let latency: BTreeMap<NodeKey, Latency> = topology
             .nodes()
             .chain(topology.outputs())
@@ -45,8 +48,9 @@ impl Derived {
             .collect();
         let mut arrival: BTreeMap<NodeKey, u64> = latency.keys().map(|&node| (node, 0)).collect();
         let mut source_rates = BTreeMap::new();
+        let mut push_limits = BTreeMap::new();
         while let Some(node) = ready.pop_front() {
-            add_source_rates(topology, node, &mut source_rates);
+            add_source_rates(topology, floors, node, &mut source_rates, &mut push_limits);
             let after = through(arrival[&node], latency[&node]);
             for &target in targets.get(&node).into_iter().flatten() {
                 let at = arrival.entry(target).or_default();
@@ -68,6 +72,7 @@ impl Derived {
             arrival,
             alignment,
             source_rates,
+            push_limits,
             audio_taps: BTreeSet::new(),
             event_taps: BTreeSet::new(),
             audio_lines: DelayLines::new([]),
@@ -148,11 +153,14 @@ impl Derived {
     }
 }
 
-/// Adds the rates of the event sources of `node`, whose predecessors are all walked.
+/// Adds the rates and push limits of the event sources of `node`, whose predecessors are all
+/// walked: a rate is the larger of the push limit and the source's floor.
 fn add_source_rates(
     topology: &Topology,
+    floors: &RateFloors,
     node: NodeKey,
     rates: &mut BTreeMap<Port<EventSource>, Rate>,
+    push_limits: &mut BTreeMap<Port<EventSource>, Rate>,
 ) {
     let Some(declaration) = topology.declaration(node) else {
         return;
@@ -165,13 +173,16 @@ fn add_source_rates(
     };
     let made: Vec<(Port<EventSource>, Rate)> = ends::event_sources(declaration)
         .map(|source| {
-            let rate = declaration
+            let limit = declaration
                 .event_rate(source, sink_rate)
                 .unwrap_or(Rate::ZERO);
-            (Port::new(node, source), rate)
+            (Port::new(node, source), limit)
         })
         .collect();
-    rates.extend(made);
+    for (port, limit) in made {
+        rates.insert(port, limit.max(floors.get(port)));
+        push_limits.insert(port, limit);
+    }
 }
 
 /// The input port of the output `output`.

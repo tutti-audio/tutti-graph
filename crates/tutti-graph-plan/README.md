@@ -3,7 +3,7 @@
 The compiler of the tutti graph: it turns a `Topology` into a `Plan` that the verifier of
 `tutti-graph-spec` accepted.
 
-`compile(&graph, &weights, &strategy)` runs these steps, and `draft` stops before the last:
+`compile(&graph, &floors, &weights, &strategy)` runs these steps, and `draft` stops before the last. `floors` (`RateFloors`) puts a rate under event sources whose events an earlier plan may still hold, and every value they reach is sized from it:
 
 1. `lower`: one group of operations for each node and output, in `Topology::order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum. A delay several groups read sits at the end of the group that feeds its line. An in-place port changes its input when nothing else reads it, and a copy otherwise.
 2. A `Cluster` cuts the groups into tasks. Version 1's `MaximalChains` joins `u` to `v` where `u` has one edge out and `v` one edge in.

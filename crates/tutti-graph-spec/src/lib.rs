@@ -17,7 +17,7 @@ pub use program::{
     Delay, DelayLine, DelayLines, Duplicate, GraphOutput, InPlace, Input, Operation, PortValues,
     Process, Program, Sum, ValueId, ValueSizes,
 };
-pub use rates::EventRates;
+pub use rates::{EventRates, RateFloors};
 pub use signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
 pub use taskgraph::{OperationId, Placed, Priority, Task, TaskGraph, TaskGraphBuilder, TaskId};
 pub use timing::{Site, Timing};

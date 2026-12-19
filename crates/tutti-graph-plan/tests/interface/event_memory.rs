@@ -15,13 +15,25 @@ fn the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them() {
     let mut shared = 0;
     for seed in 1..=60u64 {
         let topology = random_graph(seed, 4 + seed % 20, 1 + seed % 3);
-        let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap();
         let (placed, values) = event_memory(plan.draft());
         assert!(placed <= values, "seed {seed}: placed {placed} of {values}");
         shared += usize::from(placed < values);
     }
     assert!(shared > 0, "no random graph shared an event slot");
-    let plan = compile(&diamond(), &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &diamond(),
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     let (placed, values) = event_memory(plan.draft());
     assert!(placed <= values);
 }

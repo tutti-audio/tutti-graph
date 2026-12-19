@@ -3,6 +3,7 @@
 
 mod compile;
 mod event_memory;
+mod floors;
 mod in_place;
 mod readings;
 mod strategies;

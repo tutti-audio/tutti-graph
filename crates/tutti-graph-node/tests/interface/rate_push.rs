@@ -162,13 +162,13 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
 }
 
 #[test]
-fn a_second_io_over_one_table_does_not_count_the_held_events_again() {
+fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     let declaration = Declaration::new(Latency::ZERO)
         .event_mut(FixedRate::new(1).unwrap())
         .build()
         .unwrap();
     let [port] = declaration.event_muts().indices().unwrap();
-    // A rate of 2 holding one event: after the first `Io` counts it, one push is left, and a second
+    // A rate of 2 with one event stored: after the first `Io` counts it, one push is left, and a second
     // `Io` over the same table leaves it so.
     let mut state = tutti_graph_node::EventPortState::new(tutti_graph_node::EventRate::new(
         tutti_graph_node::Rate::new(2),

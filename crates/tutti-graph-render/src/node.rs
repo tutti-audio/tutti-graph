@@ -19,6 +19,8 @@ pub struct NodeState<F: Float> {
     pub(crate) fuse: Fuse,
     /// The payload of the panic that blew the fuse: kept here so the audio thread never frees it.
     pub(crate) payload: Option<Payload>,
+    /// The payload of a panic that came after the fuse blew, kept for the same reason.
+    pub(crate) later_payload: Option<Payload>,
     /// Whether the last call reported rest.
     pub(crate) at_rest: bool,
     pub(crate) writers: NodeMetricsWriters,
@@ -51,6 +53,7 @@ impl<F: Float> NodeState<F> {
             processor,
             fuse: Fuse::new(),
             payload: None,
+            later_payload: None,
             at_rest: false,
             writers: NodeMetricsWriters {
                 last_call_time: last_call_time_writer,

@@ -4,7 +4,7 @@ pub(crate) mod ends;
 mod error;
 mod index;
 
-use crate::rates::EventRates;
+use crate::rates::{EventRates, RateFloors};
 use crate::timing::Timing;
 use crate::wire::{NodeKey, Port, Wire};
 use index::TopologyIndex;
@@ -182,13 +182,15 @@ impl Topology {
         Timing::new(arrival, latency, alignment)
     }
 
-    /// The rate of every event port: what arrives at each sink and what leaves each source.
+    /// The rate of every event port, with `floors` under the sources: what arrives at each sink and
+    /// what leaves each source.
     ///
-    /// The rate of a sink is the sum of the rates of the sources wired to it; the rate of a source
+    /// The rate of a sink is the sum of the rates of the sources wired to it; a source's push limit
     /// is what its node states, applied to the rates of the node's sinks
-    /// ([`Declaration::event_rate`]). One pass in [`order`](Self::order).
+    /// ([`Declaration::event_rate`]), and its rate the larger of that and its floor. One pass in
+    /// [`order`](Self::order).
     #[must_use]
-    pub fn event_rates(&self) -> EventRates {
+    pub fn event_rates(&self, floors: &RateFloors) -> EventRates {
         let mut rates = EventRates::default();
         for node in self.order() {
             let Some(declaration) = self.nodes.get(&node) else {
@@ -209,7 +211,8 @@ impl Topology {
                         rates.sink(Port::new(node, sink)).unwrap_or_default()
                     })
                     .unwrap_or_default();
-                rates.insert_source(Port::new(node, source), leaving);
+                let port = Port::new(node, source);
+                rates.insert_source(port, leaving, floors.get(port));
             }
         }
         rates

@@ -51,6 +51,8 @@ pub struct Instance<F: Float> {
     /// The graph's outputs and what each reads.
     pub(crate) outputs: Box<[(NodeKey, AudioIn)]>,
     pub(crate) alignment: Alignment,
+    /// Where each node's call is, by key: its task and its place in the task.
+    calls: Box<[(NodeKey, usize, usize)]>,
 }
 
 impl<F: Float> core::fmt::Debug for Instance<F> {
@@ -163,22 +165,37 @@ impl<F: Float> Instance<F> {
         };
 
         let mut tasks = Vec::with_capacity(draft.tasks.len());
+        let mut calls = Vec::new();
         for task in draft.tasks.task_list() {
             let mut ops = Vec::new();
             for operation in task.operations.iter() {
                 ops.push(match operation {
                     Operation::Process(process) => {
                         let events = &process.events;
-                        let rate = |id: ValueId<EventSignal>| {
-                            let rate = program.events.get(id).expect("a verified value");
-                            EventPortState::new(EventRate::new(rate, config.max_block))
-                        };
-                        let ports: Box<[EventPortState]> = events
+                        // Each port is checked against its push limit, with a ring as large as the
+                        // port's value: the floor of the plan is the rate it carries (D80).
+                        let sizes = events
                             .outputs
                             .iter()
-                            .map(|&id| rate(id))
-                            .chain(events.in_place.iter().map(|tie| rate(tie.output)))
+                            .chain(events.in_place.iter().map(|tie| &tie.output))
+                            .map(|&id| program.events.get(id).expect("a verified value"));
+                        let limits = plan.push_limits(process.node).map(|(_, limit)| limit);
+                        let ports: Box<[EventPortState]> = limits
+                            .zip(sizes)
+                            .map(|(limit, size)| {
+                                EventPortState::new(EventRate::with_capacity(
+                                    limit,
+                                    size,
+                                    config.max_block,
+                                ))
+                            })
                             .collect();
+                        assert_eq!(
+                            ports.len(),
+                            events.outputs.len() + events.in_place.len(),
+                            "a push limit for each event source of a node"
+                        );
+                        calls.push((process.node, tasks.len(), ops.len()));
                         Op::Process(Call {
                             key: process.node,
                             node: Arc::clone(
@@ -254,7 +271,9 @@ impl<F: Float> Instance<F> {
         }))
         .expect("a verified task graph is a schedule");
         let alignment = plan.alignment();
+        calls.sort_unstable();
         Ok(Self {
+            calls: calls.into_boxed_slice(),
             plan,
             generation,
             schedule,
@@ -266,6 +285,39 @@ impl<F: Float> Instance<F> {
             outputs,
             alignment,
         })
+    }
+
+    /// The call of `node` in this instance, if it has one.
+    fn call_of(&self, node: NodeKey) -> Option<&Call<F>> {
+        let at = self
+            .calls
+            .binary_search_by_key(&node, |&(key, _, _)| key)
+            .ok()?;
+        let &(_, task, op) = self.calls.get(at)?;
+        match self.tasks.get(task)?.get(op)? {
+            Op::Process(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    /// Copies into each event port's rate the frames the same port kept in `old`, the instance this
+    /// one replaces, so a port's window spans the swap (D80). A node `old` did not have, by its state
+    /// and not its key, starts with empty rates. Run on the audio thread at adoption: it allocates
+    /// nothing, and its work is bounded by the calls and ports of the two instances.
+    pub(crate) fn carry_rates_from(&self, old: &Self) {
+        for &(key, _, _) in &*self.calls {
+            let (Some(new), Some(previous)) = (self.call_of(key), old.call_of(key)) else {
+                continue;
+            };
+            if !Arc::ptr_eq(&new.node, &previous.node) {
+                continue;
+            }
+            let mut state = new.state.lock();
+            let before = previous.state.lock();
+            for (port, kept) in state.ports.iter_mut().zip(before.ports.iter()) {
+                port.rate_mut().copy_from(kept.rate());
+            }
+        }
     }
 
     /// The plan this instance runs.

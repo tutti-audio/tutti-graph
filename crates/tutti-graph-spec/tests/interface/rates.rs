@@ -87,7 +87,7 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
     for (from, to) in [(1, 3), (2, 3), (3, 4), (3, 5)] {
         wire(&mut topology, from, to);
     }
-    let rates = topology.event_rates();
+    let rates = topology.event_rates(&tutti_graph_spec::RateFloors::new());
     let at = |n| rates.source(out(&topology, n)).unwrap();
     assert_eq!(at(1), Rate::new(5));
     assert_eq!(at(2), Rate::new(7));
@@ -105,7 +105,7 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
             .disconnect(Wire::event(out(&topology, 2), input(&topology, 3)))
             .unwrap()
     );
-    let after = topology.event_rates();
+    let after = topology.event_rates(&tutti_graph_spec::RateFloors::new());
     assert_eq!(after.source(out(&topology, 3)), Some(Rate::new(11)));
     assert_eq!(after.source(out(&topology, 5)), Some(Rate::new(15)));
     assert_eq!(before.source(out(&topology, 3)), Some(Rate::new(25)));
@@ -122,7 +122,7 @@ fn a_rate_that_passes_usize_saturates_and_is_named() {
     for (from, to) in [(1, 2), (2, 3), (3, 4)] {
         wire(&mut topology, from, to);
     }
-    let rates = topology.event_rates();
+    let rates = topology.event_rates(&tutti_graph_spec::RateFloors::new());
     assert!(!rates.source(out(&topology, 2)).unwrap().is_saturated());
     assert!(rates.source(out(&topology, 3)).unwrap().is_saturated());
     assert!(rates.source(out(&topology, 4)).unwrap().is_saturated());
@@ -160,7 +160,7 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
             .unwrap();
     }
     wire(&mut topology, 3, 4);
-    let rates = topology.event_rates();
+    let rates = topology.event_rates(&tutti_graph_spec::RateFloors::new());
     assert_eq!(rates.sink(Port::new(key(3), first)), Some(Rate::new(10)));
     assert_eq!(rates.sink(Port::new(key(3), second)), Some(Rate::new(100)));
     assert_eq!(
@@ -173,7 +173,49 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
         .disconnect(Wire::event(out(&topology, 2), Port::new(key(3), second)))
         .unwrap();
     assert_eq!(
-        topology.event_rates().source(out(&topology, 3)),
+        topology
+            .event_rates(&tutti_graph_spec::RateFloors::new())
+            .source(out(&topology, 3)),
         Some(Rate::new(2 * 10 + 1))
+    );
+}
+
+#[test]
+fn a_floor_raises_a_sources_rate_and_every_rate_it_reaches_but_not_its_push_limit() {
+    let mut topology = Topology::new();
+    topology.add_node(key(1), source(2)).unwrap();
+    topology.add_node(key(2), relative(1, 1)).unwrap();
+    let (from, to) = (out(&topology, 1), input(&topology, 2));
+    topology.connect(Wire::event(from, to)).unwrap();
+    let relayed = out(&topology, 2);
+
+    let plain = topology.event_rates(&tutti_graph_spec::RateFloors::new());
+    assert_eq!(plain.source(from), Some(Rate::new(2)));
+    assert_eq!(plain.source(relayed), Some(Rate::new(3)));
+
+    let mut floors = tutti_graph_spec::RateFloors::new();
+    floors.set(from, Rate::new(5));
+    let floored = topology.event_rates(&floors);
+    // The source's events are sized from its floor; its node may still push only 2.
+    assert_eq!(floored.source(from), Some(Rate::new(5)));
+    assert_eq!(floored.push_limit(from), Some(Rate::new(2)));
+    // A node downstream receives up to 5, and passes up to 1 + 5 on.
+    assert_eq!(floored.sink(to), Some(Rate::new(5)));
+    assert_eq!(floored.source(relayed), Some(Rate::new(6)));
+    assert_eq!(floored.push_limit(relayed), Some(Rate::new(6)));
+}
+
+#[test]
+fn a_floor_of_zero_is_no_floor() {
+    let mut topology = Topology::new();
+    topology.add_node(key(1), source(2)).unwrap();
+    let from = out(&topology, 1);
+    let mut floors = tutti_graph_spec::RateFloors::new();
+    floors.set(from, Rate::new(5));
+    floors.set(from, Rate::ZERO);
+    assert!(floors.is_empty());
+    assert_eq!(
+        topology.event_rates(&floors).source(from),
+        Some(Rate::new(2))
     );
 }

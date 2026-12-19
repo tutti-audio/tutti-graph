@@ -10,7 +10,15 @@ use tutti_graph_spec::{
 };
 
 fn stats(topology: &Topology, strategy: &Strategy) -> Readings {
-    Readings::new(&compile(topology, &Weights::default(), strategy).unwrap())
+    Readings::new(
+        &compile(
+            topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            strategy,
+        )
+        .unwrap(),
+    )
 }
 
 fn random_weights(topology: &Topology, seed: u64) -> Weights {
@@ -199,7 +207,13 @@ fn the_critical_path_of_version_1_is_the_critical_path_of_the_operations() {
     for seed in 1..=120u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
-        let v1 = compile(&topology, &weights, &Strategy::default()).unwrap();
+        let v1 = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &weights,
+            &Strategy::default(),
+        )
+        .unwrap();
         let data = data_of(&v1, &weights);
         let of_tasks = heaviest_path(&task_weights(&v1, &weights), &task_lists(&v1.draft().tasks));
         let between_tasks = heaviest_path(
@@ -210,7 +224,13 @@ fn the_critical_path_of_version_1_is_the_critical_path_of_the_operations() {
         let of_operations = heaviest_path(&data.weight, &data.edges);
         assert_eq!(of_tasks, of_operations, "seed {seed}");
         // The baseline's layers add edges the data does not need, so its path is never shorter than version 1's.
-        let baseline = compile(&topology, &weights, &Strategy::baseline()).unwrap();
+        let baseline = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &weights,
+            &Strategy::baseline(),
+        )
+        .unwrap();
         let of_baseline = heaviest_path(
             &task_weights(&baseline, &weights),
             &task_lists(&baseline.draft().tasks),
@@ -244,7 +264,13 @@ fn reaches(lists: &[Vec<usize>], from: usize, to: usize, skip: (usize, usize)) -
 fn the_task_edges_of_version_1_are_the_transitive_reduction_of_the_edges_the_data_induces() {
     for seed in 1..=120u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
-        let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap();
         let data = data_of(&plan, &Weights::default());
         let tasks = plan.draft().tasks.len();
         // The edges the data induces between tasks.
@@ -286,7 +312,13 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
     for seed in 1..=60u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
-        let plan = compile(&topology, &weights, &Strategy::default()).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &weights,
+            &Strategy::default(),
+        )
+        .unwrap();
         let tasks = &plan.draft().tasks;
         let own = task_weights(&plan, &weights);
         let lists = task_lists(tasks);
@@ -328,7 +360,13 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
 fn the_baseline_puts_every_task_of_a_stage_before_every_task_of_the_next() {
     for seed in 1..=60u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
-        let plan = compile(&topology, &Weights::default(), &Strategy::baseline()).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::baseline(),
+        )
+        .unwrap();
         let tasks = &plan.draft().tasks;
         let lists = task_lists(tasks);
         // Stage of a task: the longest path into it, in edges.
@@ -358,7 +396,13 @@ fn the_baseline_puts_every_task_of_a_stage_before_every_task_of_the_next() {
 fn the_placement_of_each_strategy_is_offsets_in_one_arena() {
     let topology = mixed_graph(5, 3, 5);
     for strategy in [Strategy::default(), Strategy::baseline()] {
-        let plan = compile(&topology, &Weights::default(), &strategy).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &strategy,
+        )
+        .unwrap();
         let storage = &plan.draft().storage;
         for (offset, width) in storage
             .audio
@@ -484,7 +528,13 @@ fn the_arena_of_version_1_is_never_below_the_lower_bound_and_is_near_it() {
     let (mut exact, mut total, mut over_bound, mut bound_sum) = (0, 0, 0, 0);
     for seed in 1..=100u64 {
         let topology = random_graph(seed, 3 + seed % 14, 1 + seed % 3);
-        let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+        let plan = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap();
         let bound = heaviest_antichain(&plan);
         let arena = plan.draft().storage.audio.len as usize;
         assert!(
@@ -511,8 +561,20 @@ fn where_the_baseline_uses_less_memory_it_has_paid_with_ordering() {
     for seed in 1..=200u64 {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
-        let v1 = compile(&topology, &weights, &Strategy::default()).unwrap();
-        let baseline = compile(&topology, &weights, &Strategy::baseline()).unwrap();
+        let v1 = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &weights,
+            &Strategy::default(),
+        )
+        .unwrap();
+        let baseline = compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &weights,
+            &Strategy::baseline(),
+        )
+        .unwrap();
         if baseline.draft().storage.audio.len >= v1.draft().storage.audio.len {
             continue;
         }
@@ -542,6 +604,7 @@ fn best_fit_makes_a_plan_over_the_stage_order() {
         let weights = random_weights(&topology, seed);
         compile(
             &topology,
+            &tutti_graph_spec::RateFloors::new(),
             &weights,
             &Strategy::new(MaximalChains, StageLayers, BestFit),
         )

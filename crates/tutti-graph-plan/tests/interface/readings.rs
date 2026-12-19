@@ -9,7 +9,15 @@ use tutti_graph_spec::{NodeKey, Plan, Port, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
 fn stats_of(topology: &Topology, strategy: &Strategy) -> Readings {
-    Readings::new(&compile(topology, &Weights::default(), strategy).unwrap())
+    Readings::new(
+        &compile(
+            topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            strategy,
+        )
+        .unwrap(),
+    )
 }
 
 fn stats(topology: &Topology) -> Readings {
@@ -218,7 +226,13 @@ fn the_delay_memory_is_one_line_per_source_port() {
 #[test]
 fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation() {
     let topology = diamond();
-    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     // The task of M, whose head is 4, takes the head 5: the output, which has no task of its own.
     let mut other = plan.draft().clone();
     other.tasks = crate::support::rebuild(&other.tasks, |mut task| {
@@ -227,7 +241,7 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
         }
         task
     });
-    let other = Plan::verify(&topology, other).unwrap();
+    let other = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), other).unwrap();
     assert!(
         plan.draft().tasks.operations().map(|(_, o)| o).eq(other
             .draft()
@@ -243,7 +257,13 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
 fn a_shared_tap_is_at_the_end_of_the_task_of_its_feeder() {
     use tutti_graph_spec::{Operation, TaskId};
     let topology = fan_out_graph(1000);
-    let plan = compile(&topology, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     let tasks = &plan.draft().tasks;
     let taps: Vec<(u64, bool)> = tasks
         .operations()
@@ -295,8 +315,20 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
         .map(|(n, _)| (n, core::time::Duration::from_micros(100 - n.get() % 7)))
         .collect();
     let (a, b) = (
-        compile(&topology, &heavy, &Strategy::default()).unwrap(),
-        compile(&topology, &light, &Strategy::default()).unwrap(),
+        compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &heavy,
+            &Strategy::default(),
+        )
+        .unwrap(),
+        compile(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &light,
+            &Strategy::default(),
+        )
+        .unwrap(),
     );
     assert_eq!(a.draft().program, b.draft().program);
     assert_eq!(a.draft().storage, b.draft().storage);
@@ -359,9 +391,23 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         .unwrap();
     g.connect(Wire::event(Port::new(k(3), y_ev), Port::new(k(5), m_ev)))
         .unwrap();
-    assert!(compile(&g, &Weights::default(), &Strategy::default()).is_ok());
+    assert!(
+        compile(
+            &g,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default()
+        )
+        .is_ok()
+    );
     assert_eq!(g.disconnect(q_to_x), Ok(true), "removal is not refused");
-    let plan = compile(&g, &Weights::default(), &Strategy::default()).unwrap();
+    let plan = compile(
+        &g,
+        &tutti_graph_spec::RateFloors::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
     let draft = plan.draft();
     let sizes: Vec<Rate> = draft.program.events.iter().collect();
     assert_eq!(

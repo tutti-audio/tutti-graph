@@ -12,17 +12,23 @@ use tutti_units::{Frame, Samples};
 /// refused when it is pushed.
 ///
 /// A port of rate `κ` emits at most `κ` events in any window of [`MaxBlock`] consecutive frames.
-/// The rate keeps the frames of its last `κ` events in a ring made with it, so a check and a record
-/// take constant time and allocate nothing; an event is refused when it would be the `κ + 1`th in a
-/// window, and a rate of zero refuses every event. The renderer makes one per event port when it
-/// builds an instance, and keeps it across blocks. The frames it is given never go back: a render's
-/// frame count only rises, and a new render is a new instance with new rates.
+/// The rate keeps the frames of its last events in a ring made with it, of at least `κ` slots, so a
+/// check and a record take constant time and allocate nothing. An event is refused when the `κ`th
+/// newest frame kept is less than a window before it, which is when it would be the `κ + 1`th in a
+/// window; a rate of zero refuses every event. The frames it is given never go back.
+///
+/// The window spans blocks and plans: the renderer keeps the rate across blocks, and when it adopts
+/// a new plan it copies the frames into the port's new rate with [`copy_from`](Self::copy_from). A
+/// ring larger than its rate keeps the frames a larger earlier rate admitted, so a rate that is
+/// raised again within a window still counts them.
 #[derive(Clone, Debug)]
 pub struct EventRate {
-    /// The frames of the events kept, a ring of `κ` slots, the oldest at `head`.
+    /// The frames of the events kept, a ring of at least `rate` slots, the oldest at `head`.
     frames: Box<[u64]>,
     head: usize,
     len: usize,
+    /// `κ`: the events allowed in a window.
+    rate: usize,
     window: u64,
     refused: u64,
 }
@@ -38,14 +44,56 @@ impl EventRate {
     /// and no port's buffer of that many events could be either.
     #[must_use]
     pub fn new(rate: Rate, window: MaxBlock) -> Self {
-        let slots = usize::try_from(rate.get()).expect("a rate a buffer can hold");
+        Self::with_capacity(rate, rate, window)
+    }
+
+    /// The rate of a port that emits at most `rate` events in any window of `window` frames, with a
+    /// ring of the larger of `rate` and `capacity` frames: room for the frames an earlier, larger
+    /// rate admitted, which [`copy_from`](Self::copy_from) brings over.
+    ///
+    /// It allocates the ring, on the control side.
+    ///
+    /// # Panics
+    ///
+    /// As [`new`](Self::new), for the larger of `rate` and `capacity`.
+    #[must_use]
+    pub fn with_capacity(rate: Rate, capacity: Rate, window: MaxBlock) -> Self {
+        let rate = usize::try_from(rate.get()).expect("a rate a buffer can hold");
+        let slots = usize::try_from(capacity.get())
+            .expect("a rate a buffer can hold")
+            .max(rate);
         Self {
             frames: vec![0; slots].into_boxed_slice(),
             head: 0,
             len: 0,
+            rate,
             window: window.samples().get() as u64,
             refused: 0,
         }
+    }
+
+    /// Replaces the frames kept with the newest of `other`'s, as many as this ring holds, so the
+    /// window of the port spans the change of plan. A frame a whole window old is kept too: it can
+    /// never refuse an event. The count of refusals is kept. It allocates nothing.
+    pub fn copy_from(&mut self, other: &Self) {
+        let skip = other.len.saturating_sub(self.frames.len());
+        self.head = 0;
+        self.len = 0;
+        for frame in other.kept().skip(skip) {
+            self.record(frame);
+        }
+    }
+
+    /// The number of slots of the ring.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The frames kept, oldest first.
+    fn kept(&self) -> impl Iterator<Item = u64> + '_ {
+        let slots = self.frames.len().max(1);
+        (0..self.len).filter_map(move |i| self.frames.get((self.head + i) % slots).copied())
     }
 
     /// Counts events already stored at `offsets` in a block that starts at `block_start` against the
@@ -63,14 +111,18 @@ impl EventRate {
     }
 
     /// Whether an event at `frame` stays within the rate: fewer than `κ` events are kept, or the
-    /// oldest of the `κ` kept is a whole window before `frame`.
+    /// `κ`th newest kept is a whole window before `frame`.
     fn allows(&self, frame: u64) -> bool {
-        if self.len < self.frames.len() {
+        if self.rate == 0 {
+            return false;
+        }
+        if self.len < self.rate {
             return true;
         }
+        let slots = self.frames.len();
         self.frames
-            .get(self.head)
-            .is_some_and(|&oldest| frame.saturating_sub(oldest) >= self.window)
+            .get((self.head + self.len - self.rate) % slots)
+            .is_some_and(|&kth| frame.saturating_sub(kth) >= self.window)
     }
 
     /// Keeps `frame` as the newest event, dropping the oldest when the ring is full.
@@ -132,6 +184,11 @@ impl EventPortState {
     #[must_use]
     pub const fn rate(&self) -> &EventRate {
         &self.rate
+    }
+
+    /// The port's rate, to change: the renderer copies a plan's frames into the next plan's with it.
+    pub const fn rate_mut(&mut self) -> &mut EventRate {
+        &mut self.rate
     }
 
     /// The count and the rate, borrowed apart.

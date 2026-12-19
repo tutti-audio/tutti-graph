@@ -108,12 +108,23 @@ impl Rig {
 
     /// Compiles the topology and sends its instance; frees what the renderer gave back.
     pub(crate) fn commit(&mut self) -> Generation {
+        self.commit_with(&tutti_graph_spec::RateFloors::new())
+    }
+
+    /// As [`commit`](Self::commit), with `floors` under the event sources.
+    pub(crate) fn commit_with(&mut self, floors: &tutti_graph_spec::RateFloors) -> Generation {
         while let Some(old) = self.control.take_back() {
             old.free(&mut self.memory);
         }
         self.generation += 1;
         let generation = Generation::new(self.generation);
-        let plan = compile(&self.topology, &Weights::default(), &Strategy::default()).unwrap();
+        let plan = compile(
+            &self.topology,
+            floors,
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap();
         let instance = Instance::new(
             plan,
             &self.config,
@@ -195,7 +206,13 @@ impl Rig {
 
     /// The instance of the topology as it is, built against the rig's memory.
     pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_memory::AllocError> {
-        let plan = compile(&self.topology, &Weights::default(), &Strategy::default()).unwrap();
+        let plan = compile(
+            &self.topology,
+            &tutti_graph_spec::RateFloors::new(),
+            &Weights::default(),
+            &Strategy::default(),
+        )
+        .unwrap();
         Instance::new(
             plan,
             &self.config,
@@ -203,5 +220,14 @@ impl Rig {
             &mut self.memory,
             Generation::new(0),
         )
+    }
+}
+
+impl Rig {
+    /// Removes the node `key` and its state; a node added again with that key is a new node.
+    pub(crate) fn remove(&mut self, key: NodeKey) {
+        self.topology.remove(key).unwrap();
+        self.nodes.remove(&key);
+        self.metrics.remove(&key);
     }
 }

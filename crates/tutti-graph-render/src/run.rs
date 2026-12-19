@@ -296,13 +296,8 @@ impl<F: Float> Instance<F> {
                 for (value, port) in values.zip(state.ports.iter()) {
                     value.set_len(port.len());
                 }
-                let refused: u64 = state.ports.iter().map(|port| port.rate().refused()).sum();
-                if refused > state.counted {
-                    node.writers.refused_events.add(refused - state.counted);
-                    state.counted = refused;
-                }
             }
-            Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
+            Fused::Panicked(payload) => {
                 let record = match payload.site() {
                     Some(site) => Record::from_panic("tutti_graph", &site),
                     None => Record::new(Level::ERROR, "tutti_graph", "a node panicked"),
@@ -310,17 +305,27 @@ impl<F: Float> Instance<F> {
                 tutti_rt_log::log(record);
                 node.writers.panicked.set(true);
                 node.at_rest = false;
-                // The first payload is kept, so the audio thread frees none; a second cannot come,
-                // as the fuse runs a node's body only until it panics once.
-                if node.payload.is_none() {
-                    node.payload = Some(payload);
-                }
+                // The payload is kept, so the audio thread frees none.
+                node.payload = Some(payload);
+                Self::silence_outputs(call);
+            }
+            // A second panic needs a second call of the node at once, which the node's cell
+            // refuses: the cell panics by name before the body runs. The payload is kept beside
+            // the first, never freed here.
+            Fused::AlsoPanicked(payload) => {
+                node.later_payload = Some(payload);
                 Self::silence_outputs(call);
             }
             Fused::Skipped => {
                 node.at_rest = false;
                 Self::silence_outputs(call);
             }
+        }
+        // The events a push refused count whether or not the call returned.
+        let refused: u64 = state.ports.iter().map(|port| port.rate().refused()).sum();
+        if refused > state.counted {
+            node.writers.refused_events.add(refused - state.counted);
+            state.counted = refused;
         }
         // The records the node logged, and its panic's, go into the participant's channel.
         participant.sender.flush(call.key.get(), block.start.get());
@@ -398,7 +403,8 @@ impl<F: Float> Instance<F> {
             let total = (len + events.len()).min(slots.len());
             let (mut a, mut b) = (len, events.len());
             let mut at = total;
-            while at > 0 {
+            // Once the input is merged, the earlier events below `at` are already in place.
+            while at > 0 && b > 0 {
                 at -= 1;
                 let from_input = match (a.checked_sub(1), b.checked_sub(1)) {
                     (Some(i), Some(j)) => match (slots.get(i), events.get(j)) {

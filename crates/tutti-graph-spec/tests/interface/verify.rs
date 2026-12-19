@@ -74,22 +74,27 @@ fn event_line_s() -> Port<tutti_graph_node::EventSource> {
 #[test]
 fn a_correct_plan_is_accepted() {
     let (topology, draft) = diamond();
-    let plan = Plan::verify(&topology, draft.clone()).unwrap();
+    let plan = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap();
     assert_eq!(plan.draft(), &draft);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
 fn a_correct_plan_in_another_order_within_a_stage_is_accepted() {
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| stages[1].reverse());
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
 fn the_outputs_of_every_kind_are_accepted() {
     let (topology, draft, _) = outputs();
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -103,7 +108,12 @@ fn an_empty_graph_has_the_empty_plan() {
         TaskGraph::default(),
         tutti_graph_spec::Storage::new(Arena::new(0, []), Arena::new(0, [])),
     );
-    Plan::verify(&crate::fixture::new_graph(), draft).unwrap();
+    Plan::verify(
+        &crate::fixture::new_graph(),
+        &tutti_graph_spec::RateFloors::new(),
+        draft,
+    )
+    .unwrap();
 }
 
 // V2, order: a read after its write.
@@ -131,7 +141,12 @@ fn a_read_in_the_same_stage_as_its_write_is_refused() {
         let second = stages.remove(1);
         stages[0].extend(second);
     });
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
@@ -147,7 +162,12 @@ fn a_read_before_its_write_in_one_task_is_refused() {
     // The `Process` of M runs before the sum that writes the value it reads.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| stages[2][0].1.reverse());
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             error,
@@ -188,7 +208,12 @@ fn a_tap_before_the_process_that_feeds_its_line_is_refused() {
         let tap = stages[2][0].1.remove(0);
         stages[0][0].1.push(tap);
     });
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -208,7 +233,7 @@ fn a_tap_after_its_feeder_in_the_feeders_own_task_is_accepted() {
         let tap = stages[2][0].1.remove(1);
         stages[0][0].1.push(tap);
     });
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -220,7 +245,7 @@ fn a_tap_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
     });
     // The new task has an unknown source: the form check refuses it first.
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnknownTaskHead { .. }
     ));
 }
@@ -232,7 +257,7 @@ fn the_priority_is_a_hint_and_any_ranks_are_accepted() {
     draft.tasks = crate::fixture::rebuild(&draft.tasks, |id, task, _| {
         (task, Priority::new(ranks[id.index()]))
     });
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 // V2, order, over a task graph that is not layered.
@@ -253,7 +278,12 @@ fn diamond_with_edges(edges: &[(u32, u32)]) -> (Topology, Draft) {
 fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
     // Without S before B, B reads a0 with nothing that puts it after S's task.
     let (topology, draft) = diamond_with_edges(&[(0, 1), (1, 3), (2, 3)]);
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
@@ -268,20 +298,20 @@ fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
 fn a_path_through_other_tasks_orders_a_data_edge() {
     // S leads to M only by way of A and by way of B: the reads of M need no edge of their own.
     let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3)]);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     // A chain through all four: every pair is ordered by reachability, and the verifier accepts the tasks in a line.
     let (topology, draft) = diamond_with_edges(&[(0, 1), (1, 2), (2, 3)]);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
 fn edges_that_a_transitive_reduction_would_drop_are_accepted() {
     // 0 to 3 is implied by the paths through A and B; it is not a rule of a plan that it be left out.
     let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     // The same edge twice is two entries of `required`, which the table counts.
     let (topology, draft) = diamond_with_edges(&[(0, 1), (0, 2), (1, 3), (2, 3), (1, 3)]);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -296,7 +326,7 @@ fn an_edge_that_goes_the_wrong_way_does_not_order_a_read() {
     reversed.reverse();
     draft.tasks = crate::fixture::task_graph(reversed, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::ReadBeforeWrite { .. }
     ));
 }
@@ -309,7 +339,12 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
         let tap = stages[2][0].1.remove(0);
         stages[1][1].1.push(tap);
     });
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -332,7 +367,7 @@ fn a_tap_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
     b.push(tap);
     tasks[2] = Task::new(B, b);
     draft.tasks = crate::fixture::task_graph(tasks, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 // V3, storage.
@@ -454,7 +489,7 @@ fn an_output_value_is_read_after_the_last_task_so_nothing_is_written_over_it() {
                 })],
             )]);
         });
-        Plan::verify(&topology, draft).unwrap_err()
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err()
     };
     assert_eq!(
         refuse_late_tap(6),
@@ -474,7 +509,7 @@ fn an_output_value_may_take_the_place_of_values_freed_before_it_is_written() {
     // a5 at 0, over a0 (read by A and B) and a3 (read by the sum that precedes M's `Process`).
     let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[5] = 0;
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -493,7 +528,7 @@ fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() 
                     || freed_before(other, value)
             });
             assert_eq!(
-                Plan::verify(&topology, moved).is_ok(),
+                Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), moved).is_ok(),
                 safe,
                 "value {value} to place {place}"
             );
@@ -509,7 +544,7 @@ fn values_may_share_memory_exactly_when_the_edges_of_the_task_graph_order_them()
     let (topology, mut draft) = diamond();
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnorderedOverlap {
             first: any_audio(1),
             second: any_audio(2),
@@ -521,7 +556,7 @@ fn values_may_share_memory_exactly_when_the_edges_of_the_task_graph_order_them()
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     draft.storage.audio.offsets[4] = 8;
     draft.storage.audio.len = 10;
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -540,7 +575,7 @@ fn overlapping_ranges_that_start_at_different_offsets_are_checked() {
     draft.storage.audio.offsets[3] = 6;
     draft.storage.audio.offsets[5] = 8;
     draft.storage.audio.len = 10;
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -559,7 +594,7 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
     let (topology, mut draft) = diamond();
     draft.storage.audio.len = 7;
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::ValueOutsideArena { value, .. } if value == any_audio(5)
     ));
     let error = refuse(|draft| draft.storage.audio.offsets[0] = u32::MAX);
@@ -587,11 +622,16 @@ fn an_event_value_is_as_long_as_its_capacity() {
 fn the_event_values_are_checked_for_overlap_too() {
     // The two sources are in tasks no edge orders: their values may not share slots, whatever their capacities.
     let (topology, draft) = event_sum_draft(12);
-    Plan::verify(&topology, draft.clone()).unwrap();
+    Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap();
     let mut shared = draft;
     shared.storage.events.offsets[1] = 0;
     assert_eq!(
-        Plan::verify(&topology, shared).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), shared).unwrap_err(),
         VerifyError::UnorderedOverlap {
             first: any_event(0),
             second: any_event(1),
@@ -601,7 +641,7 @@ fn the_event_values_are_checked_for_overlap_too() {
     let (topology, mut draft) = event_sum_draft(12);
     draft.storage.events.offsets[2] = 0;
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }
     ));
 }
@@ -613,13 +653,17 @@ fn the_silence_width_is_the_widest_port_or_value_of_the_graph() {
     // The outputs fixture is mono, an output reads silence of width 1, and its values are mono.
     let (topology, draft, _) = outputs();
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap().silence_width(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft)
+            .unwrap()
+            .silence_width(),
         ChannelCount::MONO
     );
     // The diamond is stereo.
     let (topology, draft) = diamond();
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap().silence_width(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft)
+            .unwrap()
+            .silence_width(),
         ChannelCount::STEREO
     );
 }
@@ -976,11 +1020,11 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
 #[test]
 fn a_sum_of_events_holds_the_sum_of_its_inputs() {
     let (topology, draft) = event_sum_draft(12);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     let (topology, draft) = event_sum_draft(8);
     let operation = at(&draft, 1, 0, 0);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::OperationSize {
             at: operation,
             signal: Signal::Event,
@@ -1058,7 +1102,12 @@ fn two_taps_of_one_line_and_length_are_refused() {
         stages[2][0].1.insert(1, second);
     });
     add_audio_value(&mut draft);
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::DuplicateTap {
@@ -1077,7 +1126,7 @@ fn two_taps_of_one_line_and_length_are_refused() {
 #[test]
 fn the_plan_derives_the_arrivals_the_alignment_and_the_lines_of_the_graph() {
     let (topology, draft) = diamond();
-    let plan = Plan::verify(&topology, draft).unwrap();
+    let plan = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     assert_eq!(plan.alignment().get(), Samples::new(256));
     let arrivals: Vec<(u64, usize)> = [S, A, B, M, OUT]
         .into_iter()
@@ -1157,7 +1206,7 @@ fn a_tap_nobody_needs_is_refused() {
     add_audio_value(&mut draft);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::ExtraDelay {
             at: operation,
             line: AnyLineSource::Audio(audio_line_a()),
@@ -1177,7 +1226,7 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
         tap.length = Samples::new(199);
     });
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::MissingDelay {
             line: AnyLineSource::Audio(lines.after_sum),
             length: Samples::new(200)
@@ -1189,7 +1238,7 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
 fn an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it() {
     // O3's tap is on the line of P, whose other wire has no slack: the line is 200 long for it alone.
     let (topology, draft, lines) = outputs();
-    let plan = Plan::verify(&topology, draft).unwrap();
+    let plan = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     let line = plan.audio_lines().get(lines.after_p).unwrap();
     assert_eq!(line.length, Samples::new(200));
     assert_eq!(line.size, ChannelCount::MONO);
@@ -1219,7 +1268,7 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
     ]
     .into();
     assert_eq!(
-        Plan::verify(&topology, wrong).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), wrong).unwrap_err(),
         VerifyError::WrongOutput {
             output: O4,
             expected: Reading::Silence(1),
@@ -1232,10 +1281,10 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
 fn a_tap_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_line() {
     let budget = crate::fixture::LONG;
     let (topology, draft) = budget_draft(budget);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     let (topology, draft) = budget_draft(budget + 1);
     assert!(
-        matches!(Plan::verify(&topology, draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
+        matches!(Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(), VerifyError::TapPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
     );
 }
 
@@ -1406,7 +1455,7 @@ fn an_output_after_a_wait_reads_the_tap_and_not_the_value_it_delays() {
     ]
     .into();
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::WrongOutput {
             output: O1,
             expected: Reading::Value(any_audio(4)),
@@ -1432,7 +1481,7 @@ fn a_sum_that_no_port_has_is_refused() {
     isolate(&mut draft, 0);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
     );
 }
@@ -1443,7 +1492,12 @@ fn the_sum_of_an_output_feeds_its_line_and_each_tap_comes_after_it() {
     let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| stages[1][1].1.reverse());
     let sum = at(&draft, 1, 1, 1);
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::TapBeforeFeeder {
@@ -1466,7 +1520,7 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
     });
     let operation = at(&draft, 1, 1, 0);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::WrongSumInputs {
             at: operation,
             expected: [0, 1].map(any_audio).into(),
@@ -1486,7 +1540,7 @@ fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
         sum.port = Port::new(O2, sum.port.index);
     });
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::MissingSum {
             node: O1,
             port_kind: PortKind::AudioInput,
@@ -1509,7 +1563,7 @@ fn two_sums_of_one_port_are_refused_and_a_sum_of_a_port_with_one_wire_has_no_por
         second.port = first_port;
     });
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::DuplicateSum {
             signal: Signal::Audio,
             ..
@@ -1590,7 +1644,7 @@ fn the_first_failing_check_is_the_error() {
 #[test]
 fn two_ports_with_the_same_wires_have_a_sum_each() {
     let (topology, draft) = crate::fixture::twin_sums();
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
 }
 
 #[test]
@@ -1609,7 +1663,7 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
         .find(|(_, operation)| matches!(operation, Operation::Process(process) if process.node == crate::fixture::TWIN))
         .unwrap();
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::WrongInput {
             at,
             node: crate::fixture::TWIN,
@@ -1654,7 +1708,7 @@ fn a_wide_sum_of_events_passes_the_form_check() {
     let (topology, draft) = with_wide_event_sum(65_536, 65_536 * 16);
     let operation = at(&draft, 2, 0, 0);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
     );
 }
@@ -1667,7 +1721,12 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         let again = stages[1][0].1[2].clone();
         stages[1][0].1.push(again);
     });
-    let error = Plan::verify(&topology, draft.clone()).unwrap_err();
+    let error = Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         VerifyError::DuplicateProcess {

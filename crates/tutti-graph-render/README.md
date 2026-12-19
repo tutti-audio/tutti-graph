@@ -12,6 +12,10 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   the renderer gives the one it replaces back through [`Control::take_back`], whole, and the
   control side frees its ranges with [`Instance::free`]. Once the renderer runs an instance it
   publishes the instance's `Generation`, read with [`Metrics::adopted_generation`].
+- **An event port's rate spans the swap.** Each event source's ring is checked against the plan's
+  push limit and is as large as the port's value, and at adoption the renderer copies into it the
+  frames the same node's port kept in the instance it replaces. A node new to the plan starts
+  empty. So a source never emits its rate on each side of a swap inside one window.
 - **Nothing on the audio thread allocates, frees, locks or waits.** A call's port tables are
   on the stack, a value's memory is borrowed by range, and a node's state is a cell that one
   participant enters at a time.

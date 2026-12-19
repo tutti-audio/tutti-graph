@@ -299,7 +299,7 @@ pub(crate) fn set_stages(draft: &mut Draft, layers: Layers) {
 pub(crate) fn refuse(mutate: impl FnOnce(&mut Draft)) -> tutti_graph_spec::VerifyError {
     let (topology, mut draft) = diamond();
     mutate(&mut draft);
-    Plan::verify(&topology, draft).unwrap_err()
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err()
 }
 
 pub(crate) const P: NodeKey = NodeKey::new(1);

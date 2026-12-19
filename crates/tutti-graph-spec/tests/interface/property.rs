@@ -263,10 +263,14 @@ fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
 
 /// The audio delay lines of the graph, which the plan derives: the same for every mutant of `draft`.
 fn lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<AudioSignal> {
-    Plan::verify(topology, draft.clone())
-        .unwrap()
-        .audio_lines()
-        .clone()
+    Plan::verify(
+        topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap()
+    .audio_lines()
+    .clone()
 }
 
 /// Whether the shared-arena simulation gives the serial result under every order the task graph allows.
@@ -335,7 +339,11 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
         for _ in 0..=rng.below(3) {
             mutate(&mut draft, &mut rng);
         }
-        match Plan::verify(&topology, draft.clone()) {
+        match Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone(),
+        ) {
             Ok(_) => {
                 accepted += 1;
                 assert!(
@@ -357,7 +365,14 @@ fn the_simulator_sees_a_clobber() {
     let (topology, mut draft) = diamond();
     let lines = lines_of(&topology, &draft);
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
-    assert!(Plan::verify(&topology, draft.clone()).is_err());
+    assert!(
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone()
+        )
+        .is_err()
+    );
     assert!(!agrees(&draft, &lines));
 }
 
@@ -370,6 +385,13 @@ fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
         let tap = stages[2][0].1.remove(0);
         stages[0][0].1.push(tap);
     });
-    assert!(Plan::verify(&topology, draft.clone()).is_err());
+    assert!(
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone()
+        )
+        .is_err()
+    );
     assert!(!agrees(&draft, &lines));
 }

@@ -7,6 +7,7 @@ use assert_no_alloc::AllocDisabler;
 static ALLOC: AllocDisabler = AllocDisabler;
 
 mod calls;
+mod carry;
 mod events;
 mod in_place;
 mod memory;

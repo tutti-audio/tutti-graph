@@ -161,7 +161,7 @@ fn a_wire_runs_into_and_out_of_an_in_place_port() {
     let into_out: Vec<_> = topology.audio_sources(Port::new(OUT, out_input)).collect();
     assert_eq!(into_out, [Port::new(N, AudioSource::Mut(n_audio))]);
     // The in-place event port adds 2 to the 4 events that arrive.
-    let rates = topology.event_rates();
+    let rates = topology.event_rates(&tutti_graph_spec::RateFloors::new());
     assert_eq!(rates.sink(Port::new(N, n_events)), Some(Rate::new(4)));
     assert_eq!(rates.source(Port::new(N, n_events)), Some(Rate::new(6)));
 }
@@ -208,7 +208,7 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
 #[test]
 fn a_draft_that_changes_its_wires_values_in_place_is_accepted() {
     let (topology, draft) = chain();
-    let plan = Plan::verify(&topology, draft).unwrap();
+    let plan = Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 }
 
@@ -217,7 +217,12 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
     let (topology, mut draft) = chain();
     draft.program.events = ValueSizes::new([Rate::new(4), Rate::new(5)]);
     assert_eq!(
-        Plan::verify(&topology, draft.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone()
+        )
+        .unwrap_err(),
         VerifyError::ProcessPortSize {
             at: op(&draft, N, 0),
             node: N,
@@ -238,7 +243,12 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
     }]
     .into();
     assert_eq!(
-        Plan::verify(&topology, draft.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone()
+        )
+        .unwrap_err(),
         VerifyError::InPlaceOnOutput {
             at: op(&draft, N, 0),
             value: tutti_graph_spec::ValueId::new(0),
@@ -251,7 +261,7 @@ fn an_in_place_input_and_output_at_different_offsets_are_refused() {
     let (topology, mut draft) = chain();
     draft.storage.audio = Arena::new(4, [0, 2]);
     assert_eq!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::InPlaceOffsets {
             input: any_audio(0),
             output: any_audio(1),
@@ -291,14 +301,24 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     };
     let unordered = with_t(&draft, false);
     assert_eq!(
-        Plan::verify(&topology, unordered.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            unordered.clone()
+        )
+        .unwrap_err(),
         VerifyError::InPlaceInputStillRead {
             at: op(&unordered, N, 0),
             value: any_audio(0),
             reader: op(&unordered, t_key, 0),
         }
     );
-    Plan::verify(&topology, with_t(&draft, true)).unwrap();
+    Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        with_t(&draft, true),
+    )
+    .unwrap();
     // Or N changes a copy, and T reads a0 whenever it likes.
     let mut copied = with_t(&draft, false);
     copied.program.audio = ValueSizes::new([ChannelCount::STEREO; 4]);
@@ -313,7 +333,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
             }),
         );
     });
-    Plan::verify(&topology, copied).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), copied).unwrap();
 }
 
 #[test]
@@ -349,7 +369,12 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
             Storage::new(Arena::new(2, [0, 0]), Arena::new(2, [0, 0])),
         )
     };
-    Plan::verify(&topology, draft(copies.to_vec(), ChannelCount::STEREO)).unwrap();
+    Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft(copies.to_vec(), ChannelCount::STEREO),
+    )
+    .unwrap();
     // A copy of silence narrower than the port does not fit the port's buffer.
     let mut narrow = copies.to_vec();
     narrow[0] = Operation::DuplicateAudio(Duplicate {
@@ -358,7 +383,12 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     });
     let narrow = draft(narrow, ChannelCount::MONO);
     assert_eq!(
-        Plan::verify(&topology, narrow.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            narrow.clone()
+        )
+        .unwrap_err(),
         VerifyError::InPlaceSize {
             at: op(&narrow, N, 2),
             node: N,
@@ -386,7 +416,12 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         });
     });
     assert_eq!(
-        Plan::verify(&topology, wrong.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            wrong.clone()
+        )
+        .unwrap_err(),
         VerifyError::WrongInput {
             at: op(&wrong, N, 3),
             node: N,
@@ -410,7 +445,12 @@ fn a_copy_no_in_place_port_reads_is_refused() {
         }));
     });
     assert_eq!(
-        Plan::verify(&topology, draft.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            draft.clone()
+        )
+        .unwrap_err(),
         VerifyError::UnclaimedCopy {
             at: op(&draft, N, 1)
         }
@@ -538,14 +578,24 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     edit(&mut draft, S, |list| {
         process_of(list).events = PortValues::new([], [event_value(0)], [])
     });
-    Plan::verify(&topology, draft.clone()).unwrap();
+    Plan::verify(
+        &topology,
+        &tutti_graph_spec::RateFloors::new(),
+        draft.clone(),
+    )
+    .unwrap();
     // Changing a0 itself in place would change what S's line holds.
     let mut direct = draft.clone();
     edit(&mut direct, N, |list| {
         process_of(list).audio.in_place = [in_place(0, 2)].into()
     });
     assert_eq!(
-        Plan::verify(&topology, direct.clone()).unwrap_err(),
+        Plan::verify(
+            &topology,
+            &tutti_graph_spec::RateFloors::new(),
+            direct.clone()
+        )
+        .unwrap_err(),
         VerifyError::InPlaceOnLine {
             at: op(&direct, N, 2),
             value: any_audio(0),
@@ -597,11 +647,11 @@ fn beside(added: u32) -> (Topology, Draft) {
 #[test]
 fn a_value_of_no_units_overlaps_nothing() {
     let (topology, draft) = beside(0);
-    Plan::verify(&topology, draft).unwrap();
+    Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap();
     // The same place for a value of one slot is an overlap.
     let (topology, draft) = beside(1);
     assert!(matches!(
-        Plan::verify(&topology, draft).unwrap_err(),
+        Plan::verify(&topology, &tutti_graph_spec::RateFloors::new(), draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }
     ));
 }
