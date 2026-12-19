@@ -15,6 +15,10 @@ exclude.workspace = true
 # The pool's threads, the global allocator and `std::thread::available_parallelism`: the crate needs std.
 std-only = true
 
+[lib]
+# The unit-test harness does not take criterion's flags, so `cargo bench` skips the library.
+bench = false
+
 [lints]
 workspace = true
 
@@ -57,10 +61,24 @@ thread-priority.workspace = true
 assert_no_alloc.workspace = true
 # A subscriber the tests install, to read the level the drain follows.
 tracing.workspace = true
+# The benches in `benches/`.
+criterion.workspace = true
 
 [[test]]
 name = "graph"
 path = "tests/graph/main.rs"
+
+[[bench]]
+name = "render"
+harness = false
+
+[[bench]]
+name = "commit"
+harness = false
+
+[[bench]]
+name = "adopt"
+harness = false
 
 [package.metadata.docs.rs]
 all-features = true
