@@ -106,3 +106,54 @@ fn a_ring_past_its_capacity_counts_what_it_refused() {
     assert_eq!(log.drain_with(|_| {}), 2);
     assert_eq!(log.lost().ring_full, 3);
 }
+
+/// Adds under `key` a mono source that logs five distinct warnings in each call: one more than a call's batch holds.
+fn five_distinct_warnings(
+    graph: &mut tutti_graph::Graph<f32>,
+    key: u64,
+) -> Port<tutti_graph::AudioOutput> {
+    assert_eq!(tutti_rt_log::BATCH_CAPACITY, 4);
+    let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    graph
+        .add(
+            NodeKey::new(key),
+            Prepared::new(declaration, move |io| {
+                tutti_rt_log::warn!(channel = 0u32, "first");
+                tutti_rt_log::warn!(channel = 1u32, "second");
+                tutti_rt_log::warn!(channel = 2u32, "third");
+                tutti_rt_log::warn!(channel = 3u32, "fourth");
+                tutti_rt_log::warn!(channel = 4u32, "fifth");
+                let (_, mut outputs) = io.audio();
+                outputs.get_mut(out).plane_mut(0).fill(0.0);
+            }),
+        )
+        .unwrap();
+    Port::new(NodeKey::new(key), out)
+}
+
+#[test]
+fn a_fifth_distinct_record_in_one_node_call_is_counted_lost() {
+    let (mut graph, mut renderer, mut log) = graph();
+    log.set_max_level(Some(LevelFilter::WARN));
+    let source = five_distinct_warnings(&mut graph, 1);
+    speaker(&mut graph, 9, source);
+    graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    let mut channels = Vec::new();
+    let arrived = log.drain_with(|record| channels.push(record.fields()[0].1));
+    assert_eq!(arrived, tutti_rt_log::BATCH_CAPACITY);
+    assert_eq!(
+        channels,
+        (0..tutti_rt_log::BATCH_CAPACITY as u32)
+            .map(tutti_rt_log::Value::from)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(log.lost().batch_full, 1);
+    assert_eq!(log.lost().ring_full, 0);
+    // The count is cumulative: a second block loses one more and nothing resets it on read.
+    render(&mut renderer, BLOCK, 9);
+    assert_eq!(log.drain_with(|_| {}), tutti_rt_log::BATCH_CAPACITY);
+    assert_eq!(log.lost().batch_full, 2);
+    assert_eq!(log.lost().ring_full, 0);
+}

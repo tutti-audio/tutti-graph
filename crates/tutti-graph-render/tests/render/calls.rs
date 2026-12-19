@@ -290,3 +290,97 @@ fn each_output_is_lent_at_the_offset_of_its_block_in_the_call() {
     });
     assert_eq!(lent, [(0, BLOCK), (BLOCK, BLOCK), (BLOCK * 2, 5)]);
 }
+
+#[test]
+fn a_render_after_a_caught_panic_allocates_nothing_and_the_node_reads_silence() {
+    for workers in [0, 2] {
+        let mut rig = Rig::new(workers);
+        let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+        let [out] = declaration.audio_outputs().indices().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let node = rig.add(
+            4,
+            declaration,
+            FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+                // What the node wrote before it panicked, or writes if it is called again, is a one.
+                let (_, mut outputs) = io.audio();
+                outputs.get_mut(out).plane_mut(0).fill(1.0);
+                if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                    panic!("the first call panics");
+                }
+            }),
+        );
+        let output = rig.output(9, ChannelMap::MONO);
+        rig.audio(Port::new(node, out), output);
+        rig.commit();
+        // The block of the panic makes its record and keeps the payload, so it is not under the gate.
+        let seen = rig.render(BLOCK);
+        assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
+        assert!(rig.node(node).panicked(), "{workers} workers");
+        for block in 0..4 {
+            let mut silent = true;
+            let renderer = &mut rig.renderer;
+            assert_no_alloc::assert_no_alloc(|| {
+                renderer.render(tutti_units::Samples::new(BLOCK), |_, _, planes| {
+                    silent &= planes.plane(0).iter().all(|x| x.to_bits() == 0);
+                });
+            });
+            assert!(silent, "block {block}, {workers} workers");
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "{workers} workers");
+        assert!(rig.node(node).panicked(), "{workers} workers");
+    }
+}
+
+#[test]
+fn a_node_that_logs_through_the_renderer_allocates_nothing_and_its_records_reach_the_drain() {
+    const BLOCKS: usize = 4;
+    for workers in [0, 2] {
+        let mut rig = Rig::new(workers);
+        let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+        let [out] = declaration.audio_outputs().indices().unwrap();
+        let node = rig.add(
+            6,
+            declaration,
+            FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+                // One record logged twice in a call, which count as one with a repeat, and a distinct one.
+                for _ in 0..2 {
+                    tutti_rt_log::warn!(port = 3u64, "a repeated warning");
+                }
+                tutti_rt_log::info!(port = 4u64, "a distinct note");
+                let (_, mut outputs) = io.audio();
+                outputs.get_mut(out).plane_mut(0).fill(0.0);
+            }),
+        );
+        let output = rig.output(9, ChannelMap::MONO);
+        rig.audio(Port::new(node, out), output);
+        rig.commit();
+        // The block that adopts the instance is under the gate too.
+        for _ in 0..BLOCKS {
+            rig.render_without_allocating(BLOCK);
+        }
+        let records = rig.records();
+        assert_eq!(records.len(), 2 * BLOCKS, "{workers} workers: {records:?}");
+        let warnings: Vec<_> = records
+            .iter()
+            .filter(|record| record.message() == "a repeated warning")
+            .collect();
+        let notes = records
+            .iter()
+            .filter(|record| record.message() == "a distinct note")
+            .count();
+        assert_eq!(
+            (warnings.len(), notes),
+            (BLOCKS, BLOCKS),
+            "{workers} workers"
+        );
+        assert!(warnings.iter().all(|record| record.repeats() == 1));
+        assert!(records.iter().all(|record| record.source() == node.get()));
+        let times: Vec<u64> = warnings.iter().map(|record| record.time()).collect();
+        let blocks: Vec<u64> = (0..BLOCKS as u64)
+            .map(|block| block * BLOCK as u64)
+            .collect();
+        assert_eq!(times, blocks, "{workers} workers");
+    }
+}

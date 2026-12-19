@@ -532,3 +532,113 @@ fn an_audio_line_of_a_new_width_starts_silent() {
         .collect();
     assert_eq!(seen, [expected.clone(), expected]);
 }
+
+/// A rig whose source pushes at most `rate` events a block to a sink that waits `length` frames for a node of that
+/// latency: a delay of `length` frames on the event wire. With a `length` of 0 the wire waits nothing and has no line.
+fn event_line_rig(rate: u32, length: usize) -> Rig {
+    let mut rig = Rig::new(0);
+    let declaration = declare()
+        .audio_output(ChannelMap::MONO)
+        .event_output(FixedRate::new(rate).unwrap())
+        .build()
+        .unwrap();
+    let [audio] = declaration.audio_outputs().indices().unwrap();
+    let [events] = declaration.event_outputs().indices().unwrap();
+    let source = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(audio).plane_mut(0).fill(0.0);
+        }),
+    );
+    let declaration = Declaration::builder()
+        .latency(Latency::new(Samples::new(length)).unwrap())
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [late_in] = declaration.audio_inputs().indices().unwrap();
+    let [late_out] = declaration.audio_outputs().indices().unwrap();
+    let late = rig.add(
+        2,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(late_out).plane_mut(0).fill(0.0);
+        }),
+    );
+    let declaration = declare()
+        .audio_input(ChannelMap::MONO)
+        .event_input()
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [sink_audio] = declaration.audio_inputs().indices().unwrap();
+    let [sink_events] = declaration.event_inputs().indices().unwrap();
+    let [sink_out] = declaration.audio_outputs().indices().unwrap();
+    let sink = rig.add(
+        3,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(sink_out).plane_mut(0).fill(0.0);
+        }),
+    );
+    rig.audio(Port::new(source, audio), Port::new(late, late_in));
+    rig.audio(Port::new(late, late_out), Port::new(sink, sink_audio));
+    rig.event(Port::new(source, events), Port::new(sink, sink_events));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(sink, sink_out), output);
+    rig
+}
+
+/// The bytes the memory takes to build the instance of `event_line_rig(rate, length)`.
+fn bytes_of_event_line_rig(rate: u32, length: usize) -> usize {
+    let mut rig = event_line_rig(rate, length);
+    let before = rig.memory().allocated();
+    let instance = rig.build().unwrap();
+    let taken = rig.memory().allocated() - before;
+    assert!(instance.free(rig.memory()).is_ok());
+    taken
+}
+
+/// An event line holds `rate * (ceil(length / block) + 1)` slots, however long the line: with a rate of 64 the slots
+/// fill whole 64-byte units whatever one slot takes, so the bytes a line takes beyond a wire of no delay are `slots`
+/// slots exactly, and one slot is what a step of 64 slots adds.
+#[test]
+fn an_event_line_has_rate_times_the_blocks_it_spans_plus_one_slots() {
+    const RATE: u32 = 64;
+    assert_eq!(BLOCK, 16);
+    let none = bytes_of_event_line_rig(RATE, 0);
+    let bytes = |length| bytes_of_event_line_rig(RATE, length);
+    // From 1 to 16 frames the line spans one block: 2 * 64 slots; to 32 frames two blocks: 3 * 64; to 48: 4 * 64.
+    let one_block = bytes(1) - none;
+    let two_blocks = bytes(20) - none;
+    assert_eq!(bytes(16) - none, one_block);
+    assert_eq!(bytes(32) - none, two_blocks);
+    assert_eq!(bytes(33) - none, bytes(48) - none);
+    // A step of one block adds `RATE` slots, which fixes the size of a slot.
+    let slot_bytes = (bytes(33) - bytes(32)) / RATE as usize;
+    assert_eq!((bytes(33) - bytes(32)) % RATE as usize, 0);
+    assert!(slot_bytes > 0);
+    assert_eq!(one_block, 2 * RATE as usize * slot_bytes);
+    assert_eq!(two_blocks, 3 * RATE as usize * slot_bytes);
+    assert_eq!(bytes(33) - none, 4 * RATE as usize * slot_bytes);
+    assert_eq!(bytes(64) - none, 5 * RATE as usize * slot_bytes);
+    assert_eq!(bytes(65) - none, 6 * RATE as usize * slot_bytes);
+}
+
+/// A rate far past any ceiling a line once had is placed: the line takes its slots, and nothing refuses it.
+#[test]
+fn an_event_line_of_a_rate_of_a_million_is_placed() {
+    const RATE: u32 = 1 << 20;
+    let none = bytes_of_event_line_rig(RATE, 0);
+    let one_block = bytes_of_event_line_rig(RATE, 16) - none;
+    let two_blocks = bytes_of_event_line_rig(RATE, 17) - none;
+    // A line spanning one more block holds RATE more slots.
+    let slot_bytes = (two_blocks - one_block) / RATE as usize;
+    assert!(slot_bytes > 0);
+    assert_eq!(one_block, 2 * RATE as usize * slot_bytes);
+    assert_eq!(two_blocks, 3 * RATE as usize * slot_bytes);
+}

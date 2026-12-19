@@ -4,7 +4,7 @@ use crate::nodes::{Counter, Gain, Meeting, Threads};
 use crate::rig::{audio_wire, declaration_of, graph_f64, key, speaker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tutti_graph::{ChannelMap, CommitError, Generation, Graph, Node, Port, Samples};
+use tutti_graph::{ChannelMap, CommitError, Generation, Graph, Node, Port, Renderer, Samples};
 
 /// The most turns a loop below takes before the test fails: it only guards a hang.
 const TURNS: usize = 10_000_000;
@@ -133,4 +133,109 @@ fn workers_really_join_a_block() {
     renderer.render(Samples::new(64), |_, _, _| {});
     let count = threads.lock().unwrap().len();
     assert!(count >= 2, "tasks ran on {count} thread(s)");
+}
+
+/// The bytes the graph holds right after each of `rounds` commits that replace the source by one of the same shape and
+/// are each adopted by one render before the next, with no `collect` between: after the commit that sends an instance, the
+/// memory holds the running instance and that one, and the drain before the send has freed the one the renderer gave back.
+fn bytes_after_each_commit(rounds: usize) -> (usize, Vec<usize>) {
+    let (mut graph, mut renderer, _log) = crate::rig::graph();
+    let output = graph.add_output(key(9), ChannelMap::MONO).unwrap();
+    let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+    graph
+        .connect(tutti_graph::Wire::audio(source, output))
+        .unwrap();
+    graph.commit().unwrap();
+    crate::rig::render(&mut renderer, crate::rig::BLOCK, 9);
+    graph.collect();
+    let one = graph.memory().allocated();
+    let mut after = Vec::new();
+    for _ in 0..rounds {
+        graph.remove(key(1)).unwrap();
+        let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+        graph
+            .connect(tutti_graph::Wire::audio(source, output))
+            .unwrap();
+        graph.commit().unwrap();
+        after.push(graph.memory().allocated());
+        crate::rig::render(&mut renderer, crate::rig::BLOCK, 9);
+    }
+    (one, after)
+}
+
+#[test]
+fn a_commit_frees_the_instances_the_renderer_gave_back_before_it_builds_the_next() {
+    let (one, after) = bytes_after_each_commit(6);
+    assert!(one > 0);
+    // The running instance and the one just sent, and not the ones before them.
+    assert_eq!(after, [2 * one; 6]);
+}
+
+/// Commits that race renders on another thread are each adopted, and once the last is adopted and the graph has collected,
+/// the memory holds the one instance the renderer runs: none the renderer gave back was left in the queue or freed twice.
+#[test]
+fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
+    const ROUNDS: usize = 300;
+    let (mut graph, mut renderer, _log) = crate::rig::graph();
+    let output = graph.add_output(key(9), ChannelMap::MONO).unwrap();
+    let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+    graph
+        .connect(tutti_graph::Wire::audio(source, output))
+        .unwrap();
+    graph.commit().unwrap();
+    crate::rig::render(&mut renderer, crate::rig::BLOCK, 9);
+    graph.collect();
+    let one = graph.memory().allocated();
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let audio = std::thread::spawn(move || {
+        let mut heard = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            heard.extend(crate::rig::render(&mut renderer, crate::rig::BLOCK, 9));
+        }
+        (renderer, heard)
+    });
+    let mut last = graph.commit().unwrap();
+    for _ in 0..ROUNDS {
+        graph.remove(key(1)).unwrap();
+        let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+        graph
+            .connect(tutti_graph::Wire::audio(source, output))
+            .unwrap();
+        let ticket = loop_commit(&mut graph, &audio);
+        assert!(ticket != last && ticket.has_reached(last));
+        last = ticket;
+    }
+    for _ in 0..TURNS {
+        if graph.is_adopted(last) {
+            break;
+        }
+        assert!(!audio.is_finished(), "the renderer ended before it adopted");
+        std::thread::yield_now();
+    }
+    assert!(graph.is_adopted(last));
+    done.store(true, Ordering::Release);
+    // The renderer stays alive, so the instance it runs is not given back.
+    let (_renderer, heard) = audio.join().unwrap();
+    assert!(heard.iter().all(|value| *value == 0.5));
+    graph.collect();
+    assert_eq!(graph.memory().allocated(), one);
+}
+
+/// Commits, retrying while the renderer has not adopted the previous commit.
+fn loop_commit(
+    graph: &mut Graph<f32>,
+    audio: &std::thread::JoinHandle<(Renderer<f32>, Vec<f32>)>,
+) -> Generation {
+    for _ in 0..TURNS {
+        match graph.commit() {
+            Ok(ticket) => return ticket,
+            Err(CommitError::InFlight) => {
+                assert!(!audio.is_finished(), "the renderer ended before it adopted");
+                std::thread::yield_now();
+            }
+            Err(other) => panic!("the commit failed: {other}"),
+        }
+    }
+    panic!("the renderer never adopted the previous commit");
 }

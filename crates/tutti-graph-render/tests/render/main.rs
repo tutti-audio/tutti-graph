@@ -13,4 +13,5 @@ mod in_place;
 mod lines;
 mod memory;
 mod rig;
+mod schedule;
 mod sums;

@@ -214,3 +214,23 @@ fn an_output_that_arrives_early_waits_for_the_alignment() {
     assert_eq!(slack(101), Some(Samples::new(7)));
     assert_eq!(slack(102), None);
 }
+
+#[test]
+fn removing_a_wire_can_raise_the_slack_of_another_wire() {
+    // 1 (500 frames) feeds 2, which feeds the output 100 beside 3 (600 frames): the wire 2 to 100 waits 600 - 500.
+    let mut topology = nodes(&[500, 0, 600]);
+    link(&mut topology, 1, 2).unwrap();
+    link(&mut topology, 2, 100).unwrap();
+    link(&mut topology, 3, 100).unwrap();
+    let slack_of = |topology: &Topology, from: u64| {
+        topology
+            .timing()
+            .slack(tutti_graph_spec::Site::Wire(wire(topology, from, 100)))
+    };
+    assert_eq!(slack_of(&topology, 2), Some(Samples::new(100)));
+    assert_eq!(slack_of(&topology, 3), Some(Samples::ZERO));
+    // Removing the wire into 2 makes 2 arrive at 0, so its wire into the output waits the whole 600.
+    assert!(topology.disconnect(wire(&topology, 1, 2)).unwrap());
+    assert_eq!(slack_of(&topology, 2), Some(Samples::new(600)));
+    assert_eq!(slack_of(&topology, 3), Some(Samples::ZERO));
+}

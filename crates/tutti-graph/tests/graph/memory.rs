@@ -1,8 +1,43 @@
 //! The memory: what a commit takes, what `collect` gives back, and the limit.
 
-use crate::rig::{BLOCK, constant, graph, render, speaker};
+use crate::rig::{BLOCK, Prepared, constant, declare, graph, render, speaker};
 use tutti_graph::GraphParts;
-use tutti_graph::{AllocError, BuildError, ChannelMap, CommitError, Graph, NodeKey, Wire};
+use tutti_graph::port::{AudioSink, AudioSource};
+use tutti_graph::{
+    AllocError, AudioInput, AudioOutput, BuildError, ChannelMap, CommitError, Graph, NodeKey, Port,
+    Wire,
+};
+
+/// Adds under `key` a mono node of `latency` frames that writes silence, and returns its input and its output.
+fn relay(
+    graph: &mut Graph<f32>,
+    key: u64,
+    latency: usize,
+) -> (Port<AudioInput>, Port<AudioOutput>) {
+    let declaration = declare(latency)
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let key = NodeKey::new(key);
+    graph
+        .add(
+            key,
+            Prepared::new(declaration, move |io| {
+                let (_, mut outputs) = io.audio();
+                outputs.get_mut(out).plane_mut(0).fill(0.0);
+            }),
+        )
+        .unwrap();
+    (Port::new(key, input), Port::new(key, out))
+}
+
+/// The wire between two ports.
+fn audio(from: Port<impl Into<AudioSource>>, to: Port<impl Into<AudioSink>>) -> Wire {
+    Wire::audio(from, to)
+}
 
 #[test]
 fn collect_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go() {
@@ -110,4 +145,95 @@ fn collect_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
     assert!(kept >= capacity && kept < 2 * capacity, "{kept}");
     graph.reserve(4 * capacity).unwrap();
     assert!(graph.memory().capacity() >= kept + 4 * capacity);
+}
+
+#[test]
+fn latencies_that_sum_past_any_memory_are_refused_by_name_and_the_running_plan_stays() {
+    let largest = u32::MAX as usize;
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
+        .workers(0)
+        .memory_limit(64 * 1024)
+        .max_block(crate::rig::BLOCK)
+        .build()
+        .unwrap();
+    let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+    let near = constant(&mut graph, 3, 0, 0.5);
+    graph.connect(Wire::audio(near, output)).unwrap();
+    let ticket = graph.commit().unwrap();
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
+    assert!(graph.is_adopted(ticket));
+    // Two chained nodes of the largest latency: the wire of the near source waits twice that, past any memory.
+    let far = constant(&mut graph, 1, largest, 0.25);
+    let (into_relay, from_relay) = relay(&mut graph, 2, largest);
+    graph.connect(audio(far, into_relay)).unwrap();
+    graph.connect(audio(from_relay, output)).unwrap();
+    let refused = graph.commit();
+    assert!(
+        matches!(
+            refused,
+            Err(CommitError::Build(BuildError::Alloc(
+                AllocError::NoRoom { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert!(graph.memory().capacity() <= 64 * 1024);
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
+    // The edit waits: removing both far nodes commits.
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.remove(NodeKey::new(2)).unwrap();
+    assert!(graph.commit().is_ok());
+}
+
+#[test]
+fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_and_the_wire_back_commits()
+ {
+    const LIMIT: usize = 2 * 1024;
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
+        .workers(0)
+        .memory_limit(LIMIT)
+        .max_block(crate::rig::BLOCK)
+        .build()
+        .unwrap();
+    let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+    // A source of 500 frames feeds a relay, which meets a source of 600 frames at the output:
+    // the relay's wire waits 100 frames.
+    let slow = constant(&mut graph, 1, 500, 0.25);
+    let (into_relay, from_relay) = relay(&mut graph, 2, 0);
+    let late = constant(&mut graph, 3, 600, 0.5);
+    let feed = audio(slow, into_relay);
+    graph.connect(feed).unwrap();
+    graph.connect(audio(from_relay, output)).unwrap();
+    graph.connect(audio(late, output)).unwrap();
+    let ticket = graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    assert!(graph.is_adopted(ticket));
+    // Removing the wire into the relay makes the relay's wire wait 600 frames: more than the limit holds.
+    assert!(graph.disconnect(feed).unwrap());
+    let refused = graph.commit();
+    assert!(
+        matches!(
+            refused,
+            Err(CommitError::Build(BuildError::Alloc(
+                AllocError::NoRoom { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert!(graph.memory().capacity() <= LIMIT);
+    render(&mut renderer, BLOCK, 9);
+    assert!(graph.is_adopted(ticket));
+    // The wire back brings the graph under the limit again.
+    graph.connect(feed).unwrap();
+    assert!(graph.commit().is_ok());
 }
