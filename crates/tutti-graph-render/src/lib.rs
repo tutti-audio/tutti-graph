@@ -15,6 +15,7 @@
 
 mod instance;
 mod line;
+mod log;
 mod node;
 mod renderer;
 mod run;
@@ -22,5 +23,6 @@ mod value;
 
 pub use instance::{BuildError, Instance};
 pub use line::LineStorage;
+pub use log::LogDrain;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use renderer::{Control, Metrics, Renderer};

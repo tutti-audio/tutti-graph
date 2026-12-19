@@ -1,13 +1,14 @@
 //! [`Renderer`], the audio half of a graph, and [`Control`], the control side's end of it.
 
 use crate::instance::Instance;
+use crate::log::LogDrain;
 use crate::run::{Block, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
 use tutti_graph_node::RenderConfig;
 use tutti_graph_pool::{Locals, ThreadPool};
 use tutti_graph_spec::NodeKey;
-use tutti_rt_log::{MaxLevel, Receiver};
+use tutti_rt_log::{LevelFilter, MaxLevel};
 use tutti_rt_metrics::{Gauge, GaugeWriter, SharedCounter, gauge};
 use tutti_rt_seqlock::Generation;
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
@@ -42,12 +43,11 @@ impl<F: Float> core::fmt::Debug for Renderer<F> {
     }
 }
 
-/// The control side's end of a [`Renderer`]: it sends instances, takes the replaced ones back,
-/// reads the renderer's metrics and drains the records its nodes log.
+/// The control side's end of a [`Renderer`]: it sends instances, takes the replaced ones back and
+/// reads the renderer's metrics.
 pub struct Control<F: Float> {
     sender: SlotSender<Box<Instance<F>>>,
     metrics: Metrics,
-    logs: Box<[Receiver]>,
 }
 
 impl<F: Float> core::fmt::Debug for Control<F> {
@@ -97,18 +97,20 @@ impl Metrics {
 }
 
 impl<F: Float> Renderer<F> {
-    /// A renderer that runs over `pool`, for blocks of `config`, and its control end.
+    /// A renderer that runs over `pool`, for blocks of `config`, its control end, and the drain of
+    /// the records its nodes log.
     ///
-    /// Each participant of the pool logs into a channel of `log_capacity` records, at the level
-    /// `max_level` holds when a block starts. The renderer has no instance until the control end
-    /// sends one; a block it renders before that has no output.
+    /// Each participant of the pool logs into a ring of `log_capacity` records, at the level the
+    /// drain sets, read when a block starts; until the first drain it is
+    /// [`LevelFilter::current`]. The renderer has no instance until the control end sends one; a
+    /// block it renders before that has no output.
     #[must_use]
     pub fn new(
         pool: ThreadPool,
         config: RenderConfig,
-        max_level: Arc<MaxLevel>,
         log_capacity: usize,
-    ) -> (Self, Control<F>) {
+    ) -> (Self, Control<F>, LogDrain) {
+        let max_level = Arc::new(MaxLevel::new(LevelFilter::current()));
         let (sender, receiver) = slot();
         let mut logs = Vec::with_capacity(pool.participants());
         let participants = pool.locals(|| {
@@ -133,7 +135,7 @@ impl<F: Float> Renderer<F> {
             receiver,
             pool,
             participants,
-            max_level,
+            max_level: Arc::clone(&max_level),
             config,
             frame: Frame::new(0),
             blocks: 0,
@@ -142,12 +144,9 @@ impl<F: Float> Renderer<F> {
             skipped,
             lost_line_events,
         };
-        let control = Control {
-            sender,
-            metrics,
-            logs: logs.into_boxed_slice(),
-        };
-        (renderer, control)
+        let control = Control { sender, metrics };
+        let drain = LogDrain::new(logs, max_level);
+        (renderer, control, drain)
     }
 
     /// Renders `frames` frames, as blocks of at most the largest block of the configuration.
@@ -221,6 +220,12 @@ impl<F: Float> Control<F> {
         self.sender.send(instance)
     }
 
+    /// Whether an instance sent is not yet adopted: a send is refused until it is.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.sender.is_pending()
+    }
+
     /// An instance the renderer gave back: one it replaced, or each one it had once it is dropped.
     pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
         self.sender.take_back().map(|returned| match returned {
@@ -234,10 +239,5 @@ impl<F: Float> Control<F> {
     #[must_use]
     pub const fn metrics(&self) -> &Metrics {
         &self.metrics
-    }
-
-    /// The channels the participants' records arrive in, one per participant.
-    pub fn log_receivers(&mut self) -> &mut [Receiver] {
-        &mut self.logs
     }
 }

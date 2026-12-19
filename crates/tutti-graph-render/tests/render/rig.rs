@@ -1,7 +1,6 @@
 //! A graph built on the public API: a topology, its nodes' states, the memory and the renderer.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSource};
@@ -9,10 +8,10 @@ use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
 use tutti_graph_plan::{Strategy, Weights, compile};
 use tutti_graph_pool::ThreadPoolBuilder;
 use tutti_graph_render::{
-    Control, Instance, LineStorage, NodeHandle, NodeMetrics, NodeState, Renderer,
+    Control, Instance, LineStorage, LogDrain, NodeHandle, NodeMetrics, NodeState, Renderer,
 };
 use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
-use tutti_rt_log::{LevelFilter, MaxLevel, Record};
+use tutti_rt_log::{LevelFilter, Record};
 use tutti_rt_seqlock::Generation;
 use tutti_units::{SampleRate, Samples};
 
@@ -36,6 +35,7 @@ pub(crate) struct Rig {
     lines: LineStorage<f32>,
     pub(crate) renderer: Renderer<f32>,
     pub(crate) control: Control<f32>,
+    log: LogDrain,
     config: RenderConfig,
     generation: u32,
 }
@@ -61,8 +61,8 @@ impl Rig {
             })
             .build()
             .unwrap();
-        let level = Arc::new(MaxLevel::new(LevelFilter::TRACE));
-        let (renderer, control) = Renderer::new(pool, config(), level, 64);
+        let (renderer, control, mut log) = Renderer::new(pool, config(), 64);
+        log.set_max_level(Some(LevelFilter::TRACE));
         Self {
             topology: Topology::new(),
             nodes: BTreeMap::new(),
@@ -71,6 +71,7 @@ impl Rig {
             lines: LineStorage::new(),
             renderer,
             control,
+            log,
             config: config(),
             generation: 0,
         }
@@ -164,13 +165,11 @@ impl Rig {
         assert_no_alloc::assert_no_alloc(|| renderer.render(Samples::new(frames), |_, _, _| {}));
     }
 
-    /// Every record the participants' channels hold.
+    /// Every record waiting in the drain.
     pub(crate) fn records(&mut self) -> Vec<Record> {
-        self.control
-            .log_receivers()
-            .iter_mut()
-            .flat_map(|receiver| receiver.try_iter().collect::<Vec<_>>())
-            .collect()
+        let mut records = Vec::new();
+        self.log.drain_with(|record| records.push(*record));
+        records
     }
 
     pub(crate) fn node(&self, key: NodeKey) -> &NodeMetrics {

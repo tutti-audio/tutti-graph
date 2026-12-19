@@ -38,6 +38,8 @@ tutti-graph-node = { path = "crates/tutti-graph-node", version = "0.1.0" }
 tutti-graph-spec = { path = "crates/tutti-graph-spec", version = "0.1.0" }
 tutti-graph-memory = { path = "crates/tutti-graph-memory", version = "0.1.0" }
 tutti-graph-pool = { path = "crates/tutti-graph-pool", version = "0.1.0" }
+tutti-graph-plan = { path = "crates/tutti-graph-plan", version = "0.1.0" }
+tutti-graph-render = { path = "crates/tutti-graph-render", version = "0.1.0" }
 #
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same revision of each upstream, or its types do not unify.
@@ -64,6 +66,8 @@ arrayvec = { version = "0.7.6", default-features = false }
 thiserror = { version = "2", default-features = false }
 # The pool's default clock: std's `Instant` on native targets, `performance.now()` on the web.
 web-time = "1.1.0"
+# The real-time priority a worker of the graph asks for.
+thread-priority = "3.1.1"
 # The loom models of the pool; a dev-dependency under `cfg(loom)`.
 loom = "0.7.3"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

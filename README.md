@@ -26,7 +26,7 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 | 1 | `tutti-graph-spec` | The IR (`Topology`: the nodes and wires, and its edits), the `Plan` and the verifier. | built |
 | 2 | `tutti-graph-plan` | The compiler from a `Topology` to a verified plan: pure functions, no I/O, no thread, no `unsafe`. | built |
 | 2 | `tutti-graph-render` | The renderer: runs a verified plan block by block over the pool, with no allocation, lock or wait on the audio thread. | built |
-| 3 | `tutti-graph` | The library's front: `Graph<F>`, the control half an application adds, connects, removes and commits through, and `Graph::builder()`, which makes it with its audio half, the `Renderer`. | not yet built |
+| 3 | `tutti-graph` | The library's front: `Graph<F>`, the control half an application adds, connects, removes and commits through, and `Graph::builder()`, which makes it with its audio half, the `Renderer`, and the `LogDrain` of what nodes log. | built |
 
 Every graph crate but the pool and the memory carries `#![forbid(unsafe_code)]`.
 

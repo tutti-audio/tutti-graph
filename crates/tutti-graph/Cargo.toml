@@ -1,0 +1,61 @@
+[package]
+name = "tutti-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The control half of a tutti audio graph: edits a topology of nodes and wires, compiles and verifies each commit into a plan, and hands it to the renderer without stopping the audio"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "real-time", "graph", "dsp"]
+categories = ["multimedia::audio", "concurrency"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# The pool's threads, the global allocator and `std::thread::available_parallelism`: the crate needs std.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Node`, `RenderConfig` and the declarations of the nodes.
+tutti-graph-node.workspace = true
+# `Topology`, its edits, `Plan` and the rate floors.
+tutti-graph-spec.workspace = true
+# The compiler from a topology to a verified plan.
+tutti-graph-plan.workspace = true
+# The renderer, the instances it runs and the drain of its log.
+tutti-graph-render.workspace = true
+# The memory the instances live in.
+tutti-graph-memory.workspace = true
+# The pool the renderer runs over.
+tutti-graph-pool.workspace = true
+# The fuse a node's `prepare` runs under.
+tutti-rt-panic.workspace = true
+# `Generation`, the ticket of a commit.
+tutti-rt-seqlock.workspace = true
+# `Float`.
+tutti-buffers.workspace = true
+# `Samples`.
+tutti-units.workspace = true
+# The error types.
+thiserror.workspace = true
+
+[target.'cfg(any(unix, windows))'.dependencies]
+# The real-time priority each worker the graph starts asks for.
+thread-priority.workspace = true
+
+[dev-dependencies]
+tutti-graph-node.workspace = true
+tutti-events.workspace = true
+tutti-ump.workspace = true
+tutti-rt-log.workspace = true
+
+[[test]]
+name = "graph"
+path = "tests/graph/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

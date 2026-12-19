@@ -30,10 +30,10 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
   and whose inputs are all silent is not called.
 - **A node that panics is fused.** Its fuse catches the panic, its outputs read silence from that
   block on, [`NodeMetrics::panicked`] turns true, and the panic is logged.
-- **Nodes log with `tutti-rt-log`.** Each participant sets its thread's level from the graph's
-  `MaxLevel` once per block and, after each call, moves the records the node logged into its
-  channel, stamped with the node's key and the block's first frame. [`Control::log_receivers`] holds the
-  channels.
+- **Nodes log with `tutti-rt-log`.** Each participant sets its thread's level once per block and,
+  after each call, moves the records the node logged into its ring, stamped with the node's key and
+  the block's first frame. [`LogDrain`], made with the renderer, empties the rings on a control
+  thread into `tracing`, and sets the level to the one `tracing` wants.
 - **A render is the same at any participant count:** the plan's order and the sums' order fix
   every result, bit for bit.
 
@@ -41,8 +41,8 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 [`Control`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html
 [`Control::send`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html#method.send
 [`Control::take_back`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html#method.take_back
-[`Control::log_receivers`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Control.html#method.logs
+[`LogDrain`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.LogDrain.html
 [`Instance::new`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.new
 [`Instance::free`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.free
-[`Metrics::adopted_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.adopted
+[`Metrics::adopted_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.adopted_generation
 [`NodeMetrics::panicked`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.NodeMetrics.html#method.panicked
