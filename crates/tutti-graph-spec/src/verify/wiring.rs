@@ -1,0 +1,256 @@
+//! The last two checks: the delays are the ones the timing needs, and every port and output reads
+//! what its wires give.
+
+use super::derive::{Derived, output_line, output_port};
+use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, sink_input, source_value};
+use crate::graph::Graph;
+use crate::graph::ends::End;
+use crate::plan::Draft;
+use crate::program::{Input, Operation, PortValues, Process, ValueId};
+use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
+use crate::taskgraph::OperationId;
+use crate::wire::{NodeKey, Port};
+use std::collections::BTreeSet;
+
+/// A delay is at every wire and output whose slack is positive, of that length, and nowhere else.
+pub(super) fn check_delays(derived: &Derived, dataflow: &Dataflow) -> Result<(), VerifyError> {
+    check_delays_of::<AudioSignal>(derived, dataflow)?;
+    check_delays_of::<EventSignal>(derived, dataflow)
+}
+
+fn check_delays_of<K: PerSignal>(
+    derived: &Derived,
+    dataflow: &Dataflow,
+) -> Result<(), VerifyError> {
+    let needed = K::needed(derived);
+    let taps = K::taps(dataflow);
+    if let Some(&(line, length)) = needed.iter().find(|key| !taps.contains_key(*key)) {
+        return Err(VerifyError::MissingDelay {
+            line: K::any_source(line),
+            length,
+        });
+    }
+    if let Some((&(line, length), tap)) = taps.iter().find(|(key, _)| !needed.contains(*key)) {
+        return Err(VerifyError::ExtraDelay {
+            at: tap.at,
+            line: K::any_source(line),
+            length,
+        });
+    }
+    Ok(())
+}
+
+/// Every sink of every node and every output reads what its wires give, and every sum and copy is
+/// one that some port reads.
+pub(super) fn check(
+    graph: &Graph,
+    draft: &Draft,
+    derived: &Derived,
+    dataflow: &Dataflow,
+) -> Result<(), VerifyError> {
+    let mut wiring = Wiring {
+        graph,
+        draft,
+        derived,
+        dataflow,
+        claimed: BTreeSet::new(),
+    };
+    for (node, declaration) in graph.nodes() {
+        let at = dataflow.process_of[&node];
+        let Some(Operation::Process(process)) = draft.tasks.operation(at) else {
+            unreachable!("process_of names a Process");
+        };
+        for sink in AudioSignal::sinks(declaration) {
+            let silence = AudioSignal::silence(declaration, sink);
+            wiring.check_sink::<AudioSignal>(at, process, &process.audio, sink, silence)?;
+        }
+        for sink in EventSignal::sinks(declaration) {
+            wiring.check_sink::<EventSignal>(at, process, &process.events, sink, ())?;
+        }
+    }
+    for output in &draft.program.outputs {
+        wiring.check_output(output.node, output.value)?;
+    }
+    for (at, operation) in draft.tasks.operations() {
+        let unclaimed = !wiring.claimed.contains(&at);
+        match operation {
+            Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
+                return Err(VerifyError::UnclaimedSum { at });
+            }
+            Operation::CopyAudio(_) | Operation::CopyEvents(_) if unclaimed => {
+                return Err(VerifyError::UnclaimedCopy { at });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+struct Wiring<'a> {
+    graph: &'a Graph,
+    draft: &'a Draft,
+    derived: &'a Derived,
+    dataflow: &'a Dataflow,
+    /// The sums and copies some port reads.
+    claimed: BTreeSet<OperationId>,
+}
+
+impl Wiring<'_> {
+    /// The value a wire from `from` to `to` brings: the source's value, or its delay when the wire
+    /// has slack.
+    fn value_of<K: PerSignal>(
+        &self,
+        from: Port<K::SourceEnd>,
+        to: Port<K::SinkEnd>,
+    ) -> Result<ValueId<K>, VerifyError> {
+        let slack = self.derived.wire_slack(K::wire(from, to));
+        if slack == 0 {
+            let at = self.dataflow.process_of[&from.node];
+            let Some(Operation::Process(process)) = self.draft.tasks.operation(at) else {
+                unreachable!("process_of names a Process");
+            };
+            return Ok(source_value(K::ports(process), from.index)
+                .expect("the form check counted the ports"));
+        }
+        let line = K::wire_line(from);
+        K::taps(self.dataflow)
+            .get(&(line, slack))
+            .map(|tap| tap.output)
+            .ok_or(VerifyError::MissingDelay {
+                line: K::any_source(line),
+                length: slack,
+            })
+    }
+
+    /// The sum of the sink `port`, whose wires bring `sources`: it adds their values in source order.
+    fn sum_of<K: PerSignal>(
+        &mut self,
+        port: Port<K::SinkEnd>,
+        sources: &[Port<K::SourceEnd>],
+    ) -> Result<ValueId<K>, VerifyError> {
+        let at = *K::sums(self.dataflow).get(&port).ok_or_else(|| {
+            let (port_kind, position) = port.index.port();
+            VerifyError::MissingSum {
+                node: port.node,
+                port_kind,
+                position,
+            }
+        })?;
+        let sum = self
+            .draft
+            .tasks
+            .operation(at)
+            .and_then(K::sum_of)
+            .expect("sums names a sum of this signal");
+        let expected: Vec<ValueId<K>> = sources
+            .iter()
+            .map(|&from| self.value_of::<K>(from, port))
+            .collect::<Result<_, _>>()?;
+        if *sum.inputs != *expected {
+            return Err(VerifyError::WrongSumInputs {
+                at,
+                signal: K::SIGNAL,
+                expected: expected.iter().map(|value| value.get()).collect(),
+                found: sum.inputs.iter().map(|value| value.get()).collect(),
+            });
+        }
+        self.claimed.insert(at);
+        Ok(sum.output)
+    }
+
+    /// What the sink `port` should read: silence with no wire, the one wire's value, or the sum.
+    fn expected<K: PerSignal>(
+        &mut self,
+        port: Port<K::SinkEnd>,
+        silence: K::Silence,
+    ) -> Result<Input<K>, VerifyError> {
+        let sources = K::sources(self.graph, port);
+        Ok(match sources.as_slice() {
+            [] => Input::Silence(silence),
+            &[from] => Input::Value(self.value_of::<K>(from, port)?),
+            _ => Input::Value(self.sum_of::<K>(port, &sources)?),
+        })
+    }
+
+    /// The sink `sink` of the call `at` reads what its wires give. An in-place port reads through a
+    /// copy when its input is the output of one.
+    fn check_sink<K: PerSignal>(
+        &mut self,
+        at: OperationId,
+        process: &Process,
+        ports: &PortValues<K>,
+        sink: K::SinkEnd,
+        silence: K::Silence,
+    ) -> Result<(), VerifyError> {
+        let port = Port::new(process.node, sink);
+        let expected = self.expected::<K>(port, silence)?;
+        let mut found = sink_input(ports, sink).expect("the form check counted the ports");
+        let (port_kind, position) = sink.port();
+        if super::is_in_place(port_kind)
+            && found != expected
+            && let Input::Value(value) = found
+            && let Some(&copy_at) = K::copies(self.dataflow).get(&value)
+        {
+            let copy = self
+                .draft
+                .tasks
+                .operation(copy_at)
+                .and_then(K::copy_of)
+                .expect("copies names a copy");
+            self.claimed.insert(copy_at);
+            found = copy.input;
+        }
+        if found == expected {
+            Ok(())
+        } else {
+            Err(VerifyError::WrongInput {
+                at,
+                node: process.node,
+                port_kind,
+                position,
+                expected: K::reading(expected),
+                found: K::reading(found),
+            })
+        }
+    }
+
+    /// The output `output` reads what its wires give, through the delay its slack needs.
+    fn check_output(
+        &mut self,
+        output: NodeKey,
+        found: Input<AudioSignal>,
+    ) -> Result<(), VerifyError> {
+        let port: Port<tutti_graph_node::AudioSink> = output_port(self.graph, output).end();
+        let width = self
+            .graph
+            .declaration(output)
+            .map(|declaration| AudioSignal::silence(declaration, port.index))
+            .expect("an output of the graph");
+        let slack = self.derived.output_slack(output);
+        let expected = match output_line(self.graph, output) {
+            Some(line) if slack > 0 => {
+                if let AudioLineSource::Output(_) = line {
+                    let sources = AudioSignal::sources(self.graph, port);
+                    self.sum_of::<AudioSignal>(port, &sources)?;
+                }
+                let tap = self.dataflow.audio_taps.get(&(line, slack)).ok_or(
+                    VerifyError::MissingDelay {
+                        line: AnyLineSource::Audio(line),
+                        length: slack,
+                    },
+                )?;
+                Input::Value(tap.output)
+            }
+            _ => self.expected::<AudioSignal>(port, width)?,
+        };
+        if found == expected {
+            Ok(())
+        } else {
+            Err(VerifyError::WrongOutput {
+                output,
+                expected: AudioSignal::reading(expected),
+                found: AudioSignal::reading(found),
+            })
+        }
+    }
+}

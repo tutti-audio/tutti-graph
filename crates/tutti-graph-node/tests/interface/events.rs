@@ -6,7 +6,7 @@ use tutti_buffers::Float;
 use tutti_events::{PushError, Timed};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, Declaration, EventCapacity, EventInput, EventOutput, Io, OutputFrame,
+    Alignment, Arrival, Declaration, EventInput, EventOutput, FixedRate, Io, OutputFrame,
     Processor, RenderMode,
 };
 use tutti_ump::Ump;
@@ -68,7 +68,7 @@ impl<F: Float> Processor<F> for Pusher {
 #[test]
 fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
     let declaration = Declaration::new(Latency::ZERO)
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [port] = declaration.event_outputs().indices().unwrap();
@@ -100,7 +100,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
 #[test]
 fn an_event_that_is_past_the_block_and_out_of_order_is_past_the_block() {
     let declaration = Declaration::new(Latency::ZERO)
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [port] = declaration.event_outputs().indices().unwrap();
@@ -146,7 +146,7 @@ impl<F: Float> Processor<F> for Relay {
 fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
     let declaration = Declaration::new(Latency::ZERO)
         .event_input()
-        .event_output(EventCapacity::new(8).unwrap())
+        .event_output(FixedRate::new(8).unwrap())
         .build()
         .unwrap();
     let [from] = declaration.event_inputs().indices().unwrap();
@@ -194,7 +194,7 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
         }
     }
     let declaration = Declaration::new(Latency::ZERO)
-        .event_output(EventCapacity::new(2).unwrap())
+        .event_output(FixedRate::new(2).unwrap())
         .build()
         .unwrap();
     let [port] = declaration.event_outputs().indices().unwrap();

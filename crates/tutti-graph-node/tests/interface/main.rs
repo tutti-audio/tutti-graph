@@ -8,7 +8,9 @@ use tutti_units::{SampleRate, Samples};
 mod api;
 mod declaration;
 mod events;
+mod in_place;
 mod indices;
+mod rates;
 mod time;
 mod views;
 

@@ -1,14 +1,19 @@
 //! T7: whatever `verify` accepts, a schedule simulator gets the serial result from.
 //!
-//! The simulator treats a buffer as a cell of one number. `Process` is a deterministic function of its
-//! input values, `Sum` wraps-adds, `Delay` is a function of its input and its length. It runs the
-//! tasks of each stage in every order (or seeded shuffles for a wide stage) over shared buffers whose
-//! cells start as garbage, and compares what every op read and what the outputs hold with the
-//! serial run, which gives every value a cell of its own.
+//! The simulator holds the arena as a row of numbers and a delay line as one number. A value writes every
+//! number of its range and reads them all back, so a clobber of any part shows. `Process` is a
+//! deterministic function of its input values and feeds the line of each output port that has one,
+//! `Sum` wraps-adds, a tap is a function of its line's cell and its length. It runs the tasks in every order
+//! the task graph allows (every linear extension, for a graph this small) over an arena that starts as
+//! garbage, and compares what every operation read and what the outputs hold with the serial run, which
+//! gives every value a place of its own.
 
-use crate::fixture::diamond;
+use crate::fixture::{diamond, edit_stages, operations_of, set_stages};
 use std::collections::BTreeMap;
-use tutti_graph_spec::{AudioSignal, BufferId, Draft, Operation, Plan, Stages, TaskId, ValueId};
+use tutti_graph_node::{AudioSource, PortIndex};
+use tutti_graph_spec::{
+    AudioLineSource, AudioSignal, DelayLines, Draft, Input, Operation, Plan, TaskId, ValueId,
+};
 
 /// A splitmix64 generator: the same sequence for the same seed on every platform.
 pub(crate) struct Rng(pub(crate) u64);
@@ -34,51 +39,63 @@ fn mix(a: u64, b: u64) -> u64 {
         ^ b
 }
 
-/// What a run of the program leaves: what each op read, and what the outputs hold.
+/// The place of an operation: task, position.
+type Place = (usize, usize);
+
+/// What executing the program leaves: what each operation read, and what the outputs hold.
 #[derive(Debug, PartialEq, Eq)]
-struct Result {
-    reads: BTreeMap<(u32, usize), Vec<u64>>,
+struct Trace {
+    reads: BTreeMap<Place, Vec<u64>>,
     outputs: Vec<u64>,
 }
 
-/// The cells and the map from a value to its cell.
+/// The cells and where each value lies in them.
 struct Memory {
     cells: Vec<u64>,
-    slot: Vec<usize>,
-    /// The cell an unwired input reads, or zero if there is none.
-    idle: Option<usize>,
+    /// The first cell and the number of cells of each value.
+    range: Vec<(usize, usize)>,
+    /// The cell each delay line holds, by its source.
+    lines: BTreeMap<AudioLineSource, u64>,
 }
 
 impl Memory {
-    fn input(&self, input: Option<ValueId<AudioSignal>>) -> u64 {
+    fn input(&self, input: Input<tutti_graph_spec::AudioSignal>) -> u64 {
         match input {
-            None => self.idle.map_or(0, |cell| self.cells[cell]),
-            Some(v) => self.get(v.get()),
+            Input::Silence(_) => 0,
+            Input::Value(v) => self.get(v),
         }
     }
 
-    fn get(&self, value: u32) -> u64 {
-        self.cells[self.slot[value as usize]]
+    /// What a value holds: all its cells folded, so that a change to any of them shows.
+    fn get(&self, value: ValueId<tutti_graph_spec::AudioSignal>) -> u64 {
+        let (start, len) = self.range[value.get() as usize];
+        self.cells[start..start + len]
+            .iter()
+            .fold(0x51, |acc, &x| mix(acc, x))
     }
 
-    fn set(&mut self, value: u32, x: u64) {
-        let cell = self.slot[value as usize];
-        self.cells[cell] = x;
+    fn set(&mut self, value: ValueId<tutti_graph_spec::AudioSignal>, x: u64) {
+        let (start, len) = self.range[value.get() as usize];
+        for (i, cell) in self.cells[start..start + len].iter_mut().enumerate() {
+            *cell = mix(x, i as u64);
+        }
     }
 }
 
 fn run_task(
     draft: &Draft,
-    task: TaskId,
+    lines: &DelayLines<AudioSignal>,
+    task: usize,
     memory: &mut Memory,
-    reads: &mut BTreeMap<(u32, usize), Vec<u64>>,
+    reads: &mut BTreeMap<Place, Vec<u64>>,
 ) {
-    for (i, op) in draft.program.tasks[task.get() as usize]
-        .operations
-        .iter()
-        .enumerate()
-    {
-        let key = (task.get(), i);
+    let operations = &draft
+        .tasks
+        .task(TaskId::new(task as u32))
+        .unwrap()
+        .operations;
+    for (i, op) in operations.iter().enumerate() {
+        let place = (task, i);
         match op {
             Operation::Process(p) => {
                 let inputs: Vec<u64> = p
@@ -88,25 +105,40 @@ fn run_task(
                     .map(|&input| memory.input(input))
                     .collect();
                 let seed = inputs.iter().fold(p.node.get(), |acc, &x| mix(acc, x));
-                for (k, out) in p.audio.outputs.iter().enumerate() {
-                    memory.set(out.get(), mix(seed, k as u64 + 1));
+                for (k, (out, index)) in p.audio.outputs.iter().zip(0u8..).enumerate() {
+                    let x = mix(seed, k as u64 + 1);
+                    memory.set(*out, x);
+                    // The output port feeds its line, if the program has one.
+                    for line in lines.iter() {
+                        if let AudioLineSource::Source(port) = line.source
+                            && port.node == p.node
+                            && matches!(port.index, AudioSource::Output(output) if output.position() == usize::from(index))
+                        {
+                            memory.lines.insert(line.source, memory.get(*out));
+                        }
+                    }
                 }
-                reads.insert(key, inputs);
+                reads.insert(place, inputs);
             }
             Operation::SumAudio(s) => {
-                let inputs: Vec<u64> = s.inputs.iter().map(|v| memory.get(v.get())).collect();
+                let inputs: Vec<u64> = s.inputs.iter().map(|&v| memory.get(v)).collect();
                 memory.set(
-                    s.output.get(),
+                    s.output,
                     inputs.iter().fold(0, |acc, &x| acc.wrapping_add(x)),
                 );
-                reads.insert(key, inputs);
+                reads.insert(place, inputs);
             }
             Operation::DelayAudio(d) => {
-                let x = memory.get(d.input.get());
-                memory.set(d.output.get(), mix(d.length.get() as u64 + 1000, x));
-                reads.insert(key, vec![x]);
+                let x = memory.lines[&d.line];
+                memory.set(d.output, mix(d.length.get() as u64 + 1000, x));
+                reads.insert(place, vec![x]);
             }
-            Operation::SumEvents(_) | Operation::DelayEvents(_) => {}
+            Operation::CopyAudio(c) => {
+                let x = memory.input(c.input);
+                memory.set(c.output, x);
+                reads.insert(place, vec![x]);
+            }
+            Operation::SumEvents(_) | Operation::DelayEvents(_) | Operation::CopyEvents(_) => {}
         }
     }
 }
@@ -114,163 +146,179 @@ fn run_task(
 fn outputs(draft: &Draft, memory: &Memory) -> Vec<u64> {
     draft
         .program
-        .output_values
+        .outputs
         .iter()
-        .map(|(_, input)| memory.input(*input))
+        .map(|output| memory.input(output.value))
         .collect()
 }
 
-/// Every value in a cell of its own, the tasks in schedule order.
-fn serial(draft: &Draft) -> Result {
-    let values = draft.program.audio_widths.len();
-    let mut memory = Memory {
-        cells: vec![0; values],
-        slot: (0..values).collect(),
-        idle: None,
-    };
-    let mut reads = BTreeMap::new();
-    for position in 0..draft.stages.num_tasks() {
-        run_task(draft, task_at(position), &mut memory, &mut reads);
-    }
-    Result {
-        outputs: outputs(draft, &memory),
-        reads,
-    }
-}
+/// A task order: every task once.
+type Order = Vec<usize>;
 
-/// Values in the draft's buffers, garbage in every cell but the silence one, the tasks of each stage in
-/// the order `order` gives.
-fn shared(draft: &Draft, order: &[Vec<TaskId>]) -> Result {
-    // Cell 0 is the silence buffer; the numbered buffers follow it.
-    let cells = draft.audio.buffer_sizes.len() + 1;
-    let mut memory = Memory {
-        cells: (0..cells as u64)
-            .map(|i| if i == 0 { 0 } else { mix(0xDEAD, i) })
-            .collect(),
-        slot: (0..draft.audio.buffer_of_value.len() as u32)
-            .map(|v| {
-                draft
-                    .audio
-                    .instance_slot(Some(ValueId::<AudioSignal>::new(v)))
-                    .unwrap()
-            })
-            .collect(),
-        idle: Some(0),
-    };
-    let mut reads = BTreeMap::new();
-    for stage in order {
-        for &task in stage {
-            run_task(draft, task, &mut memory, &mut reads);
+/// Every order of the tasks that the task graph allows, or the first `limit` of them.
+fn linear_extensions(draft: &Draft, limit: usize) -> Vec<Order> {
+    fn extend(
+        draft: &Draft,
+        waiting: &mut Vec<u32>,
+        order: &mut Order,
+        all: &mut Vec<Order>,
+        limit: usize,
+    ) {
+        if all.len() >= limit {
+            return;
         }
-    }
-    Result {
-        outputs: outputs(draft, &memory),
-        reads,
-    }
-}
-
-fn task_at(position: usize) -> TaskId {
-    TaskId::new(u32::try_from(position).unwrap())
-}
-
-fn stages_of(draft: &Draft) -> Vec<Vec<TaskId>> {
-    (0..draft.stages.num_stages())
-        .map(|s| {
-            draft
-                .stages
-                .tasks_in_stage(s)
-                .unwrap()
-                .map(task_at)
-                .collect()
-        })
-        .collect()
-}
-
-fn permutations(items: &[TaskId]) -> Vec<Vec<TaskId>> {
-    if items.len() <= 1 {
-        return vec![items.to_vec()];
+        if order.len() == waiting.len() {
+            all.push(order.clone());
+            return;
+        }
+        for task in 0..waiting.len() {
+            if waiting[task] != 0 || order.contains(&task) {
+                continue;
+            }
+            for &next in draft.tasks.successors().of(TaskId::new(task as u32)) {
+                waiting[next.index()] -= 1;
+            }
+            order.push(task);
+            extend(draft, waiting, order, all, limit);
+            order.pop();
+            for &next in draft.tasks.successors().of(TaskId::new(task as u32)) {
+                waiting[next.index()] += 1;
+            }
+        }
     }
     let mut all = Vec::new();
-    for i in 0..items.len() {
-        let mut rest = items.to_vec();
-        let head = rest.remove(i);
-        for mut tail in permutations(&rest) {
-            tail.insert(0, head);
-            all.push(tail);
-        }
-    }
+    extend(
+        draft,
+        &mut draft.tasks.required().to_vec(),
+        &mut Vec::new(),
+        &mut all,
+        limit,
+    );
     all
 }
 
-/// The orders to try for one stage: all of them up to five tasks, else seeded shuffles.
-fn orders(stage: &[TaskId], rng: &mut Rng) -> Vec<Vec<TaskId>> {
-    if stage.len() <= 5 {
-        return permutations(stage);
-    }
-    (0..24)
-        .map(|_| {
-            let mut shuffled = stage.to_vec();
-            for i in (1..shuffled.len()).rev() {
-                shuffled.swap(i, rng.below(i + 1));
-            }
-            shuffled
+/// Every value in a cell range of its own, every line starting at zero, the tasks in the first order.
+fn serial(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
+    let mut start = 0;
+    let range: Vec<(usize, usize)> = draft
+        .program
+        .audio
+        .iter()
+        .map(|size| {
+            let len = size.count();
+            start += len;
+            (start - len, len)
         })
-        .collect()
+        .collect();
+    let mut memory = Memory {
+        cells: vec![0; start],
+        range,
+        lines: lines.iter().map(|line| (line.source, 0)).collect(),
+    };
+    let mut reads = BTreeMap::new();
+    for &task in order {
+        run_task(draft, lines, task, &mut memory, &mut reads);
+    }
+    Trace {
+        outputs: outputs(draft, &memory),
+        reads,
+    }
 }
 
-/// Whether the shared-buffer simulation gives the serial result under every order of every stage,
-/// trying each stage's orders with the others in schedule order, and all stages shuffled at once.
-fn agrees(draft: &Draft, rng: &mut Rng) -> bool {
-    let expected = serial(draft);
-    let stages = stages_of(draft);
-    for (s, stage) in stages.iter().enumerate() {
-        for order in orders(stage, rng) {
-            let mut run = stages.clone();
-            run[s] = order;
-            if shared(draft, &run) != expected {
-                return false;
-            }
-        }
+/// Values in the draft's arena, garbage in every cell and every line, the tasks in `order`.
+fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
+    let mut memory = Memory {
+        cells: (0..draft.storage.audio.len as u64)
+            .map(|i| mix(0xDEAD, i))
+            .collect(),
+        range: draft
+            .storage
+            .audio
+            .offsets
+            .iter()
+            .zip(draft.program.audio.iter())
+            .map(|(&offset, size)| (offset, size.count()))
+            .collect(),
+        // A line is the instance's own storage, never shared with the arena: garbage until fed.
+        lines: lines
+            .iter()
+            .map(|line| {
+                (
+                    line.source,
+                    mix(0xBEEF, u64::from(line.length.get() as u32)),
+                )
+            })
+            .collect(),
+    };
+    let mut reads = BTreeMap::new();
+    for &task in order {
+        run_task(draft, lines, task, &mut memory, &mut reads);
     }
-    let all: Vec<Vec<TaskId>> = stages
+    Trace {
+        outputs: outputs(draft, &memory),
+        reads,
+    }
+}
+
+/// The audio delay lines of the graph, which the plan derives: the same for every mutant of `draft`.
+fn lines_of(graph: &tutti_graph_spec::Graph, draft: &Draft) -> DelayLines<AudioSignal> {
+    Plan::verify(graph, draft.clone())
+        .unwrap()
+        .audio_lines()
+        .clone()
+}
+
+/// Whether the shared-arena simulation gives the serial result under every order the task graph allows.
+fn agrees(draft: &Draft, lines: &DelayLines<AudioSignal>) -> bool {
+    let orders = linear_extensions(draft, 500);
+    let expected = serial(draft, lines, &orders[0]);
+    orders
         .iter()
-        .map(|stage| orders(stage, rng).pop().unwrap_or_default())
-        .collect();
-    shared(draft, &all) == expected
+        .all(|order| shared(draft, lines, order) == expected)
 }
 
 fn mutate(draft: &mut Draft, rng: &mut Rng) {
     match rng.below(4) {
         0 => {
-            let value = rng.below(draft.audio.buffer_of_value.len());
-            draft.audio.buffer_of_value[value] =
-                BufferId::new(rng.below(draft.audio.buffer_sizes.len()) as u32);
+            let value = rng.below(draft.storage.audio.offsets.len());
+            draft.storage.audio.offsets[value] = rng.below(13) * 64;
         }
         1 => {
-            // Move a task to another place in the run order, across a stage boundary or not.
-            let mut tasks = draft.program.tasks.to_vec();
+            // Move a task to another place in the order of execution, across a stage boundary or not.
+            let mut tasks: Vec<_> = operations_of(draft).into_iter().flatten().collect();
             let from = rng.below(tasks.len());
             let task = tasks.remove(from);
             tasks.insert(rng.below(tasks.len() + 1), task);
-            draft.program.tasks = tasks.into();
-        }
-        2 => {
-            let t = rng.below(draft.program.tasks.len());
-            let mut ops = draft.program.tasks[t].operations.to_vec();
-            let (a, b) = (rng.below(ops.len()), rng.below(ops.len()));
-            ops.swap(a, b);
-            draft.program.tasks[t].operations = ops.into();
-        }
-        _ => {
-            // Cut the tasks into other stages: random stage lengths with the same total.
-            let mut left = draft.program.tasks.len();
-            let mut lens = Vec::new();
+            set_stages(draft, tasks.into_iter().map(|task| vec![task]).collect());
+            // Each task alone in its stage: a serial program, then re-cut below by another mutation.
+            let mut left = draft.tasks.len();
+            let mut flat: Vec<_> = operations_of(draft).into_iter().flatten().collect();
+            let mut cut = Vec::new();
             while left > 0 {
                 let len = 1 + rng.below(left);
-                lens.push(len);
+                cut.push(flat.drain(..len).collect::<Vec<_>>());
                 left -= len;
             }
-            draft.stages = Stages::new(lens).unwrap();
+            set_stages(draft, cut);
+        }
+        2 => edit_stages(draft, |stages| {
+            let s = rng.below(stages.len());
+            let t = rng.below(stages[s].len());
+            let ops = &mut stages[s][t].1;
+            let (a, b) = (rng.below(ops.len()), rng.below(ops.len()));
+            ops.swap(a, b);
+        }),
+        _ => {
+            // Cut the tasks into other stages: random stage lengths with the same total.
+            let mut flat: Vec<_> = operations_of(draft).into_iter().flatten().collect();
+            let mut left = flat.len();
+            let mut cut = Vec::new();
+            while left > 0 {
+                let len = 1 + rng.below(left);
+                cut.push(flat.drain(..len).collect::<Vec<_>>());
+                left -= len;
+            }
+            set_stages(draft, cut);
         }
     }
 }
@@ -278,6 +326,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
 #[test]
 fn what_verify_accepts_simulates_like_the_serial_run() {
     let (graph, base) = diamond();
+    let lines = lines_of(&graph, &base);
     let mut rng = Rng(0x7_7357);
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..4000 {
@@ -285,12 +334,11 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
         for _ in 0..=rng.below(3) {
             mutate(&mut draft, &mut rng);
         }
-        let verdict = Plan::verify(&graph, draft.clone());
-        match verdict {
+        match Plan::verify(&graph, draft.clone()) {
             Ok(_) => {
                 accepted += 1;
                 assert!(
-                    agrees(&draft, &mut rng),
+                    agrees(&draft, &lines),
                     "verify accepted a draft the simulator disagrees with: {draft:#?}"
                 );
             }
@@ -304,9 +352,23 @@ fn what_verify_accepts_simulates_like_the_serial_run() {
 
 #[test]
 fn the_simulator_sees_a_clobber() {
-    // v1 and v2 are written by two tasks of one stage; in one run, whichever writes second wins.
+    // a1 and a2 are written by two tasks no edge orders; in one execution, whichever writes second wins.
     let (graph, mut draft) = diamond();
-    draft.audio.buffer_of_value[2] = draft.audio.buffer_of_value[1];
+    let lines = lines_of(&graph, &draft);
+    draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     assert!(Plan::verify(&graph, draft.clone()).is_err());
-    assert!(!agrees(&draft, &mut Rng(1)));
+    assert!(!agrees(&draft, &lines));
+}
+
+#[test]
+fn the_simulator_sees_a_tap_that_runs_before_its_line_is_fed() {
+    // The tap on the line of A moves into the task of S, before A's `Process` feeds the line.
+    let (graph, mut draft) = diamond();
+    let lines = lines_of(&graph, &draft);
+    edit_stages(&mut draft, |stages| {
+        let tap = stages[2][0].1.remove(0);
+        stages[0][0].1.push(tap);
+    });
+    assert!(Plan::verify(&graph, draft.clone()).is_err());
+    assert!(!agrees(&draft, &lines));
 }

@@ -1,15 +1,22 @@
-//! D3, R7, R8, D49: the declaration chain, `TooManyPorts` and the port indices.
+//! D3, R7, R8, D49: the declaration chain, `DeclarationError` and the port indices.
 
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{
-    AudioInput, Declaration, DeclarationBuilder, EventCapacity, MAX_PORTS_PER_KIND, PortCountError,
-    PortIndex, PortKind, PrepareError, TooManyPorts,
+    AudioInput, Declaration, DeclarationBuilder, DeclarationError, FixedRate, MAX_PORTS_PER_KIND,
+    OutputRate, PortCountError, PortIndex, PortKind, PrepareError, TooManyPorts,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Latency, Samples};
 
-fn capacity() -> EventCapacity {
-    EventCapacity::new(16).unwrap()
+fn capacity() -> FixedRate {
+    FixedRate::new(16).unwrap()
+}
+
+fn too_many(port_kind: PortKind, count: usize) -> Result<Declaration, DeclarationError> {
+    Err(DeclarationError::TooManyPorts(TooManyPorts {
+        port_kind,
+        count,
+    }))
 }
 
 /// A builder with `count` ports of `kind`.
@@ -17,43 +24,34 @@ fn with_ports(kind: PortKind, count: usize) -> DeclarationBuilder {
     (0..count).fold(Declaration::new(Latency::ZERO), |chain, _| match kind {
         PortKind::AudioInput => chain.audio_input(ChannelMap::MONO),
         PortKind::AudioOutput => chain.audio_output(ChannelMap::MONO),
+        PortKind::AudioMut => chain.audio_mut(ChannelMap::MONO),
         PortKind::EventInput => chain.event_input(),
         PortKind::EventOutput => chain.event_output(capacity()),
+        PortKind::EventMut => chain.event_mut(FixedRate::ZERO),
     })
 }
 
-const KINDS: [PortKind; 4] = [
-    PortKind::AudioInput,
-    PortKind::AudioOutput,
-    PortKind::EventInput,
-    PortKind::EventOutput,
-];
-
 #[test]
 fn max_ports_per_kind_build_and_one_more_is_refused() {
-    for kind in KINDS {
+    for kind in PortKind::ALL {
         let full = with_ports(kind, MAX_PORTS_PER_KIND).build().unwrap();
         let len = match kind {
             PortKind::AudioInput => full.audio_inputs().len(),
             PortKind::AudioOutput => full.audio_outputs().len(),
+            PortKind::AudioMut => full.audio_muts().len(),
             PortKind::EventInput => full.event_inputs().len(),
             PortKind::EventOutput => full.event_outputs().len(),
+            PortKind::EventMut => full.event_muts().len(),
         };
         assert_eq!(len, MAX_PORTS_PER_KIND, "{kind}");
         assert_eq!(
             with_ports(kind, MAX_PORTS_PER_KIND + 1).build(),
-            Err(TooManyPorts {
-                port_kind: kind,
-                count: MAX_PORTS_PER_KIND + 1
-            }),
+            too_many(kind, MAX_PORTS_PER_KIND + 1),
             "{kind}"
         );
         assert_eq!(
             with_ports(kind, 3 * MAX_PORTS_PER_KIND).build(),
-            Err(TooManyPorts {
-                port_kind: kind,
-                count: 3 * MAX_PORTS_PER_KIND
-            }),
+            too_many(kind, 3 * MAX_PORTS_PER_KIND),
             "{kind}"
         );
     }
@@ -71,7 +69,10 @@ fn when_several_kinds_are_over_the_first_in_kind_order_is_named() {
     let chain = with_ports(PortKind::EventOutput, MAX_PORTS_PER_KIND + 1);
     let chain =
         (0..=MAX_PORTS_PER_KIND).fold(chain, |chain, _| chain.audio_output(ChannelMap::MONO));
-    assert_eq!(chain.build().unwrap_err().port_kind, PortKind::AudioOutput);
+    assert_eq!(
+        chain.build(),
+        too_many(PortKind::AudioOutput, MAX_PORTS_PER_KIND + 1)
+    );
 }
 
 #[test]
@@ -81,10 +82,12 @@ fn too_many_ports_reaches_prepare_error_through_the_question_mark() {
     }
     assert!(matches!(
         prepare(),
-        Err(PrepareError::TooManyPorts(TooManyPorts {
-            port_kind: PortKind::EventInput,
-            ..
-        }))
+        Err(PrepareError::Declaration(DeclarationError::TooManyPorts(
+            TooManyPorts {
+                port_kind: PortKind::EventInput,
+                ..
+            }
+        )))
     ));
 }
 
@@ -177,25 +180,31 @@ fn an_index_of_another_declaration_names_the_position_in_this_one() {
 
 #[test]
 fn the_declaration_states_what_the_chain_gave() {
-    let declaration = Declaration::new(Latency::new(Samples::new(128)))
+    let declaration = Declaration::new(Latency::new(Samples::new(128)).unwrap())
         .audio_input(ChannelMap::STEREO)
         .event_input()
         .event_input()
         .event_output(capacity())
         .build()
         .unwrap();
-    assert_eq!(declaration.latency(), Latency::new(Samples::new(128)));
+    assert_eq!(
+        declaration.latency(),
+        Latency::new(Samples::new(128)).unwrap()
+    );
     assert_eq!(declaration.audio_inputs().len(), 1);
     assert!(declaration.audio_outputs().is_empty());
     assert_eq!(declaration.event_inputs().len(), 2);
     let [out] = declaration.event_outputs().indices().unwrap();
-    assert_eq!(declaration.event_outputs().get(out), Some(&capacity()));
+    assert_eq!(
+        declaration.event_outputs().get(out),
+        Some(&OutputRate::Fixed(capacity()))
+    );
 }
 
 #[test]
 fn two_declarations_are_equal_when_every_fact_is() {
     let build = |latency: u64| {
-        Declaration::new(Latency::new(Samples::new(latency as usize)))
+        Declaration::new(Latency::new(Samples::new(latency as usize)).unwrap())
             .audio_input(ChannelMap::STEREO)
             .build()
             .unwrap()
@@ -205,12 +214,12 @@ fn two_declarations_are_equal_when_every_fact_is() {
 }
 
 #[test]
-fn event_capacity_keeps_its_range() {
+fn a_fixed_rate_keeps_its_range() {
     check_range_contract(&RangeContract {
-        new: EventCapacity::new,
-        get: EventCapacity::get,
-        valid: &[1, 256, 1_048_576],
-        invalid: &[0, 1_048_577, usize::MAX],
+        new: FixedRate::new,
+        get: FixedRate::get,
+        valid: &[0, 1, 256, 1_048_576],
+        invalid: &[1_048_577, u32::MAX],
     });
 }
 
@@ -250,7 +259,7 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
     let [only] = declaration.event_outputs().indices().unwrap();
     assert_eq!(
         declaration.event_outputs().iter().collect::<Vec<_>>(),
-        [(only, &capacity())]
+        [(only, &OutputRate::Fixed(capacity()))]
     );
 }
 
@@ -290,4 +299,14 @@ fn a_port_index_prints_its_kind_and_position() {
     assert_eq!(output.to_string(), "audio output 1");
     assert_eq!(event_input.to_string(), "event input 0");
     assert_eq!(event_output.to_string(), "event output 0");
+    let in_place = Declaration::new(Latency::ZERO)
+        .audio_mut(ChannelMap::MONO)
+        .event_mut(FixedRate::ZERO)
+        .event_mut(FixedRate::ZERO)
+        .build()
+        .unwrap();
+    let [audio] = in_place.audio_muts().indices().unwrap();
+    let [_, events] = in_place.event_muts().indices().unwrap();
+    assert_eq!(audio.to_string(), "in-place audio 0");
+    assert_eq!(events.to_string(), "in-place event 1");
 }

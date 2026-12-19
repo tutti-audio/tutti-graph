@@ -5,20 +5,24 @@
 mod graph;
 mod plan;
 mod program;
+mod rates;
 mod signal;
-mod stages;
+mod taskgraph;
+mod timing;
 mod verify;
-mod weights;
 mod wire;
 
-pub use graph::{EditError, Graph, MAX_LATENCY};
-pub use plan::{BufferId, Buffers, Draft, Plan};
+pub use graph::{EditError, Graph};
+pub use plan::{Arena, Draft, Plan, Storage};
 pub use program::{
-    Delay, DelaySite, Operation, OperationId, PortValues, Process, Program, Sum, Task, TaskId,
-    ValueId,
+    Delay, DelayLine, DelayLines, Duplicate, GraphOutput, InPlace, Input, Operation, PortValues,
+    Process, Program, Sum, ValueId, ValueSizes,
 };
-pub use signal::{AudioSignal, EventSignal, Signal, SignalKind};
-pub use stages::{Stages, StagesError};
-pub use verify::VerifyError;
-pub use weights::Weights;
+pub use rates::EventRates;
+pub use signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
+pub use taskgraph::{
+    OperationId, Placed, Priority, Successors, Task, TaskGraph, TaskGraphBuilder, TaskId,
+};
+pub use timing::{Site, Timing};
+pub use verify::{AnyLineSource, Reading, VerifyError};
 pub use wire::{NodeKey, Port, Wire};

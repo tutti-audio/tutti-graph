@@ -1,152 +1,171 @@
-//! The draft a compiler makes, the buffers it assigns and the plan the verifier accepts.
+//! A [`Draft`], what a compiler makes of a graph, and a [`Plan`], a draft the verifier accepted.
 
 use crate::graph::Graph;
-use crate::program::{Program, ValueId};
-use crate::signal::{AudioSignal, EventSignal, SignalKind, signal_id};
-use crate::stages::Stages;
+use crate::program::{DelayLines, Program};
+use crate::signal::{AudioSignal, EventSignal, SignalKind};
+use crate::taskgraph::TaskGraph;
 use crate::verify::{self, VerifyError};
+use crate::wire::NodeKey;
+use core::marker::PhantomData;
+use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::Alignment;
+use tutti_graph_node::{Alignment, Arrival};
 
-signal_id! {
-    /// The id of a buffer of signal `K`: its position among the numbered buffers of that signal. The
-    /// silence buffer is not among them and has no `BufferId`.
-    BufferId
-}
-
-/// The buffers of one signal and the buffer of each value.
+/// Where the values of one signal live: one arena and the offset of each value in it.
 ///
-/// A buffer is one buffer of the instance, of one size. The buffers numbered here are the ones a
-/// value lives in; the silence buffer, which an input port with no wire reads, is not one of them. It
-/// is [`Draft::silence_width`], so no value can be mapped to it: a [`BufferId`] names a numbered buffer
-/// only. The silence buffer is never written: it reads as silence for audio and holds no events for events.
-///
-/// The struct is `#[non_exhaustive]`: it is made with [`new`](Self::new).
+/// Offsets and the length count units of the signal: planes of the largest block for audio, event
+/// slots for events. A value of size `s` at offset `o` takes the units `o..o + s`. Two values may
+/// share units when no block has both live at once; the verifier checks that they never are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Buffers<K: SignalKind> {
-    /// The buffer of each value, by [`ValueId`]. A value's buffer has exactly the value's size.
-    pub buffer_of_value: Box<[BufferId<K>]>,
-    /// The size of each buffer, by [`BufferId`].
-    pub buffer_sizes: Box<[K::BufferSize]>,
+pub struct Arena<K: SignalKind> {
+    /// The length of the arena, in units.
+    pub len: usize,
+    /// The offset of each value, by value position.
+    pub offsets: Box<[usize]>,
+    signal: PhantomData<fn() -> K>,
 }
 
-impl<K: SignalKind> Buffers<K> {
-    /// Buffers of sizes `buffer_sizes`, in which value `i` lives in the buffer `buffer_of_value[i]`.
+impl<K: SignalKind> Arena<K> {
+    /// An arena of `len` units with these offsets, the first being value 0's.
     #[must_use]
-    pub fn new(
-        buffer_of_value: impl IntoIterator<Item = BufferId<K>>,
-        buffer_sizes: impl IntoIterator<Item = K::BufferSize>,
-    ) -> Self {
+    pub fn new(len: usize, offsets: impl IntoIterator<Item = usize>) -> Self {
         Self {
-            buffer_of_value: buffer_of_value.into_iter().collect(),
-            buffer_sizes: buffer_sizes.into_iter().collect(),
-        }
-    }
-
-    /// The slot of what a port reads, in the instance's array of buffers of this signal: slot 0 is
-    /// the silence buffer, which `None` (a port with no wire) reads, and the buffer of a value is its
-    /// [`BufferId`] plus one. `None` past the last value.
-    ///
-    /// This is the one place the numbering is written.
-    #[must_use]
-    pub fn instance_slot(&self, value: Option<ValueId<K>>) -> Option<usize> {
-        match value {
-            None => Some(0),
-            Some(value) => {
-                let buffer = self.buffer_of_value.get(value.get() as usize)?;
-                (buffer.get() as usize).checked_add(1)
-            }
+            len,
+            offsets: offsets.into_iter().collect(),
+            signal: PhantomData,
         }
     }
 }
 
-/// What a compiler makes of a [`Graph`]: the program, where its values live and in which order its
-/// tasks run. Plain data that nothing trusts; a [`Plan`] is a draft that [`Plan::verify`] accepted.
+/// The arenas of a draft, one per signal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Storage {
+    /// The audio arena.
+    pub audio: Arena<AudioSignal>,
+    /// The event arena.
+    pub events: Arena<EventSignal>,
+}
+
+impl Storage {
+    /// The storage of these two arenas.
+    #[must_use]
+    pub const fn new(audio: Arena<AudioSignal>, events: Arena<EventSignal>) -> Self {
+        Self { audio, events }
+    }
+}
+
+/// What a compiler makes of a [`Graph`]: the program, its task graph and its storage. Unchecked.
 ///
-/// It has no behaviour and no sample type. Its fields carry no promise by themselves:
-/// [`Plan::verify`] is what checks that they agree with one another and with the `Graph`, and the
-/// audio side runs only a [`Plan`].
-///
-/// The struct is `#[non_exhaustive]`: the compiler builds one with [`new`](Self::new), and a later
-/// field is no break for it. The fields stay public to read and to change.
+/// A draft states only what a compiler chooses. What follows from the graph (the arrivals, the
+/// alignment, the delay lines and the width of the silence buffer) is not in it: the verifier derives
+/// it, and a [`Plan`] holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Draft {
-    /// The ops, values and delays.
+    /// The values and what the outputs read.
     pub program: Program,
-    /// Where each stage of the tasks ends.
-    pub stages: Stages,
-    /// The audio buffers, by interval colouring over the stages.
-    pub audio: Buffers<AudioSignal>,
-    /// The event buffers.
-    pub events: Buffers<EventSignal>,
-    /// The width of the silence buffer for audio, as wide as the widest input port or output that
-    /// reads it. The silence buffer for events is empty and has no size.
-    pub silence_width: ChannelCount,
-    /// The output alignment `A`: the largest arrival over the outputs, the one latency of the
-    /// graph. Every output is delayed to it.
-    pub alignment: Alignment,
+    /// The operations, in tasks, and their order.
+    pub tasks: TaskGraph,
+    /// Where each value lives.
+    pub storage: Storage,
 }
 
 impl Draft {
-    /// The draft of `program` with its `audio` and `events` buffers and the width `silence_width` of the silence
-    /// audio buffer, ordered by `stages`, for the output alignment `alignment`.
+    /// A draft of these parts.
     #[must_use]
-    pub const fn new(
-        program: Program,
-        stages: Stages,
-        audio: Buffers<AudioSignal>,
-        events: Buffers<EventSignal>,
-        silence_width: ChannelCount,
-        alignment: Alignment,
-    ) -> Self {
+    pub const fn new(program: Program, tasks: TaskGraph, storage: Storage) -> Self {
         Self {
             program,
-            stages,
-            audio,
-            events,
-            silence_width,
-            alignment,
+            tasks,
+            storage,
         }
     }
 }
 
-/// A [`Draft`] the verifier accepted. The only way to make one is [`Plan::verify`]: a draft is
-/// unchecked, a plan is a draft that passed.
+/// A [`Draft`] that [`Plan::verify`] accepted for one [`Graph`], with what the verifier derived.
 ///
-/// There is no `From`, `Default` or `Deserialize`, and the draft inside is offered only by
-/// reference, through [`draft`](Self::draft). Any `Plan` that exists has passed the checks,
-/// whichever code built the draft.
-///
-/// When it is accepted, every id is in range; every value has one writer; the program has one
-/// `Process` for each node of the `Graph`; every port's size, and every buffer's, agrees with the
-/// declarations; every read follows its write by the stages' own order; values that share a buffer
-/// have disjoint stage intervals; and every `Process`'s arrival, every delay's length and the
-/// alignment equal what the `Graph`'s wires and declarations give.
+/// `verify` is the only way to make a `Plan`, so a renderer that takes a `Plan` runs only drafts that
+/// compute what the graph's wires say, in an order every thread count agrees on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Plan(Draft);
+pub struct Plan {
+    draft: Draft,
+    derived: Derived,
+}
+
+/// What the verifier derived from the graph while it checked a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Derived {
+    pub(crate) silence_width: ChannelCount,
+    pub(crate) alignment: Alignment,
+    pub(crate) arrivals: BTreeMap<NodeKey, Arrival>,
+    pub(crate) audio_lines: DelayLines<AudioSignal>,
+    pub(crate) event_lines: DelayLines<EventSignal>,
+}
 
 impl Plan {
-    /// Checks `draft` against `graph` and wraps it if every check holds.
+    /// Checks `draft` against `graph`, and makes a `Plan` of it.
     ///
-    /// The checks run in order and the first to fail is the error: well-formedness, then order, then
-    /// storage, then timing. Ordering and storage are decided from the stages alone: a task's stage is the
-    /// position of its group in the stages, and a value is live from the stage of its writer to
-    /// the last stage of a reader, or to one past the last stage if it is an output's value. Time is
-    /// linear in the size of the draft.
+    /// The checks run in this order, and the first that fails is the error:
+    ///
+    /// 1. the draft is well formed: every id is in range, every value has one writer and lies inside
+    ///    its arena, every node has one `Process`, and every port, value and delay agrees with the
+    ///    declarations and the event rates;
+    /// 2. every read follows its write, every delay follows what feeds its line, and the input of an
+    ///    in-place port is read by nothing after it;
+    /// 3. values that share units of an arena are never live at once;
+    /// 4. a delay is at every wire and output whose slack is positive, of that length, and nowhere
+    ///    else;
+    /// 5. every port and output reads the value its wires name: the source, its delay, or the sum
+    ///    of them in source order; every sum and copy is one some port reads.
+    ///
+    /// The verifier derives the timing, the rates and the lines from the graph by its own walk and
+    /// shares no code with a compiler.
     ///
     /// # Errors
     ///
-    /// [`VerifyError`], naming the check that failed and the ops or values involved.
+    /// The [`VerifyError`] of the first check that fails.
     pub fn verify(graph: &Graph, draft: Draft) -> Result<Self, VerifyError> {
-        verify::check(graph, &draft)?;
-        Ok(Self(draft))
+        let derived = verify::check(graph, &draft)?;
+        Ok(Self { draft, derived })
     }
 
     /// The draft.
     #[must_use]
     pub const fn draft(&self) -> &Draft {
-        &self.0
+        &self.draft
+    }
+
+    /// The width of the silence buffer: the widest audio sink with no wire, output, and audio value.
+    ///
+    /// A port with no wire, an output and a copy of silence read it; it is never written.
+    #[must_use]
+    pub const fn silence_width(&self) -> ChannelCount {
+        self.derived.silence_width
+    }
+
+    /// When the outputs line up: the largest arrival of an output.
+    #[must_use]
+    pub const fn alignment(&self) -> Alignment {
+        self.derived.alignment
+    }
+
+    /// The arrival of `node`, or `None` if the graph has no such node or output.
+    #[must_use]
+    pub fn arrival(&self, node: NodeKey) -> Option<Arrival> {
+        self.derived.arrivals.get(&node).copied()
+    }
+
+    /// The audio delay lines: one for each source a delay reads, as long as its longest read.
+    #[must_use]
+    pub const fn audio_lines(&self) -> &DelayLines<AudioSignal> {
+        &self.derived.audio_lines
+    }
+
+    /// The event delay lines: one for each source a delay reads, as long as its longest read.
+    #[must_use]
+    pub const fn event_lines(&self) -> &DelayLines<EventSignal> {
+        &self.derived.event_lines
     }
 }

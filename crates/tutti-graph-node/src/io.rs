@@ -1,7 +1,9 @@
 //! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
 
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
-use crate::port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, index};
+use crate::port::{
+    AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, PortIndex, index,
+};
 use arrayvec::ArrayVec;
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::{EventBuf, Events, EventsMut};
@@ -155,8 +157,10 @@ impl OutputFrame {
 pub struct PortViews<'b, F: Float> {
     audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
     audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
+    audio_muts: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
     event_inputs: ArrayVec<&'b EventBuf<Ump>, MAX_PORTS_PER_KIND>,
     event_outputs: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS_PER_KIND>,
+    event_muts: ArrayVec<&'b mut EventBuf<Ump>, MAX_PORTS_PER_KIND>,
 }
 
 impl<'b, F: Float> PortViews<'b, F> {
@@ -166,8 +170,10 @@ impl<'b, F: Float> PortViews<'b, F> {
         Self {
             audio_inputs: ArrayVec::new(),
             audio_outputs: ArrayVec::new(),
+            audio_muts: ArrayVec::new(),
             event_inputs: ArrayVec::new(),
             event_outputs: ArrayVec::new(),
+            event_muts: ArrayVec::new(),
         }
     }
 
@@ -213,6 +219,30 @@ impl<'b, F: Float> PortViews<'b, F> {
         self.event_outputs
             .try_push(buffer)
             .map_err(|_| too_many(PortKind::EventOutput))
+    }
+
+    /// Appends the buffer of the next in-place audio port. It holds the sum of the port's wires
+    /// and is where the node leaves its output.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place audio ports.
+    pub fn push_audio_mut(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
+        self.audio_muts
+            .try_push(buffer)
+            .map_err(|_| too_many(PortKind::AudioMut))
+    }
+
+    /// Appends the list of the next in-place event port. It holds the events of the port's wires
+    /// and is where the node leaves its output.
+    ///
+    /// # Errors
+    ///
+    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place event ports.
+    pub fn push_event_mut(&mut self, buffer: &'b mut EventBuf<Ump>) -> Result<(), TooManyPorts> {
+        self.event_muts
+            .try_push(buffer)
+            .map_err(|_| too_many(PortKind::EventMut))
     }
 }
 
@@ -412,6 +442,45 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         )
         .events_mut(frames)
     }
+
+    /// The buffer of the in-place audio port `port`, cut to the block: on entry it holds the sum of
+    /// the port's wires, and what the node leaves in it is the port's output.
+    ///
+    /// # Panics
+    ///
+    /// If the node has no such port: a port index comes from the node's own declaration, so this is
+    /// a bug in the node, which the renderer's fuse catches.
+    #[track_caller]
+    pub fn audio_mut(&mut self, port: AudioMut) -> PlanesMut<'_, F> {
+        let frames = self.frames;
+        write(
+            entry_mut(
+                &mut self.views.audio_muts,
+                port.position(),
+                PortKind::AudioMut,
+            ),
+            frames,
+        )
+    }
+
+    /// The events of the in-place event port `port`: on entry they are the events of the port's
+    /// wires, merged in order, and what the node leaves is the port's output. The node edits them
+    /// in place ([`EventsMut::values_mut`], [`EventsMut::retain`]) and may push the events its
+    /// declaration lets it add.
+    ///
+    /// # Panics
+    ///
+    /// If the node has no such port, as [`audio_mut`](Self::audio_mut).
+    #[track_caller]
+    pub fn event_mut(&mut self, port: EventMut) -> EventsMut<'_, Ump> {
+        let frames = self.frames;
+        entry_mut(
+            &mut self.views.event_muts,
+            port.position(),
+            PortKind::EventMut,
+        )
+        .events_mut(frames)
+    }
 }
 
 /// The audio inputs of one call, as [`Io::audio`] gives them.
@@ -506,9 +575,11 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
 mod tests {
     use super::*;
 
+    /// The table lives on the audio thread's stack: each of its six lists of at most
+    /// `MAX_PORTS_PER_KIND` buffers stays within 2 KiB.
     #[test]
-    fn a_table_of_four_buffers_is_not_larger_than_the_stack_budget() {
+    fn a_table_of_six_lists_of_buffers_is_not_larger_than_the_stack_budget() {
         let size = core::mem::size_of::<PortViews<'static, f64>>();
-        assert!(size <= 8 * 1024, "{size}");
+        assert!(size <= 6 * 2 * 1024, "{size}");
     }
 }

@@ -1,39 +1,19 @@
 //! The `Graph`: the structure of a graph, valid by construction.
 
+pub(crate) mod ends;
 mod error;
 mod index;
 
+use crate::rates::EventRates;
+use crate::timing::Timing;
 use crate::wire::{NodeKey, Port, Wire};
 use index::GraphIndex;
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelMap;
-use tutti_graph_node::{
-    Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput,
-    PortIndex, PortKind,
-};
-use tutti_units::{Latency, Samples};
+use tutti_graph_node::{AudioInput, AudioSink, AudioSource, Declaration, EventSink, EventSource};
+use tutti_units::Latency;
 
 pub use error::EditError;
-
-/// The latency budget: 10 s at 192 kHz, the highest rate the units name
-/// ([`SampleRate::HZ_192000`](tutti_units::SampleRate::HZ_192000)), which is 1 920 000 frames.
-///
-/// One figure bounds both what a node states and what a path adds up to, so it is named for the
-/// quantity it bounds, as `MAX_PORTS_PER_KIND` is. [`Graph::add_node`] refuses a node that states more with
-/// [`EditError::NodeLatency`]. The arrival `a(n)` of every node and output (the largest latency summed
-/// over the paths into it, which does not include the node's own latency) is at most this, and
-/// [`Graph::connect`] refuses a wire that would break that with [`EditError::PathLatency`]. A delay
-/// is the difference of two arrivals or an arrival less one, so no delay in a plan is longer; the
-/// verifier requires each delay to have exactly that length
-/// ([`VerifyError::DelayLength`](crate::VerifyError::DelayLength)).
-/// Nothing clamps.
-///
-/// ```
-/// use tutti_graph_spec::MAX_LATENCY;
-///
-/// assert_eq!(MAX_LATENCY.samples().get(), 10 * 192_000);
-/// ```
-pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 
 /// The structure of a graph: the nodes with their declarations, the outputs with their channel
 /// maps and the audio and event wires.
@@ -41,11 +21,15 @@ pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 /// Its fields are private and only its edits change it, so every `Graph` is valid: every wire joins
 /// two existing ports of equal channel maps, every key is unique and the wires form no cycle. An
 /// edit that fails changes nothing. A `Graph` holds structure only: no gain, range, fade, mode, mix,
-/// smoothing or delay.
+/// smoothing, delay or limit.
 ///
 /// An *output* is the boundary of the graph: a key with one audio input port of a channel map, no
 /// output port and no latency. It is reached by ordinary audio wires and its value is read after a
 /// render. Nodes and outputs share one key space.
+///
+/// What follows from the structure is derived, never stored beside it: the order of the nodes
+/// ([`order`](Self::order)), when each node's input arrives ([`timing`](Self::timing)) and the rate
+/// of every event port ([`event_rates`](Self::event_rates)).
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
@@ -58,7 +42,7 @@ pub const MAX_LATENCY: Latency = Latency::new(Samples::new(10 * 192_000));
 /// let [from] = source.audio_outputs().indices()?;
 /// graph.add_node(NodeKey::new(1), source)?;
 /// let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
-/// graph.connect(Wire::Audio { from: Port::new(NodeKey::new(1), from), to })?;
+/// graph.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
 /// assert_eq!(graph.wires().count(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -106,27 +90,7 @@ impl Graph {
         self.outputs.contains_key(&node)
     }
 
-    /// The wires, audio first and then events, each ordered by `(from, to)`.
-    pub fn wires(&self) -> impl Iterator<Item = Wire> {
-        self.wires.iter().copied()
-    }
-
-    /// The output ports wired to the audio input port `port`, in the order a sum adds them: by
-    /// source port, that is by node and then by index. A port that does not exist or has no wire
-    /// gives none.
-    pub fn audio_sources(&self, port: Port<AudioInput>) -> impl Iterator<Item = Port<AudioOutput>> {
-        self.index.audio_sources(port)
-    }
-
-    /// The output ports wired to the event input port `port`, in the order a sum merges them: by
-    /// source port, that is by node and then by index. A port that does not exist or has no wire
-    /// gives none.
-    pub fn event_sources(&self, port: Port<EventInput>) -> impl Iterator<Item = Port<EventOutput>> {
-        self.index.event_sources(port)
-    }
-
-    /// The keys of the nodes and of the outputs together, in node order: the order of the node
-    /// index, with the outputs among it.
+    /// The keys of the nodes and of the outputs together, in key order.
     pub fn node_keys(&self) -> impl Iterator<Item = NodeKey> {
         let mut keys: Vec<NodeKey> = self
             .nodes
@@ -138,41 +102,128 @@ impl Graph {
         keys.into_iter()
     }
 
+    /// The wires, audio first and then events, each ordered by `(from, to)`.
+    pub fn wires(&self) -> impl Iterator<Item = Wire> {
+        self.wires.iter().copied()
+    }
+
     /// Whether the `Graph` holds `wire`.
     #[must_use]
     pub fn contains_wire(&self, wire: Wire) -> bool {
         self.wires.contains(&wire)
     }
 
-    /// The arrival `a(n)` of every node and output: the largest, over the wires into it, of the
-    /// arrival of the wire's source plus that node's latency, or 0 with no wire in. An output
-    /// states no latency.
+    /// The sources wired to the audio sink `port`, in the order a sum adds them: by node, then by
+    /// port. A port that does not exist or has no wire gives none. `port` is an input or in-place
+    /// port, or the `AudioSink` that holds one.
+    pub fn audio_sources<P: Into<AudioSink>>(
+        &self,
+        port: Port<P>,
+    ) -> impl Iterator<Item = Port<AudioSource>> {
+        self.index.audio_sources(port.end())
+    }
+
+    /// The sources wired to the event sink `port`, in the order a merge takes them: by node, then
+    /// by port. A port that does not exist or has no wire gives none. `port` is an input or in-place
+    /// port, or the `EventSink` that holds one.
+    pub fn event_sources<P: Into<EventSink>>(
+        &self,
+        port: Port<P>,
+    ) -> impl Iterator<Item = Port<EventSource>> {
+        self.index.event_sources(port.end())
+    }
+
+    /// The nodes and outputs in an order in which every wire goes forward, the smallest key first
+    /// among those whose wires in all come from earlier keys.
     ///
-    /// One postorder pass over the graph, each node visited once: O(V + E). [`connect`](Self::connect)
-    /// reads the arrival of one node through the same walk. No arrival is past [`MAX_LATENCY`].
+    /// It is the one topological order of the graph: the timing and the event rates are computed
+    /// in it, and two graphs with the same structure give the same order. Kahn's algorithm over the
+    /// links between nodes, O((V + E) log V).
     #[must_use]
-    pub fn arrivals(&self) -> BTreeMap<NodeKey, Arrival> {
-        self.index
-            .arrivals(self.node_keys(), &self.nodes)
-            .into_iter()
-            .map(|(node, frames)| (node, Arrival::new(Samples::new(frames))))
-            .collect()
+    pub fn order(&self) -> Vec<NodeKey> {
+        self.index.order(self.node_keys())
+    }
+
+    /// When the input of each node and output arrives, and when the outputs line up.
+    ///
+    /// The arrival `a(n)` of a node is the largest, over the wires into it, of the arrival of the
+    /// wire's source plus that source's latency, or 0 with no wire in. The alignment is the largest
+    /// arrival of an output. Both are counted in `u64` frames: a latency is at most `2^32 − 1`
+    /// frames, so no path of fewer than `2^32` nodes overflows.
+    #[must_use]
+    pub fn timing(&self) -> Timing {
+        let latency_of = |node: NodeKey| {
+            self.nodes
+                .get(&node)
+                .map_or(Latency::ZERO, Declaration::latency)
+        };
+        let mut arrival: BTreeMap<NodeKey, u64> = BTreeMap::new();
+        for node in self.order() {
+            let at = self
+                .index
+                .predecessors(node)
+                .map(|source| crate::timing::through(arrival[&source], latency_of(source)))
+                .max()
+                .unwrap_or(0);
+            arrival.insert(node, at);
+        }
+        let latency = self
+            .nodes
+            .iter()
+            .chain(&self.outputs)
+            .map(|(&node, declaration)| (node, declaration.latency()))
+            .collect();
+        let alignment = self
+            .outputs
+            .keys()
+            .map(|output| arrival[output])
+            .max()
+            .unwrap_or(0);
+        Timing::new(arrival, latency, alignment)
+    }
+
+    /// The rate of every event port: what arrives at each sink and what leaves each source.
+    ///
+    /// The rate of a sink is the sum of the rates of the sources wired to it; the rate of a source
+    /// is what its node states, applied to the rates of the node's sinks
+    /// ([`Declaration::event_rate`]). One pass in [`order`](Self::order).
+    #[must_use]
+    pub fn event_rates(&self) -> EventRates {
+        let mut rates = EventRates::default();
+        for node in self.order() {
+            let Some(declaration) = self.nodes.get(&node) else {
+                continue;
+            };
+            for sink in ends::event_sinks(declaration) {
+                let port = Port::new(node, sink);
+                let arriving = self
+                    .index
+                    .event_sources(port)
+                    .map(|source| rates.source(source).unwrap_or_default())
+                    .fold(Default::default(), tutti_graph_node::Rate::saturating_add);
+                rates.insert_sink(port, arriving);
+            }
+            for source in ends::event_sources(declaration) {
+                let leaving = declaration
+                    .event_rate(source, |sink| {
+                        rates.sink(Port::new(node, sink)).unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                rates.insert_source(Port::new(node, source), leaving);
+            }
+        }
+        rates
     }
 
     /// Adds the node `node` with the declaration its `prepare` returned.
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateNode`] when `node` is already a node or an output, and
-    /// [`EditError::NodeLatency`] when the stated latency is past [`MAX_LATENCY`]. The node key is
-    /// checked first. The `Graph` is unchanged on an error.
+    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Graph` is
+    /// unchanged on an error.
     pub fn add_node(&mut self, node: NodeKey, declaration: Declaration) -> Result<(), EditError> {
         if self.declaration(node).is_some() {
             return Err(EditError::DuplicateNode(node));
-        }
-        let latency = declaration.latency();
-        if latency > MAX_LATENCY {
-            return Err(EditError::NodeLatency { node, latency });
         }
         self.nodes.insert(node, declaration);
         Ok(())
@@ -182,8 +233,8 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Graph` is unchanged on an
-    /// error.
+    /// [`EditError::DuplicateNode`] when `node` is already a node or an output. The `Graph` is
+    /// unchanged on an error.
     pub fn add_output(
         &mut self,
         node: NodeKey,
@@ -192,8 +243,7 @@ impl Graph {
         if self.declaration(node).is_some() {
             return Err(EditError::DuplicateNode(node));
         }
-        let declaration = output_declaration(map);
-        let input = only_audio_input(&declaration);
+        let (declaration, input) = ends::output_declaration(map);
         self.outputs.insert(node, declaration);
         Ok(Port::new(node, input))
     }
@@ -202,12 +252,12 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// [`EditError::UnknownNode`] when `node` is neither.
+    /// [`EditError::UnknownNode`] when `node` is neither. The `Graph` is unchanged on an error.
     pub fn remove(&mut self, node: NodeKey) -> Result<(), EditError> {
         if self.nodes.remove(&node).is_none() && self.outputs.remove(&node).is_none() {
             return Err(EditError::UnknownNode(node));
         }
-        let wires_at_node: Vec<Wire> = self
+        let touching: Vec<Wire> = self
             .wires
             .iter()
             .copied()
@@ -216,7 +266,7 @@ impl Graph {
                 from == node || to == node
             })
             .collect();
-        for wire in wires_at_node {
+        for wire in touching {
             self.remove_wire(wire);
         }
         Ok(())
@@ -225,59 +275,47 @@ impl Graph {
     /// Adds `wire`.
     ///
     /// The checks run in this order, and the first that fails is the error: both nodes exist, both
-    /// ports exist (the output port first), an audio wire joins equal channel maps, the wire is new,
-    /// it closes no cycle, an event wire leaves the sum at its input port within
-    /// [`EventCapacity::MAX`], and no arrival downstream of the wire passes [`MAX_LATENCY`]. The cycle
-    /// test is a search from the wire's target node for its source node over the wires, in time
-    /// linear in the nodes and wires. An event wire closes a cycle with audio wires too.
+    /// ports exist (the source first), an audio wire joins equal channel maps, the wire is new, and
+    /// it closes no cycle. The cycle test is a search from the wire's target node for its source
+    /// node over the wires, O(V + E). A wire from an in-place port of a node to an in-place port of
+    /// the same node is a cycle.
     ///
-    /// The latency test adds the largest arrival into the wire's source node and that node's own
-    /// latency to the largest sum of latencies along a path leaving the target node. Every arrival
-    /// before the edit is within the budget, so this sum alone says whether the edit keeps them so.
-    /// It walks the nodes upstream of the source and downstream of the target, each once, and no
-    /// other: O(V' + E') over those nodes and the wires between them, never the whole graph, and
-    /// nothing is stored between edits. It is the walk [`arrivals`](Self::arrivals) makes for all
-    /// the nodes at once.
+    /// No limit is checked here: a sum of event wires has the sum of their rates, and memory is the
+    /// editor's to bound.
     ///
     /// # Errors
     ///
     /// [`EditError::UnknownNode`], [`EditError::UnknownPort`], [`EditError::ChannelMismatch`],
-    /// [`EditError::DuplicateWire`], [`EditError::Cycle`], [`EditError::EventSumCapacity`] or
-    /// [`EditError::PathLatency`]. The `Graph` is unchanged on an error.
+    /// [`EditError::DuplicateWire`] or [`EditError::Cycle`]. The `Graph` is unchanged on an error.
     pub fn connect(&mut self, wire: Wire) -> Result<(), EditError> {
-        self.check_ports_exist(wire)?;
-        self.check_channel_maps_equal(wire)?;
+        self.check_ports(wire)?;
         if self.contains_wire(wire) {
             return Err(EditError::DuplicateWire(wire));
         }
-        let (source_node, target_node) = wire.endpoints();
-        if self.index.reaches(target_node, source_node) {
+        let (source, target) = wire.endpoints();
+        if self.index.reaches(target, source) {
             return Err(EditError::Cycle(wire));
         }
-        if let Wire::Event { from, to } = wire {
-            self.check_event_sum_capacity(wire, from, to)?;
-        }
-        self.check_path_latency(wire, source_node, target_node)?;
-        self.add_wire(wire);
+        self.index.add_wire(wire);
+        self.wires.insert(wire);
         Ok(())
     }
 
-    /// Removes `wire` and reports whether it was there: `Ok(false)` is a wire that this `Graph`
-    /// does not hold between two ports that exist.
+    /// Removes `wire`, and returns whether it was there.
     ///
     /// # Errors
     ///
-    /// [`EditError::UnknownNode`] when either end names a node or output that is not in the
-    /// `Graph`, and [`EditError::UnknownPort`] when a port is past the node's ports of its kind
-    /// (the output port first). The `Graph` is unchanged on an error.
+    /// [`EditError::UnknownNode`] or [`EditError::UnknownPort`] when the wire names a node or port
+    /// that does not exist: a wire that could never have been connected is refused by name, not
+    /// answered `false`.
     #[must_use = "a refused disconnect is an error, and `false` says the wire was not there"]
     pub fn disconnect(&mut self, wire: Wire) -> Result<bool, EditError> {
-        self.check_ports_exist(wire)?;
+        self.check_ports(wire)?;
         Ok(self.remove_wire(wire))
     }
 
-    /// Checks that both nodes of `wire` exist and both ports exist, the output port first.
-    fn check_ports_exist(&self, wire: Wire) -> Result<(), EditError> {
+    /// Checks that both ends of `wire` exist and that an audio wire joins equal channel maps.
+    fn check_ports(&self, wire: Wire) -> Result<(), EditError> {
         let (source_node, target_node) = wire.endpoints();
         let source = self
             .declaration(source_node)
@@ -287,131 +325,30 @@ impl Graph {
             .ok_or(EditError::UnknownNode(target_node))?;
         match wire {
             Wire::Audio { from, to } => {
-                let outputs = source.audio_outputs();
-                if outputs.get(from.index).is_none() {
-                    return Err(unknown_port(
-                        from.node,
-                        PortKind::AudioOutput,
-                        from.index,
-                        outputs.len(),
-                    ));
-                }
-                let inputs = target.audio_inputs();
-                if inputs.get(to.index).is_none() {
-                    return Err(unknown_port(
-                        to.node,
-                        PortKind::AudioInput,
-                        to.index,
-                        inputs.len(),
-                    ));
+                let from_map = ends::audio_source_map(source, from.index)
+                    .ok_or_else(|| ends::unknown_port(source_node, source, from.index))?;
+                let to_map = ends::audio_sink_map(target, to.index)
+                    .ok_or_else(|| ends::unknown_port(target_node, target, to.index))?;
+                if from_map != to_map {
+                    return Err(EditError::ChannelMismatch {
+                        from: Box::new(*from_map),
+                        to: Box::new(*to_map),
+                    });
                 }
             }
             Wire::Event { from, to } => {
-                let outputs = source.event_outputs();
-                if outputs.get(from.index).is_none() {
-                    return Err(unknown_port(
-                        from.node,
-                        PortKind::EventOutput,
-                        from.index,
-                        outputs.len(),
-                    ));
+                if !ends::has_event_source(source, from.index) {
+                    return Err(ends::unknown_port(source_node, source, from.index));
                 }
-                let inputs = target.event_inputs();
-                if inputs.get(to.index).is_none() {
-                    return Err(unknown_port(
-                        to.node,
-                        PortKind::EventInput,
-                        to.index,
-                        inputs.len(),
-                    ));
+                if !ends::has_event_sink(target, to.index) {
+                    return Err(ends::unknown_port(target_node, target, to.index));
                 }
             }
         }
         Ok(())
     }
 
-    /// Checks that an audio `wire` joins ports of equal channel maps. An event wire has none. The
-    /// ports exist: [`check_ports_exist`](Self::check_ports_exist) ran first.
-    fn check_channel_maps_equal(&self, wire: Wire) -> Result<(), EditError> {
-        let Wire::Audio { from, to } = wire else {
-            return Ok(());
-        };
-        let from_map = self
-            .declaration(from.node)
-            .and_then(|declaration| declaration.audio_outputs().get(from.index));
-        let to_map = self
-            .declaration(to.node)
-            .and_then(|declaration| declaration.audio_inputs().get(to.index));
-        match (from_map, to_map) {
-            (Some(from_map), Some(to_map)) if from_map != to_map => {
-                Err(EditError::ChannelMismatch {
-                    from: Box::new(*from_map),
-                    to: Box::new(*to_map),
-                })
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Refuses the event wire `wire`, from `from` to `to`, if the sum at `to` would hold more than
-    /// [`EventCapacity::MAX`] events with it.
-    fn check_event_sum_capacity(
-        &self,
-        wire: Wire,
-        from: Port<EventOutput>,
-        to: Port<EventInput>,
-    ) -> Result<(), EditError> {
-        let mut total_events = self.event_output_capacity(from);
-        for source in self.index.event_sources(to) {
-            total_events = total_events.saturating_add(self.event_output_capacity(source));
-        }
-        if total_events > EventCapacity::MAX.get() {
-            return Err(EditError::EventSumCapacity {
-                wire,
-                port: to,
-                total_events,
-            });
-        }
-        Ok(())
-    }
-
-    /// The capacity of the event output port `port`, or 0 if it does not exist.
-    fn event_output_capacity(&self, port: Port<EventOutput>) -> usize {
-        self.declaration(port.node)
-            .and_then(|declaration| declaration.event_outputs().get(port.index))
-            .map_or(0, |capacity| capacity.get())
-    }
-
-    /// Refuses `wire`, from `source_node` to `target_node`, if it would make an arrival past
-    /// [`MAX_LATENCY`].
-    fn check_path_latency(
-        &self,
-        wire: Wire,
-        source_node: NodeKey,
-        target_node: NodeKey,
-    ) -> Result<(), EditError> {
-        let arrival_at_source = self.index.arrival(source_node, &self.nodes);
-        let latency_of_source = latency_frames(&self.nodes, source_node);
-        let reach_of_target = self.index.reach(target_node, &self.nodes);
-        let arrival = arrival_at_source
-            .saturating_add(latency_of_source)
-            .saturating_add(reach_of_target);
-        if arrival > MAX_LATENCY.samples().get() {
-            return Err(EditError::PathLatency {
-                wire,
-                arrival: Arrival::new(Samples::new(arrival)),
-            });
-        }
-        Ok(())
-    }
-
-    /// Stores the new wire `wire`.
-    fn add_wire(&mut self, wire: Wire) {
-        self.index.add_wire(wire);
-        self.wires.insert(wire);
-    }
-
-    /// Drops `wire`, and reports whether it was there.
+    /// Removes `wire` and its entries in the index, and returns whether it was there.
     fn remove_wire(&mut self, wire: Wire) -> bool {
         let was_there = self.wires.remove(&wire);
         if was_there {
@@ -419,43 +356,4 @@ impl Graph {
         }
         was_there
     }
-}
-
-/// The frames of the latency `node` states: an output states none.
-fn latency_frames(nodes: &BTreeMap<NodeKey, Declaration>, node: NodeKey) -> usize {
-    nodes
-        .get(&node)
-        .map_or(0, |declaration| declaration.latency().samples().get())
-}
-
-/// The error for a port index past the node's ports of `port_kind`.
-fn unknown_port<P: PortIndex>(
-    node: NodeKey,
-    port_kind: PortKind,
-    index: P,
-    port_count: usize,
-) -> EditError {
-    EditError::UnknownPort {
-        node,
-        port_kind,
-        position: index.position(),
-        port_count,
-    }
-}
-
-/// The declaration of an output of `map`: one audio input port.
-fn output_declaration(map: ChannelMap) -> Declaration {
-    Declaration::new(Latency::ZERO)
-        .audio_input(map)
-        .build()
-        .expect("one port is within MAX_PORTS_PER_KIND")
-}
-
-/// The one audio input port of the declaration of an output.
-fn only_audio_input(declaration: &Declaration) -> AudioInput {
-    let [input] = declaration
-        .audio_inputs()
-        .indices()
-        .expect("the declaration of an output has one audio input port");
-    input
 }

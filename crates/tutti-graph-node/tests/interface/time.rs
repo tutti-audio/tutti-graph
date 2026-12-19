@@ -21,8 +21,8 @@ impl<F: Float> Processor<F> for Recorder {
 /// audio output; a tap has none.
 fn recorder(with_output: bool, latency: usize) -> (NodeRig<f32>, Arc<AtomicU64>) {
     let cell = Arc::new(AtomicU64::new(u64::MAX));
-    let mut chain =
-        Declaration::new(Latency::new(Samples::new(latency))).audio_input(ChannelMap::MONO);
+    let mut chain = Declaration::new(Latency::new(Samples::new(latency)).unwrap())
+        .audio_input(ChannelMap::MONO);
     if with_output {
         chain = chain.audio_output(ChannelMap::MONO);
     }

@@ -1,4 +1,4 @@
-//! The port index types.
+//! The port index types, and the ends of a wire.
 
 use crate::declaration::PortKind;
 use core::fmt;
@@ -12,12 +12,13 @@ mod sealed {
     }
 }
 
-/// A port index: one of [`AudioInput`], [`AudioOutput`], [`EventInput`] and [`EventOutput`].
+/// A port index: one of [`AudioInput`], [`AudioOutput`], [`AudioMut`], [`EventInput`],
+/// [`EventOutput`] and [`EventMut`].
 ///
 /// An index is the position of a port in the [`Declaration`](crate::Declaration) of the node that
-/// holds it, and means nothing else. Its only source is a finished declaration
-/// ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)). The trait is
-/// sealed: only these four types implement it.
+/// holds it, among the ports of its kind, and means nothing else. Its only source is a finished
+/// declaration ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)).
+/// The trait is sealed: only these six types implement it.
 ///
 /// ```compile_fail
 /// use tutti_graph_node::PortIndex;
@@ -50,6 +51,14 @@ pub struct AudioInput(u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AudioOutput(u8);
 
+/// The index of an in-place audio port of a node: a position in its declaration.
+///
+/// The port is one buffer that is both an input and an output: it holds the sum of the wires that
+/// end at it when the node is called, and what the node leaves in it is its output. So it is the end
+/// of a wire ([`AudioSink::Mut`]) and the start of one ([`AudioSource::Mut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AudioMut(u8);
+
 /// The index of an event input port of a node: a position in its declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventInput(u8);
@@ -58,85 +67,136 @@ pub struct EventInput(u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventOutput(u8);
 
-impl sealed::Sealed for AudioInput {
-    fn at(position: u8) -> Self {
-        Self(position)
-    }
+/// The index of an in-place event port of a node: a position in its declaration.
+///
+/// The port is one list of events that is both an input and an output: it holds the events of the
+/// wires that end at it, merged, when the node is called, and what the node leaves in it is its
+/// output. So it is the end of a wire ([`EventSink::Mut`]) and the start of one
+/// ([`EventSource::Mut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventMut(u8);
+
+/// Implements the sealed constructor, `Display` and [`PortIndex`] of an index type: the six types
+/// differ only in their name and kind, and a generic cannot build a tuple struct.
+macro_rules! port_index {
+    ($($index:ident),+ $(,)?) => {$(
+        impl sealed::Sealed for $index {
+            fn at(position: u8) -> Self {
+                Self(position)
+            }
+        }
+
+        impl fmt::Display for $index {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{} {}", Self::PORT_KIND, self.0)
+            }
+        }
+
+        impl PortIndex for $index {
+            const PORT_KIND: PortKind = PortKind::$index;
+
+            fn position(self) -> usize {
+                usize::from(self.0)
+            }
+        }
+    )+};
 }
 
-impl fmt::Display for AudioInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::PORT_KIND, self.0)
-    }
+port_index!(
+    AudioInput,
+    AudioOutput,
+    AudioMut,
+    EventInput,
+    EventOutput,
+    EventMut
+);
+
+/// The port an audio wire starts at: an audio output, or an in-place audio port.
+///
+/// A wire never starts at an [`AudioInput`]: no variant names one. Each port index converts into
+/// the variant that holds it.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::{AudioSource, Declaration};
+/// use tutti_units::Latency;
+///
+/// let declaration = Declaration::new(Latency::ZERO)
+///     .audio_output(ChannelMap::MONO)
+///     .audio_mut(ChannelMap::MONO)
+///     .build()?;
+/// let [output] = declaration.audio_outputs().indices()?;
+/// let [both] = declaration.audio_muts().indices()?;
+/// assert_eq!(AudioSource::from(output), AudioSource::Output(output));
+/// assert_eq!(AudioSource::from(both), AudioSource::Mut(both));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AudioSource {
+    /// An audio output port.
+    Output(AudioOutput),
+    /// An in-place audio port, read after the node's call.
+    Mut(AudioMut),
 }
 
-impl PortIndex for AudioInput {
-    const PORT_KIND: PortKind = PortKind::AudioInput;
-
-    fn position(self) -> usize {
-        usize::from(self.0)
-    }
+/// The port an audio wire ends at: an audio input, or an in-place audio port.
+///
+/// A wire never ends at an [`AudioOutput`]: no variant names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AudioSink {
+    /// An audio input port.
+    Input(AudioInput),
+    /// An in-place audio port, filled before the node's call.
+    Mut(AudioMut),
 }
 
-impl sealed::Sealed for AudioOutput {
-    fn at(position: u8) -> Self {
-        Self(position)
-    }
+/// The port an event wire starts at: an event output, or an in-place event port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EventSource {
+    /// An event output port.
+    Output(EventOutput),
+    /// An in-place event port, read after the node's call.
+    Mut(EventMut),
 }
 
-impl fmt::Display for AudioOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::PORT_KIND, self.0)
-    }
+/// The port an event wire ends at: an event input, or an in-place event port.
+///
+/// It is also what a relative rate is relative to ([`RelativeRate::plus`](crate::RelativeRate::plus)):
+/// the events that arrive at a sink are the events of its wires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EventSink {
+    /// An event input port.
+    Input(EventInput),
+    /// An in-place event port, filled before the node's call.
+    Mut(EventMut),
 }
 
-impl PortIndex for AudioOutput {
-    const PORT_KIND: PortKind = PortKind::AudioOutput;
+/// Implements `From` of each port index into the wire end that holds it, and `Display` of the end
+/// as the port it names.
+macro_rules! wire_end {
+    ($end:ident { $($variant:ident($index:ident)),+ }) => {
+        $(
+            impl From<$index> for $end {
+                fn from(port: $index) -> Self {
+                    Self::$variant(port)
+                }
+            }
+        )+
 
-    fn position(self) -> usize {
-        usize::from(self.0)
-    }
+        impl fmt::Display for $end {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $(Self::$variant(port) => port.fmt(f),)+
+                }
+            }
+        }
+    };
 }
 
-impl sealed::Sealed for EventInput {
-    fn at(position: u8) -> Self {
-        Self(position)
-    }
-}
-
-impl fmt::Display for EventInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::PORT_KIND, self.0)
-    }
-}
-
-impl PortIndex for EventInput {
-    const PORT_KIND: PortKind = PortKind::EventInput;
-
-    fn position(self) -> usize {
-        usize::from(self.0)
-    }
-}
-
-impl sealed::Sealed for EventOutput {
-    fn at(position: u8) -> Self {
-        Self(position)
-    }
-}
-
-impl fmt::Display for EventOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", Self::PORT_KIND, self.0)
-    }
-}
-
-impl PortIndex for EventOutput {
-    const PORT_KIND: PortKind = PortKind::EventOutput;
-
-    fn position(self) -> usize {
-        usize::from(self.0)
-    }
-}
+wire_end!(AudioSource { Output(AudioOutput), Mut(AudioMut) });
+wire_end!(AudioSink { Input(AudioInput), Mut(AudioMut) });
+wire_end!(EventSource { Output(EventOutput), Mut(EventMut) });
+wire_end!(EventSink { Input(EventInput), Mut(EventMut) });
 
 /// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) because the lists it
 /// numbers hold no more.

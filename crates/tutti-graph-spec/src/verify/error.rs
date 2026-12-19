@@ -1,65 +1,115 @@
-//! The verifier's error and the names it uses for the values and ops it refuses.
+//! [`VerifyError`], and the names it uses for the lines and readings it refuses.
 
-use crate::program::{DelaySite, OperationId};
-use crate::signal::Signal;
-use crate::wire::NodeKey;
-use tutti_graph_node::{EventCapacity, PortKind};
+use crate::signal::{AudioLineSource, Signal};
+use crate::taskgraph::{OperationId, TaskId};
+use crate::wire::{NodeKey, Port};
+use core::fmt;
+use tutti_graph_node::{EventSource, PortKind};
 
-/// Why a draft was refused. A refusal from a compiler is a bug in the compiler.
+/// What feeds a delay line of either signal, as an error names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnyLineSource {
+    /// An audio line.
+    Audio(AudioLineSource),
+    /// An event line.
+    Event(Port<EventSource>),
+}
+
+impl fmt::Display for AnyLineSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Audio(source) => source.fmt(f),
+            Self::Event(port) => write!(f, "the line of {port}"),
+        }
+    }
+}
+
+/// What a port or an output reads, as an error names it: a value by its position, or silence of a
+/// width (0 for events).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The value at this position.
+    Value(u32),
+    /// Silence of this width.
+    Silence(usize),
+}
+
+impl fmt::Display for Reading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(value) => write!(f, "value {value}"),
+            Self::Silence(width) => write!(f, "silence of width {width}"),
+        }
+    }
+}
+
+/// Why [`Plan::verify`](crate::Plan::verify) refused a draft. A refusal of a compiler's draft is a
+/// bug in the compiler.
+///
+/// The variants are in the order of the checks: form, order, storage, timing and wiring. A size is
+/// counted in units of its signal: channels for audio, event slots for events.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerifyError {
-    /// The stages count a different number of tasks than the program holds.
-    #[error("the program has {program_tasks} tasks and the stages count {stage_tasks}")]
-    TaskCountMismatch {
-        /// The tasks in the program.
-        program_tasks: usize,
-        /// The tasks the stages count.
-        stage_tasks: usize,
+    /// A task has no operation.
+    #[error("{task} has no operation")]
+    EmptyTask {
+        /// The task.
+        task: TaskId,
     },
-    /// The program's outputs are not the `Graph`'s outputs in key order.
-    #[error("the program's outputs are not the Graph's outputs in key order")]
+    /// A task's source is not a node or output of the graph.
+    #[error("{task} has the source {node}, which is not a node or output of the graph")]
+    UnknownTaskSource {
+        /// The task.
+        task: TaskId,
+        /// The source it names.
+        node: NodeKey,
+    },
+    /// Two tasks have the same source.
+    #[error("{first} and {second} both have the source {node}")]
+    DuplicateTaskSource {
+        /// The source.
+        node: NodeKey,
+        /// The first task.
+        first: TaskId,
+        /// The second task.
+        second: TaskId,
+    },
+    /// The program's outputs are not the graph's outputs in key order.
+    #[error("the program's outputs are not the graph's outputs in key order")]
     OutputKeyMismatch,
-    /// The buffers do not map every value to a buffer.
-    #[error("the {signal} buffers map {buffer_entries} values, and the program has {values}")]
-    ValueBufferCount {
-        /// The signal of the values.
+    /// An arena places a different number of values than the program has.
+    #[error("the {signal} arena places {offsets} values, and the program has {values}")]
+    ValueOffsetCount {
+        /// The signal.
         signal: Signal,
-        /// How many values the program has.
+        /// The number of offsets.
+        offsets: usize,
+        /// The number of values.
         values: usize,
-        /// How many values the buffers map.
-        buffer_entries: usize,
     },
-    /// A value is in a buffer that does not exist.
-    #[error("{signal} value {value} is in buffer {buffer}, which does not exist")]
-    UnknownBuffer {
-        /// The signal of the value.
+    /// A value runs past the end of its arena.
+    #[error(
+        "{signal} value {value} takes {length} units from {offset}, past the arena's {arena_len}"
+    )]
+    ValueOutsideArena {
+        /// The signal.
         signal: Signal,
         /// The value.
         value: u32,
-        /// The buffer.
-        buffer: u32,
+        /// Its offset.
+        offset: usize,
+        /// Its size.
+        length: u64,
+        /// The length of the arena.
+        arena_len: usize,
     },
-    /// A value's buffer is not of the value's size.
-    #[error("{signal} value {value} has size {expected} and its buffer {buffer} has size {found}")]
-    BufferSize {
-        /// The signal of the value.
-        signal: Signal,
-        /// The value.
-        value: u32,
-        /// The buffer.
-        buffer: u32,
-        /// The size of the value.
-        expected: usize,
-        /// The size of the buffer.
-        found: usize,
-    },
-    /// An op names a value the program does not have.
+    /// An operation names a value the program does not have.
     #[error("{at} names {signal} value {value}, which does not exist")]
     UnknownValue {
-        /// The op.
+        /// The operation.
         at: OperationId,
-        /// The signal of the value.
+        /// The signal.
         signal: Signal,
         /// The value.
         value: u32,
@@ -69,142 +119,21 @@ pub enum VerifyError {
     UnknownOutputValue {
         /// The output.
         output: NodeKey,
-        /// The audio value.
+        /// The value.
         value: u32,
     },
-    /// A delay op is at a site the `Graph` does not have for its signal: a wire of the other signal or
-    /// that is absent, or an input port that is not an output's.
-    #[error("{at} delays at a site the Graph does not have for its kind")]
-    UnknownDelaySite {
-        /// The op.
-        at: OperationId,
-    },
-    /// Two delay ops are at one site.
-    #[error("{first} and {second} both delay at {site}: a delay line has one op")]
-    DuplicateDelaySite {
-        /// The site.
-        site: DelaySite,
-        /// The first op.
-        first: OperationId,
-        /// The second op.
-        second: OperationId,
-    },
-    /// A `Process` names a key that is not a node of the `Graph`: an output, or no key at all.
-    #[error("{at} processes {node}, which is not a node of the Graph")]
-    UnknownNode {
-        /// The op.
-        at: OperationId,
-        /// The key the op names.
-        node: NodeKey,
-    },
-    /// A node has two `Process` ops.
-    #[error("the node {node} is processed by {first} and by {second}")]
-    DuplicateProcess {
-        /// The node.
-        node: NodeKey,
-        /// The first op.
-        first: OperationId,
-        /// The second op.
-        second: OperationId,
-    },
-    /// A node has no `Process` op.
-    #[error("the node {node} has no Process op")]
-    MissingProcess {
-        /// The node.
-        node: NodeKey,
-    },
-    /// A `Process` has a different number of ports of a kind than the declaration.
-    #[error("{at} has {found} {port_kind} ports for {node}, whose declaration has {expected}")]
-    ProcessPortCount {
-        /// The op.
-        at: OperationId,
-        /// The node.
-        node: NodeKey,
-        /// The kind of port.
-        port_kind: PortKind,
-        /// The count in the declaration.
-        expected: usize,
-        /// The count in the op.
-        found: usize,
-    },
-    /// A port's value is not of the size the declaration states.
-    #[error(
-        "{at}: the {port_kind} port {position} of node {node} has size {found}, the declaration states {expected}"
-    )]
-    ProcessPortBufferSize {
-        /// The op.
-        at: OperationId,
-        /// The node.
-        node: NodeKey,
-        /// The kind of the port.
-        port_kind: PortKind,
-        /// The position of the port.
-        position: usize,
-        /// The size in the declaration: a width or a capacity.
-        expected: usize,
-        /// The size of the value.
-        found: usize,
-    },
-    /// An input port with no wire reads a silence buffer narrower than the port.
-    #[error(
-        "{at}: the silence buffer has width {silence_width} and the input port {position} of node {node} needs {expected}"
-    )]
-    SilenceWidth {
-        /// The op.
-        at: OperationId,
-        /// The node.
-        node: NodeKey,
-        /// The position of the input port.
-        position: usize,
-        /// The width of the port.
-        expected: usize,
-        /// The width of the silence buffer.
-        silence_width: usize,
-    },
-    /// An output reads a value or the silence buffer of the wrong width.
-    #[error(
-        "the output {output} has width {expected} and reads a value or the silence buffer of width {found}"
-    )]
-    OutputBufferSize {
-        /// The output.
-        output: NodeKey,
-        /// The width of the output.
-        expected: usize,
-        /// The width it reads.
-        found: usize,
-    },
-    /// An event sum's inputs hold more events together than an [`EventCapacity`] can.
-    #[error("{at}: the inputs of an event sum hold {total_events} events, at most {} fit", EventCapacity::MAX.get())]
-    EventSumCapacity {
-        /// The op.
-        at: OperationId,
-        /// The sum of the inputs' capacities, `usize::MAX` if it overflows.
-        total_events: usize,
-    },
-    /// A sum or a delay has values of sizes that do not fit.
-    #[error("{at}: a {signal} op needs size {expected} and finds {found}")]
-    OperationBufferSize {
-        /// The op.
-        at: OperationId,
-        /// The signal of the op.
-        signal: Signal,
-        /// The size the op needs.
-        expected: usize,
-        /// The size it finds.
-        found: usize,
-    },
-    /// A value that some op or output reads has no writer.
+    /// No operation writes a value.
     #[error("{signal} value {value} has no writer")]
     MissingWriter {
-        /// The signal of the value.
+        /// The signal.
         signal: Signal,
         /// The value.
         value: u32,
     },
-    /// A value has two writers.
+    /// Two operations write one value.
     #[error("{signal} value {value} is written by {first} and by {second}")]
     DuplicateWriter {
-        /// The signal of the value.
+        /// The signal.
         signal: Signal,
         /// The value.
         value: u32,
@@ -213,78 +142,298 @@ pub enum VerifyError {
         /// The second writer.
         second: OperationId,
     },
-    /// A read is not after its write.
-    #[error(
-        "{reader} reads {signal} value {value} written by {writer}, which does not run before it"
-    )]
-    ReadBeforeWrite {
-        /// The signal of the value.
-        signal: Signal,
-        /// The value.
-        value: u32,
-        /// The op that writes it.
-        writer: OperationId,
-        /// The op that reads it.
-        reader: OperationId,
+    /// A `Process` calls a key that is not a node of the graph.
+    #[error("{at} processes {node}, which is not a node of the graph")]
+    UnknownNode {
+        /// The operation.
+        at: OperationId,
+        /// The key.
+        node: NodeKey,
     },
-    /// Two values live in one stage share a buffer.
-    #[error("{signal} values {first} and {second} are live in one stage and share buffer {buffer}")]
-    BufferOverlap {
-        /// The signal of the buffer.
-        signal: Signal,
-        /// The buffer.
-        buffer: u32,
-        /// The value that starts first.
-        first: u32,
-        /// The value whose interval overlaps it.
-        second: u32,
+    /// Two `Process` operations call one node.
+    #[error("the node {node} is processed by {first} and by {second}")]
+    DuplicateProcess {
+        /// The node.
+        node: NodeKey,
+        /// The first operation.
+        first: OperationId,
+        /// The second operation.
+        second: OperationId,
     },
-    /// A `Process` has an arrival other than its node's in the `Graph`.
-    #[error("{at}: node {node} arrives after {found} frames and the Graph gives {expected}")]
-    ProcessArrival {
-        /// The op.
+    /// No `Process` calls a node.
+    #[error("the node {node} has no Process operation")]
+    MissingProcess {
+        /// The node.
+        node: NodeKey,
+    },
+    /// A `Process` has a different number of ports of a kind than the node's declaration.
+    #[error("{at} has {found} {port_kind} ports for {node}, whose declaration has {expected}")]
+    ProcessPortCount {
+        /// The operation.
         at: OperationId,
         /// The node.
         node: NodeKey,
-        /// The arrival in frames the `Graph`'s declarations and wires give.
+        /// The kind of port.
+        port_kind: PortKind,
+        /// The number the declaration has.
         expected: usize,
-        /// The arrival in frames the op holds.
+        /// The number the operation has.
         found: usize,
     },
-    /// A delay op has a length other than the one its site needs.
-    #[error("{at}: a delay of {found} frames where its site needs {expected}")]
-    DelayLength {
-        /// The op.
+    /// A port's value has a different size than the port.
+    #[error("{at}: {port_kind} port {position} of {node} needs size {expected} and has {found}")]
+    ProcessPortSize {
+        /// The operation.
         at: OperationId,
-        /// The length in frames the site needs: for a wire, the gap between the sink's arrival and
-        /// the source's arrival plus its latency; for an output, the alignment less the output's
-        /// arrival.
+        /// The node.
+        node: NodeKey,
+        /// The kind of port.
+        port_kind: PortKind,
+        /// The port's position.
+        position: usize,
+        /// The size the port needs.
+        expected: u64,
+        /// The size of the value.
+        found: u64,
+    },
+    /// An in-place port holds an input larger than its output: they share one buffer.
+    #[error(
+        "{at}: {port_kind} port {position} of {node} holds an input of {input} and an output of {output}"
+    )]
+    InPlaceSize {
+        /// The operation.
+        at: OperationId,
+        /// The node.
+        node: NodeKey,
+        /// The kind of port.
+        port_kind: PortKind,
+        /// The port's position.
+        position: usize,
+        /// The size of the input.
+        input: u64,
+        /// The size of the output.
+        output: u64,
+    },
+    /// An output reads a value of a different width than its port.
+    #[error("the output {output} reads width {found}, its port has {expected}")]
+    OutputWidth {
+        /// The output.
+        output: NodeKey,
+        /// The port's width.
         expected: usize,
-        /// The length in frames the op holds.
+        /// The width read.
         found: usize,
     },
-    /// The draft's alignment is not the largest arrival over the `Graph`'s outputs.
-    #[error("the draft aligns the outputs to {found} frames and the Graph gives {expected}")]
-    OutputAlignment {
-        /// The alignment in frames the `Graph` gives.
-        expected: usize,
-        /// The alignment in frames the draft holds.
-        found: usize,
+    /// A sum, delay or copy writes a value of the wrong size.
+    #[error("{at}: a {signal} operation needs size {expected} and finds {found}")]
+    OperationSize {
+        /// The operation.
+        at: OperationId,
+        /// The signal.
+        signal: Signal,
+        /// The size it needs.
+        expected: u64,
+        /// The size found.
+        found: u64,
     },
-    /// A site that needs a delay has no delay op.
-    #[error("no delay op at {site}, which needs {length} frames")]
+    /// A delay reads a line the graph does not need.
+    #[error("{at} reads {line}, which the graph does not need")]
+    UnknownLine {
+        /// The operation.
+        at: OperationId,
+        /// The line.
+        line: AnyLineSource,
+    },
+    /// A delay reads further back than its line holds.
+    #[error("{at} reads {length} frames back on {line}, which holds {line_length}")]
+    TapPastLine {
+        /// The operation.
+        at: OperationId,
+        /// The line.
+        line: AnyLineSource,
+        /// How far back it reads.
+        length: usize,
+        /// How far back the line holds.
+        line_length: usize,
+    },
+    /// Two delays read one line the same length back.
+    #[error("{first} and {second} both read {length} frames back on {line}")]
+    DuplicateTap {
+        /// The line.
+        line: AnyLineSource,
+        /// How far back.
+        length: usize,
+        /// The first delay.
+        first: OperationId,
+        /// The second delay.
+        second: OperationId,
+    },
+    /// Two sums fill one sink.
+    #[error("{first} and {second} are both the {signal} sum of one port")]
+    DuplicateSum {
+        /// The signal.
+        signal: Signal,
+        /// The first sum.
+        first: OperationId,
+        /// The second sum.
+        second: OperationId,
+    },
+    /// A value is read by an operation no edge orders after its writer.
+    #[error(
+        "{signal} value {value} is written by {writer} and read by {reader}, which may run first"
+    )]
+    ReadBeforeWrite {
+        /// The signal.
+        signal: Signal,
+        /// The value.
+        value: u32,
+        /// The writer.
+        writer: OperationId,
+        /// The reader.
+        reader: OperationId,
+    },
+    /// A delay may run before what feeds its line.
+    #[error("{tap} reads {line}, which {feeder} feeds and is not ordered before it")]
+    TapBeforeFeeder {
+        /// The line.
+        line: AnyLineSource,
+        /// The delay.
+        tap: OperationId,
+        /// What feeds the line.
+        feeder: OperationId,
+    },
+    /// The input of an in-place port is read by an operation not ordered before the call.
+    #[error(
+        "{at} changes {signal} value {value} in place, which {reader} reads and does not precede it"
+    )]
+    InPlaceInputStillRead {
+        /// The call.
+        at: OperationId,
+        /// The signal.
+        signal: Signal,
+        /// The value.
+        value: u32,
+        /// The other reader.
+        reader: OperationId,
+    },
+    /// The input of an in-place port is a value an output reads after the block.
+    #[error("{at} changes audio value {value} in place, which an output reads after the block")]
+    InPlaceOnOutput {
+        /// The call.
+        at: OperationId,
+        /// The value.
+        value: u32,
+    },
+    /// The input of an in-place port is a value that feeds a delay line.
+    #[error("{at} changes {signal} value {value} in place, which feeds {line}")]
+    InPlaceOnLine {
+        /// The call.
+        at: OperationId,
+        /// The signal.
+        signal: Signal,
+        /// The value.
+        value: u32,
+        /// The line.
+        line: AnyLineSource,
+    },
+    /// The input and output of an in-place port are at different offsets.
+    #[error(
+        "{signal} values {input} and {output} are one in-place port and are at different offsets"
+    )]
+    InPlaceOffsets {
+        /// The signal.
+        signal: Signal,
+        /// The input.
+        input: u32,
+        /// The output.
+        output: u32,
+    },
+    /// Two values share units of an arena and may be live at once.
+    #[error("{signal} values {first} and {second} share units and may be live at once")]
+    UnorderedOverlap {
+        /// The signal.
+        signal: Signal,
+        /// The first value.
+        first: u32,
+        /// The second value.
+        second: u32,
+    },
+    /// A delay the timing needs is not in the draft.
+    #[error("no delay of {length} frames on {line}")]
     MissingDelay {
-        /// The site.
-        site: DelaySite,
-        /// The length in frames the site needs.
+        /// The line.
+        line: AnyLineSource,
+        /// The length.
         length: usize,
     },
-    /// A delay op is at a site that needs no delay.
-    #[error("{at}: a delay op at {site}, which needs none")]
+    /// A delay is in the draft where the timing needs none.
+    #[error("{at}: a delay of {length} frames on {line}, which no wire or output needs")]
     ExtraDelay {
-        /// The op.
+        /// The delay.
         at: OperationId,
-        /// The site.
-        site: DelaySite,
+        /// The line.
+        line: AnyLineSource,
+        /// The length.
+        length: usize,
+    },
+    /// A port reads something other than what its wires give.
+    #[error("{at}: {port_kind} port {position} of {node} reads {found}, its wires give {expected}")]
+    WrongInput {
+        /// The call.
+        at: OperationId,
+        /// The node.
+        node: NodeKey,
+        /// The kind of port.
+        port_kind: PortKind,
+        /// The port's position.
+        position: usize,
+        /// What its wires give.
+        expected: Reading,
+        /// What it reads.
+        found: Reading,
+    },
+    /// An output reads something other than what its wires give.
+    #[error("the output {output} reads {found}, its wires give {expected}")]
+    WrongOutput {
+        /// The output.
+        output: NodeKey,
+        /// What its wires give.
+        expected: Reading,
+        /// What it reads.
+        found: Reading,
+    },
+    /// A sum adds other values than its port's wires give, or in another order.
+    #[error("{at}: a {signal} sum adds values {found:?}, its port's wires give {expected:?}")]
+    WrongSumInputs {
+        /// The sum.
+        at: OperationId,
+        /// The signal.
+        signal: Signal,
+        /// The values the wires give, in source order.
+        expected: Vec<u32>,
+        /// The values the sum adds.
+        found: Vec<u32>,
+    },
+    /// A port with several wires has no sum.
+    #[error("{port_kind} port {position} of {node} has several wires and no sum")]
+    MissingSum {
+        /// The node or output.
+        node: NodeKey,
+        /// The kind of port.
+        port_kind: PortKind,
+        /// The port's position.
+        position: usize,
+    },
+    /// A sum that no port reads.
+    #[error("{at} is a sum no port reads")]
+    UnclaimedSum {
+        /// The sum.
+        at: OperationId,
+    },
+    /// A copy that no in-place port reads.
+    #[error("{at} is a copy no in-place port reads")]
+    UnclaimedCopy {
+        /// The copy.
+        at: OperationId,
     },
 }

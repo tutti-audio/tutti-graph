@@ -3,7 +3,7 @@
 use crate::fixture::pass;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
-    AudioInput, AudioOutput, Declaration, EventCapacity, EventInput, EventOutput, PortKind,
+    AudioInput, AudioOutput, AudioSource, Declaration, EventInput, EventOutput, FixedRate, PortKind,
 };
 use tutti_graph_spec::{EditError, Graph, NodeKey, Port, Wire};
 use tutti_units::Latency;
@@ -14,7 +14,7 @@ fn key(n: u64) -> NodeKey {
 
 /// A graph of `count` pass-through stereo nodes keyed `0..count`, unwired.
 fn nodes(count: u64) -> (Graph, AudioInput, AudioOutput) {
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     let (_, input, output) = pass(ChannelMap::STEREO);
     for n in 0..count {
         graph.add_node(key(n), pass(ChannelMap::STEREO).0).unwrap();
@@ -23,10 +23,7 @@ fn nodes(count: u64) -> (Graph, AudioInput, AudioOutput) {
 }
 
 fn wire(from: u64, out: AudioOutput, to: u64, input: AudioInput) -> Wire {
-    Wire::Audio {
-        from: Port::new(key(from), out),
-        to: Port::new(key(to), input),
-    }
+    Wire::audio(Port::new(key(from), out), Port::new(key(to), input))
 }
 
 /// Applies `edit`, asserts the error and that the graph is equal afterwards.
@@ -73,16 +70,10 @@ fn an_output_takes_wires_like_a_node_and_there_may_be_several() {
         .unwrap();
     assert_eq!(mono.node, key(10));
     graph
-        .connect(Wire::Audio {
-            from: Port::new(key(0), output),
-            to: mono,
-        })
+        .connect(Wire::audio(Port::new(key(0), output), mono))
         .unwrap();
     graph
-        .connect(Wire::Audio {
-            from: Port::new(key(0), output),
-            to: other,
-        })
+        .connect(Wire::audio(Port::new(key(0), output), other))
         .unwrap();
     assert_eq!(graph.wires().count(), 2);
     assert_eq!(
@@ -121,7 +112,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
         .audio_output(ChannelMap::STEREO)
         .audio_input(ChannelMap::STEREO)
         .audio_input(ChannelMap::STEREO)
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [_, second_out] = wide.audio_outputs().indices().unwrap();
@@ -148,10 +139,8 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
     );
     // An output has no output port: a wire from it names a port past zero.
     assert_eq!(
-        refused(&mut graph, |s| s.connect(Wire::Audio {
-            from: Port::new(out.node, output),
-            to: out
-        })),
+        refused(&mut graph, |s| s
+            .connect(Wire::audio(Port::new(out.node, output), out))),
         EditError::UnknownPort {
             node: key(10),
             port_kind: PortKind::AudioOutput,
@@ -160,9 +149,9 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
         }
     );
     // An event wire onto a node with no event input.
-    let event_wire = Wire::Event {
-        from: Port::new(key(3), event_out),
-        to: Port::new(
+    let event_wire = Wire::event(
+        Port::new(key(3), event_out),
+        Port::new(
             key(0),
             tutti_graph_node::Declaration::new(Latency::ZERO)
                 .event_input()
@@ -172,7 +161,7 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
                 .indices::<1>()
                 .unwrap()[0],
         ),
-    };
+    );
     assert_eq!(
         refused(&mut graph, |s| s.connect(event_wire)),
         EditError::UnknownPort {
@@ -195,7 +184,7 @@ fn only_equal_channel_maps_join() {
     ];
     for (i, from) in maps.iter().enumerate() {
         for (j, to) in maps.iter().enumerate() {
-            let mut graph = Graph::new();
+            let mut graph = crate::fixture::new_graph();
             let (a, _, a_out) = pass(*from);
             let (b, b_in, _) = pass(*to);
             graph.add_node(key(1), a).unwrap();
@@ -240,7 +229,7 @@ fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
         .unwrap();
     let [o0, o1] = two.audio_outputs().indices().unwrap();
     let [i0, i1] = two.audio_inputs().indices().unwrap();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     graph.add_node(key(1), two.clone()).unwrap();
     graph.add_node(key(2), two).unwrap();
     let first = wire(1, o0, 2, i0);
@@ -286,21 +275,18 @@ fn an_event_wire_closes_a_cycle_with_wires() {
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .event_input()
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [input] = both.audio_inputs().indices().unwrap();
     let [output] = both.audio_outputs().indices().unwrap();
     let [e_in] = both.event_inputs().indices().unwrap();
     let [e_out] = both.event_outputs().indices().unwrap();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     graph.add_node(key(1), both.clone()).unwrap();
     graph.add_node(key(2), both).unwrap();
     graph.connect(wire(1, output, 2, input)).unwrap();
-    let back = Wire::Event {
-        from: Port::new(key(2), e_out),
-        to: Port::new(key(1), e_in),
-    };
+    let back = Wire::event(Port::new(key(2), e_out), Port::new(key(1), e_in));
     assert_eq!(
         refused(&mut graph, |s| s.connect(back)),
         EditError::Cycle(back)
@@ -370,10 +356,8 @@ fn disconnect_names_a_missing_node_then_a_missing_port_and_changes_nothing() {
     );
     // An output has no output port.
     assert_eq!(
-        refused(&mut graph, |s| s.disconnect(Wire::Audio {
-            from: Port::new(out.node, output),
-            to: out
-        })),
+        refused(&mut graph, |s| s
+            .disconnect(Wire::audio(Port::new(out.node, output), out))),
         EditError::UnknownPort {
             node: key(10),
             port_kind: PortKind::AudioOutput,
@@ -412,10 +396,7 @@ fn removing_an_output_removes_its_wires() {
     let (mut graph, _, output) = nodes(1);
     let out = graph.add_output(key(10), ChannelMap::STEREO).unwrap();
     graph
-        .connect(Wire::Audio {
-            from: Port::new(key(0), output),
-            to: out,
-        })
+        .connect(Wire::audio(Port::new(key(0), output), out))
         .unwrap();
     graph.remove(key(10)).unwrap();
     assert_eq!(graph.wires().count(), 0);
@@ -426,7 +407,7 @@ fn removing_an_output_removes_its_wires() {
 #[test]
 fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
     for order in [[10, 9, 100], [100, 10, 9], [9, 100, 10]] {
-        let mut graph = Graph::new();
+        let mut graph = crate::fixture::new_graph();
         for n in order {
             graph.add_node(key(n), pass(ChannelMap::MONO).0).unwrap();
         }
@@ -441,7 +422,7 @@ fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
 fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     let (_, input, output) = nodes(0);
     let build = |order: &[usize]| {
-        let mut graph = Graph::new();
+        let mut graph = crate::fixture::new_graph();
         for n in 0..3 {
             graph.add_node(key(n), pass(ChannelMap::STEREO).0).unwrap();
         }
@@ -466,12 +447,12 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     assert_eq!(graph, reference);
 }
 
-// The sum at an event input port holds at most `EventCapacity::MAX` events.
+// The sum at an event input port has no ceiling of its own: its size is a count of slots.
 
 /// A node with one event output of `capacity` events.
-fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput) {
+fn event_source(capacity: u32) -> (Declaration, tutti_graph_node::EventOutput) {
     let declaration = Declaration::new(Latency::ZERO)
-        .event_output(EventCapacity::new(capacity).unwrap())
+        .event_output(FixedRate::new(capacity).unwrap())
         .build()
         .unwrap();
     let [output] = declaration.event_outputs().indices().unwrap();
@@ -479,61 +460,8 @@ fn event_source(capacity: usize) -> (Declaration, tutti_graph_node::EventOutput)
 }
 
 #[test]
-fn a_sum_of_event_wires_may_reach_the_ceiling_and_one_wire_more_is_refused() {
-    let mut graph = Graph::new();
-    let sink = Declaration::new(Latency::ZERO)
-        .event_input()
-        .build()
-        .unwrap();
-    let [input] = sink.event_inputs().indices().unwrap();
-    graph.add_node(key(100), sink).unwrap();
-    let big = EventCapacity::MAX.get();
-    // Two outputs that together hold the ceiling fill it exactly.
-    for n in 0..2 {
-        let (declaration, output) = event_source(big / 2);
-        graph.add_node(key(n), declaration).unwrap();
-        graph
-            .connect(Wire::Event {
-                from: Port::new(key(n), output),
-                to: Port::new(key(100), input),
-            })
-            .unwrap();
-    }
-    let (declaration, output) = event_source(1);
-    graph.add_node(key(2), declaration).unwrap();
-    let extra = Wire::Event {
-        from: Port::new(key(2), output),
-        to: Port::new(key(100), input),
-    };
-    let error = refused(&mut graph, |s| s.connect(extra));
-    assert_eq!(
-        error,
-        EditError::EventSumCapacity {
-            wire: extra,
-            port: Port::new(key(100), input),
-            total_events: big + 1,
-        }
-    );
-    assert_eq!(
-        error.to_string(),
-        "the wire event output 0 of node 2 -> event input 0 of node 100 would make the sum at \
-         event input 0 of node 100 hold 1048577 events, at most 1048576 fit"
-    );
-    // Removing one source makes room again.
-    assert!(
-        graph
-            .disconnect(Wire::Event {
-                from: Port::new(key(0), output),
-                to: Port::new(key(100), input)
-            })
-            .unwrap()
-    );
-    graph.connect(extra).unwrap();
-}
-
-#[test]
-fn the_sum_ceiling_counts_each_input_port_on_its_own() {
-    let mut graph = Graph::new();
+fn a_sum_of_event_wires_past_the_capacity_of_one_output_is_accepted() {
+    let mut graph = crate::fixture::new_graph();
     let sink = Declaration::new(Latency::ZERO)
         .event_input()
         .event_input()
@@ -541,30 +469,19 @@ fn the_sum_ceiling_counts_each_input_port_on_its_own() {
         .unwrap();
     let [first, second] = sink.event_inputs().indices().unwrap();
     graph.add_node(key(100), sink).unwrap();
-    let big = EventCapacity::MAX.get();
-    // One source of the whole ceiling into each port: summed over the ports they would pass it.
-    for (n, port) in [first, second].into_iter().enumerate() {
+    let big = FixedRate::MAX.get();
+    // Three sources of the largest capacity into one port, and two into the other: the sums are plain slot counts.
+    for n in 0..3u64 {
         let (declaration, output) = event_source(big);
-        graph.add_node(key(n as u64), declaration).unwrap();
-        graph
-            .connect(Wire::Event {
-                from: Port::new(key(n as u64), output),
-                to: Port::new(key(100), port),
-            })
-            .unwrap();
-    }
-    // Each port is full on its own: one more event into either is refused.
-    let (declaration, output) = event_source(1);
-    graph.add_node(key(2), declaration).unwrap();
-    for port in [first, second] {
-        let wire = Wire::Event {
-            from: Port::new(key(2), output),
-            to: Port::new(key(100), port),
-        };
-        assert!(matches!(
-            graph.connect(wire),
-            Err(EditError::EventSumCapacity { total_events, .. }) if total_events == big + 1
-        ));
+        graph.add_node(key(n), declaration).unwrap();
+        for port in [first, second].into_iter().take(if n < 2 { 2 } else { 1 }) {
+            graph
+                .connect(Wire::event(
+                    Port::new(key(n), output),
+                    Port::new(key(100), port),
+                ))
+                .unwrap();
+        }
     }
 }
 
@@ -584,7 +501,7 @@ fn parallel() -> (
         .audio_output(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .event_input()
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [input] = declaration.audio_inputs().indices().unwrap();
@@ -597,19 +514,17 @@ fn parallel() -> (
 #[test]
 fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     graph.add_node(key(1), declaration.clone()).unwrap();
     graph.add_node(key(2), declaration).unwrap();
-    let audio = |out, from: u64, to: u64| Wire::Audio {
-        from: Port::new(key(from), out),
-        to: Port::new(key(to), input),
-    };
+    let audio =
+        |out, from: u64, to: u64| Wire::audio(Port::new(key(from), out), Port::new(key(to), input));
     // Two audio wires into one port, and one event wire.
     let (w1, w2) = (audio(first, 1, 2), audio(second, 1, 2));
-    let event = Wire::Event {
-        from: Port::new(key(1), event_output),
-        to: Port::new(key(2), event_input),
-    };
+    let event = Wire::event(
+        Port::new(key(1), event_output),
+        Port::new(key(2), event_input),
+    );
     graph.connect(w1).unwrap();
     graph.connect(w2).unwrap();
     graph.connect(event).unwrap();
@@ -629,31 +544,31 @@ fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone()
 #[test]
 fn removing_a_node_drops_every_parallel_wire_to_it_at_once() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     graph.add_node(key(1), declaration.clone()).unwrap();
     graph.add_node(key(2), declaration.clone()).unwrap();
     for out in [first, second] {
         graph
-            .connect(Wire::Audio {
-                from: Port::new(key(1), out),
-                to: Port::new(key(2), input),
-            })
+            .connect(Wire::audio(
+                Port::new(key(1), out),
+                Port::new(key(2), input),
+            ))
             .unwrap();
     }
     graph
-        .connect(Wire::Event {
-            from: Port::new(key(1), event_output),
-            to: Port::new(key(2), event_input),
-        })
+        .connect(Wire::event(
+            Port::new(key(1), event_output),
+            Port::new(key(2), event_input),
+        ))
         .unwrap();
     graph.remove(key(2)).unwrap();
     graph.add_node(key(2), declaration).unwrap();
     // No wire from 1 to 2 is left, so 2 may feed 1.
     graph
-        .connect(Wire::Audio {
-            from: Port::new(key(2), first),
-            to: Port::new(key(1), input),
-        })
+        .connect(Wire::audio(
+            Port::new(key(2), first),
+            Port::new(key(1), input),
+        ))
         .unwrap();
 }
 
@@ -686,7 +601,7 @@ fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
 #[test]
 fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_order_of_connects() {
     let (declaration, input, [first, second], _, _) = parallel();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     for n in [5, 1, 9, 3] {
         graph.add_node(key(n), declaration.clone()).unwrap();
     }
@@ -701,27 +616,20 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
     ];
     for source in sources {
         graph
-            .connect(Wire::Audio {
-                from: source,
-                to: Port::new(key(0), input),
-            })
+            .connect(Wire::audio(source, Port::new(key(0), input)))
             .unwrap();
     }
     let port = Port::new(key(0), input);
     let mut expected = sources.to_vec();
     expected.sort();
+    let expected: Vec<Port<AudioSource>> = expected.into_iter().map(Port::end).collect();
     assert_eq!(graph.audio_sources(port).collect::<Vec<_>>(), expected);
     // Removing a wire and removing a node take their wires out of the index.
-    graph
-        .disconnect(Wire::Audio {
-            from: from(3, first),
-            to: port,
-        })
-        .unwrap();
+    graph.disconnect(Wire::audio(from(3, first), port)).unwrap();
     graph.remove(key(9)).unwrap();
     assert_eq!(
         graph.audio_sources(port).collect::<Vec<_>>(),
-        [from(1, first), from(3, second), from(5, second)]
+        [from(1, first), from(3, second), from(5, second)].map(Port::end)
     );
     // A port with no wire, and a port of a node that is not there, have none.
     assert_eq!(graph.audio_sources(Port::new(key(1), input)).count(), 0);
@@ -731,16 +639,16 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
 #[test]
 fn the_event_wires_into_a_port_come_in_the_order_of_their_source_ports() {
     let (declaration, _, _, event_input, event_output) = parallel();
-    let mut graph = Graph::new();
+    let mut graph = crate::fixture::new_graph();
     for n in 0..4 {
         graph.add_node(key(n), declaration.clone()).unwrap();
     }
     for n in [2, 1, 3] {
         graph
-            .connect(Wire::Event {
-                from: Port::new(key(n), event_output),
-                to: Port::new(key(0), event_input),
-            })
+            .connect(Wire::event(
+                Port::new(key(n), event_output),
+                Port::new(key(0), event_input),
+            ))
             .unwrap();
     }
     let port = Port::new(key(0), event_input);
@@ -780,5 +688,28 @@ fn node_keys_merge_the_nodes_and_the_outputs_in_key_order() {
         graph.node_keys().map(NodeKey::get).collect::<Vec<_>>(),
         [5, 10, 30, 40]
     );
-    assert_eq!(Graph::new().node_keys().count(), 0);
+    assert_eq!(crate::fixture::new_graph().node_keys().count(), 0);
+}
+
+#[test]
+fn an_output_has_one_audio_input_and_no_other_port_and_takes_no_event_wire() {
+    let (mut graph, ports) = crate::fixture::diamond_graph();
+    let (_, declaration) = graph.outputs().next().unwrap();
+    assert_eq!(declaration.audio_inputs().len(), 1);
+    assert_eq!(declaration.audio_outputs().len(), 0);
+    assert_eq!(declaration.event_inputs().len(), 0);
+    assert_eq!(declaration.event_outputs().len(), 0);
+    assert_eq!(declaration.latency().get().get(), 0);
+    // An event wire into the output names a port it does not have.
+    let event = Wire::event(
+        Port::new(crate::fixture::S, ports.s_events),
+        Port::new(crate::fixture::OUT, ports.m_events),
+    );
+    assert!(matches!(
+        graph.connect(event),
+        Err(EditError::UnknownPort {
+            port_kind: tutti_graph_node::PortKind::EventInput,
+            ..
+        })
+    ));
 }

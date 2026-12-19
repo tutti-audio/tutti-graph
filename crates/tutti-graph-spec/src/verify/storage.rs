@@ -1,98 +1,145 @@
-//! Check 3: values in one buffer have disjoint stage intervals.
+//! The third check: values that share units of an arena are never live at once.
 
-use super::{Dataflow, ValueAccess, VerifyError};
-use crate::plan::{Buffers, Draft};
-use crate::program::ValueId;
-use crate::signal::SignalKind;
+use super::order::Reach;
+use super::{Dataflow, PerSignal, VerifyError, id_number};
+use crate::plan::Draft;
+use crate::program::{Operation, ValueId};
+use crate::signal::{AudioSignal, EventSignal};
+use crate::taskgraph::OperationId;
 
-/// The stages in which a value is live: from the stage of its writer to the stage of its last
-/// reader, or to one past the last stage for the value of an output.
-#[derive(Clone, Copy)]
-struct StageInterval {
-    first_stage: usize,
-    last_stage: usize,
+pub(super) fn check(draft: &Draft, dataflow: &Dataflow, reach: &Reach) -> Result<(), VerifyError> {
+    check_signal::<AudioSignal>(draft, dataflow, &dataflow.output_values, reach)?;
+    check_signal::<EventSignal>(draft, dataflow, &[], reach)
 }
 
-/// Check 3: values in one buffer have disjoint stage intervals.
-pub(super) fn check_storage(draft: &Draft, dataflow: &Dataflow) -> Result<(), VerifyError> {
-    let num_stages = draft.stages.num_stages();
-    check_values_in_one_buffer_have_disjoint_intervals(
-        &draft.audio,
-        &stage_intervals(
-            dataflow,
-            &dataflow.audio,
-            &dataflow.output_values,
-            num_stages,
-        ),
-    )?;
-    check_values_in_one_buffer_have_disjoint_intervals(
-        &draft.events,
-        &stage_intervals(dataflow, &dataflow.events, &[], num_stages),
-    )
+/// The values that live in one buffer: a value, or the input and output of in-place ports chained
+/// together. The buffer is live from its first writer to its last use.
+struct Occupant<K> {
+    /// The value that names the buffer in errors: the first of the chain.
+    head: ValueId<K>,
+    /// The writer of the head.
+    writer: OperationId,
+    /// Every write and read of every value of the chain.
+    uses: Vec<OperationId>,
+    /// Whether an output reads a value of the chain after the block.
+    pinned: bool,
+    start: u64,
+    end: u64,
 }
 
-/// The stage interval of each value of signal `K`, by [`ValueId`]. `output_values` are the values
-/// the outputs read.
-fn stage_intervals<K: SignalKind>(
+/// Whether `earlier` is done with its units before `later` is first written.
+fn freed_before<K>(reach: &Reach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
+    !earlier.pinned
+        && earlier
+            .uses
+            .iter()
+            .all(|&used| reach.before(used, later.writer))
+}
+
+/// The root of `at` in a union-find forest, halving the path on the way.
+fn root(parent: &mut [usize], mut at: usize) -> usize {
+    while parent[at] != at {
+        parent[at] = parent[parent[at]];
+        at = parent[at];
+    }
+    at
+}
+
+/// The buffers of one signal: the in-place ports' values joined, each joined pair at one offset.
+fn occupants<K: PerSignal>(
+    draft: &Draft,
     dataflow: &Dataflow,
-    access: &ValueAccess<K>,
-    output_values: &[ValueId<K>],
-    num_stages: usize,
-) -> Vec<StageInterval> {
-    let mut intervals: Vec<StageInterval> = access
-        .values()
-        .map(|value| {
-            let first_stage = dataflow.stage_of(access.writer_of(value));
-            let last_stage = access
-                .readers_of(value)
-                .iter()
-                .map(|&reader| dataflow.stage_of(reader))
-                .fold(first_stage, usize::max);
-            StageInterval {
-                first_stage,
-                last_stage,
-            }
-        })
-        .collect();
-    for output_value in output_values {
-        intervals[output_value.get() as usize].last_stage = num_stages;
-    }
-    intervals
-}
-
-/// Checks that, in each buffer of signal `K`, no value starts in a stage a value that came before
-/// it is still live in. `intervals` is by [`ValueId`].
-fn check_values_in_one_buffer_have_disjoint_intervals<K: SignalKind>(
-    buffers: &Buffers<K>,
-    intervals: &[StageInterval],
-) -> Result<(), VerifyError> {
-    let mut values_of_buffer: Vec<Vec<ValueId<K>>> = vec![Vec::new(); buffers.buffer_sizes.len()];
-    for (position, buffer) in buffers.buffer_of_value.iter().enumerate() {
-        let value = ValueId::new(u32::try_from(position).unwrap_or(u32::MAX));
-        values_of_buffer[buffer.get() as usize].push(value);
-    }
-    for (buffer, values) in values_of_buffer.iter_mut().enumerate() {
-        values.sort_by_key(|value| (intervals[value.get() as usize].first_stage, value.get()));
-        // The value that ends last so far: the one a later value must start after.
-        let mut last_to_end: Option<ValueId<K>> = None;
-        for &value in values.iter() {
-            let interval = intervals[value.get() as usize];
-            if let Some(earlier) = last_to_end
-                && interval.first_stage <= intervals[earlier.get() as usize].last_stage
-            {
-                return Err(VerifyError::BufferOverlap {
+    pinned: &[bool],
+) -> Result<Vec<Occupant<K>>, VerifyError> {
+    let arena = K::arena(draft);
+    let access = K::access(dataflow);
+    let count = arena.offsets.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    let mut is_output = vec![false; count];
+    for (_, operation) in draft.tasks.operations() {
+        let Operation::Process(process) = operation else {
+            continue;
+        };
+        for port in crate::signal::in_place::<K>(process) {
+            let (input, output) = (port.input.get() as usize, port.output.get() as usize);
+            if arena.offsets[input] != arena.offsets[output] {
+                return Err(VerifyError::InPlaceOffsets {
                     signal: K::SIGNAL,
-                    buffer: u32::try_from(buffer).unwrap_or(u32::MAX),
-                    first: earlier.get(),
-                    second: value.get(),
+                    input: port.input.get(),
+                    output: port.output.get(),
                 });
             }
-            let ends_last = last_to_end.is_none_or(|earlier| {
-                interval.last_stage > intervals[earlier.get() as usize].last_stage
+            is_output[output] = true;
+            let (input_root, output_root) = (root(&mut parent, input), root(&mut parent, output));
+            parent[output_root] = input_root;
+        }
+    }
+    let mut occupant_of: Vec<Option<usize>> = vec![None; count];
+    let mut occupants: Vec<Occupant<K>> = Vec::new();
+    for (position, size) in K::sizes(draft).iter().enumerate() {
+        let value = ValueId::new(id_number(position));
+        let start = arena.offsets[position] as u64;
+        let end = start + K::units(size);
+        let slot = *occupant_of[root(&mut parent, position)].get_or_insert_with(|| {
+            occupants.push(Occupant {
+                head: value,
+                writer: access.writer_of(value),
+                uses: Vec::new(),
+                pinned: false,
+                start,
+                end,
             });
-            if ends_last {
-                last_to_end = Some(value);
+            occupants.len() - 1
+        });
+        let occupant = &mut occupants[slot];
+        occupant.end = occupant.end.max(end);
+        occupant.pinned |= pinned[position];
+        occupant.uses.push(access.writer_of(value));
+        occupant.uses.extend_from_slice(access.readers_of(value));
+        if !is_output[position] {
+            occupant.head = value;
+            occupant.writer = access.writer_of(value);
+        }
+    }
+    Ok(occupants)
+}
+
+/// Every two buffers whose units overlap are ordered: one is done before the other is written. A
+/// sweep by start offset compares each buffer with those still open at its start.
+fn check_signal<K: PerSignal>(
+    draft: &Draft,
+    dataflow: &Dataflow,
+    output_values: &[ValueId<K>],
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    let mut pinned = vec![false; K::arena(draft).offsets.len()];
+    for value in output_values {
+        pinned[value.get() as usize] = true;
+    }
+    let occupants = occupants::<K>(draft, dataflow, &pinned)?;
+    let mut order: Vec<usize> = (0..occupants.len()).collect();
+    order.sort_unstable_by_key(|&at| (occupants[at].start, occupants[at].head));
+    let mut open: Vec<usize> = Vec::new();
+    for &at in &order {
+        let occupant = &occupants[at];
+        open.retain(|&other| occupants[other].end > occupant.start);
+        for &other in &open {
+            let other = &occupants[other];
+            if !freed_before(reach, other, occupant) && !freed_before(reach, occupant, other) {
+                let (first, second) = if other.head < occupant.head {
+                    (other.head, occupant.head)
+                } else {
+                    (occupant.head, other.head)
+                };
+                return Err(VerifyError::UnorderedOverlap {
+                    signal: K::SIGNAL,
+                    first: first.get(),
+                    second: second.get(),
+                });
             }
+        }
+        if occupant.end > occupant.start {
+            open.push(at);
         }
     }
     Ok(())

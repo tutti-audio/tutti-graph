@@ -63,8 +63,10 @@ fn io_gives_one_time_fact_and_the_ports_and_nothing_else() {
             "output_frame",
             "audio",
             "audio_block",
+            "audio_mut",
             "event_input",
-            "event_output"
+            "event_output",
+            "event_mut"
         ])
     );
 }
@@ -86,7 +88,9 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_audio_input",
             "push_audio_output",
             "push_event_input",
-            "push_event_output"
+            "push_event_output",
+            "push_audio_mut",
+            "push_event_mut"
         ])
     );
     assert_eq!(fns_of(IO, "impl OutputFrame {"), set(["new", "frame"]));

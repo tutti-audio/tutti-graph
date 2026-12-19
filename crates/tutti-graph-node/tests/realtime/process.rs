@@ -5,8 +5,8 @@ use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_events::Timed;
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
-    EventOutput, Io, OutputFrame, Processor, RenderConfig, RenderMode,
+    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate,
+    Io, OutputFrame, Processor, RenderConfig, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Latency, SampleRate, Samples};
@@ -71,7 +71,7 @@ fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
         .audio_input(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
         .event_input()
-        .event_output(EventCapacity::new(8).unwrap())
+        .event_output(FixedRate::new(8).unwrap())
         .build()
         .unwrap();
     let [input] = declaration.audio_inputs().indices().unwrap();

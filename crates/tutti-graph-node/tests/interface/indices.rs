@@ -7,8 +7,8 @@ use crate::config;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventCapacity, EventInput,
-    EventOutput, Io, OutputFrame, Processor, RenderMode,
+    Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventInput, EventOutput, FixedRate,
+    Io, OutputFrame, Processor, RenderMode,
 };
 use tutti_units::{Frame, Latency, Samples};
 
@@ -26,7 +26,7 @@ fn narrow() -> Declaration {
         .audio_input(ChannelMap::MONO)
         .audio_output(ChannelMap::MONO)
         .event_input()
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap()
 }
@@ -40,8 +40,8 @@ fn wide() -> Declaration {
         .audio_output(ChannelMap::MONO)
         .event_input()
         .event_input()
-        .event_output(EventCapacity::new(4).unwrap())
-        .event_output(EventCapacity::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap()
 }

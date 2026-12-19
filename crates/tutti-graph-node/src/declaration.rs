@@ -1,47 +1,47 @@
 //! A node's shape: its [`Declaration`], the chain that builds it and the port lists it holds.
 
-use crate::port::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex, index};
+use crate::port::{
+    AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, EventSink, EventSource,
+    PortIndex, index,
+};
+use crate::rate::{FixedRate, OutputRate, Rate};
 use arrayvec::ArrayVec;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelMap;
-use tutti_units::{Latency, Unit};
+use tutti_units::Latency;
 
 /// The most ports of one kind on one side of a node.
 ///
 /// A [`Ports`] list holds at most this many, so a port index, a `u8`, never names one past it.
 pub const MAX_PORTS_PER_KIND: usize = 64;
 
-/// The most events a port or a value holds in one block, from `1` to `1_048_576`.
-///
-/// The capacity of an event output is fixed when the node is built and the output refuses a push
-/// past it. A value that joins event wires holds the sum of its sources' capacities, which may
-/// pass the capacity of any one output but never this ceiling: the graph refuses the wire that
-/// would make it. A buffer of that many events is `1_048_576 * 24` bytes, 24 MiB (an event is a
-/// 4-word message and its offset). A plan sizes an event buffer `Option<EventCapacity>`: `None` is the
-/// idle buffer, which holds no event.
-///
-/// ```
-/// use tutti_graph_node::EventCapacity;
-///
-/// assert_eq!(EventCapacity::new(256).map(EventCapacity::get), Some(256));
-/// assert_eq!(EventCapacity::new(0), None);
-/// assert_eq!(EventCapacity::new(EventCapacity::MAX.get() + 1), None);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Unit)]
-#[unit(range(min = 1, max = 1_048_576))]
-pub struct EventCapacity(usize);
-
-/// The four kinds of port, each on its one side of a node.
+/// The six kinds of port: an input, an output and an in-place port, of audio and of events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PortKind {
     /// An audio input port.
     AudioInput,
     /// An audio output port.
     AudioOutput,
+    /// An in-place audio port: one buffer that is the node's input and its output.
+    AudioMut,
     /// An event input port.
     EventInput,
     /// An event output port.
     EventOutput,
+    /// An in-place event port: one list of events that is the node's input and its output.
+    EventMut,
+}
+
+impl PortKind {
+    /// Every kind, in the order the declaration counts them.
+    pub const ALL: [Self; 6] = [
+        Self::AudioInput,
+        Self::AudioOutput,
+        Self::AudioMut,
+        Self::EventInput,
+        Self::EventOutput,
+        Self::EventMut,
+    ];
 }
 
 impl core::fmt::Display for PortKind {
@@ -49,15 +49,18 @@ impl core::fmt::Display for PortKind {
         f.write_str(match self {
             Self::AudioInput => "audio input",
             Self::AudioOutput => "audio output",
+            Self::AudioMut => "in-place audio",
             Self::EventInput => "event input",
             Self::EventOutput => "event output",
+            Self::EventMut => "in-place event",
         })
     }
 }
 
 /// A node asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind.
 ///
-/// [`DeclarationBuilder::build`] and the `push` methods of [`PortViews`](crate::PortViews) return it.
+/// [`DeclarationBuilder::build`] (inside a [`DeclarationError`]) and the `push` methods of
+/// [`PortViews`](crate::PortViews) return it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{count} {port_kind} ports asked for, at most {MAX_PORTS_PER_KIND} fit")]
 pub struct TooManyPorts {
@@ -80,8 +83,9 @@ pub struct PortCountError {
 /// The ports of one kind on one side of a node, in the order the declaration chain added them.
 ///
 /// `P` is the kind's index type and `V` what a port of that kind states: a [`ChannelMap`] for an
-/// audio port, the [`EventCapacity`] for an event output and `()` for an event input. A list holds
-/// at most [`MAX_PORTS_PER_KIND`] ports.
+/// audio port, the [`OutputRate`] for an event output, the events per window it may add
+/// ([`FixedRate`]) for an in-place event port and `()` for an event input. A list holds at most
+/// [`MAX_PORTS_PER_KIND`] ports.
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
@@ -179,34 +183,35 @@ impl<P: PortIndex, V> Ports<P, V> {
     }
 }
 
-/// A node's shape: its ports and its latency.
+/// A node's shape: its ports, the rates of its event outputs and its latency.
 ///
 /// It is the only copy of the shape the graph reads: the [`ChannelMap`] of each audio port, the
-/// count of event inputs, the capacity of each event output and the latency. Its fields are private
-/// and the chain that builds it ([`Declaration::new`]) is the only way to make one. It states no
-/// tail, cost, param, smoothing, subscription or wake request.
+/// count of event inputs, the rate of each event output, the events each in-place event port may add,
+/// and the latency. Its fields are private and the chain that builds it ([`Declaration::new`]) is the
+/// only way to make one. It states no tail, cost, param, smoothing, subscription or wake request.
 ///
 /// The port indices come only from a finished declaration, through [`Ports::indices`] and
 /// [`Ports::iter`].
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
-/// use tutti_graph_node::{Declaration, EventCapacity};
-/// use tutti_units::Latency;
+/// use tutti_graph_node::{Declaration, FixedRate, OutputRate};
+/// use tutti_units::{Latency, Samples};
 ///
-/// let declaration = Declaration::new(Latency::ZERO)
+/// let declaration = Declaration::new(Latency::new(Samples::new(64)).unwrap())
 ///     .audio_input(ChannelMap::STEREO)
 ///     .audio_output(ChannelMap::STEREO)
 ///     .event_input()
-///     .event_output(EventCapacity::new(256).unwrap())
+///     .event_output(FixedRate::new(256).unwrap())
 ///     .build()?;
 /// let [input] = declaration.audio_inputs().indices()?;
-/// let [output] = declaration.audio_outputs().indices()?;
 /// let [events] = declaration.event_outputs().indices()?;
 /// assert_eq!(declaration.audio_inputs().get(input), Some(&ChannelMap::STEREO));
-/// assert_eq!(declaration.audio_outputs().get(output), Some(&ChannelMap::STEREO));
-/// assert_eq!(declaration.event_outputs().get(events).map(|c| c.get()), Some(256));
-/// assert_eq!(declaration.event_inputs().len(), 1);
+/// assert_eq!(
+///     declaration.event_outputs().get(events),
+///     Some(&OutputRate::Fixed(FixedRate::new(256).unwrap())),
+/// );
+/// assert_eq!(declaration.latency().get(), Samples::new(64));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,8 +219,10 @@ pub struct Declaration {
     latency: Latency,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
+    audio_muts: Ports<AudioMut, ChannelMap>,
     event_inputs: Ports<EventInput, ()>,
-    event_outputs: Ports<EventOutput, EventCapacity>,
+    event_outputs: Ports<EventOutput, OutputRate>,
+    event_muts: Ports<EventMut, FixedRate>,
 }
 
 impl Declaration {
@@ -232,10 +239,12 @@ impl Declaration {
                 latency,
                 audio_inputs: Ports::new(),
                 audio_outputs: Ports::new(),
+                audio_muts: Ports::new(),
                 event_inputs: Ports::new(),
                 event_outputs: Ports::new(),
+                event_muts: Ports::new(),
             },
-            asked: [0; 4],
+            asked: [0; PortKind::ALL.len()],
         }
     }
 
@@ -257,62 +266,188 @@ impl Declaration {
         &self.audio_outputs
     }
 
+    /// The in-place audio ports and the channel map of each, which is the map of both its sides.
+    #[must_use]
+    pub const fn audio_muts(&self) -> &Ports<AudioMut, ChannelMap> {
+        &self.audio_muts
+    }
+
     /// The event input ports. A port states nothing: its value is `()`.
     #[must_use]
     pub const fn event_inputs(&self) -> &Ports<EventInput, ()> {
         &self.event_inputs
     }
 
-    /// The event output ports and the capacity of each.
+    /// The event output ports and the rate each states.
     #[must_use]
-    pub const fn event_outputs(&self) -> &Ports<EventOutput, EventCapacity> {
+    pub const fn event_outputs(&self) -> &Ports<EventOutput, OutputRate> {
         &self.event_outputs
     }
+
+    /// The in-place event ports and the events each may add in any window of `μ` frames.
+    #[must_use]
+    pub const fn event_muts(&self) -> &Ports<EventMut, FixedRate> {
+        &self.event_muts
+    }
+
+    /// The rate of the events that leave `source` when the events at each of the node's sinks
+    /// arrive at `rate_of(sink)`, or `None` if the node has no such port.
+    ///
+    /// An event output has the rate it states. An in-place event port passes on what arrives at it
+    /// and adds at most what it states: its rate is `added + 1 × rate_of(the port)`.
+    ///
+    /// ```
+    /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
+    /// use tutti_units::Latency;
+    ///
+    /// let declaration = Declaration::new(Latency::ZERO)
+    ///     .event_mut(FixedRate::new(2).unwrap())
+    ///     .build()?;
+    /// let [port] = declaration.event_muts().indices()?;
+    /// let rate = declaration.event_rate(EventSource::Mut(port), |sink| {
+    ///     assert_eq!(sink, EventSink::Mut(port));
+    ///     Rate::new(10)
+    /// });
+    /// assert_eq!(rate, Some(Rate::new(12)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn event_rate(
+        &self,
+        source: EventSource,
+        mut rate_of: impl FnMut(EventSink) -> Rate,
+    ) -> Option<Rate> {
+        match source {
+            EventSource::Output(port) => {
+                self.event_outputs.get(port).map(|rate| rate.apply(rate_of))
+            }
+            EventSource::Mut(port) => self
+                .event_muts
+                .get(port)
+                .map(|&added| Rate::from(added).saturating_add(rate_of(EventSink::Mut(port)))),
+        }
+    }
+
+    /// Whether the node has the event port `sink`.
+    fn has_sink(&self, sink: EventSink) -> bool {
+        match sink {
+            EventSink::Input(port) => self.event_inputs.get(port).is_some(),
+            EventSink::Mut(port) => self.event_muts.get(port).is_some(),
+        }
+    }
+
+    /// The first relative rate that names a port the node lacks, or one port twice.
+    fn rate_error(&self) -> Option<DeclarationError> {
+        self.event_outputs.iter().find_map(|(output, rate)| {
+            let OutputRate::Relative(rate) = rate else {
+                return None;
+            };
+            rate.terms().enumerate().find_map(|(at, (input, _))| {
+                if !self.has_sink(input) {
+                    Some(DeclarationError::UnknownRateInput { output, input })
+                } else if rate.terms().take(at).any(|(earlier, _)| earlier == input) {
+                    Some(DeclarationError::RepeatedRateInput { output, input })
+                } else {
+                    None
+                }
+            })
+        })
+    }
+}
+
+/// [`DeclarationBuilder::build`] refused the declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DeclarationError {
+    /// The chain asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind.
+    #[error(transparent)]
+    TooManyPorts(#[from] TooManyPorts),
+    /// A relative rate names an event port the node does not have.
+    #[error("the rate of {output} follows {input}, which the node does not have")]
+    UnknownRateInput {
+        /// The output whose rate names the port.
+        output: EventOutput,
+        /// The port it names.
+        input: EventSink,
+    },
+    /// A relative rate names one event port in two terms. One term with the sum of the factors
+    /// states the same rate.
+    #[error("the rate of {output} names {input} twice")]
+    RepeatedRateInput {
+        /// The output whose rate names the port twice.
+        output: EventOutput,
+        /// The port it names twice.
+        input: EventSink,
+    },
 }
 
 /// The chain that builds a [`Declaration`]: one call per port, then [`build`](Self::build).
 ///
-/// A port past [`MAX_PORTS_PER_KIND`] of its kind is counted and not kept; `build` is where it is refused.
+/// A port past [`MAX_PORTS_PER_KIND`] of its kind is counted and not kept; `build` is where it is
+/// refused.
 #[derive(Clone, Debug)]
 #[must_use = "a declaration builder does nothing until `build` is called"]
 pub struct DeclarationBuilder {
     declaration: Declaration,
-    /// How many ports the chain asked for, indexed by [`PortKind`].
-    asked: [usize; 4],
+    /// How many ports the chain asked for, in the order of [`PortKind::ALL`].
+    asked: [usize; PortKind::ALL.len()],
+}
+
+/// Adds `value` to `ports`, or leaves it out when the list is full: `build` refuses the chain then.
+fn keep<P, V>(ports: &mut Ports<P, V>, value: V) {
+    let _ = ports.values.try_push(value);
 }
 
 impl DeclarationBuilder {
     /// Counts one more port of `kind` asked for.
     fn ask(&mut self, kind: PortKind) {
-        let asked = &mut self.asked[kind as usize];
-        *asked = asked.saturating_add(1);
+        if let Some(asked) = self.asked.get_mut(kind as usize) {
+            *asked = asked.saturating_add(1);
+        }
     }
 
     /// Adds an audio input port of `map`.
     pub fn audio_input(mut self, map: ChannelMap) -> Self {
         self.ask(PortKind::AudioInput);
-        let _ = self.declaration.audio_inputs.values.try_push(map);
+        keep(&mut self.declaration.audio_inputs, map);
         self
     }
 
     /// Adds an audio output port of `map`.
     pub fn audio_output(mut self, map: ChannelMap) -> Self {
         self.ask(PortKind::AudioOutput);
-        let _ = self.declaration.audio_outputs.values.try_push(map);
+        keep(&mut self.declaration.audio_outputs, map);
+        self
+    }
+
+    /// Adds an in-place audio port of `map`: one buffer that holds the sum of its wires when the
+    /// node is called and the node's output after it.
+    pub fn audio_mut(mut self, map: ChannelMap) -> Self {
+        self.ask(PortKind::AudioMut);
+        keep(&mut self.declaration.audio_muts, map);
         self
     }
 
     /// Adds an event input port.
     pub fn event_input(mut self) -> Self {
         self.ask(PortKind::EventInput);
-        let _ = self.declaration.event_inputs.values.try_push(());
+        keep(&mut self.declaration.event_inputs, ());
         self
     }
 
-    /// Adds an event output port that holds at most `capacity` events in one block.
-    pub fn event_output(mut self, capacity: EventCapacity) -> Self {
+    /// Adds an event output port of rate `rate`: a [`FixedRate`] for a true source, or a
+    /// [`RelativeRate`](crate::RelativeRate) that follows the node's event inputs.
+    pub fn event_output(mut self, rate: impl Into<OutputRate>) -> Self {
         self.ask(PortKind::EventOutput);
-        let _ = self.declaration.event_outputs.values.try_push(capacity);
+        keep(&mut self.declaration.event_outputs, rate.into());
+        self
+    }
+
+    /// Adds an in-place event port that may add at most `added` events in any window of `μ`
+    /// frames to the events that arrive at it. A port that only edits or drops events adds
+    /// [`FixedRate::ZERO`].
+    pub fn event_mut(mut self, added: FixedRate) -> Self {
+        self.ask(PortKind::EventMut);
+        keep(&mut self.declaration.event_muts, added);
         self
     }
 
@@ -320,25 +455,23 @@ impl DeclarationBuilder {
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the chain asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind. The kind
-    /// named is the first in the order audio input, audio output, event input, event output.
-    pub fn build(self) -> Result<Declaration, TooManyPorts> {
-        const KINDS: [PortKind; 4] = [
-            PortKind::AudioInput,
-            PortKind::AudioOutput,
-            PortKind::EventInput,
-            PortKind::EventOutput,
-        ];
-        if let Some(kind) = KINDS
+    /// - [`DeclarationError::TooManyPorts`] when the chain asked for more than
+    ///   [`MAX_PORTS_PER_KIND`] ports of one kind; the kind named is the first in the order of
+    ///   [`PortKind::ALL`].
+    /// - [`DeclarationError::UnknownRateInput`] and [`DeclarationError::RepeatedRateInput`] for the
+    ///   first relative rate, in the order of the outputs and of their terms, that names a port the
+    ///   node does not have, or one port twice.
+    pub fn build(self) -> Result<Declaration, DeclarationError> {
+        let past = PortKind::ALL
             .into_iter()
-            .find(|&kind| self.asked[kind as usize] > MAX_PORTS_PER_KIND)
-        {
-            let count = self.asked[kind as usize];
-            return Err(TooManyPorts {
-                port_kind: kind,
-                count,
-            });
+            .zip(self.asked)
+            .find(|&(_, count)| count > MAX_PORTS_PER_KIND);
+        if let Some((port_kind, count)) = past {
+            return Err(TooManyPorts { port_kind, count }.into());
         }
-        Ok(self.declaration)
+        match self.declaration.rate_error() {
+            Some(error) => Err(error),
+            None => Ok(self.declaration),
+        }
     }
 }

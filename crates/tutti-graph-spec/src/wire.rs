@@ -1,7 +1,7 @@
 //! The names a `Graph` is built from: node keys, ports and wires.
 
 use core::fmt;
-use tutti_graph_node::{AudioInput, AudioOutput, EventInput, EventOutput, PortIndex};
+use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource};
 
 /// The key of a node or an output: a `u64` the caller supplies, unique in a [`Graph`](crate::Graph).
 ///
@@ -37,19 +37,20 @@ impl fmt::Display for NodeKey {
     }
 }
 
-/// A port of a node: the node's key and a port index into that node's declaration.
+/// A port of a node: the node's key and a port of that node's declaration.
 ///
-/// Ports are ordered by node, then by index. A `Graph` checks that the index names a port of the
-/// node's declaration when a wire that holds the port is connected.
+/// `P` is a port index (`AudioInput`, ...) or a wire end that holds one (`AudioSource`, ...).
+/// Ports are ordered by node, then by port. A [`Graph`](crate::Graph) checks that the port is one
+/// of the node's declaration when a wire that holds it is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Port<P> {
     /// The node that has the port.
     pub node: NodeKey,
-    /// The position of the port in the node's declaration.
+    /// The port, in the node's declaration.
     pub index: P,
 }
 
-impl<P: PortIndex> fmt::Display for Port<P> {
+impl<P: fmt::Display> fmt::Display for Port<P> {
     /// Prints the port as `audio output 0 of node 3`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} of node {}", self.index, self.node)
@@ -62,32 +63,78 @@ impl<P> Port<P> {
     pub const fn new(node: NodeKey, index: P) -> Self {
         Self { node, index }
     }
+
+    /// The same port, named as the wire end `Q` that holds it: an `AudioOutput` port as an
+    /// `AudioSource`, for instance.
+    #[must_use]
+    pub fn end<Q>(self) -> Port<Q>
+    where
+        P: Into<Q>,
+    {
+        Port::new(self.node, self.index.into())
+    }
 }
 
-/// A wire joins an output port to an input port of one signal.
+/// A wire: from a source port to a sink port of one signal.
 ///
-/// A wire is its two ports and nothing else: it has no gain, range, fade, delay or mode. The
-/// variants are the only constructors and name the port types, so an audio output cannot be wired
-/// to an event input. Wires are ordered by signal, then by `from`, then by `to`.
+/// A wire is its two ports and nothing else: it has no gain, range, fade, delay or mode. A wire
+/// starts at a source (an output or an in-place port) and ends at a sink (an input or an in-place
+/// port); the variants name those types, so an audio port cannot be wired to an event port and a
+/// wire cannot start at an input. Wires are ordered by signal, then by `from`, then by `to`.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::Declaration;
+/// use tutti_graph_spec::{NodeKey, Port, Wire};
+/// use tutti_units::Latency;
+///
+/// let declaration = Declaration::new(Latency::ZERO)
+///     .audio_output(ChannelMap::MONO)
+///     .audio_mut(ChannelMap::MONO)
+///     .build()?;
+/// let [out] = declaration.audio_outputs().indices()?;
+/// let [both] = declaration.audio_muts().indices()?;
+/// let wire = Wire::audio(Port::new(NodeKey::new(1), out), Port::new(NodeKey::new(2), both));
+/// assert_eq!(wire.to_string(), "audio output 0 of node 1 -> in-place audio 0 of node 2");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Wire {
-    /// A wire from an audio output port to an audio input port.
+    /// A wire of audio.
     Audio {
-        /// The output port the wire reads.
-        from: Port<AudioOutput>,
-        /// The input port the wire feeds.
-        to: Port<AudioInput>,
+        /// The port the wire starts at.
+        from: Port<AudioSource>,
+        /// The port the wire ends at.
+        to: Port<AudioSink>,
     },
-    /// A wire from an event output port to an event input port.
+    /// A wire of events.
     Event {
-        /// The output port the wire reads.
-        from: Port<EventOutput>,
-        /// The input port the wire feeds.
-        to: Port<EventInput>,
+        /// The port the wire starts at.
+        from: Port<EventSource>,
+        /// The port the wire ends at.
+        to: Port<EventSink>,
     },
 }
 
 impl Wire {
+    /// An audio wire from `from` to `to`; each takes a port index or the wire end that holds it.
+    #[must_use]
+    pub fn audio<S: Into<AudioSource>, K: Into<AudioSink>>(from: Port<S>, to: Port<K>) -> Self {
+        Self::Audio {
+            from: Port::new(from.node, from.index.into()),
+            to: Port::new(to.node, to.index.into()),
+        }
+    }
+
+    /// An event wire from `from` to `to`; each takes a port index or the wire end that holds it.
+    #[must_use]
+    pub fn event<S: Into<EventSource>, K: Into<EventSink>>(from: Port<S>, to: Port<K>) -> Self {
+        Self::Event {
+            from: Port::new(from.node, from.index.into()),
+            to: Port::new(to.node, to.index.into()),
+        }
+    }
+
     /// The keys of the two nodes the wire joins: the node it leaves and the node it enters.
     #[must_use]
     pub const fn endpoints(self) -> (NodeKey, NodeKey) {

@@ -1,107 +1,279 @@
-//! The verifier: the checks that alone make a [`Plan`](crate::Plan).
-//!
-//! It derives every access from the program and the stages inside the draft and reads the `Graph`
-//! only for the declarations, the keys and the wires. It shares no code with the compiler that
-//! builds plans, and its timing check computes its own arrivals.
+//! The verifier: the checks [`Plan::verify`](crate::Plan::verify) makes, in order.
 
+mod derive;
 mod error;
 mod form;
 mod order;
 mod storage;
-mod timing;
+mod wiring;
 
 use crate::graph::Graph;
-use crate::plan::Draft;
-use crate::program::{Operation, OperationId, Program, TaskId, ValueId};
-use crate::signal::{AudioSignal, EventSignal, SignalKind};
-use core::marker::PhantomData;
+use crate::graph::ends::{self, End};
+use crate::plan::{Arena, Derived as PlanDerived, Draft};
+use crate::program::{DelayLines, Input, PortValues, ValueId, ValueSizes};
+use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
+use crate::taskgraph::OperationId;
+use crate::wire::{NodeKey, Port};
+use derive::Derived;
+use std::collections::BTreeMap;
+use tutti_buffers::ChannelCount;
+use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind};
 
-pub use error::VerifyError;
+pub use error::{AnyLineSource, Reading, VerifyError};
 
-/// Checks `draft` against `graph`: well-formedness, then order, then storage, then timing.
-pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<(), VerifyError> {
-    let dataflow = form::check_form(graph, draft)?;
-    order::check_order(&dataflow)?;
-    storage::check_storage(draft, &dataflow)?;
-    timing::check_timing(graph, draft)
+/// Runs every check on `draft`, and returns what was derived from `graph` on the way.
+pub(crate) fn check(graph: &Graph, draft: &Draft) -> Result<PlanDerived, VerifyError> {
+    let derived = Derived::of(graph);
+    let dataflow = form::check(graph, draft, &derived)?;
+    let reach = order::check(graph, draft, &derived, &dataflow)?;
+    storage::check(draft, &dataflow, &reach)?;
+    wiring::check_delays(&derived, &dataflow)?;
+    wiring::check(graph, draft, &derived, &dataflow)?;
+    Ok(PlanDerived {
+        silence_width: silence_width(graph, draft),
+        alignment: derived.alignment(),
+        arrivals: derived.arrivals(),
+        audio_lines: derived.audio_lines,
+        event_lines: derived.event_lines,
+    })
 }
 
-/// The draft's dataflow, which the form check reads from the program and the stages and the order
-/// and storage checks use: where each value is written and read, in which stage each task is, and
-/// which values the outputs read.
-struct Dataflow {
-    /// The stage of each task, by `TaskId`.
-    stage_of_task: Vec<usize>,
-    /// The audio values' writers and readers.
-    audio: ValueAccess<AudioSignal>,
-    /// The event values' writers and readers.
-    events: ValueAccess<EventSignal>,
-    /// The audio values the outputs read, one for each output that has a wire.
-    output_values: Vec<ValueId<AudioSignal>>,
-}
-
-impl Dataflow {
-    /// The stage of the task that has `operation`.
-    fn stage_of(&self, operation: OperationId) -> usize {
-        self.stage_of_task[operation.task.get() as usize]
+/// The widest of the audio sinks with no wire, the outputs and the audio values: a silent value is
+/// read through the silence buffer too.
+fn silence_width(graph: &Graph, draft: &Draft) -> ChannelCount {
+    let mut widest = draft
+        .program
+        .audio
+        .iter()
+        .map(ChannelCount::count)
+        .max()
+        .unwrap_or(0);
+    for (node, declaration) in graph.nodes().chain(graph.outputs()) {
+        for (sink, map) in ends::audio_sinks(declaration) {
+            let unwired = graph.audio_sources(Port::new(node, sink)).next().is_none();
+            if unwired || graph.is_output(node) {
+                widest = widest.max(map.channels().count());
+            }
+        }
     }
+    ChannelCount::clamped(widest)
 }
 
-/// The writer and the readers of each value of signal `K`, by [`ValueId`].
+/// A delay of the draft, keyed by its line and length.
+#[derive(Clone, Copy)]
+struct Tap<K: SignalKind> {
+    at: OperationId,
+    output: ValueId<K>,
+}
+
+type Taps<K> = BTreeMap<(<K as SignalKind>::LineSource, usize), Tap<K>>;
+
+/// The writer and readers of every value of one signal.
 struct ValueAccess<K> {
-    /// The operation that writes each value.
     writer: Vec<OperationId>,
-    /// The operations that read each value, in program order. An operation that reads a value
-    /// through two ports is listed twice.
     readers: Vec<Vec<OperationId>>,
-    signal: PhantomData<fn() -> K>,
+    signal: core::marker::PhantomData<fn() -> K>,
 }
 
 impl<K: SignalKind> ValueAccess<K> {
-    /// The ids of the values, in order.
-    fn values(&self) -> impl Iterator<Item = ValueId<K>> + use<K> {
-        (0..self.writer.len()).map(|position| ValueId::new(id_number(position)))
-    }
-
-    /// The operation that writes `value`.
     fn writer_of(&self, value: ValueId<K>) -> OperationId {
         self.writer[value.get() as usize]
     }
 
-    /// The operations that read `value`.
     fn readers_of(&self, value: ValueId<K>) -> &[OperationId] {
         &self.readers[value.get() as usize]
     }
 }
 
-/// An operation of a program and its id.
-struct ProgramOperation<'a> {
-    id: OperationId,
-    operation: &'a Operation,
+/// What the form check found, for the later checks to read.
+struct Dataflow {
+    audio: ValueAccess<AudioSignal>,
+    events: ValueAccess<EventSignal>,
+    process_of: BTreeMap<NodeKey, OperationId>,
+    audio_taps: Taps<AudioSignal>,
+    event_taps: Taps<EventSignal>,
+    audio_sums: BTreeMap<Port<AudioSink>, OperationId>,
+    event_sums: BTreeMap<Port<EventSink>, OperationId>,
+    audio_copies: BTreeMap<ValueId<AudioSignal>, OperationId>,
+    event_copies: BTreeMap<ValueId<EventSignal>, OperationId>,
+    output_values: Vec<ValueId<AudioSignal>>,
 }
 
-/// The operations of `program`, in the order they are listed: by task, then by position in the task.
-fn program_operations(program: &Program) -> impl Iterator<Item = ProgramOperation<'_>> {
-    program
-        .tasks
-        .iter()
-        .enumerate()
-        .flat_map(|(task, task_operations)| {
-            task_operations
-                .operations
-                .iter()
-                .enumerate()
-                .map(move |(index, operation)| ProgramOperation {
-                    id: OperationId {
-                        task: TaskId::new(id_number(task)),
-                        index,
-                    },
-                    operation,
-                })
-        })
+/// What the checks read differently for the two signals.
+trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
+    /// A source port of a node of this signal.
+    type SourceEnd: End + Ord;
+    /// A sink port of a node of this signal.
+    type SinkEnd: End + Ord;
+
+    fn sizes(draft: &Draft) -> &ValueSizes<Self>;
+    fn arena(draft: &Draft) -> &Arena<Self>;
+    fn access(dataflow: &Dataflow) -> &ValueAccess<Self>;
+    fn taps(dataflow: &Dataflow) -> &Taps<Self>;
+    fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
+    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId>;
+    fn lines(derived: &Derived) -> &DelayLines<Self>;
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(Self::LineSource, usize)>;
+    fn any_source(source: Self::LineSource) -> AnyLineSource;
+    /// The line of a wire from `source`.
+    fn wire_line(source: Port<Self::SourceEnd>) -> Self::LineSource;
+    /// The wire from `from` to `to`.
+    fn wire(from: Port<Self::SourceEnd>, to: Port<Self::SinkEnd>) -> crate::wire::Wire;
+    /// The sources wired to `sink`, in source order.
+    fn sources(graph: &Graph, sink: Port<Self::SinkEnd>) -> Vec<Port<Self::SourceEnd>>;
+    /// The sinks of a node.
+    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<Self::SinkEnd>;
+    /// The silence the sink `sink` of a node reads with no wire.
+    fn silence(declaration: &tutti_graph_node::Declaration, sink: Self::SinkEnd) -> Self::Silence;
+
+    /// The size of `value` in units, or 0 for a value the program does not have.
+    fn size(draft: &Draft, value: ValueId<Self>) -> u64 {
+        Self::sizes(draft).get(value).map_or(0, Self::units)
+    }
+
+    /// The size of what `input` reads, in units.
+    fn input_size(draft: &Draft, input: Input<Self>) -> u64 {
+        match input {
+            Input::Value(value) => Self::size(draft, value),
+            Input::Silence(silence) => Self::silence_units(silence),
+        }
+    }
+
+    fn reading(input: Input<Self>) -> Reading {
+        match input {
+            Input::Value(value) => Reading::Value(value.get()),
+            Input::Silence(silence) => Reading::Silence(
+                usize::try_from(Self::silence_units(silence)).unwrap_or(usize::MAX),
+            ),
+        }
+    }
 }
 
-/// The number of an id at `position` in its list.
+impl PerSignal for AudioSignal {
+    type SourceEnd = AudioSource;
+    type SinkEnd = AudioSink;
+
+    fn sizes(draft: &Draft) -> &ValueSizes<Self> {
+        &draft.program.audio
+    }
+    fn arena(draft: &Draft) -> &Arena<Self> {
+        &draft.storage.audio
+    }
+    fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
+        &dataflow.audio
+    }
+    fn taps(dataflow: &Dataflow) -> &Taps<Self> {
+        &dataflow.audio_taps
+    }
+    fn sums(dataflow: &Dataflow) -> &BTreeMap<Port<AudioSink>, OperationId> {
+        &dataflow.audio_sums
+    }
+    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
+        &dataflow.audio_copies
+    }
+    fn lines(derived: &Derived) -> &DelayLines<Self> {
+        &derived.audio_lines
+    }
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(AudioLineSource, usize)> {
+        &derived.audio_taps
+    }
+    fn any_source(source: AudioLineSource) -> AnyLineSource {
+        AnyLineSource::Audio(source)
+    }
+    fn wire_line(source: Port<AudioSource>) -> AudioLineSource {
+        AudioLineSource::Source(source)
+    }
+    fn wire(from: Port<AudioSource>, to: Port<AudioSink>) -> crate::wire::Wire {
+        crate::wire::Wire::Audio { from, to }
+    }
+    fn sources(graph: &Graph, sink: Port<AudioSink>) -> Vec<Port<AudioSource>> {
+        graph.audio_sources(sink).collect()
+    }
+    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<AudioSink> {
+        ends::audio_sinks(declaration)
+            .map(|(sink, _)| sink)
+            .collect()
+    }
+    fn silence(declaration: &tutti_graph_node::Declaration, sink: AudioSink) -> ChannelCount {
+        ends::audio_sink_map(declaration, sink).map_or(ChannelCount::EMPTY, |map| map.channels())
+    }
+}
+
+impl PerSignal for EventSignal {
+    type SourceEnd = EventSource;
+    type SinkEnd = EventSink;
+
+    fn sizes(draft: &Draft) -> &ValueSizes<Self> {
+        &draft.program.events
+    }
+    fn arena(draft: &Draft) -> &Arena<Self> {
+        &draft.storage.events
+    }
+    fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
+        &dataflow.events
+    }
+    fn taps(dataflow: &Dataflow) -> &Taps<Self> {
+        &dataflow.event_taps
+    }
+    fn sums(dataflow: &Dataflow) -> &BTreeMap<Port<EventSink>, OperationId> {
+        &dataflow.event_sums
+    }
+    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
+        &dataflow.event_copies
+    }
+    fn lines(derived: &Derived) -> &DelayLines<Self> {
+        &derived.event_lines
+    }
+    fn needed(derived: &Derived) -> &std::collections::BTreeSet<(Port<EventSource>, usize)> {
+        &derived.event_taps
+    }
+    fn any_source(source: Port<EventSource>) -> AnyLineSource {
+        AnyLineSource::Event(source)
+    }
+    fn wire_line(source: Port<EventSource>) -> Port<EventSource> {
+        source
+    }
+    fn wire(from: Port<EventSource>, to: Port<EventSink>) -> crate::wire::Wire {
+        crate::wire::Wire::Event { from, to }
+    }
+    fn sources(graph: &Graph, sink: Port<EventSink>) -> Vec<Port<EventSource>> {
+        graph.event_sources(sink).collect()
+    }
+    fn sinks(declaration: &tutti_graph_node::Declaration) -> Vec<EventSink> {
+        ends::event_sinks(declaration).collect()
+    }
+    fn silence(_: &tutti_graph_node::Declaration, _: EventSink) {}
+}
+
+/// Whether a port of `kind` is in place.
+const fn is_in_place(kind: PortKind) -> bool {
+    matches!(kind, PortKind::AudioMut | PortKind::EventMut)
+}
+
+/// The value the source `end` of a process writes.
+fn source_value<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<ValueId<K>> {
+    let (kind, position) = end.port();
+    if is_in_place(kind) {
+        ports.in_place.get(position).map(|port| port.output)
+    } else {
+        ports.outputs.get(position).copied()
+    }
+}
+
+/// What the sink `end` of a process reads.
+fn sink_input<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<Input<K>> {
+    let (kind, position) = end.port();
+    if is_in_place(kind) {
+        ports
+            .in_place
+            .get(position)
+            .map(|port| Input::Value(port.input))
+    } else {
+        ports.inputs.get(position).copied()
+    }
+}
+
+/// A position in a list as a `u32` id, stopping at the largest.
 fn id_number(position: usize) -> u32 {
     u32::try_from(position).unwrap_or(u32::MAX)
 }

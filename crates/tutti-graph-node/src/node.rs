@@ -1,6 +1,6 @@
 //! [`Node`] and [`Processor`], the two halves of a node, and what builds them.
 
-use crate::declaration::{Declaration, PortCountError, TooManyPorts};
+use crate::declaration::{Declaration, DeclarationError, PortCountError};
 use crate::io::Io;
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
@@ -127,9 +127,9 @@ pub enum RenderMode {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PrepareError {
-    /// The node's declaration asked for more ports of one kind than fit.
+    /// The node's declaration was refused.
     #[error(transparent)]
-    TooManyPorts(#[from] TooManyPorts),
+    Declaration(#[from] DeclarationError),
     /// The node asked a port list for a count of indices it does not hold.
     #[error(transparent)]
     PortCount(#[from] PortCountError),

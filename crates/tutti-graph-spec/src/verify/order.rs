@@ -1,29 +1,98 @@
-//! Check 2: every read comes after its write.
+//! The second check: every read follows its write, every delay follows what feeds its line, and the
+//! input of an in-place port is read by nothing after the call.
 
-use super::{Dataflow, ValueAccess, VerifyError};
-use crate::signal::{AudioSignal, EventSignal, SignalKind};
+use super::derive::{Derived, output_port};
+use super::{AnyLineSource, Dataflow, PerSignal, VerifyError, id_number, source_value};
+use crate::graph::Graph;
+use crate::plan::Draft;
+use crate::program::{Operation, Process, ValueId};
+use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
+use crate::taskgraph::{OperationId, TaskId};
+use crate::wire::{NodeKey, Port};
+use std::collections::BTreeMap;
+use tutti_graph_node::{EventSource, PortIndex, PortKind};
 
-/// Check 2: every read comes after its write, in an earlier stage or earlier in the same task.
-pub(super) fn check_order(dataflow: &Dataflow) -> Result<(), VerifyError> {
-    check_every_reader_runs_after_its_writer::<AudioSignal>(dataflow, &dataflow.audio)?;
-    check_every_reader_runs_after_its_writer::<EventSignal>(dataflow, &dataflow.events)
+/// Which tasks each task leads to, by the edges of the task graph: one bit per pair.
+pub(super) struct Reach {
+    words_per_row: usize,
+    bits: Vec<u64>,
 }
 
-/// Checks that the writer of each value of signal `K` is in an earlier stage than each reader, or
-/// is listed earlier in the reader's task.
-fn check_every_reader_runs_after_its_writer<K: SignalKind>(
+impl Reach {
+    /// The transitive closure of the task graph's edges, walked from the last task back: every edge
+    /// leads to a later task.
+    fn of(draft: &Draft) -> Self {
+        let count = draft.tasks.len();
+        let words_per_row = count.div_ceil(64);
+        let mut bits = vec![0u64; count * words_per_row];
+        for index in (0..count).rev() {
+            let row = index * words_per_row;
+            for &next in draft.tasks.successors().of(TaskId::new(id_number(index))) {
+                let other = next.index() * words_per_row;
+                for word in 0..words_per_row {
+                    bits[row + word] |= bits[other + word];
+                }
+                bits[row + next.index() / 64] |= 1 << (next.index() % 64);
+            }
+        }
+        Self {
+            words_per_row,
+            bits,
+        }
+    }
+
+    fn leads_to(&self, from: TaskId, to: TaskId) -> bool {
+        let word = from.index() * self.words_per_row + to.index() / 64;
+        self.bits[word] >> (to.index() % 64) & 1 == 1
+    }
+
+    /// Whether `first` ends before `second` starts, on any number of threads: earlier in one task, or
+    /// in a task that leads to the other's.
+    pub(super) fn before(&self, first: OperationId, second: OperationId) -> bool {
+        if first.task == second.task {
+            first.index() < second.index()
+        } else {
+            self.leads_to(first.task, second.task)
+        }
+    }
+}
+
+pub(super) fn check(
+    graph: &Graph,
+    draft: &Draft,
+    derived: &Derived,
     dataflow: &Dataflow,
-    access: &ValueAccess<K>,
-) -> Result<(), VerifyError> {
-    for value in access.values() {
-        let writer = access.writer_of(value);
-        for &reader in access.readers_of(value) {
-            let in_earlier_stage = dataflow.stage_of(writer) < dataflow.stage_of(reader);
-            let earlier_in_same_task = writer.task == reader.task && writer.index < reader.index;
-            if !in_earlier_stage && !earlier_in_same_task {
+) -> Result<Reach, VerifyError> {
+    let reach = Reach::of(draft);
+    check_reads::<AudioSignal>(dataflow, &reach)?;
+    check_reads::<EventSignal>(dataflow, &reach)?;
+    let feeds = Feeds::of(graph, draft, derived, dataflow)?;
+    for (&(line, _), tap) in &dataflow.audio_taps {
+        let feeder = feeds.audio[&line];
+        check_tap(AnyLineSource::Audio(line), tap.at, feeder, &reach)?;
+    }
+    for (&(line, _), tap) in &dataflow.event_taps {
+        let feeder = feeds.events[&line];
+        check_tap(AnyLineSource::Event(line), tap.at, feeder, &reach)?;
+    }
+    for (at, operation) in draft.tasks.operations() {
+        if let Operation::Process(process) = operation {
+            check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
+            check_in_place::<EventSignal>(at, process, dataflow, &feeds.event_values, &reach)?;
+        }
+    }
+    Ok(reach)
+}
+
+/// Every reader of a value runs after its writer.
+fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), VerifyError> {
+    let access = K::access(dataflow);
+    for (value, &writer) in access.writer.iter().enumerate() {
+        for &reader in &access.readers[value] {
+            if !reach.before(writer, reader) {
                 return Err(VerifyError::ReadBeforeWrite {
                     signal: K::SIGNAL,
-                    value: value.get(),
+                    value: id_number(value),
                     writer,
                     reader,
                 });
@@ -31,4 +100,149 @@ fn check_every_reader_runs_after_its_writer<K: SignalKind>(
         }
     }
     Ok(())
+}
+
+fn check_tap(
+    line: AnyLineSource,
+    tap: OperationId,
+    feeder: OperationId,
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    if reach.before(feeder, tap) {
+        Ok(())
+    } else {
+        Err(VerifyError::TapBeforeFeeder { line, tap, feeder })
+    }
+}
+
+/// What feeds each line: the operation, and the value it writes into the line.
+struct Feeds {
+    audio: BTreeMap<AudioLineSource, OperationId>,
+    events: BTreeMap<Port<EventSource>, OperationId>,
+    audio_values: BTreeMap<ValueId<AudioSignal>, AnyLineSource>,
+    event_values: BTreeMap<ValueId<EventSignal>, AnyLineSource>,
+}
+
+impl Feeds {
+    /// The feeds of the lines the graph needs: a source's line is fed by its node's call, an output's
+    /// line by the sum of its wires.
+    fn of(
+        graph: &Graph,
+        draft: &Draft,
+        derived: &Derived,
+        dataflow: &Dataflow,
+    ) -> Result<Self, VerifyError> {
+        let mut feeds = Self {
+            audio: BTreeMap::new(),
+            events: BTreeMap::new(),
+            audio_values: BTreeMap::new(),
+            event_values: BTreeMap::new(),
+        };
+        for line in derived.audio_lines.iter() {
+            let (at, value) = match line.source {
+                AudioLineSource::Source(port) => {
+                    let (at, process) = process(draft, dataflow, port.node);
+                    let value = source_value(&process.audio, port.index)
+                        .expect("the form check counted the ports");
+                    (at, value)
+                }
+                AudioLineSource::Output(output) => {
+                    let sink: Port<tutti_graph_node::AudioSink> = output_port(graph, output).end();
+                    let at = *dataflow
+                        .audio_sums
+                        .get(&sink)
+                        .ok_or_else(|| missing_output_sum(graph, output))?;
+                    match draft.tasks.operation(at) {
+                        Some(Operation::SumAudio(sum)) => (at, sum.output),
+                        _ => unreachable!("audio_sums names a SumAudio"),
+                    }
+                }
+            };
+            feeds.audio.insert(line.source, at);
+            feeds
+                .audio_values
+                .insert(value, AnyLineSource::Audio(line.source));
+        }
+        for line in derived.event_lines.iter() {
+            let (at, process) = process(draft, dataflow, line.source.node);
+            let value = source_value(&process.events, line.source.index)
+                .expect("the form check counted the ports");
+            feeds.events.insert(line.source, at);
+            feeds
+                .event_values
+                .insert(value, AnyLineSource::Event(line.source));
+        }
+        Ok(feeds)
+    }
+}
+
+/// The process that calls `node`.
+fn process<'a>(draft: &'a Draft, dataflow: &Dataflow, node: NodeKey) -> (OperationId, &'a Process) {
+    let at = dataflow.process_of[&node];
+    match draft.tasks.operation(at) {
+        Some(Operation::Process(process)) => (at, process),
+        _ => unreachable!("process_of names a Process"),
+    }
+}
+
+/// The input of every in-place port of `process` is read by nothing after the call: not by another
+/// operation that may run later, not twice by the call, not by an output, and not as a line's feed.
+fn check_in_place<K: PerSignal>(
+    at: OperationId,
+    process: &Process,
+    dataflow: &Dataflow,
+    feeds: &BTreeMap<ValueId<K>, AnyLineSource>,
+    reach: &Reach,
+) -> Result<(), VerifyError> {
+    let access = K::access(dataflow);
+    for port in crate::signal::in_place::<K>(process) {
+        let value = port.input;
+        let mut own = 0;
+        for &reader in access.readers_of(value) {
+            own += usize::from(reader == at);
+            let still_read = if reader == at {
+                own > 1
+            } else {
+                !reach.before(reader, at)
+            };
+            if still_read {
+                return Err(VerifyError::InPlaceInputStillRead {
+                    at,
+                    signal: K::SIGNAL,
+                    value: value.get(),
+                    reader,
+                });
+            }
+        }
+        if let Some(&line) = feeds.get(&value) {
+            return Err(VerifyError::InPlaceOnLine {
+                at,
+                signal: K::SIGNAL,
+                value: value.get(),
+                line,
+            });
+        }
+        if K::SIGNAL == crate::signal::Signal::Audio
+            && dataflow
+                .output_values
+                .iter()
+                .any(|output| output.get() == value.get())
+        {
+            return Err(VerifyError::InPlaceOnOutput {
+                at,
+                value: value.get(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The error for an output whose line is its sum, and which has no sum.
+fn missing_output_sum(graph: &Graph, output: NodeKey) -> VerifyError {
+    let port = output_port(graph, output);
+    VerifyError::MissingSum {
+        node: output,
+        port_kind: PortKind::AudioInput,
+        position: port.index.position(),
+    }
 }

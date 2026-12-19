@@ -35,8 +35,9 @@
 //! ```
 
 use crate::{
-    AudioInput, AudioOutput, Declaration, EmptyBlock, EventInput, EventOutput, Io, Node,
-    OutputFrame, PortIndex, PortViews, PrepareError, Processor, RenderConfig,
+    AudioInput, AudioMut, AudioOutput, Declaration, EmptyBlock, EventInput, EventMut, EventOutput,
+    EventSource, Io, Node, OutputFrame, PortIndex, PortViews, PrepareError, Processor, Rate,
+    RenderConfig,
 };
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::EventBuf;
@@ -51,8 +52,10 @@ pub struct NodeRig<F: Float> {
     processor: Box<dyn Processor<F>>,
     audio_inputs: Vec<PlanesBuf<F>>,
     audio_outputs: Vec<PlanesBuf<F>>,
+    audio_muts: Vec<PlanesBuf<F>>,
     event_inputs: Vec<EventBuf<Ump>>,
     event_outputs: Vec<EventBuf<Ump>>,
+    event_muts: Vec<EventBuf<Ump>>,
     fuse: Fuse,
     payload: Option<Payload>,
     /// The frames of the last block: the part of each buffer a call wrote.
@@ -68,6 +71,12 @@ impl<F: Float> std::fmt::Debug for NodeRig<F> {
     }
 }
 
+/// The slots of an event buffer of rate `rate`. A rate too large for memory cannot be allocated, so it
+/// is cut to what `usize` counts; the allocation then fails as any too-large one does.
+fn slots(rate: Rate) -> usize {
+    usize::try_from(rate.get()).unwrap_or(usize::MAX)
+}
+
 /// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
 fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
@@ -80,6 +89,9 @@ fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> 
 impl<F: Float> NodeRig<F> {
     /// A rig over `processor`, with a buffer for each port of `declaration`, each as long as
     /// `config`'s largest block. Input audio starts as silence and event inputs start empty.
+    ///
+    /// An event input and the input side of an in-place event port hold one event per frame of the
+    /// largest block, and an event output holds its rate with every input at that rate.
     #[must_use]
     pub fn new(
         declaration: Declaration,
@@ -97,15 +109,31 @@ impl<F: Float> NodeRig<F> {
             .iter()
             .map(|(_, map)| buffer_of(map.channels(), longest))
             .collect();
+        let audio_muts = declaration
+            .audio_muts()
+            .iter()
+            .map(|(_, map)| buffer_of(map.channels(), longest))
+            .collect();
+        let input_rate = Rate::new(longest.get() as u64);
         let event_inputs = declaration
             .event_inputs()
             .iter()
-            .map(|_| EventBuf::with_capacity(longest.get().max(1)))
+            .map(|_| EventBuf::with_capacity(slots(input_rate)))
             .collect();
+        let rate_of = |source: EventSource| {
+            declaration
+                .event_rate(source, |_| input_rate)
+                .unwrap_or(Rate::ZERO)
+        };
         let event_outputs = declaration
             .event_outputs()
             .iter()
-            .map(|(_, capacity)| EventBuf::with_capacity(capacity.get()))
+            .map(|(port, _)| EventBuf::with_capacity(slots(rate_of(EventSource::Output(port)))))
+            .collect();
+        let event_muts = declaration
+            .event_muts()
+            .iter()
+            .map(|(port, _)| EventBuf::with_capacity(slots(rate_of(EventSource::Mut(port)))))
             .collect();
         Self {
             declaration,
@@ -113,8 +141,10 @@ impl<F: Float> NodeRig<F> {
             processor,
             audio_inputs,
             audio_outputs,
+            audio_muts,
             event_inputs,
             event_outputs,
+            event_muts,
             fuse: Fuse::new(),
             payload: None,
             last: longest,
@@ -160,6 +190,26 @@ impl<F: Float> NodeRig<F> {
     /// If `port` is not a port of this rig's declaration.
     pub fn event_input_mut(&mut self, port: EventInput) -> &mut EventBuf<Ump> {
         &mut self.event_inputs[port.position()]
+    }
+
+    /// The whole buffer of in-place audio port `port`: fill it before a [`run`](Self::run), and read
+    /// what the call left in it after.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is not a port of this rig's declaration.
+    pub fn audio_mut(&mut self, port: AudioMut) -> PlanesMut<'_, F> {
+        self.audio_muts[port.position()].as_planes_mut()
+    }
+
+    /// The events of in-place event port `port`: fill them before a [`run`](Self::run), and read
+    /// what the call left after.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is not a port of this rig's declaration.
+    pub fn event_mut(&mut self, port: EventMut) -> &mut EventBuf<Ump> {
+        &mut self.event_muts[port.position()]
     }
 
     /// Audio output `port` over the frames of the last block, as the call left it.
@@ -220,8 +270,10 @@ impl<F: Float> NodeRig<F> {
             processor,
             audio_inputs,
             audio_outputs,
+            audio_muts,
             event_inputs,
             event_outputs,
+            event_muts,
             fuse,
             ..
         } = self;
@@ -246,6 +298,16 @@ impl<F: Float> NodeRig<F> {
                 .push_event_output(buf)
                 .expect("the declaration bounds the ports");
         }
+        for buf in audio_muts.iter_mut() {
+            views
+                .push_audio_mut(buf.as_planes_mut())
+                .expect("the declaration bounds the ports");
+        }
+        for buf in event_muts.iter_mut() {
+            views
+                .push_event_mut(buf)
+                .expect("the declaration bounds the ports");
+        }
         let mut io = Io::new(&mut views, frames, output)?;
         let ran = fuse.run(|| processor.process(&mut io));
         drop(views);
@@ -260,15 +322,18 @@ impl<F: Float> NodeRig<F> {
         Ok(())
     }
 
-    /// Writes silence to every audio output and empties every event output, as the renderer does for
-    /// a fused node.
+    /// Writes silence to every audio output and in-place audio port and empties every event output
+    /// and in-place event port, as the renderer does for a fused node.
     fn silence(&mut self) {
-        for out in &mut self.audio_outputs {
+        for out in self.audio_outputs.iter_mut().chain(&mut self.audio_muts) {
             if out.channels() != ChannelCount::EMPTY {
                 out.as_planes_mut().silence();
             }
         }
-        self.event_outputs.iter_mut().for_each(EventBuf::clear);
+        self.event_outputs
+            .iter_mut()
+            .chain(&mut self.event_muts)
+            .for_each(EventBuf::clear);
     }
 
     /// Whether every sample of every audio output over the last block is finite.

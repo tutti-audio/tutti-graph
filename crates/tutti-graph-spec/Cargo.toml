@@ -3,7 +3,7 @@ name = "tutti-graph-spec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The description of a tutti audio graph and its compiled plan: the Graph and its checked edits, the Draft (program, buffers, stages) and the verifier that alone makes a Plan"
+description = "The description of a tutti audio graph and its compiled plan: the Graph and its checked edits, the Draft a compiler makes (program, task graph, storage) and the verifier that alone makes a Plan"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -19,9 +19,9 @@ std-only = true
 workspace = true
 
 [dependencies]
-# `Declaration`, the port indices and `PortKind`: what a node states and a wire names.
+# `Declaration`, the port indices, the wire ends, `PortKind` and `Rate`: what a node states and a wire names.
 tutti-graph-node.workspace = true
-# `Samples` and `Latency`: the lengths of delays, the arrival of a node and `MAX_NODE_LATENCY`.
+# `Samples` and `Latency`: the lengths of delays and the latency a node states.
 tutti-units.workspace = true
 # `ChannelMap` and `ChannelCount`: the widths of ports, values and buffers.
 tutti-buffers.workspace = true
