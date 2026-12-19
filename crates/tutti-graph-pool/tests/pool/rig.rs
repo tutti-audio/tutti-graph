@@ -26,7 +26,7 @@ impl Rig {
         let kept = Arc::clone(&handles);
         let pool = ThreadPoolBuilder::new()
             .spin_budget(spin)
-            .num_threads(workers)
+            .workers(workers)
             .spawn_handler(move |worker| {
                 let handle = std::thread::Builder::new()
                     .name(worker.name())

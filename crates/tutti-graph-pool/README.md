@@ -6,11 +6,11 @@
 The worker pool of the tutti graph. A `Schedule` is a directed acyclic graph of tasks with a priority per task, built from the successors of each task; `ThreadPool::for_each` runs every task once, on the calling thread and on every worker that joins before the block ends, and a task starts when its last predecessor finishes. The pool knows no graph beyond that: a task is its number in the schedule, which the caller's closure turns into work.
 
 ```rust
-use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
+use tutti_graph_pool::{Schedule, ScheduledTask, TaskIndex, ThreadPoolBuilder};
 
 // Tasks 0 and 1 are independent, task 2 runs after both. Priorities are 0.
-let successors = [vec![TaskId::new(2)], vec![TaskId::new(2)], vec![]];
-let schedule = Schedule::from_successors(successors.map(|list| (0, list))).unwrap();
+let successors = [vec![TaskIndex::new(2)], vec![TaskIndex::new(2)], vec![]];
+let schedule = Schedule::from_successors(successors.map(|list| ScheduledTask { priority: 0, successors: list })).unwrap();
 
 // No workers: the calling thread runs every task. A pool with workers starts
 // them through `spawn_handler`; the pool starts no thread itself.
@@ -28,7 +28,7 @@ Each task counts its unfinished predecessors; the thread that finishes the last 
 
 `for_each` allocates, frees, locks and waits for nothing but the tasks in flight on threads that already entered: it never waits for a worker that has not joined. Dropping the pool stops it and wakes every worker, whose `run` then returns; the executor that started the threads joins them.
 
-The crate holds `unsafe` in two places, each with its `SAFETY` comments: the `ExclusiveCell` behind a node's processor and each participant's `Locals` value, and the pool's job, which a worker dereferences while it is counted inside the block, with the panic slot beside it. The loom models in `tests/loom.rs` run the shipped code.
+The crate holds `unsafe` in two places, each with its `SAFETY` comments: the `ExclusiveCell` behind a node's processor and each participant's `PerThread` value, and the pool's job, which a worker dereferences while it is counted inside the block, with the panic slot beside it. The loom models in `tests/loom.rs` run the shipped code.
 
 ## Minimum Rust version
 

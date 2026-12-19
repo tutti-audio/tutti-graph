@@ -4,16 +4,16 @@
 //! successors of each task. [`ThreadPool::for_each`] runs every task once, on the calling thread
 //! and on every worker that joins before the block finishes. A task starts when its last
 //! predecessor finishes, and sees the writes of all its predecessors. The pool knows no graph
-//! beyond that: a task is a [`TaskId`], its number in the schedule, which the caller's closure
+//! beyond that: a task is a [`TaskIndex`], its number in the schedule, which the caller's closure
 //! turns into work.
 //!
 //! ```
 //! use std::sync::atomic::{AtomicU32, Ordering};
-//! use tutti_graph_pool::{Schedule, TaskId, ThreadPoolBuilder};
+//! use tutti_graph_pool::{Schedule, ScheduledTask, TaskIndex, ThreadPoolBuilder};
 //!
 //! // Tasks 0 and 1 are independent; task 2 runs after both. Priorities are 0.
-//! let successors = [vec![TaskId::new(2)], vec![TaskId::new(2)], vec![]];
-//! let schedule = Schedule::from_successors(successors.map(|list| (0, list))).unwrap();
+//! let successors = [vec![TaskIndex::new(2)], vec![TaskIndex::new(2)], vec![]];
+//! let schedule = Schedule::from_successors(successors.map(|list| ScheduledTask { priority: 0, successors: list })).unwrap();
 //!
 //! // No workers: the calling thread runs every task. `.spin_budget(budget)` sets the idle
 //! // budget; the default is `SpinBudget::default()`.
@@ -60,7 +60,7 @@
 //! # Unsafe code
 //!
 //! Two places hold `unsafe`: the [`ExclusiveCell`] of a node's processor and of each participant's
-//! [`Locals`] value (its own module, with `SAFETY` comments), and the pool's job, below.
+//! [`PerThread`] value (its own module, with `SAFETY` comments), and the pool's job, below.
 //!
 //! A worker counted inside a block dereferences the caller's job on the caller's stack; the caller
 //! does not clear the job or return until no worker is counted inside. The panic slot is a cell
@@ -97,5 +97,5 @@ pub mod testing;
 
 pub use cell::{ExclusiveCell, ExclusiveGuard};
 pub use idle::{Clock, MonotonicClock, SpinBudget};
-pub use pool::{Locals, ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
-pub use schedule::{Schedule, ScheduleError, TaskId};
+pub use pool::{PerThread, ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
+pub use schedule::{Schedule, ScheduleError, ScheduledTask, TaskIndex};

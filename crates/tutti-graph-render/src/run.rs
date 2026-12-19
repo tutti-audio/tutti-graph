@@ -15,7 +15,7 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
 use tutti_graph_node::{Arrival, EventPortState, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews};
-use tutti_graph_pool::{ExclusiveCell, TaskId};
+use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
 use tutti_rt_log::{Level, Record, Sender};
 use tutti_rt_metrics::SharedCounter;
@@ -248,7 +248,12 @@ impl<F: Float> Instance<F> {
     }
 
     /// Runs task `task` of the block `block` on the participant `participant`.
-    pub(crate) fn run_task(&self, participant: &mut Participant, task: TaskId, block: Block<'_>) {
+    pub(crate) fn run_task(
+        &self,
+        participant: &mut Participant,
+        task: TaskIndex,
+        block: Block<'_>,
+    ) {
         let Some(ops) = self.tasks.get(task.get() as usize) else {
             return;
         };

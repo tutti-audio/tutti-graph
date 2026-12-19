@@ -13,9 +13,7 @@ fn every_task_runs_exactly_once_per_call() {
     let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
-        let runs: Vec<AtomicU32> = (0..schedule.num_tasks())
-            .map(|_| AtomicU32::new(0))
-            .collect();
+        let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
         for call in 0..300 {
             rig.pool().for_each(&schedule, |task| {
                 busy(task.get() ^ call);
@@ -73,7 +71,7 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
     let sink = std::sync::Arc::clone(&kept);
     let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(4)
+        .workers(4)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);
             Ok(())
@@ -95,7 +93,7 @@ fn workers_started_between_calls_join_later_calls() {
     let sink = std::sync::Arc::clone(&kept);
     let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(2)
+        .workers(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);
             Ok(())
@@ -132,16 +130,18 @@ fn a_task_gets_the_local_of_the_thread_that_runs_it() {
     let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
-        let mut locals = rig.pool().locals(Vec::<(std::thread::ThreadId, u32)>::new);
+        let mut per_thread = rig
+            .pool()
+            .per_thread(Vec::<(std::thread::ThreadId, u32)>::new);
         for call in 0..100 {
             rig.pool()
-                .for_each_with(&schedule, &mut locals, |local, task| {
+                .for_each_with_thread(&schedule, &mut per_thread, |local, task| {
                     busy(task.get() ^ call);
                     local.push((std::thread::current().id(), task.get()));
                 });
         }
         let mut tasks = Vec::new();
-        for local in locals.iter_mut() {
+        for local in per_thread.iter_mut() {
             let threads: std::collections::HashSet<_> = local.iter().map(|(id, _)| *id).collect();
             assert!(
                 threads.len() <= 1,
@@ -151,7 +151,7 @@ fn a_task_gets_the_local_of_the_thread_that_runs_it() {
             tasks.extend(local.drain(..).map(|(_, task)| task));
         }
         tasks.sort_unstable();
-        let expected: Vec<u32> = (0..schedule.num_tasks() as u32)
+        let expected: Vec<u32> = (0..schedule.len() as u32)
             .flat_map(|task| std::iter::repeat_n(task, 100))
             .collect();
         assert_eq!(tasks, expected, "{workers} workers");

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::{Clock, Schedule, SpinBudget, TaskId};
+use crate::{Clock, Schedule, ScheduledTask, SpinBudget, TaskIndex};
 
 /// A [`Clock`] that advances by a fixed step at every read: the first `now` returns zero, the
 /// second one step, and so on, whichever thread reads. A clone shares the count, so a test keeps
@@ -74,7 +74,10 @@ pub fn staged_schedule(tasks_per_stage: impl IntoIterator<Item = usize>) -> Sche
         let next_start = start + len;
         let next_len = stages.get(index + 1).copied().unwrap_or(0);
         for _ in 0..len {
-            tasks.push((0u32, (next_start..next_start + next_len).map(TaskId::new)));
+            tasks.push(ScheduledTask {
+                priority: 0,
+                successors: (next_start..next_start + next_len).map(TaskIndex::new),
+            });
         }
         start = next_start;
     }

@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use tutti_graph_pool::{Schedule, ScheduleError, TaskId};
+use tutti_graph_pool::{Schedule, ScheduleError, ScheduledTask, TaskIndex};
 
 use crate::rig::{Rig, WORKER_COUNTS, busy};
 
@@ -43,14 +43,12 @@ impl Graph {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule::from_successors(
-            self.successors
-                .iter()
-                .zip(&self.priorities)
-                .map(|(successors, &priority)| {
-                    (priority, successors.iter().map(|&t| TaskId::new(t)))
-                }),
-        )
+        Schedule::from_successors(self.successors.iter().zip(&self.priorities).map(
+            |(successors, &priority)| ScheduledTask {
+                priority,
+                successors: successors.iter().map(|&t| TaskIndex::new(t)),
+            },
+        ))
         .unwrap()
     }
 
@@ -229,7 +227,7 @@ fn roots_are_taken_in_order_and_a_chain_runs_in_its_order() {
 
 #[test]
 fn an_empty_dag_runs_nothing() {
-    let schedule = Schedule::from_csr(&[0], &[], &[]).unwrap();
+    let schedule = Schedule::from_offsets(&[0], &[], &[]).unwrap();
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
         rig.pool().for_each(&schedule, |_| panic!("no task to run"));
@@ -259,7 +257,7 @@ fn a_block_that_uses_a_schedule_another_block_is_using_panics_by_name() {
 #[test]
 fn a_schedule_that_is_not_a_valid_dag_is_refused_by_name() {
     assert_eq!(
-        Schedule::from_csr(&[0, 1, 2], &[1, 0], &[0, 0]),
+        Schedule::from_offsets(&[0, 1, 2], &[1, 0], &[0, 0]),
         Err(ScheduleError::Cycle)
     );
 }

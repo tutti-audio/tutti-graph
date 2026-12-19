@@ -49,7 +49,7 @@ impl Rig {
     pub(crate) fn new(workers: usize) -> Self {
         // Each worker runs on a std thread until the pool, which the renderer owns, is dropped.
         let pool = ThreadPoolBuilder::new()
-            .num_threads(workers)
+            .workers(workers)
             .spawn_handler(|worker| {
                 std::thread::Builder::new()
                     .name(worker.name())

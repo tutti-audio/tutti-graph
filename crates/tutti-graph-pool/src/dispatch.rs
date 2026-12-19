@@ -4,7 +4,7 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
-use crate::schedule::{Schedule, TaskId};
+use crate::schedule::{Schedule, TaskIndex};
 use crate::sync::{AtomicBool, Exclusive, Ordering, ThreadSlot};
 
 type Payload = Box<dyn Any + Send>;
@@ -83,7 +83,7 @@ impl Dispatch {
     /// slots, whom a push wakes. `enter` is called once, with `participant`, when the thread
     /// starts on the block, and the task runner it returns is used for every task the thread runs
     /// and dropped when the thread leaves the block.
-    pub(crate) fn work<W: FnMut(TaskId)>(
+    pub(crate) fn work<W: FnMut(TaskIndex)>(
         &self,
         participant: usize,
         role: Role,
@@ -138,7 +138,7 @@ impl Dispatch {
             };
             spin_wait.reset(0);
             let step = catch_unwind(AssertUnwindSafe(|| {
-                run(TaskId::new(task));
+                run(TaskIndex::new(task));
                 finish_task(schedule, threads, task)
             }));
             match step {
@@ -170,7 +170,7 @@ fn finish_task(schedule: &Schedule, threads: &[ThreadSlot], task: u32) -> Option
             continue;
         }
         // This thread owns the successor, and no other decrement of it can arrive this block.
-        pending.store(schedule.required_of(successor), Ordering::Relaxed);
+        pending.store(schedule.predecessor_count_of(successor), Ordering::Relaxed);
         let ready = match best {
             Some(current) if schedule.priority_of(successor) > schedule.priority_of(current) => {
                 best = Some(successor);
@@ -198,6 +198,7 @@ mod loom_tests {
     use loom::sync::Arc;
 
     use super::*;
+    use crate::schedule::ScheduledTask;
     use crate::sync::AtomicU32;
     use crate::testing::StepClock;
 
@@ -220,7 +221,7 @@ mod loom_tests {
             }
         }
 
-        fn run(&self, task: TaskId) {
+        fn run(&self, task: TaskIndex) {
             let me = task.get() as usize;
             for &pred in &self.preds[me] {
                 assert_eq!(
@@ -236,7 +237,7 @@ mod loom_tests {
 
     /// Two threads run the block of `successors` through `work`, then the model checks the
     /// protocol: every task ran once and saw its predecessors' writes, `remaining` is 0, every
-    /// counter is back at `required`, and the queue is empty.
+    /// counter is back at `predecessor_counts`, and the queue is empty.
     fn model_two_threads(successors: &'static [&'static [u32]]) {
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(3);
@@ -249,10 +250,13 @@ mod loom_tests {
             }
             let schedule = Arc::new(
                 Schedule::from_successors(successors.iter().map(|targets| {
-                    (
-                        0,
-                        targets.iter().map(|&t| TaskId::new(t)).collect::<Vec<_>>(),
-                    )
+                    ScheduledTask {
+                        priority: 0,
+                        successors: targets
+                            .iter()
+                            .map(|&t| TaskIndex::new(t))
+                            .collect::<Vec<_>>(),
+                    }
                 }))
                 .unwrap(),
             );
@@ -300,12 +304,12 @@ mod loom_tests {
             }
             let live = schedule.live();
             assert_eq!(live.remaining().load(Ordering::Relaxed), 0);
-            for task in 0..schedule.num_tasks() as u32 {
+            for task in 0..schedule.len() as u32 {
                 assert_eq!(
                     live.pending(task)
                         .map(|pending| pending.load(Ordering::Relaxed)),
-                    Some(schedule.required_of(task)),
-                    "the counter of task {task} is not back at required"
+                    Some(schedule.predecessor_count_of(task)),
+                    "the counter of task {task} is not back at predecessor_counts"
                 );
             }
             assert!(live.queue().pop().is_none());

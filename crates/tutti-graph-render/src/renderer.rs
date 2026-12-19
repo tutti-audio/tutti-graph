@@ -6,7 +6,7 @@ use crate::run::{Block, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
 use tutti_graph_node::RenderConfig;
-use tutti_graph_pool::{Locals, ThreadPool};
+use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
 use tutti_rt_metrics::{Gauge, GaugeWriter, SharedCounter, gauge};
@@ -22,7 +22,7 @@ use tutti_units::{Frame, Samples};
 pub struct Renderer<F: Float> {
     receiver: SlotReceiver<Box<Instance<F>>>,
     pool: ThreadPool,
-    participants: Locals<Participant>,
+    participants: PerThread<Participant>,
     max_level: Arc<MaxLevel>,
     config: RenderConfig,
     /// The first frame of the next block.
@@ -113,7 +113,7 @@ impl<F: Float> Renderer<F> {
         let max_level = Arc::new(MaxLevel::new(LevelFilter::current()));
         let (sender, receiver) = slot();
         let mut logs = Vec::with_capacity(pool.participants());
-        let participants = pool.locals(|| {
+        let participants = pool.per_thread(|| {
             let (sender, receiver) = tutti_rt_log::channel(log_capacity);
             logs.push(receiver);
             Participant {
@@ -193,7 +193,7 @@ impl<F: Float> Renderer<F> {
             skipped: &self.skipped,
             lost_line_events: &self.lost_line_events,
         };
-        self.pool.for_each_with(
+        self.pool.for_each_with_thread(
             &instance.schedule,
             &mut self.participants,
             |participant, task| {

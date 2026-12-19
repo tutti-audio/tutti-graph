@@ -168,7 +168,7 @@ impl<F: Float> GraphBuilder<F> {
             Box::new(move |worker: ThreadBuilder| start(worker, &refusals, &started))
         });
         let pool = ThreadPoolBuilder::new()
-            .num_threads(workers)
+            .workers(workers)
             .spawn_handler(spawn)
             .build()?;
         let mut memory = if self.memory_capacity == 0 {

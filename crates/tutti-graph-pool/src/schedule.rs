@@ -10,9 +10,9 @@ use crate::sync::{AtomicBool, AtomicU32, Ordering, Padded};
 /// The caller of `for_each` turns it into work, usually by indexing the tasks it stored under
 /// that number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TaskId(u32);
+pub struct TaskIndex(u32);
 
-impl TaskId {
+impl TaskIndex {
     /// The task numbered `id`.
     #[must_use]
     pub const fn new(id: u32) -> Self {
@@ -26,10 +26,19 @@ impl TaskId {
     }
 }
 
-impl fmt::Display for TaskId {
+impl fmt::Display for TaskIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
+}
+
+/// One task of [`Schedule::from_successors`]: its priority and the tasks that wait for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduledTask<S> {
+    /// The priority: a higher number is more urgent.
+    pub priority: u32,
+    /// The tasks that start only after this one has finished.
+    pub successors: S,
 }
 
 /// A schedule that cannot be built.
@@ -95,7 +104,7 @@ pub struct Schedule {
     targets: Box<[u32]>,
     priorities: Box<[u32]>,
     /// The number of predecessors of each task.
-    required: Box<[u32]>,
+    predecessor_counts: Box<[u32]>,
     /// The tasks with no predecessor, in order.
     roots: Box<[u32]>,
     live: Live,
@@ -103,12 +112,12 @@ pub struct Schedule {
 
 /// What a block counts with.
 ///
-/// Between blocks `pending` equals `required`, `remaining` is 0, the queue is empty and `busy` is
+/// Between blocks `pending` equals `predecessor_counts`, `remaining` is 0, the queue is empty and `busy` is
 /// false.
 #[derive(Debug)]
 pub(crate) struct Live {
     /// The predecessors of each task that have not finished in this block. The thread whose
-    /// decrement brings one to 0 owns the task: it stores `required` back, which no other thread
+    /// decrement brings one to 0 owns the task: it stores `predecessor_counts` back, which no other thread
     /// races with, because every predecessor has already decremented.
     pending: Box<[AtomicU32]>,
     /// The tasks not yet finished in this block.
@@ -119,7 +128,7 @@ pub(crate) struct Live {
 }
 
 impl Schedule {
-    /// Builds a schedule from the successors of each task in CSR form: the successors of task `t`
+    /// Builds a schedule from the successors of each task in offset form: the successors of task `t`
     /// are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry more than the tasks.
     /// `priorities` has one entry per task, and a higher number is more urgent.
     ///
@@ -128,7 +137,7 @@ impl Schedule {
     /// [`ScheduleError::TooManyTasks`] for more than `u32::MAX` tasks, [`ScheduleError::BadOffsets`],
     /// [`ScheduleError::PriorityCount`], [`ScheduleError::TargetOutOfRange`],
     /// [`ScheduleError::SelfLoop`], and [`ScheduleError::Cycle`].
-    pub fn from_csr(
+    pub fn from_offsets(
         offsets: &[u32],
         targets: &[u32],
         priorities: &[u32],
@@ -136,24 +145,24 @@ impl Schedule {
         Self::build(offsets.into(), targets.into(), priorities.into())
     }
 
-    /// Builds a schedule from one `(priority, successors)` pair per task, in task order.
+    /// Builds a schedule from one [`ScheduledTask`] per task, in task order.
     ///
     /// # Errors
     ///
-    /// As [`from_csr`](Self::from_csr), and [`ScheduleError::TooManyEdges`] for more than
+    /// As [`from_offsets`](Self::from_offsets), and [`ScheduleError::TooManyEdges`] for more than
     /// `u32::MAX` edges.
     pub fn from_successors<S>(
-        tasks: impl IntoIterator<Item = (u32, S)>,
+        tasks: impl IntoIterator<Item = ScheduledTask<S>>,
     ) -> Result<Self, ScheduleError>
     where
-        S: IntoIterator<Item = TaskId>,
+        S: IntoIterator<Item = TaskIndex>,
     {
         let mut offsets = vec![0u32];
         let mut targets = Vec::new();
         let mut priorities = Vec::new();
-        for (priority, successors) in tasks {
-            priorities.push(priority);
-            targets.extend(successors.into_iter().map(TaskId::get));
+        for task in tasks {
+            priorities.push(task.priority);
+            targets.extend(task.successors.into_iter().map(TaskIndex::get));
             offsets.push(u32::try_from(targets.len()).map_err(|_| ScheduleError::TooManyEdges)?);
         }
         Self::build(offsets.into(), targets.into(), priorities.into())
@@ -178,7 +187,7 @@ impl Schedule {
                 priorities: priorities.len(),
             });
         }
-        let mut required = vec![0u32; count];
+        let mut predecessor_counts = vec![0u32; count];
         for task in 0..tasks {
             for &target in csr_successors(&offsets, &targets, task) {
                 if target >= tasks {
@@ -188,15 +197,15 @@ impl Schedule {
                     return Err(ScheduleError::SelfLoop { task });
                 }
                 // At most `u32::MAX` edges (the offsets are `u32`), so this cannot overflow.
-                if let Some(count) = required.get_mut(target as usize) {
+                if let Some(count) = predecessor_counts.get_mut(target as usize) {
                     *count += 1;
                 }
             }
         }
         // Kahn's algorithm: every task is reached from the roots exactly when there is no cycle.
-        let mut left = required.clone();
+        let mut left = predecessor_counts.clone();
         let roots: Vec<u32> = (0..tasks)
-            .filter(|&t| required.get(t as usize) == Some(&0))
+            .filter(|&t| predecessor_counts.get(t as usize) == Some(&0))
             .collect();
         let mut stack = roots.clone();
         let mut reached = 0usize;
@@ -215,12 +224,12 @@ impl Schedule {
         if reached != count {
             return Err(ScheduleError::Cycle);
         }
-        let live = Live::new(&required).ok_or(ScheduleError::TooManyTasks)?;
+        let live = Live::new(&predecessor_counts).ok_or(ScheduleError::TooManyTasks)?;
         Ok(Self {
             offsets,
             targets,
             priorities,
-            required: required.into(),
+            predecessor_counts: predecessor_counts.into(),
             roots: roots.into(),
             live,
         })
@@ -228,46 +237,49 @@ impl Schedule {
 
     /// The number of tasks.
     #[must_use]
-    pub fn num_tasks(&self) -> usize {
-        self.required.len()
+    pub fn len(&self) -> usize {
+        self.predecessor_counts.len()
     }
 
     /// Whether the schedule has no task.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.required.is_empty()
+        self.predecessor_counts.is_empty()
     }
 
     /// The number of edges.
     #[must_use]
-    pub fn num_edges(&self) -> usize {
+    pub fn edge_count(&self) -> usize {
         self.targets.len()
     }
 
     /// The tasks that start the block: those with no predecessor, in order.
-    pub fn roots(&self) -> impl ExactSizeIterator<Item = TaskId> + '_ {
-        self.roots.iter().map(|&task| TaskId::new(task))
+    pub fn roots(&self) -> impl ExactSizeIterator<Item = TaskIndex> + '_ {
+        self.roots.iter().map(|&task| TaskIndex::new(task))
     }
 
     /// The successors of `task`, in the order given, or `None` past the last task.
     #[must_use]
-    pub fn successors(&self, task: TaskId) -> Option<impl ExactSizeIterator<Item = TaskId> + '_> {
-        (task.get() < self.required.len() as u32).then(|| {
+    pub fn successors(
+        &self,
+        task: TaskIndex,
+    ) -> Option<impl ExactSizeIterator<Item = TaskIndex> + '_> {
+        (task.get() < self.predecessor_counts.len() as u32).then(|| {
             self.successor_slice(task.get())
                 .iter()
-                .map(|&t| TaskId::new(t))
+                .map(|&t| TaskIndex::new(t))
         })
     }
 
     /// The number of predecessors of `task`, or `None` past the last task.
     #[must_use]
-    pub fn required(&self, task: TaskId) -> Option<u32> {
-        self.required.get(task.get() as usize).copied()
+    pub fn predecessor_count(&self, task: TaskIndex) -> Option<u32> {
+        self.predecessor_counts.get(task.get() as usize).copied()
     }
 
     /// The priority of `task`, or `None` past the last task.
     #[must_use]
-    pub fn priority(&self, task: TaskId) -> Option<u32> {
+    pub fn priority(&self, task: TaskIndex) -> Option<u32> {
         self.priorities.get(task.get() as usize).copied()
     }
 
@@ -281,8 +293,11 @@ impl Schedule {
     }
 
     /// The predecessors of `task`; 0 for a task the schedule does not have.
-    pub(crate) fn required_of(&self, task: u32) -> u32 {
-        self.required.get(task as usize).copied().unwrap_or(0)
+    pub(crate) fn predecessor_count_of(&self, task: u32) -> u32 {
+        self.predecessor_counts
+            .get(task as usize)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub(crate) fn roots_slice(&self) -> &[u32] {
@@ -294,7 +309,7 @@ impl Schedule {
     }
 }
 
-/// The successors of `task` in CSR form: `targets[offsets[task]..offsets[task + 1]]`, empty for a task past the
+/// The successors of `task` in offset form: `targets[offsets[task]..offsets[task + 1]]`, empty for a task past the
 /// offsets or a range past the targets.
 fn csr_successors<'a>(offsets: &[u32], targets: &'a [u32], task: u32) -> &'a [u32] {
     let at = task as usize;
@@ -313,14 +328,14 @@ fn task_count(offsets: usize) -> Result<u32, ScheduleError> {
 }
 
 impl Live {
-    fn new(required: &[u32]) -> Option<Self> {
+    fn new(predecessor_counts: &[u32]) -> Option<Self> {
         Some(Self {
-            pending: required
+            pending: predecessor_counts
                 .iter()
                 .map(|&count| AtomicU32::new(count))
                 .collect(),
             remaining: Padded(AtomicU32::new(0)),
-            queue: ReadyQueue::with_capacity(required.len())?,
+            queue: ReadyQueue::with_capacity(predecessor_counts.len())?,
             busy: AtomicBool::new(false),
         })
     }
@@ -342,7 +357,7 @@ impl Live {
     pub(crate) fn begin(&self, schedule: &Schedule) {
         self.remaining
             .0
-            .store(schedule.num_tasks() as u32, Ordering::Relaxed);
+            .store(schedule.len() as u32, Ordering::Relaxed);
         for &root in schedule.roots_slice() {
             assert!(self.queue.push(root).is_ok(), "a push is never refused");
         }
@@ -354,7 +369,10 @@ impl Live {
         if aborted {
             while self.queue.pop().is_some() {}
             for (task, pending) in self.pending.iter().enumerate() {
-                pending.store(schedule.required_of(task as u32), Ordering::Relaxed);
+                pending.store(
+                    schedule.predecessor_count_of(task as u32),
+                    Ordering::Relaxed,
+                );
             }
             self.remaining.0.store(0, Ordering::Relaxed);
         }
@@ -412,50 +430,56 @@ impl Default for Schedule {
 mod tests {
     use super::*;
 
-    fn ids(list: &[u32]) -> Vec<TaskId> {
-        list.iter().map(|&t| TaskId::new(t)).collect()
+    fn ids(list: &[u32]) -> Vec<TaskIndex> {
+        list.iter().map(|&t| TaskIndex::new(t)).collect()
     }
 
     fn diamond() -> Schedule {
-        Schedule::from_csr(&[0, 2, 3, 4, 4], &[1, 2, 3, 3], &[0, 5, 1, 0]).unwrap()
+        Schedule::from_offsets(&[0, 2, 3, 4, 4], &[1, 2, 3, 3], &[0, 5, 1, 0]).unwrap()
     }
 
     #[test]
     fn a_diamond_has_its_required_roots_and_successors() {
         let schedule = diamond();
-        assert_eq!(schedule.num_tasks(), 4);
-        assert_eq!(schedule.num_edges(), 4);
+        assert_eq!(schedule.len(), 4);
+        assert_eq!(schedule.edge_count(), 4);
         assert_eq!(schedule.roots().collect::<Vec<_>>(), ids(&[0]));
-        let required: Vec<_> = (0..4).map(|t| schedule.required(TaskId::new(t))).collect();
-        assert_eq!(required, [Some(0), Some(1), Some(1), Some(2)]);
+        let predecessor_counts: Vec<_> = (0..4)
+            .map(|t| schedule.predecessor_count(TaskIndex::new(t)))
+            .collect();
+        assert_eq!(predecessor_counts, [Some(0), Some(1), Some(1), Some(2)]);
         assert_eq!(
             schedule
-                .successors(TaskId::new(0))
+                .successors(TaskIndex::new(0))
                 .unwrap()
                 .collect::<Vec<_>>(),
             ids(&[1, 2])
         );
-        assert!(schedule.successors(TaskId::new(4)).is_none());
-        assert_eq!(schedule.priority(TaskId::new(1)), Some(5));
-        assert_eq!(schedule.priority(TaskId::new(9)), None);
+        assert!(schedule.successors(TaskIndex::new(4)).is_none());
+        assert_eq!(schedule.priority(TaskIndex::new(1)), Some(5));
+        assert_eq!(schedule.priority(TaskIndex::new(9)), None);
     }
 
     #[test]
     fn the_successor_iterator_form_builds_the_same_schedule_as_csr() {
+        let task = |priority, successors| ScheduledTask {
+            priority,
+            successors,
+        };
         let tasks = [
-            (0, ids(&[1, 2])),
-            (5, ids(&[3])),
-            (1, ids(&[3])),
-            (0, ids(&[])),
+            task(0, ids(&[1, 2])),
+            task(5, ids(&[3])),
+            task(1, ids(&[3])),
+            task(0, ids(&[])),
         ];
         assert_eq!(Schedule::from_successors(tasks).unwrap(), diamond());
     }
 
     #[test]
     fn an_empty_schedule_has_no_task_and_no_root() {
-        let schedule = Schedule::from_csr(&[0], &[], &[]).unwrap();
+        let schedule = Schedule::from_offsets(&[0], &[], &[]).unwrap();
         assert!(schedule.is_empty());
-        assert_eq!(schedule.num_tasks(), 0);
+        assert_eq!(schedule.len(), 0);
         assert_eq!(schedule.roots().len(), 0);
         assert_eq!(schedule, Schedule::default());
     }
@@ -463,19 +487,19 @@ mod tests {
     #[test]
     fn a_bad_offset_list_is_refused() {
         assert_eq!(
-            Schedule::from_csr(&[], &[], &[]),
+            Schedule::from_offsets(&[], &[], &[]),
             Err(ScheduleError::BadOffsets)
         );
         assert_eq!(
-            Schedule::from_csr(&[1, 1], &[0], &[0]),
+            Schedule::from_offsets(&[1, 1], &[0], &[0]),
             Err(ScheduleError::BadOffsets)
         );
         assert_eq!(
-            Schedule::from_csr(&[0, 2, 1], &[1, 0], &[0, 0]),
+            Schedule::from_offsets(&[0, 2, 1], &[1, 0], &[0, 0]),
             Err(ScheduleError::BadOffsets)
         );
         assert_eq!(
-            Schedule::from_csr(&[0, 1, 1], &[1, 0], &[0, 0]),
+            Schedule::from_offsets(&[0, 1, 1], &[1, 0], &[0, 0]),
             Err(ScheduleError::BadOffsets)
         );
     }
@@ -483,7 +507,7 @@ mod tests {
     #[test]
     fn a_wrong_number_of_priorities_is_refused() {
         assert_eq!(
-            Schedule::from_csr(&[0, 0, 0], &[], &[0]),
+            Schedule::from_offsets(&[0, 0, 0], &[], &[0]),
             Err(ScheduleError::PriorityCount {
                 tasks: 2,
                 priorities: 1
@@ -494,7 +518,7 @@ mod tests {
     #[test]
     fn a_target_past_the_last_task_is_refused() {
         assert_eq!(
-            Schedule::from_csr(&[0, 1, 1], &[2], &[0, 0]),
+            Schedule::from_offsets(&[0, 1, 1], &[2], &[0, 0]),
             Err(ScheduleError::TargetOutOfRange { task: 0, target: 2 })
         );
     }
@@ -502,7 +526,7 @@ mod tests {
     #[test]
     fn a_self_loop_is_refused() {
         assert_eq!(
-            Schedule::from_csr(&[0, 0, 1], &[1], &[0, 0]),
+            Schedule::from_offsets(&[0, 0, 1], &[1], &[0, 0]),
             Err(ScheduleError::SelfLoop { task: 1 })
         );
     }
@@ -511,12 +535,12 @@ mod tests {
     fn a_cycle_is_refused_also_behind_a_root() {
         // 0 -> 1 -> 2 -> 1
         assert_eq!(
-            Schedule::from_csr(&[0, 1, 2, 3], &[1, 2, 1], &[0, 0, 0]),
+            Schedule::from_offsets(&[0, 1, 2, 3], &[1, 2, 1], &[0, 0, 0]),
             Err(ScheduleError::Cycle)
         );
         // Two tasks that wait for each other: no root at all.
         assert_eq!(
-            Schedule::from_csr(&[0, 1, 2], &[1, 0], &[0, 0]),
+            Schedule::from_offsets(&[0, 1, 2], &[1, 0], &[0, 0]),
             Err(ScheduleError::Cycle)
         );
     }

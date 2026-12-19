@@ -21,7 +21,9 @@ use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use loom::sync::{Arc, Mutex};
 use loom::thread::{JoinHandle, ThreadId};
 use tutti_graph_pool::testing::{StepClock, staged_schedule};
-use tutti_graph_pool::{Schedule, SpinBudget, TaskId, ThreadPool, ThreadPoolBuilder};
+use tutti_graph_pool::{
+    Schedule, ScheduledTask, SpinBudget, TaskIndex, ThreadPool, ThreadPoolBuilder,
+};
 
 const STEP: Duration = Duration::from_micros(1);
 
@@ -53,7 +55,7 @@ fn pool(workers: usize) -> (ThreadPool, Workers) {
     let kept = Arc::clone(&handles);
     let pool = ThreadPoolBuilder::new()
         .spin_budget(budget())
-        .num_threads(workers)
+        .workers(workers)
         .spawn_handler(move |worker| {
             kept.lock()
                 .unwrap()
@@ -135,15 +137,15 @@ fn a_task_uses_the_local_of_its_own_thread_and_the_caller_sees_every_write_after
     bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2]);
-        let mut locals = pool.locals(|| 0u32);
-        pool.for_each_with(&schedule, &mut locals, |local, _| *local += 1);
-        assert_eq!(locals.iter_mut().map(|local| *local).sum::<u32>(), 2);
+        let mut per_thread = pool.per_thread(|| 0u32);
+        pool.for_each_with_thread(&schedule, &mut per_thread, |local, _| *local += 1);
+        assert_eq!(per_thread.iter_mut().map(|local| *local).sum::<u32>(), 2);
         shut_down(pool, &handles);
     });
 }
 
 /// Two tasks that each wait for the other: the block ends only if a worker joins the caller.
-fn rendezvous(arrived: &[AtomicU32], task: TaskId) {
+fn rendezvous(arrived: &[AtomicU32], task: TaskIndex) {
     let me = task.get() as usize;
     arrived[me].store(1, Ordering::Release);
     while arrived[1 - me].load(Ordering::Acquire) == 0 {
@@ -251,15 +253,24 @@ fn a_sleeping_worker_is_woken_by_a_push() {
     bounded(2, || {
         let (mut pool, handles) = pool(1);
         let fan_out = Schedule::from_successors([
-            (0, vec![TaskId::new(1), TaskId::new(2)]),
-            (0, vec![]),
-            (0, vec![]),
+            ScheduledTask {
+                priority: 0,
+                successors: vec![TaskIndex::new(1), TaskIndex::new(2)],
+            },
+            ScheduledTask {
+                priority: 0,
+                successors: vec![],
+            },
+            ScheduledTask {
+                priority: 0,
+                successors: vec![],
+            },
         ])
         .unwrap();
         let arrived = counters(3);
         pool.for_each(&fan_out, |task| {
             if task.get() > 0 {
-                rendezvous(&arrived[1..], TaskId::new(task.get() - 1));
+                rendezvous(&arrived[1..], TaskIndex::new(task.get() - 1));
             }
         });
         shut_down(pool, &handles);

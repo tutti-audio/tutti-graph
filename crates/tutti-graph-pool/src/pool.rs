@@ -6,7 +6,7 @@ use std::panic::resume_unwind;
 use crate::cell::{ExclusiveCell, ExclusiveGuard};
 use crate::dispatch::{Dispatch, PanicSlot};
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
-use crate::schedule::{Schedule, TaskId};
+use crate::schedule::{Schedule, TaskIndex};
 use crate::state::{BroadcastState, INSIDE_ONE, Phase};
 use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot};
 
@@ -91,7 +91,7 @@ impl ThreadPoolBuilder {
     /// The number of workers, 0 or more. The calling thread of `for_each` works in addition.
     /// The count is fixed when the pool is built: to change it, drop the pool, whose workers
     /// return, and build another.
-    pub fn num_threads(mut self, workers: usize) -> Self {
+    pub fn workers(mut self, workers: usize) -> Self {
         self.workers = workers;
         self
     }
@@ -345,7 +345,7 @@ impl Drop for Latch<'_> {
 
 /// Runs a schedule's tasks on the calling thread and on the workers that join.
 ///
-/// The number of workers is fixed at build ([`ThreadPoolBuilder::num_threads`]); changing it
+/// The number of workers is fixed at build ([`ThreadPoolBuilder::workers`]); changing it
 /// means building a new pool. Worker priority is set by the spawn handler.
 ///
 /// The pool starts no thread; its workers are started by the executor that owns the threads (see
@@ -360,14 +360,14 @@ impl ThreadPool {
     /// The number of workers the pool was built for. Which of them are running is not known: a
     /// worker the executor has not started, or one that has left a block, takes no part.
     #[must_use]
-    pub fn num_threads(&self) -> usize {
+    pub fn workers(&self) -> usize {
         self.registry.threads.len()
     }
 
     /// The most threads that run one block: the workers and the calling thread of `for_each`.
     #[must_use]
     pub fn participants(&self) -> usize {
-        self.num_threads() + 1
+        self.workers() + 1
     }
 
     /// Runs `work` once for every task of `schedule`, on the calling thread and on every worker
@@ -395,13 +395,13 @@ impl ThreadPool {
     /// payload: the only allocation is the one made while panicking (SPEC R90), and the payload of
     /// a second panic in the same block is leaked, because dropping it would run its destructor
     /// on a pool thread (SPEC R34). The pool and the schedule are usable afterwards.
-    pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskId) + Sync) {
+    pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskIndex) + Sync) {
         self.broadcast(schedule, |_| |task| work(task));
     }
 
-    /// One value for each participant of this pool, for [`for_each_with`](Self::for_each_with).
-    pub fn locals<T: Send>(&self, mut make: impl FnMut() -> T) -> Locals<T> {
-        Locals {
+    /// One value for each participant of this pool, for [`for_each_with_thread`](Self::for_each_with_thread).
+    pub fn per_thread<T: Send>(&self, mut make: impl FnMut() -> T) -> PerThread<T> {
+        PerThread {
             cells: (0..self.participants())
                 .map(|_| Padded(ExclusiveCell::new(make())))
                 .collect(),
@@ -409,33 +409,33 @@ impl ThreadPool {
     }
 
     /// Runs `work` once for every task of `schedule` as [`for_each`](Self::for_each) does, and hands each task the
-    /// value of `locals` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
+    /// value of `per_thread` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
     /// one task at a time, so the value is the task's alone for its length: a thread claims its value once for the block,
     /// uncontended, and nothing is searched.
     ///
     /// # Panics
     ///
-    /// As [`for_each`](Self::for_each), and if `locals` was made by a pool with another number of participants.
-    pub fn for_each_with<T: Send>(
+    /// As [`for_each`](Self::for_each), and if `per_thread` was made by a pool with another number of participants.
+    pub fn for_each_with_thread<T: Send>(
         &mut self,
         schedule: &Schedule,
-        locals: &mut Locals<T>,
-        work: impl Fn(&mut T, TaskId) + Sync,
+        per_thread: &mut PerThread<T>,
+        work: impl Fn(&mut T, TaskIndex) + Sync,
     ) {
         assert_eq!(
-            locals.cells.len(),
+            per_thread.cells.len(),
             self.participants(),
-            "the locals are made by a pool with as many participants"
+            "the per-thread values are made by a pool with as many participants"
         );
-        let (cells, work) = (&*locals.cells, &work);
+        let (cells, work) = (&*per_thread.cells, &work);
         // A participant takes its value once for the block, and gives it up when it leaves.
         self.broadcast(schedule, |participant| {
-            let mut local = Locals::of(cells, participant);
+            let mut local = PerThread::of(cells, participant);
             move |task| work(&mut local, task)
         });
     }
 
-    fn broadcast<W: FnMut(TaskId)>(
+    fn broadcast<W: FnMut(TaskIndex)>(
         &mut self,
         schedule: &Schedule,
         enter: impl Fn(usize) -> W + Sync,
@@ -495,24 +495,24 @@ impl ThreadPool {
     }
 }
 
-/// One value for each participant of a pool, made by [`ThreadPool::locals`] and lent to the tasks by
-/// [`ThreadPool::for_each_with`].
+/// One value for each participant of a pool, made by [`ThreadPool::per_thread`] and lent to the tasks by
+/// [`ThreadPool::for_each_with_thread`].
 #[derive(Debug)]
-pub struct Locals<T> {
+pub struct PerThread<T> {
     cells: Box<[Padded<ExclusiveCell<T>>]>,
 }
 
-impl<T> Locals<T> {
+impl<T> PerThread<T> {
     /// The values, between blocks.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.cells.iter_mut().map(|cell| cell.0.get_mut())
     }
 
     /// The value of `participant`, a number below the length of `cells`: the pool numbers its threads from 0 to the
-    /// worker count, and `for_each_with` checked the length.
+    /// worker count, and `for_each_with_thread` checked the length.
     #[expect(
         clippy::indexing_slicing,
-        reason = "a participant number is below the number of participants, which `for_each_with` checked against the length"
+        reason = "a participant number is below the number of participants, which `for_each_with_thread` checked against the length"
     )]
     fn of(cells: &[Padded<ExclusiveCell<T>>], participant: usize) -> ExclusiveGuard<'_, T> {
         cells[participant].0.lock()

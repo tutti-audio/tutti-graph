@@ -315,8 +315,11 @@ pub(super) fn schedule(draft: &Draft) -> Schedule {
             .tasks
             .successors(id)
             .iter()
-            .map(|next| tutti_graph_pool::TaskId::new(next.get()));
-        (priority, successors)
+            .map(|next| tutti_graph_pool::TaskIndex::new(next.get()));
+        tutti_graph_pool::ScheduledTask {
+            priority,
+            successors,
+        }
     });
     verified(Schedule::from_successors(tasks).ok())
 }

@@ -17,9 +17,7 @@ fn a_pool_with_a_timed_budget_runs_every_task_once_per_call() {
         .worker_leave_after(Duration::from_micros(5));
     let schedule = schedule_of(&[1, 6, 1, 6, 2]);
     let mut rig = Rig::with_spin(3, budget);
-    let runs: Vec<AtomicU32> = (0..schedule.num_tasks())
-        .map(|_| AtomicU32::new(0))
-        .collect();
+    let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
     for call in 0..200 {
         rig.pool().for_each(&schedule, |task| {
             busy(task.get() ^ call);

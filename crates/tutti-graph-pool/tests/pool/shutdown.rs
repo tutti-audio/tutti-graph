@@ -33,7 +33,7 @@ fn a_worker_run_after_the_pool_was_dropped_returns_at_once() {
     let sink = Arc::clone(&kept);
     let pool = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(2)
+        .workers(2)
         .spawn_handler(move |worker| {
             sink.lock().unwrap().push(worker);
             Ok(())

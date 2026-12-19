@@ -23,7 +23,7 @@ fn the_pool_starts_no_thread_of_its_own() {
     let sink = Arc::clone(&handed);
     let mut pool = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(3)
+        .workers(3)
         .spawn_handler(move |worker| {
             assert_eq!(std::thread::current().id(), builder_thread);
             assert_eq!(

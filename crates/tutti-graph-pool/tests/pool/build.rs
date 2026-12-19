@@ -10,7 +10,7 @@ use tutti_graph_pool::{ThreadPoolBuildError, ThreadPoolBuilder};
 fn more_workers_than_the_pool_counts_are_refused() {
     let error = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(ThreadPoolBuilder::MAX_THREADS + 1)
+        .workers(ThreadPoolBuilder::MAX_THREADS + 1)
         .spawn_handler(|_| Ok(()))
         .build()
         .unwrap_err();
@@ -25,7 +25,7 @@ fn more_workers_than_the_pool_counts_are_refused() {
 fn workers_with_no_spawn_handler_are_refused() {
     let error = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(2)
+        .workers(2)
         .build()
         .unwrap_err();
     assert!(matches!(
@@ -40,7 +40,7 @@ fn a_refusing_handler_fails_the_build_and_stops_the_workers_handed_out() {
     let sink = Arc::clone(&handed);
     let error = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(3)
+        .workers(3)
         .spawn_handler(move |worker| {
             if worker.index() == 1 {
                 return Err(io::Error::other("no thread"));
@@ -74,7 +74,7 @@ fn no_worker_needs_no_handler() {
             .spin_budget(step_budget())
             .build()
             .unwrap()
-            .num_threads(),
+            .workers(),
         0
     );
 }
@@ -86,14 +86,14 @@ fn the_participants_are_the_workers_and_the_caller() {
         let sink = Arc::clone(&handed);
         let pool = ThreadPoolBuilder::new()
             .spin_budget(step_budget())
-            .num_threads(workers)
+            .workers(workers)
             .spawn_handler(move |worker| {
                 sink.lock().unwrap().push(worker);
                 Ok(())
             })
             .build()
             .unwrap();
-        assert_eq!(pool.num_threads(), workers);
+        assert_eq!(pool.workers(), workers);
         assert_eq!(pool.participants(), workers + 1);
     }
 }
@@ -102,13 +102,13 @@ fn the_participants_are_the_workers_and_the_caller() {
 fn a_builder_with_its_handler_moves_to_another_thread() {
     let builder = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .num_threads(2)
+        .workers(2)
         .spawn_handler(|_| Ok(()));
     let pool = std::thread::spawn(move || builder.build())
         .join()
         .unwrap()
         .unwrap();
-    assert_eq!(pool.num_threads(), 2);
+    assert_eq!(pool.workers(), 2);
 }
 
 #[test]
