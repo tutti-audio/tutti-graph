@@ -12,10 +12,11 @@ use crate::rig::{
     Rng, audio_wire, declaration_of, event_source, event_wire, graph_f64, key, speaker,
 };
 use std::sync::{Arc, Mutex};
-use tutti_graph::Lifetimes;
+use tutti_graph::port::{EventSink, EventSource};
+use tutti_graph::topology::Lifetimes;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, EventInput, EventSink, EventSource, Graph, Io, Node,
-    Port, PrepareError, Processor, Rate, RenderConfig, Renderer, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, EventInput, Graph, Io, Node, Port, PrepareError,
+    Processor, Rate, RenderConfig, Renderer, Samples, Wire,
 };
 
 fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {

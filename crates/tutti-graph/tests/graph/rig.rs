@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use tutti_graph::LogDrain;
+use tutti_graph::port::{AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph::{
-    AudioInput, AudioSink, AudioSource, ChannelMap, Declaration, EventSink, EventSource, Float,
-    Graph, Io, Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer, Wire,
+    AudioInput, ChannelMap, Declaration, Float, Graph, Io, Node, NodeKey, Port, PrepareError,
+    Processor, RenderConfig, Renderer, Wire,
 };
 use tutti_graph::{AudioOutput, DeclarationBuilder};
 use tutti_graph::{Latency, Samples};

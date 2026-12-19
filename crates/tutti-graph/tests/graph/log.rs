@@ -2,7 +2,7 @@
 
 use crate::rig::{BLOCK, Prepared, declare, graph, render, speaker};
 use tutti_graph::GraphParts;
-use tutti_graph::LevelFilter;
+use tutti_graph::log::LevelFilter;
 use tutti_graph::{ChannelMap, NodeKey, Port};
 
 /// Adds under `key` a mono source that logs one warning per call.

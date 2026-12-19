@@ -3,7 +3,7 @@
 use crate::strategy::Cluster;
 use crate::tasks::GroupEdges;
 
-/// The tasks are the maximal chains of the dataflow graph (D51): an edge from `u` to `v` is contracted when `u` has
+/// The tasks are the maximal chains of the dataflow graph: an edge from `u` to `v` is contracted when `u` has
 /// one edge out and `v` one edge in. The chains depend on the shape of the graph alone, never on the weights.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaximalChains;

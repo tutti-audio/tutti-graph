@@ -21,7 +21,7 @@ type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 /// for every setting.
 ///
 /// The render settings ([`sample_rate`](Self::sample_rate), [`max_block`](Self::max_block),
-/// [`mode`](Self::mode)) start at [`RenderConfig`]'s defaults: 48 kHz, blocks of at most 512 frames,
+/// [`mode`](Self::mode)) start at [`RenderConfig`](crate::RenderConfig)'s defaults: 48 kHz, blocks of at most 512 frames,
 /// realtime.
 ///
 /// # Examples

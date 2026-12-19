@@ -31,35 +31,28 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   handler.
 
 ```rust
-use tutti_graph::{ChannelMap, Declaration, Graph, Io, Latency, Node, NodeKey, Port};
+use tutti_graph::{AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port};
 use tutti_graph::{PrepareError, Processor, RenderConfig, Samples, Wire};
 
 /// A node that writes one value on every frame.
 struct Constant(f32);
+
+struct ConstantProcessor(AudioOutput, f32);
 
 impl Node<f32> for Constant {
     fn prepare(
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .build()?;
+        let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
         let [out] = declaration.audio_outputs().indices()?;
-        let value = self.0;
-        let processor = move |io: &mut Io<'_, '_, f32>| {
-            let (_, mut outputs) = io.audio();
-            outputs.get_mut(out).plane_mut(0).fill(value);
-        };
-        Ok((declaration, Box::new(Fill(processor))))
+        Ok((declaration, Box::new(ConstantProcessor(out, self.0))))
     }
 }
 
-struct Fill<P>(P);
-
-impl<P: FnMut(&mut Io<'_, '_, f32>) + Send> Processor<f32> for Fill<P> {
+impl Processor<f32> for ConstantProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-        (self.0)(io);
+        io.audio_output(self.0).plane_mut(0).fill(self.1);
     }
 }
 

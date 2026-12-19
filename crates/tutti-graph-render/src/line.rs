@@ -2,8 +2,8 @@
 //! instances that use them, and [`LineStorage`], which keeps them on the control side.
 //!
 //! A line is fed once per block by the operation right after its feeder, and read by its taps after
-//! that (V2). Its state is in an `AtomicRefCell`: the feed borrows it to write, a tap to read, and the
-//! plan proves the two never meet (R92).
+//! that. Its state is in an `AtomicRefCell`: the feed borrows it to write, a tap to read, and the
+//! plan proves the two never meet.
 
 use atomic_refcell::AtomicRefCell;
 use std::collections::BTreeMap;
@@ -19,12 +19,11 @@ use tutti_ump::Ump;
 use tutti_units::Samples;
 
 /// The ring of an audio delay line: `capacity` frames of each of `channels` planes, frame `u` in
-/// slot `u % capacity` (D60).
+/// slot `u % capacity`.
 ///
 /// One ring serves every instance of its line while it is wide and long enough, so a plan that only
 /// moves a tap keeps the line's contents. A line that must be longer gets a larger ring that reads
-/// the frames before its first feed from the ring before it, until its taps no longer reach them
-/// (R107).
+/// the frames before its first feed from the ring before it, until its taps no longer reach them.
 pub(crate) struct AudioRing<F: Float> {
     capacity: usize,
     channels: ChannelCount,
@@ -127,7 +126,7 @@ impl<F: Float> AudioRing<F> {
     }
 
     /// Writes into `target` the `frames` frames that a tap of `length` reads at block start `start`:
-    /// frame `start + i - length` of the stream, or silence where no ring has it (D59).
+    /// frame `start + i - length` of the stream, or silence where no ring has it.
     pub(crate) fn read(
         &self,
         start: u64,
@@ -309,7 +308,7 @@ fn fill_zero<F: Float>(samples: &mut [F]) {
 pub(crate) type Kept = (u64, u32, Ump);
 
 /// The list of an event delay line: the events fed, with the frame each was fed at and the plan that
-/// fed it, oldest first, in a ring of `capacity` slots (D60). A delay delivers only the events of the
+/// fed it, oldest first, in a ring of `capacity` slots. A delay delivers only the events of the
 /// plans its wire was in.
 pub(crate) struct EventList {
     capacity: usize,

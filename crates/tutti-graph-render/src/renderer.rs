@@ -89,7 +89,7 @@ impl Metrics {
     }
 
     /// The events a delay line could not keep or a tap could not hold, since the renderer was
-    /// made: cumulative, never reset on read. A source within its rate loses none (D60, D80).
+    /// made: cumulative, never reset on read. A source within its rate loses none.
     #[must_use]
     pub fn lost_line_events(&self) -> u64 {
         self.lost_line_events.get()
