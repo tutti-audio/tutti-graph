@@ -9,13 +9,13 @@ use tutti_units::{Latency, Samples};
 ///
 /// The one sum of frames along a path: an arrival is a sum of latencies in `u64`, and a latency is at
 /// most `2^32 − 1` frames, so a path of fewer than `2^32` nodes cannot overflow.
-pub(crate) const fn through(arrival: u64, latency: Latency) -> u64 {
+pub(crate) const fn arrival_after(arrival: u64, latency: Latency) -> u64 {
     arrival + latency.get().get() as u64
 }
 
 /// A count of frames as a length, stopping at the largest `usize` on a target whose `usize` is
 /// narrower than `u64`.
-pub(crate) fn length(frames: u64) -> Samples {
+pub(crate) fn frames_to_samples(frames: u64) -> Samples {
     Samples::new(usize::try_from(frames).unwrap_or(usize::MAX))
 }
 
@@ -57,20 +57,20 @@ impl Timing {
     pub fn arrival(&self, node: NodeKey) -> Option<Arrival> {
         self.arrival
             .get(&node)
-            .map(|&frames| Arrival::new(length(frames)))
+            .map(|&frames| Arrival::new(frames_to_samples(frames)))
     }
 
     /// The arrival of every node and output, in key order.
     pub fn arrivals(&self) -> impl ExactSizeIterator<Item = (NodeKey, Arrival)> + '_ {
         self.arrival
             .iter()
-            .map(|(&node, &frames)| (node, Arrival::new(length(frames))))
+            .map(|(&node, &frames)| (node, Arrival::new(frames_to_samples(frames))))
     }
 
     /// The largest arrival of an output: when every output lines up. Zero with no output.
     #[must_use]
     pub fn alignment(&self) -> Alignment {
-        Alignment::new(length(self.alignment))
+        Alignment::new(frames_to_samples(self.alignment))
     }
 
     /// The delay `site` needs, or `None` if it names a node the graph lacks.
@@ -83,11 +83,11 @@ impl Timing {
             Site::Wire(wire) => {
                 let (source, target) = wire.endpoints();
                 let after_source =
-                    through(*self.arrival.get(&source)?, *self.latency.get(&source)?);
+                    arrival_after(*self.arrival.get(&source)?, *self.latency.get(&source)?);
                 self.arrival.get(&target)?.saturating_sub(after_source)
             }
             Site::Output(output) => self.alignment.saturating_sub(*self.arrival.get(&output)?),
         };
-        Some(length(frames))
+        Some(frames_to_samples(frames))
     }
 }

@@ -205,7 +205,7 @@ impl Schedule {
         // Kahn's algorithm: every task is reached from the roots exactly when there is no cycle.
         let mut left = predecessor_counts.clone();
         let roots: Vec<u32> = (0..tasks)
-            .filter(|&t| predecessor_counts.get(t as usize) == Some(&0))
+            .filter(|&task| predecessor_counts.get(task as usize) == Some(&0))
             .collect();
         let mut stack = roots.clone();
         let mut reached = 0usize;

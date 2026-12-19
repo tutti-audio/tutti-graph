@@ -5,7 +5,7 @@ use super::DelayKey;
 use crate::lifetime::{DrainingWire, Lifetimes};
 use crate::program::{DelayLine, DelayLines};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
-use crate::timing::{length, through};
+use crate::timing::{arrival_after, frames_to_samples};
 use crate::topology::Topology;
 use crate::topology::ends;
 use crate::wire::{NodeKey, Port, Wire};
@@ -60,7 +60,7 @@ impl Walk {
         let mut source_rates = BTreeMap::new();
         while let Some(node) = ready.pop_front() {
             add_source_rates(topology, lifetimes, node, &mut source_rates);
-            let after = through(arrival[&node], latency[&node]);
+            let after = arrival_after(arrival[&node], latency[&node]);
             for &target in targets.get(&node).into_iter().flatten() {
                 let at = arrival.entry(target).or_default();
                 *at = (*at).max(after);
@@ -201,23 +201,23 @@ impl Derived {
     /// The delay `wire` needs, in frames.
     pub(super) fn wire_slack(&self, wire: Wire) -> usize {
         let (source, target) = wire.endpoints();
-        let after = through(self.arrival[&source], self.latency[&source]);
-        length(self.arrival[&target].saturating_sub(after)).get()
+        let after = arrival_after(self.arrival[&source], self.latency[&source]);
+        frames_to_samples(self.arrival[&target].saturating_sub(after)).get()
     }
 
     /// The delay the output `output` needs, in frames.
     pub(super) fn output_slack(&self, output: NodeKey) -> usize {
-        length(self.alignment.saturating_sub(self.arrival[&output])).get()
+        frames_to_samples(self.alignment.saturating_sub(self.arrival[&output])).get()
     }
 
     pub(super) fn alignment(&self) -> Alignment {
-        Alignment::new(length(self.alignment))
+        Alignment::new(frames_to_samples(self.alignment))
     }
 
     pub(super) fn arrivals(&self) -> BTreeMap<NodeKey, Arrival> {
         self.arrival
             .iter()
-            .map(|(&node, &frames)| (node, Arrival::new(length(frames))))
+            .map(|(&node, &frames)| (node, Arrival::new(frames_to_samples(frames))))
             .collect()
     }
 }

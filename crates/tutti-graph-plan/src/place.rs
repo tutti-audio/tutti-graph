@@ -17,7 +17,7 @@ struct TaskPosition {
 
 /// What placement needs of one value: how long it is, where its writer is, where its readers are, and whether an
 /// output reads it after the last task.
-struct Value {
+struct PlacedValue {
     len: usize,
     /// The place of the writer.
     writer: Option<TaskPosition>,
@@ -26,7 +26,7 @@ struct Value {
     pinned: bool,
 }
 
-impl Value {
+impl PlacedValue {
     /// Notes a use at `at`: the last position of a task is the one kept.
     fn note_use(&mut self, at: TaskPosition) {
         match self.uses.iter_mut().find(|used| used.task == at.task) {
@@ -37,11 +37,15 @@ impl Value {
 }
 
 /// The values of signal `K`, by id: their lengths, from `sizes`, and their places in `tasks`.
-fn values_of<K: SignalKind>(tasks: &TaskGraph, lengths: &[usize], pinned: &[bool]) -> Vec<Value> {
-    let mut values: Vec<Value> = lengths
+fn placed_values_of<K: SignalKind>(
+    tasks: &TaskGraph,
+    lengths: &[usize],
+    pinned: &[bool],
+) -> Vec<PlacedValue> {
+    let mut values: Vec<PlacedValue> = lengths
         .iter()
         .zip(pinned)
-        .map(|(&len, &pinned)| Value {
+        .map(|(&len, &pinned)| PlacedValue {
             len,
             writer: None,
             uses: Vec::new(),
@@ -127,7 +131,10 @@ fn root(parent: &mut [usize], mut at: usize) -> usize {
 /// Joins the values of the in-place ports of `tasks`: a port's input and output share one range, so they are one
 /// occupant. Returns the occupants, with the length of the longest member, the writer of the head of the chain of
 /// in-place ports, the uses of every member and whether any member is pinned, and the occupant of each value.
-fn occupants_of<K: SignalKind>(tasks: &TaskGraph, values: Vec<Value>) -> (Vec<Value>, Vec<usize>) {
+fn occupants_of<K: SignalKind>(
+    tasks: &TaskGraph,
+    values: Vec<PlacedValue>,
+) -> (Vec<PlacedValue>, Vec<usize>) {
     let count = values.len();
     let Chains {
         mut parent,
@@ -135,11 +142,11 @@ fn occupants_of<K: SignalKind>(tasks: &TaskGraph, values: Vec<Value>) -> (Vec<Va
     } = Chains::new::<K>(tasks, count);
     let mut slot_of_root: Vec<Option<usize>> = vec![None; count];
     let mut occupant_of = vec![0usize; count];
-    let mut occupants: Vec<Value> = Vec::new();
+    let mut occupants: Vec<PlacedValue> = Vec::new();
     for (index, value) in values.into_iter().enumerate() {
         let root = root(&mut parent, index);
         let slot = *slot_of_root[root].get_or_insert_with(|| {
-            occupants.push(Value {
+            occupants.push(PlacedValue {
                 len: 0,
                 writer: value.writer,
                 uses: Vec::new(),
@@ -164,7 +171,7 @@ fn occupants_of<K: SignalKind>(tasks: &TaskGraph, values: Vec<Value>) -> (Vec<Va
 /// Places the occupants of `values` by best fit, and gives each value the offset of its occupant.
 fn place_values<K: SignalKind>(
     tasks: &TaskGraph,
-    values: Vec<Value>,
+    values: Vec<PlacedValue>,
     reach: &Reach,
 ) -> (Vec<usize>, usize) {
     let (occupants, occupant_of) = occupants_of::<K>(tasks, values);
@@ -174,7 +181,7 @@ fn place_values<K: SignalKind>(
 
 /// The tasks that every use of a value leads to, as a one-row bit matrix: a value is free before a task writes
 /// only if the task is in it, or is one of the tasks the value is used in.
-fn tasks_after_all_uses(reach: &Reach, value: &Value) -> BitMatrix {
+fn tasks_after_all_uses(reach: &Reach, value: &PlacedValue) -> BitMatrix {
     let table = reach.table();
     let mut after = BitMatrix::new(1, table.columns());
     after.fill_row(0);
@@ -186,7 +193,12 @@ fn tasks_after_all_uses(reach: &Reach, value: &Value) -> BitMatrix {
 
 /// Whether the memory of `earlier` is free before `later` is written, under the order of `reach`. `after` is
 /// [`tasks_after_all_uses`] of `earlier`.
-fn freed_before(reach: &Reach, earlier: &Value, after: &BitMatrix, later: &Value) -> bool {
+fn freed_before(
+    reach: &Reach,
+    earlier: &PlacedValue,
+    after: &BitMatrix,
+    later: &PlacedValue,
+) -> bool {
     if earlier.pinned {
         return false;
     }
@@ -219,7 +231,7 @@ struct Sharing {
 }
 
 impl Sharing {
-    fn new(values: &[Value], reach: &Reach) -> Self {
+    fn new(values: &[PlacedValue], reach: &Reach) -> Self {
         let count = values.len();
         let mut may_share = BitMatrix::new(count, count);
         let tasks = reach.rows();
@@ -306,7 +318,7 @@ fn smallest_gap(placed: &[PlacedRange], sharing: &Sharing, value: usize, len: us
 ///
 /// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it: the rule of [`freed_before`] is
 /// evaluated once for each value and the task it is used in, never for each pair.
-fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
+fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
     let mut by_size: Vec<usize> = (0..values.len()).collect();
     by_size.sort_by_key(|&value| {
         (
@@ -342,7 +354,7 @@ fn best_fit(values: &[Value], reach: &Reach) -> (Vec<usize>, usize) {
 /// The lengths of the audio values, the lengths of the event values, and which audio values an output reads.
 ///
 /// An event value's length is its rate; `draft` checked that the rates together fit a `usize`.
-fn lengths(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
+fn value_sizes(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
     let audio: Vec<usize> = input
         .lowering
         .audio_widths
@@ -373,17 +385,17 @@ pub struct BestFit;
 
 impl Place for BestFit {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
-        let (audio, events, pinned) = lengths(input);
+        let (audio, events, pinned) = value_sizes(input);
         let reach = input.reach;
         let (audio_offsets, audio_len) = place_values::<AudioSignal>(
             input.tasks,
-            values_of::<AudioSignal>(input.tasks, &audio, &pinned),
+            placed_values_of::<AudioSignal>(input.tasks, &audio, &pinned),
             reach,
         );
         let none = vec![false; events.len()];
         let (event_offsets, event_len) = place_values::<EventSignal>(
             input.tasks,
-            values_of::<EventSignal>(input.tasks, &events, &none),
+            placed_values_of::<EventSignal>(input.tasks, &events, &none),
             reach,
         );
         Storage::new(
@@ -548,7 +560,7 @@ pub struct SizeClasses;
 
 impl Place for SizeClasses {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
-        let (audio, events, pinned) = lengths(input);
+        let (audio, events, pinned) = value_sizes(input);
         // Every edge leads to a later task, so one pass in task order finds each level.
         let mut level = vec![0usize; input.tasks.len()];
         for task in 0..input.tasks.len() {

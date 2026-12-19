@@ -163,11 +163,11 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
         derived: &Derived,
         sink: Port<Self::SinkEnd>,
     ) -> Vec<DelayKey<Self>>;
-    fn any_source(source: Self::LineSource) -> AnyLineSource;
+    fn any_line_source(source: Self::LineSource) -> AnyLineSource;
     /// The line of a wire from `source`.
-    fn wire_line(source: Port<Self::SourceEnd>) -> Self::LineSource;
+    fn line_of_source(source: Port<Self::SourceEnd>) -> Self::LineSource;
     /// The wire from `from` to `to`.
-    fn wire(from: Port<Self::SourceEnd>, to: Port<Self::SinkEnd>) -> crate::wire::Wire;
+    fn wire_between(from: Port<Self::SourceEnd>, to: Port<Self::SinkEnd>) -> crate::wire::Wire;
     /// The sources wired to `sink`, in source order.
     fn sources(topology: &Topology, sink: Port<Self::SinkEnd>) -> Vec<Port<Self::SourceEnd>>;
     /// The sinks of a node.
@@ -236,13 +236,13 @@ impl PerSignal for AudioSignal {
     fn draining_delays(_: &Topology, _: &Derived, _: Port<AudioSink>) -> Vec<DelayKey<Self>> {
         Vec::new()
     }
-    fn any_source(source: AudioLineSource) -> AnyLineSource {
+    fn any_line_source(source: AudioLineSource) -> AnyLineSource {
         AnyLineSource::Audio(source)
     }
-    fn wire_line(source: Port<AudioSource>) -> AudioLineSource {
+    fn line_of_source(source: Port<AudioSource>) -> AudioLineSource {
         AudioLineSource::Source(source)
     }
-    fn wire(from: Port<AudioSource>, to: Port<AudioSink>) -> crate::wire::Wire {
+    fn wire_between(from: Port<AudioSource>, to: Port<AudioSink>) -> crate::wire::Wire {
         crate::wire::Wire::Audio { from, to }
     }
     fn sources(topology: &Topology, sink: Port<AudioSink>) -> Vec<Port<AudioSource>> {
@@ -325,13 +325,13 @@ impl PerSignal for EventSignal {
             })
             .collect()
     }
-    fn any_source(source: Port<EventSource>) -> AnyLineSource {
+    fn any_line_source(source: Port<EventSource>) -> AnyLineSource {
         AnyLineSource::Event(source)
     }
-    fn wire_line(source: Port<EventSource>) -> Port<EventSource> {
+    fn line_of_source(source: Port<EventSource>) -> Port<EventSource> {
         source
     }
-    fn wire(from: Port<EventSource>, to: Port<EventSink>) -> crate::wire::Wire {
+    fn wire_between(from: Port<EventSource>, to: Port<EventSink>) -> crate::wire::Wire {
         crate::wire::Wire::Event { from, to }
     }
     fn sources(topology: &Topology, sink: Port<EventSink>) -> Vec<Port<EventSource>> {

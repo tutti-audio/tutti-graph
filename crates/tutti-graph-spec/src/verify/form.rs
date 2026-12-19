@@ -473,12 +473,12 @@ fn check_delay_form<K: PerSignal>(
             .get(delay.line)
             .ok_or(VerifyError::UnknownLine {
                 at,
-                line: K::any_source(delay.line),
+                line: K::any_line_source(delay.line),
             })?;
         if delay.length > line.length {
             return Err(VerifyError::DelayPastLine {
                 at,
-                line: K::any_source(delay.line),
+                line: K::any_line_source(delay.line),
                 length: delay.length,
                 line_length: line.length,
             });
@@ -499,7 +499,7 @@ fn check_delay_form<K: PerSignal>(
         };
         if let Some(first) = delays.insert(key, record) {
             return Err(VerifyError::DuplicateDelay {
-                line: K::any_source(delay.line),
+                line: K::any_line_source(delay.line),
                 length: delay.length,
                 first: first.at,
                 second: at,

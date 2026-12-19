@@ -182,7 +182,7 @@ impl Topology {
             let at = self
                 .index
                 .predecessors(node)
-                .map(|source| crate::timing::through(arrival[&source], latency_of(source)))
+                .map(|source| crate::timing::arrival_after(arrival[&source], latency_of(source)))
                 .max()
                 .unwrap_or(0);
             arrival.insert(node, at);

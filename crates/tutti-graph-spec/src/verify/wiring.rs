@@ -31,7 +31,7 @@ fn check_delays_of<K: PerSignal>(
         needed.iter().find(|key| !delays.contains_key(*key))
     {
         return Err(VerifyError::MissingDelay {
-            line: K::any_source(line),
+            line: K::any_line_source(line),
             length: Samples::new(length),
         });
     }
@@ -40,7 +40,7 @@ fn check_delays_of<K: PerSignal>(
     {
         return Err(VerifyError::ExtraDelay {
             at: delay.at,
-            line: K::any_source(line),
+            line: K::any_line_source(line),
             length: Samples::new(length),
         });
     }
@@ -121,7 +121,7 @@ impl Wiring<'_> {
         from: Port<K::SourceEnd>,
         to: Port<K::SinkEnd>,
     ) -> Result<ValueId<K>, VerifyError> {
-        let slack = self.derived.wire_slack(K::wire(from, to));
+        let slack = self.derived.wire_slack(K::wire_between(from, to));
         if slack == 0 {
             let at = self.dataflow.process_of[&from.node];
             let Some(Operation::Call(process)) = self.draft.tasks.operation(at) else {
@@ -131,7 +131,7 @@ impl Wiring<'_> {
                 .expect("the form check counted the ports"));
         }
         self.delay_value::<K>(DelayKey {
-            line: K::wire_line(from),
+            line: K::line_of_source(from),
             length: slack,
             generations: K::wire_generations(self.derived, from, to),
         })
@@ -144,7 +144,7 @@ impl Wiring<'_> {
             .get(&key)
             .map(|delay| delay.output)
             .ok_or(VerifyError::MissingDelay {
-                line: K::any_source(line),
+                line: K::any_line_source(line),
                 length: Samples::new(length),
             })
     }
