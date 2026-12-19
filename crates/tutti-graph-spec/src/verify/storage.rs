@@ -2,7 +2,7 @@
 
 use super::AnyValueId;
 use super::order::Reach;
-use super::{Dataflow, PerSignal, VerifyError, id_number};
+use super::{Dataflow, PerSignal, VerifyError};
 use crate::plan::Draft;
 use crate::program::{Operation, ValueId};
 use crate::signal::{AudioSignal, EventSignal};
@@ -100,7 +100,7 @@ fn occupants<K: PerSignal>(
     let mut occupant_of: Vec<Option<usize>> = vec![None; arena.offsets.len()];
     let mut occupants: Vec<Occupant<K>> = Vec::new();
     for (position, size) in K::sizes(draft).iter().enumerate() {
-        let value = ValueId::new(id_number(position));
+        let value = ValueId::from_position(position);
         let start = u64::from(arena.offsets[position]);
         let end = start + K::units(size);
         let slot = *occupant_of[root(&mut joined.parent, position)].get_or_insert_with(|| {

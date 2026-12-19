@@ -157,12 +157,6 @@ struct Lowerer<'a> {
     outputs: Vec<GraphOutput>,
 }
 
-/// The id of the value at `position`. A position past `u32::MAX` gives `u32::MAX`: `draft` refuses
-/// a lowering with that many values before any id is used.
-fn id<K>(position: usize) -> ValueId<K> {
-    ValueId::new(u32::try_from(position).unwrap_or(u32::MAX))
-}
-
 impl Lowerer<'_> {
     fn push(&mut self, group: usize, operation: Operation, after: Vec<usize>) {
         self.groups[group].operations.push(GroupOperation {
@@ -173,12 +167,12 @@ impl Lowerer<'_> {
 
     fn new_audio(&mut self, width: ChannelCount) -> ValueId<AudioSignal> {
         self.audio.push(width);
-        id(self.audio.len() - 1)
+        ValueId::from_position(self.audio.len() - 1)
     }
 
     fn new_event(&mut self, rate: Rate) -> ValueId<EventSignal> {
         self.events.push(rate);
-        id(self.events.len() - 1)
+        ValueId::from_position(self.events.len() - 1)
     }
 
     fn slack(&self, site: Site) -> usize {

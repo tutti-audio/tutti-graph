@@ -3,7 +3,7 @@
 
 use super::AnyValueId;
 use super::derive::{Derived, output_port};
-use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, id_number, source_value};
+use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, source_value};
 use crate::bit_matrix::BitMatrix;
 use crate::plan::Draft;
 use crate::program::{NodeCall, Operation, ValueId};
@@ -26,7 +26,7 @@ impl Reach {
         let count = draft.tasks.len();
         let mut leads_to = BitMatrix::new(count, count);
         for index in (0..count).rev() {
-            for &next in draft.tasks.successors(TaskId::new(id_number(index))) {
+            for &next in draft.tasks.successors(TaskId::from_position(index)) {
                 leads_to.union_row(index, next.index());
                 leads_to.insert(index, next.index());
             }
@@ -125,7 +125,7 @@ fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), V
         for &reader in &access.readers[value] {
             if !reach.before(writer, reader) {
                 return Err(VerifyError::ReadBeforeWrite {
-                    value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
+                    value: AnyValueId::from(ValueId::<K>::from_position(value)),
                     writer,
                     reader,
                 });

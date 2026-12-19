@@ -3,7 +3,6 @@
 use super::derive::Derived;
 use super::{
     AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, ValueAccess, VerifyError,
-    id_number,
 };
 use crate::plan::Draft;
 use crate::program::{InPlace, Input, NodeCall, Operation, PortValues, ValueId};
@@ -120,7 +119,7 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
             .is_some_and(|end| end <= u64::from(arena.len));
         if !inside {
             return Err(VerifyError::ValueOutsideArena {
-                value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
+                value: AnyValueId::from(ValueId::<K>::from_position(value)),
                 offset,
                 length,
                 arena_len: arena.len,
@@ -197,7 +196,7 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
         .enumerate()
         .map(|(value, at)| {
             at.ok_or(VerifyError::MissingWriter {
-                value: AnyValueId::from(ValueId::<K>::new(id_number(value))),
+                value: AnyValueId::from(ValueId::<K>::from_position(value)),
             })
         })
         .collect::<Result<_, _>>()?;

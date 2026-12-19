@@ -61,6 +61,43 @@ pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
     b_level
 }
 
+/// `successors` without the edges another path implies, over the tasks `reach` covers.
+///
+/// An edge is implied when another successor of its source leads to its target. A successor that another leads to
+/// has a higher number, so one pass in that order finds them.
+fn transitive_reduction(successors: &[Vec<usize>], reach: &Reach) -> Vec<Vec<usize>> {
+    let mut reduced: Vec<Vec<usize>> = Vec::with_capacity(successors.len());
+    let mut covered = BitMatrix::new(1, successors.len());
+    for list in successors {
+        covered.clear_row(0);
+        let mut kept = Vec::new();
+        for &to in list {
+            if covered.contains(0, to) {
+                continue;
+            }
+            kept.push(to);
+            covered.union_row_from(0, reach.table(), to);
+        }
+        reduced.push(kept);
+    }
+    reduced
+}
+
+/// The weight of each task and of the heaviest path after it, in nanoseconds, over the edges `successors`, every
+/// one leading to a higher number: one pass from the last task back finds each.
+fn heaviest_paths(tasks: &[Task], successors: &[Vec<usize>], weights: &Weights) -> Vec<u128> {
+    let mut heaviest = vec![0u128; tasks.len()];
+    for task in (0..tasks.len()).rev() {
+        let after = successors[task]
+            .iter()
+            .map(|&to| heaviest[to])
+            .max()
+            .unwrap_or(0);
+        heaviest[task] = weights.task_weight_nanos(&tasks[task]) + after;
+    }
+    heaviest
+}
+
 /// The order of the dataflow strategy: the edges are the transitive reduction of the edges the data induces between tasks, so a
 /// block waits on nothing a path does not already imply, and the priority of a task is the rank of its b-level, the
 /// weight of the heaviest path from it to the end.
@@ -77,34 +114,8 @@ impl Order for CriticalPath {
         weights: &Weights,
     ) -> Ordered<'r> {
         let (tasks, successors) = dependencies.into_indices();
-        let count = tasks.len();
-        // An edge is implied when another successor of its source leads to its target. A successor that
-        // another leads to has a higher number, so one pass in that order finds them.
-        let mut reduced: Vec<Vec<usize>> = Vec::with_capacity(count);
-        let mut covered = BitMatrix::new(1, count);
-        for list in &successors {
-            covered.clear_row(0);
-            let mut kept = Vec::new();
-            for &to in list {
-                if covered.contains(0, to) {
-                    continue;
-                }
-                kept.push(to);
-                covered.union_row_from(0, reach.table(), to);
-            }
-            reduced.push(kept);
-        }
-        // The b-level: the weight of the task and of the heaviest path after it.
-        let mut b_level = vec![0u128; count];
-        for task in (0..count).rev() {
-            let after = reduced[task]
-                .iter()
-                .map(|&to| b_level[to])
-                .max()
-                .unwrap_or(0);
-            b_level[task] = weights.task_weight_nanos(&tasks[task]) + after;
-        }
-        let priority = dense_ranks(&b_level);
+        let reduced = transitive_reduction(&successors, reach);
+        let priority = dense_ranks(&heaviest_paths(&tasks, &reduced, weights));
         // The reduction reaches what the dependencies reach.
         Ordered {
             graph: assemble(tasks, &reduced, priority),
@@ -113,7 +124,7 @@ impl Order for CriticalPath {
     }
 }
 
-/// The order of the stage design: stage layering. A task's stage is its longest path in edges from a
+/// The order of the staged strategy: stage layering. A task's stage is its longest path in edges from a
 /// task with no predecessor, and every task of a stage precedes every task of the next. Within a stage the
 /// heaviest task comes first and takes the highest priority.
 ///
@@ -130,39 +141,19 @@ impl Order for StageLayers {
     ) -> Ordered<'r> {
         let (tasks, successors) = dependencies.into_indices();
         let count = tasks.len();
-        // Every edge leads to a higher number, so one pass in number order finds each longest path.
-        let mut layer = vec![0usize; count];
-        for task in 0..count {
-            for &to in &successors[task] {
-                layer[to] = layer[to].max(layer[task] + 1);
-            }
-        }
+        let layer = longest_path_layers(&successors);
         let mut listed: Vec<usize> = (0..count).collect();
-        listed.sort_by(|&a, &b| {
-            layer[a]
-                .cmp(&layer[b])
+        listed.sort_by(|&left, &right| {
+            layer[left]
+                .cmp(&layer[right])
                 .then(
                     weights
-                        .task_weight_nanos(&tasks[b])
-                        .cmp(&weights.task_weight_nanos(&tasks[a])),
+                        .task_weight_nanos(&tasks[right])
+                        .cmp(&weights.task_weight_nanos(&tasks[left])),
                 )
-                .then(tasks[a].head.cmp(&tasks[b].head))
+                .then(tasks[left].head.cmp(&tasks[right].head))
         });
-        let mut new_id = vec![0usize; count];
-        for (at, &task) in listed.iter().enumerate() {
-            new_id[task] = at;
-        }
-        let stages = layer.iter().max().map_or(0, |top| top + 1);
-        let mut members: Vec<Vec<usize>> = vec![Vec::new(); stages];
-        for (at, &task) in listed.iter().enumerate() {
-            members[layer[task]].push(at);
-        }
-        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
-        for pair in members.windows(2) {
-            for &from in &pair[0] {
-                edges[from] = pair[1].clone();
-            }
-        }
+        let edges = stage_edges(&listed, &layer);
         let priority = (0..count)
             .map(|at| {
                 Priority::new(
@@ -171,11 +162,7 @@ impl Order for StageLayers {
                 )
             })
             .collect();
-        let mut slots: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
-        let tasks = listed
-            .iter()
-            .map(|&task| slots[task].take().expect("each task once"))
-            .collect();
+        let tasks = permute(tasks, &listed);
         // The barriers between stages are edges of the graph, so it reaches more than the dependencies do.
         let reach = Reach::new(&edges);
         Ordered {
@@ -183,4 +170,42 @@ impl Order for StageLayers {
             reach: Cow::Owned(reach),
         }
     }
+}
+
+/// The layer of each task: its longest path, in edges, from a task with no predecessor. Every edge leads to a higher
+/// number, so one pass in number order finds each longest path.
+fn longest_path_layers(successors: &[Vec<usize>]) -> Vec<usize> {
+    let mut layer = vec![0usize; successors.len()];
+    for task in 0..successors.len() {
+        for &to in &successors[task] {
+            layer[to] = layer[to].max(layer[task] + 1);
+        }
+    }
+    layer
+}
+
+/// The barrier edges between stages, over the tasks numbered by their place in `listed`: each task of a layer leads
+/// to every task of the next layer.
+fn stage_edges(listed: &[usize], layer: &[usize]) -> Vec<Vec<usize>> {
+    let stages = layer.iter().max().map_or(0, |top| top + 1);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); stages];
+    for (at, &task) in listed.iter().enumerate() {
+        members[layer[task]].push(at);
+    }
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); listed.len()];
+    for pair in members.windows(2) {
+        for &from in &pair[0] {
+            edges[from] = pair[1].clone();
+        }
+    }
+    edges
+}
+
+/// `tasks` in the order of `listed`, which names each task once.
+fn permute(tasks: Vec<Task>, listed: &[usize]) -> Vec<Task> {
+    let mut slots: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
+    listed
+        .iter()
+        .map(|&task| slots[task].take().expect("each task once"))
+        .collect()
 }

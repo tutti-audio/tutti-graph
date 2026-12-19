@@ -39,6 +39,13 @@ impl TaskId {
         Self(index)
     }
 
+    /// The task at `position` in the graph's list, or the last id there can be when `position` is past
+    /// `u32::MAX`: `draft` refuses a task graph with that many tasks before any id is used.
+    #[must_use]
+    pub fn from_position(position: usize) -> Self {
+        Self::new(id_number(position))
+    }
+
     /// The position.
     #[must_use]
     pub const fn get(self) -> u32 {
@@ -220,7 +227,7 @@ impl<'b> TaskGraphBuilder<'b> {
         priority: Priority,
         after: impl IntoIterator<Item = TaskHandle<'b>>,
     ) -> TaskHandle<'b> {
-        let id = TaskId::new(id_number(self.tasks.len()));
+        let id = TaskId::from_position(self.tasks.len());
         let mut waits: Vec<u32> = after.into_iter().map(|placed| placed.task.get()).collect();
         waits.sort_unstable();
         waits.dedup();
@@ -255,7 +262,7 @@ impl TaskGraph {
         for (task, waits) in after.iter().enumerate() {
             for &before in waits {
                 // A task waits only for tasks pushed before it, so the list is there.
-                lists[before as usize].push(TaskId::new(id_number(task)));
+                lists[before as usize].push(TaskId::from_position(task));
             }
         }
         Self {
@@ -321,7 +328,7 @@ impl TaskGraph {
         self.tasks
             .iter()
             .enumerate()
-            .map(|(index, task)| (TaskId::new(id_number(index)), task))
+            .map(|(index, task)| (TaskId::from_position(index), task))
     }
 
     /// Every operation with its id, in task order and then position in the task.
@@ -349,11 +356,11 @@ impl TaskGraph {
             .iter()
             .enumerate()
             .filter(|&(_, &in_degree)| in_degree == 0)
-            .map(|(index, _)| TaskId::new(id_number(index)))
+            .map(|(index, _)| TaskId::from_position(index))
     }
 }
 
 /// The number of an id at `position` in its list.
-fn id_number(position: usize) -> u32 {
+pub(crate) fn id_number(position: usize) -> u32 {
     u32::try_from(position).unwrap_or(u32::MAX)
 }

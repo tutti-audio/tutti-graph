@@ -217,7 +217,7 @@ impl Dependencies {
             .collect();
         let successors = renumbered
             .into_iter()
-            .map(|list| list.into_iter().map(task_id).collect())
+            .map(|list| list.into_iter().map(TaskId::from_position).collect())
             .collect();
         Self { tasks, successors }
     }
@@ -235,10 +235,4 @@ impl Dependencies {
             .map(|list| list.iter().map(|task| task.index()).collect())
             .collect()
     }
-}
-
-/// The id of the task at position `index`: the compiler's tasks are no more than its groups, which `compile`
-/// checks fit a `u32`.
-fn task_id(index: usize) -> TaskId {
-    TaskId::new(u32::try_from(index).expect("compile checked that the groups fit a u32"))
 }

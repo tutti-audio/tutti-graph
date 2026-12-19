@@ -26,6 +26,13 @@ impl<K> ValueId<K> {
         Self(index, PhantomData)
     }
 
+    /// The value at `position` in its list, or the last id there can be when `position` is past `u32::MAX`: `draft`
+    /// refuses a program with that many values before any id is used.
+    #[must_use]
+    pub fn from_position(position: usize) -> Self {
+        Self::new(u32::try_from(position).unwrap_or(u32::MAX))
+    }
+
     /// The position of the value.
     #[must_use]
     pub const fn get(self) -> u32 {

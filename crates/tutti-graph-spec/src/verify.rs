@@ -370,8 +370,3 @@ fn sink_input<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<Inp
         ports.inputs.get(position).copied()
     }
 }
-
-/// A position in a list as a `u32` id, stopping at the largest.
-fn id_number(position: usize) -> u32 {
-    u32::try_from(position).unwrap_or(u32::MAX)
-}
