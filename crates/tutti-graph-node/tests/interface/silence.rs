@@ -4,8 +4,8 @@
 use crate::config;
 use tutti_buffers::{ChannelMap, Float, PlanesBuf};
 use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioMut, AudioOutput, Declaration, Io, OutputFrame, PortViews,
-    Processor, Rate, RateLimiter, RenderMode,
+    Alignment, Arrival, AudioInPlace, AudioInput, AudioOutput, Declaration, Io, OutputFrame,
+    PortViews, Processor, Rate, RateLimiter, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
@@ -27,20 +27,20 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     views.push_audio_input(silent.as_planes(), true).unwrap();
     views.push_audio_input(sound.as_planes(), false).unwrap();
     views
-        .push_audio_mut(in_place.as_planes_mut(), true)
+        .push_audio_in_place(in_place.as_planes_mut(), true)
         .unwrap();
     let declaration = Declaration::builder()
         .audio_input(ChannelMap::MONO)
         .audio_input(ChannelMap::MONO)
-        .audio_mut(ChannelMap::MONO)
+        .audio_in_place(ChannelMap::MONO)
         .build()
         .unwrap();
     let [first, second]: [AudioInput; 2] = declaration.audio_inputs().indices().unwrap();
-    let [port]: [AudioMut; 1] = declaration.audio_muts().indices().unwrap();
+    let [port]: [AudioInPlace; 1] = declaration.audio_in_place().indices().unwrap();
     let io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
     assert!(io.audio_input_is_silent(first));
     assert!(!io.audio_input_is_silent(second));
-    assert!(io.audio_mut_is_silent(port));
+    assert!(io.audio_in_place_is_silent(port));
 }
 
 /// Marks its first output silent, writes its second, and reports idle when asked.

@@ -246,10 +246,10 @@ pub use tutti_buffers::{ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
-    Alignment, Arrival, AudioInput, AudioInputs, AudioMut, AudioOutput, AudioOutputs, Declaration,
-    DeclarationBuilder, DeclarationError, EventInput, EventMut, EventOutput, EventWriter,
-    FixedRate, Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate, RelativeRate,
-    RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
+    Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
+    Declaration, DeclarationBuilder, DeclarationError, EventInPlace, EventInput, EventOutput,
+    EventWriter, FixedRate, Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate,
+    RelativeRate, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
@@ -261,7 +261,7 @@ pub use tutti_units::{Latency, SampleRate, Samples, Seconds};
 /// The ends a wire joins and the lists of a node's ports.
 ///
 /// A node's ports are the concrete kinds at the crate root ([`AudioInput`], [`AudioOutput`],
-/// [`AudioMut`], [`EventInput`], [`EventOutput`], [`EventMut`]). A wire runs from a source end to a
+/// [`AudioInPlace`], [`EventInput`], [`EventOutput`], [`EventInPlace`]). A wire runs from a source end to a
 /// sink end: an output or the output side of an in-place port, to an input or the input side of an
 /// in-place port.
 pub mod port {

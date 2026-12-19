@@ -34,8 +34,8 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
     }
     if shape != 0 {
         builder = builder
-            .audio_mut(ChannelMap::MONO)
-            .event_mut(FixedRate::new(rng.below(3) as u32).unwrap());
+            .audio_in_place(ChannelMap::MONO)
+            .event_in_place(FixedRate::new(rng.below(3) as u32).unwrap());
     }
     if shape != 1 {
         // A plain event output: fixed, or one event for each event in plus a constant.
@@ -63,7 +63,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
             .map(|(port, _)| AudioSource::from(port))
             .chain(
                 declaration
-                    .audio_muts()
+                    .audio_in_place()
                     .iter()
                     .map(|(port, _)| AudioSource::from(port)),
             )
@@ -74,7 +74,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
             .map(|(port, _)| AudioSink::from(port))
             .chain(
                 declaration
-                    .audio_muts()
+                    .audio_in_place()
                     .iter()
                     .map(|(port, _)| AudioSink::from(port)),
             )
@@ -85,7 +85,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
             .map(|(port, _)| EventSource::from(port))
             .chain(
                 declaration
-                    .event_muts()
+                    .event_in_place()
                     .iter()
                     .map(|(port, _)| EventSource::from(port)),
             )
@@ -96,7 +96,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
             .map(|(port, ())| EventSink::from(port))
             .chain(
                 declaration
-                    .event_muts()
+                    .event_in_place()
                     .iter()
                     .map(|(port, _)| EventSink::from(port)),
             )
@@ -239,10 +239,10 @@ fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> 
         .unwrap();
     let [out] = source.audio_outputs().indices().unwrap();
     let changer = Declaration::builder()
-        .audio_mut(ChannelMap::MONO)
+        .audio_in_place(ChannelMap::MONO)
         .build()
         .unwrap();
-    let [both] = changer.audio_muts().indices().unwrap();
+    let [both] = changer.audio_in_place().indices().unwrap();
     let mut topology = new_graph();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), changer).unwrap();
@@ -294,8 +294,8 @@ fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
 #[test]
 fn a_port_with_no_wire_changes_a_copy_of_silence() {
     let changer = Declaration::builder()
-        .audio_mut(ChannelMap::STEREO)
-        .event_mut(FixedRate::new(3).unwrap())
+        .audio_in_place(ChannelMap::STEREO)
+        .event_in_place(FixedRate::new(3).unwrap())
         .build()
         .unwrap();
     let mut topology = new_graph();

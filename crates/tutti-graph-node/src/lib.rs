@@ -7,7 +7,7 @@
 //! - A *port* is an attachment point of a node: an input, an output or an *in-place* port, of audio
 //!   or of events. An in-place port is one buffer that is both the node's input and its output. Its
 //!   position in the node's [`Declaration`] is its *port index* ([`AudioInput`], [`AudioOutput`],
-//!   [`AudioMut`], [`EventInput`], [`EventOutput`], [`EventMut`]).
+//!   [`AudioInPlace`], [`EventInput`], [`EventOutput`], [`EventInPlace`]).
 //! - A wire starts at a *source* ([`AudioSource`], [`EventSource`]: an output or an in-place port)
 //!   and ends at a *sink* ([`AudioSink`], [`EventSink`]: an input or an in-place port).
 //! - The *rate* of a stream of events is the most events it holds in any window of
@@ -100,8 +100,8 @@ pub use node::{
     Node, PrepareError, Processor, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
 };
 pub use port::{
-    AudioInput, AudioMut, AudioOutput, AudioSink, AudioSource, EventInput, EventMut, EventOutput,
-    EventSink, EventSource, PortIndex,
+    AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,
+    EventOutput, EventSink, EventSource, PortIndex,
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};

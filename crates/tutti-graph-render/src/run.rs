@@ -405,17 +405,17 @@ impl<F: Float> Instance<F> {
         }
         for (port, record) in borrowed.audio_in_place.iter_mut().zip(&call.audio_in_place) {
             let planes = planes_mut(&mut port.samples, record.output.channels);
-            let _ = views.push_audio_mut(planes, port.silent);
+            let _ = views.push_audio_in_place(planes, port.silent);
         }
         for events in &borrowed.event_in {
             let _ = views.push_event_input(events.as_ref().map_or(&[][..], EventsRead::as_slice));
         }
-        let (out_ports, mut_ports) = ports.split_at_mut(call.event_outputs.len());
+        let (out_ports, in_place_ports) = ports.split_at_mut(call.event_outputs.len());
         for (slots, port) in borrowed.event_out.iter_mut().zip(out_ports) {
             let _ = views.push_event_output(slots, port);
         }
-        for (slots, port) in borrowed.event_in_place.iter_mut().zip(mut_ports) {
-            let _ = views.push_event_mut(slots, port);
+        for (slots, port) in borrowed.event_in_place.iter_mut().zip(in_place_ports) {
+            let _ = views.push_event_in_place(slots, port);
         }
         let output = OutputFrame::new(block.start, self.alignment, call.arrival);
         let result = match Io::new(&mut views, block.frames, output) {

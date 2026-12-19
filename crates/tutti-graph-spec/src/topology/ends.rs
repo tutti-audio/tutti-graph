@@ -12,7 +12,7 @@ use tutti_graph_node::{
 pub(crate) fn audio_source_map(declaration: &Declaration, end: AudioSource) -> Option<&ChannelMap> {
     match end {
         AudioSource::Output(port) => declaration.audio_outputs().get(port),
-        AudioSource::Mut(port) => declaration.audio_muts().get(port),
+        AudioSource::InPlace(port) => declaration.audio_in_place().get(port),
     }
 }
 
@@ -20,7 +20,7 @@ pub(crate) fn audio_source_map(declaration: &Declaration, end: AudioSource) -> O
 pub(crate) fn audio_sink_map(declaration: &Declaration, end: AudioSink) -> Option<&ChannelMap> {
     match end {
         AudioSink::Input(port) => declaration.audio_inputs().get(port),
-        AudioSink::Mut(port) => declaration.audio_muts().get(port),
+        AudioSink::InPlace(port) => declaration.audio_in_place().get(port),
     }
 }
 
@@ -28,7 +28,7 @@ pub(crate) fn audio_sink_map(declaration: &Declaration, end: AudioSink) -> Optio
 pub(crate) fn has_event_source(declaration: &Declaration, end: EventSource) -> bool {
     match end {
         EventSource::Output(port) => declaration.event_outputs().get(port).is_some(),
-        EventSource::Mut(port) => declaration.event_muts().get(port).is_some(),
+        EventSource::InPlace(port) => declaration.event_in_place().get(port).is_some(),
     }
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn has_event_source(declaration: &Declaration, end: EventSource) -> b
 pub(crate) fn has_event_sink(declaration: &Declaration, end: EventSink) -> bool {
     match end {
         EventSink::Input(port) => declaration.event_inputs().get(port).is_some(),
-        EventSink::Mut(port) => declaration.event_muts().get(port).is_some(),
+        EventSink::InPlace(port) => declaration.event_in_place().get(port).is_some(),
     }
 }
 
@@ -48,11 +48,11 @@ pub(crate) fn audio_sinks(
         .audio_inputs()
         .iter()
         .map(|(port, map)| (AudioSink::Input(port), map));
-    let muts = declaration
-        .audio_muts()
+    let in_place = declaration
+        .audio_in_place()
         .iter()
-        .map(|(port, map)| (AudioSink::Mut(port), map));
-    inputs.chain(muts)
+        .map(|(port, map)| (AudioSink::InPlace(port), map));
+    inputs.chain(in_place)
 }
 
 /// Every event sink of a node: its event inputs, then its in-place event ports.
@@ -61,11 +61,11 @@ pub(crate) fn event_sinks(declaration: &Declaration) -> impl Iterator<Item = Eve
         .event_inputs()
         .iter()
         .map(|(port, ())| EventSink::Input(port));
-    let muts = declaration
-        .event_muts()
+    let in_place = declaration
+        .event_in_place()
         .iter()
-        .map(|(port, _)| EventSink::Mut(port));
-    inputs.chain(muts)
+        .map(|(port, _)| EventSink::InPlace(port));
+    inputs.chain(in_place)
 }
 
 /// Every event source of a node: its event outputs, then its in-place event ports.
@@ -74,11 +74,11 @@ pub(crate) fn event_sources(declaration: &Declaration) -> impl Iterator<Item = E
         .event_outputs()
         .iter()
         .map(|(port, _)| EventSource::Output(port));
-    let muts = declaration
-        .event_muts()
+    let in_place = declaration
+        .event_in_place()
         .iter()
-        .map(|(port, _)| EventSource::Mut(port));
-    outputs.chain(muts)
+        .map(|(port, _)| EventSource::InPlace(port));
+    outputs.chain(in_place)
 }
 
 /// A wire end: the kind and position of the port it names, and how many of that kind its node has.
@@ -91,7 +91,7 @@ impl End for AudioSource {
     fn port(self) -> (PortKind, usize) {
         match self {
             Self::Output(port) => (PortKind::AudioOutput, port.position()),
-            Self::Mut(port) => (PortKind::AudioMut, port.position()),
+            Self::InPlace(port) => (PortKind::AudioInPlace, port.position()),
         }
     }
 }
@@ -100,7 +100,7 @@ impl End for AudioSink {
     fn port(self) -> (PortKind, usize) {
         match self {
             Self::Input(port) => (PortKind::AudioInput, port.position()),
-            Self::Mut(port) => (PortKind::AudioMut, port.position()),
+            Self::InPlace(port) => (PortKind::AudioInPlace, port.position()),
         }
     }
 }
@@ -109,7 +109,7 @@ impl End for EventSource {
     fn port(self) -> (PortKind, usize) {
         match self {
             Self::Output(port) => (PortKind::EventOutput, port.position()),
-            Self::Mut(port) => (PortKind::EventMut, port.position()),
+            Self::InPlace(port) => (PortKind::EventInPlace, port.position()),
         }
     }
 }
@@ -118,7 +118,7 @@ impl End for EventSink {
     fn port(self) -> (PortKind, usize) {
         match self {
             Self::Input(port) => (PortKind::EventInput, port.position()),
-            Self::Mut(port) => (PortKind::EventMut, port.position()),
+            Self::InPlace(port) => (PortKind::EventInPlace, port.position()),
         }
     }
 }
@@ -128,10 +128,10 @@ fn port_count(declaration: &Declaration, kind: PortKind) -> usize {
     match kind {
         PortKind::AudioInput => declaration.audio_inputs().len(),
         PortKind::AudioOutput => declaration.audio_outputs().len(),
-        PortKind::AudioMut => declaration.audio_muts().len(),
+        PortKind::AudioInPlace => declaration.audio_in_place().len(),
         PortKind::EventInput => declaration.event_inputs().len(),
         PortKind::EventOutput => declaration.event_outputs().len(),
-        PortKind::EventMut => declaration.event_muts().len(),
+        PortKind::EventInPlace => declaration.event_in_place().len(),
     }
 }
 

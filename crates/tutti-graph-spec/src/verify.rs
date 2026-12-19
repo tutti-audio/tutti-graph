@@ -333,7 +333,7 @@ impl PerSignal for EventSignal {
 
 /// Whether a port of `kind` is in place.
 const fn is_in_place(kind: PortKind) -> bool {
-    matches!(kind, PortKind::AudioMut | PortKind::EventMut)
+    matches!(kind, PortKind::AudioInPlace | PortKind::EventInPlace)
 }
 
 /// The value the source `end` of a process writes.

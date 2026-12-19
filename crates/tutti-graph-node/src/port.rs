@@ -12,8 +12,8 @@ mod sealed {
     }
 }
 
-/// A port index: one of [`AudioInput`], [`AudioOutput`], [`AudioMut`], [`EventInput`],
-/// [`EventOutput`] and [`EventMut`].
+/// A port index: one of [`AudioInput`], [`AudioOutput`], [`AudioInPlace`], [`EventInput`],
+/// [`EventOutput`] and [`EventInPlace`].
 ///
 /// An index is the position of a port in the [`Declaration`](crate::Declaration) of the node that
 /// holds it, among the ports of its kind, and means nothing else. Its only source is a finished
@@ -55,9 +55,9 @@ pub struct AudioOutput(u8);
 ///
 /// The port is one buffer that is both an input and an output: it holds the sum of the wires that
 /// end at it when the node is called, and what the node leaves in it is its output. So it is the end
-/// of a wire ([`AudioSink::Mut`]) and the start of one ([`AudioSource::Mut`]).
+/// of a wire ([`AudioSink::InPlace`]) and the start of one ([`AudioSource::InPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct AudioMut(u8);
+pub struct AudioInPlace(u8);
 
 /// The index of an event input port of a node: a position in its declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -71,10 +71,10 @@ pub struct EventOutput(u8);
 ///
 /// The port is one list of events that is both an input and an output: it holds the events of the
 /// wires that end at it, merged, when the node is called, and what the node leaves in it is its
-/// output. So it is the end of a wire ([`EventSink::Mut`]) and the start of one
-/// ([`EventSource::Mut`]).
+/// output. So it is the end of a wire ([`EventSink::InPlace`]) and the start of one
+/// ([`EventSource::InPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EventMut(u8);
+pub struct EventInPlace(u8);
 
 /// Implements the sealed constructor, `Display` and [`PortIndex`] of an index type. The six types
 /// differ only in their name and kind; each is a type of its own, so each takes its own impls.
@@ -105,10 +105,10 @@ macro_rules! port_index {
 port_index!(
     AudioInput,
     AudioOutput,
-    AudioMut,
+    AudioInPlace,
     EventInput,
     EventOutput,
-    EventMut
+    EventInPlace
 );
 
 /// The port an audio wire starts at: an audio output, or an in-place audio port.
@@ -122,12 +122,12 @@ port_index!(
 ///
 /// let declaration = Declaration::builder()
 ///     .audio_output(ChannelMap::MONO)
-///     .audio_mut(ChannelMap::MONO)
+///     .audio_in_place(ChannelMap::MONO)
 ///     .build()?;
 /// let [output] = declaration.audio_outputs().indices()?;
-/// let [both] = declaration.audio_muts().indices()?;
+/// let [both] = declaration.audio_in_place().indices()?;
 /// assert_eq!(AudioSource::from(output), AudioSource::Output(output));
-/// assert_eq!(AudioSource::from(both), AudioSource::Mut(both));
+/// assert_eq!(AudioSource::from(both), AudioSource::InPlace(both));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -135,7 +135,7 @@ pub enum AudioSource {
     /// An audio output port.
     Output(AudioOutput),
     /// An in-place audio port, read after the node's call.
-    Mut(AudioMut),
+    InPlace(AudioInPlace),
 }
 
 /// The port an audio wire ends at: an audio input, or an in-place audio port.
@@ -146,7 +146,7 @@ pub enum AudioSink {
     /// An audio input port.
     Input(AudioInput),
     /// An in-place audio port, filled before the node's call.
-    Mut(AudioMut),
+    InPlace(AudioInPlace),
 }
 
 /// The port an event wire starts at: an event output, or an in-place event port.
@@ -155,7 +155,7 @@ pub enum EventSource {
     /// An event output port.
     Output(EventOutput),
     /// An in-place event port, read after the node's call.
-    Mut(EventMut),
+    InPlace(EventInPlace),
 }
 
 /// The port an event wire ends at: an event input, or an in-place event port.
@@ -167,7 +167,7 @@ pub enum EventSink {
     /// An event input port.
     Input(EventInput),
     /// An in-place event port, filled before the node's call.
-    Mut(EventMut),
+    InPlace(EventInPlace),
 }
 
 /// Implements `From` of each port index into the wire end that holds it, and `Display` of the end
@@ -192,10 +192,10 @@ macro_rules! wire_end {
     };
 }
 
-wire_end!(AudioSource { Output(AudioOutput), Mut(AudioMut) });
-wire_end!(AudioSink { Input(AudioInput), Mut(AudioMut) });
-wire_end!(EventSource { Output(EventOutput), Mut(EventMut) });
-wire_end!(EventSink { Input(EventInput), Mut(EventMut) });
+wire_end!(AudioSource { Output(AudioOutput), InPlace(AudioInPlace) });
+wire_end!(AudioSink { Input(AudioInput), InPlace(AudioInPlace) });
+wire_end!(EventSource { Output(EventOutput), InPlace(EventInPlace) });
+wire_end!(EventSink { Input(EventInput), InPlace(EventInPlace) });
 
 /// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) because the lists it
 /// numbers hold no more.

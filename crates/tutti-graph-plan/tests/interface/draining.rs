@@ -153,11 +153,11 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
     let [late_out] = late.audio_outputs().indices().unwrap();
     let edit = Declaration::builder()
         .audio_input(ChannelMap::MONO)
-        .event_mut(FixedRate::ZERO)
+        .event_in_place(FixedRate::ZERO)
         .build()
         .unwrap();
     let [edit_audio] = edit.audio_inputs().indices().unwrap();
-    let [edit_events] = edit.event_muts().indices().unwrap();
+    let [edit_events] = edit.event_in_place().indices().unwrap();
     let other = Declaration::builder().event_input().build().unwrap();
     let [other_events] = other.event_inputs().indices().unwrap();
     topology.add_node(NodeKey::new(1), source).unwrap();
@@ -350,13 +350,13 @@ fn a_draining_wires_delay_runs_before_or_after_the_feed_of_its_line_but_never_be
 #[test]
 fn a_nodes_event_rates_come_in_port_order_outputs_then_in_place_ports() {
     let declaration = Declaration::builder()
-        .event_mut(FixedRate::new(7).unwrap())
+        .event_in_place(FixedRate::new(7).unwrap())
         .event_output(FixedRate::new(3).unwrap())
         .event_output(FixedRate::new(4).unwrap())
         .build()
         .unwrap();
     let [first, second] = declaration.event_outputs().indices().unwrap();
-    let [in_place] = declaration.event_muts().indices().unwrap();
+    let [in_place] = declaration.event_in_place().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(5), declaration).unwrap();
     let plan = compiled(&topology, &Lifetimes::new());

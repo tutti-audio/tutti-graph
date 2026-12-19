@@ -248,9 +248,9 @@ fn check_audio_ports(
                 .collect(),
         },
         in_place: Expected {
-            kind: PortKind::AudioMut,
+            kind: PortKind::AudioInPlace,
             sizes: declaration
-                .audio_muts()
+                .audio_in_place()
                 .iter()
                 .map(|(_, map)| channels(map))
                 .collect(),
@@ -282,11 +282,11 @@ fn check_event_ports(
                 .collect(),
         },
         in_place: Expected {
-            kind: PortKind::EventMut,
+            kind: PortKind::EventInPlace,
             sizes: declaration
-                .event_muts()
+                .event_in_place()
                 .iter()
-                .map(|(port, _)| rate(EventSource::Mut(port)))
+                .map(|(port, _)| rate(EventSource::InPlace(port)))
                 .collect(),
         },
     };

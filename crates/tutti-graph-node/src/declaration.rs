@@ -1,8 +1,8 @@
 //! A node's shape: its [`Declaration`], the chain that builds it and the port lists it holds.
 
 use crate::port::{
-    AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, EventSink, EventSource,
-    PortIndex, index,
+    AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
+    EventSource, PortIndex, index,
 };
 use crate::rate::{FixedRate, OutputRate, Rate};
 use arrayvec::ArrayVec;
@@ -23,13 +23,13 @@ pub enum PortKind {
     /// An audio output port.
     AudioOutput,
     /// An in-place audio port: one buffer that is the node's input and its output.
-    AudioMut,
+    AudioInPlace,
     /// An event input port.
     EventInput,
     /// An event output port.
     EventOutput,
     /// An in-place event port: one list of events that is the node's input and its output.
-    EventMut,
+    EventInPlace,
 }
 
 impl PortKind {
@@ -37,10 +37,10 @@ impl PortKind {
     pub const ALL: [Self; 6] = [
         Self::AudioInput,
         Self::AudioOutput,
-        Self::AudioMut,
+        Self::AudioInPlace,
         Self::EventInput,
         Self::EventOutput,
-        Self::EventMut,
+        Self::EventInPlace,
     ];
 }
 
@@ -49,10 +49,10 @@ impl core::fmt::Display for PortKind {
         f.write_str(match self {
             Self::AudioInput => "audio input",
             Self::AudioOutput => "audio output",
-            Self::AudioMut => "in-place audio",
+            Self::AudioInPlace => "in-place audio",
             Self::EventInput => "event input",
             Self::EventOutput => "event output",
-            Self::EventMut => "in-place event",
+            Self::EventInPlace => "in-place event",
         })
     }
 }
@@ -217,10 +217,10 @@ pub struct Declaration {
     latency: Latency,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
-    audio_muts: Ports<AudioMut, ChannelMap>,
+    audio_in_place: Ports<AudioInPlace, ChannelMap>,
     event_inputs: Ports<EventInput, ()>,
     event_outputs: Ports<EventOutput, OutputRate>,
-    event_muts: Ports<EventMut, FixedRate>,
+    event_in_place: Ports<EventInPlace, FixedRate>,
 }
 
 impl Declaration {
@@ -249,8 +249,8 @@ impl Declaration {
 
     /// The in-place audio ports and the channel map of each, which is the map of both its sides.
     #[must_use]
-    pub const fn audio_muts(&self) -> &Ports<AudioMut, ChannelMap> {
-        &self.audio_muts
+    pub const fn audio_in_place(&self) -> &Ports<AudioInPlace, ChannelMap> {
+        &self.audio_in_place
     }
 
     /// The event input ports. A port states nothing: its value is `()`.
@@ -267,8 +267,8 @@ impl Declaration {
 
     /// The in-place event ports and the events each may add in any window of `μ` frames.
     #[must_use]
-    pub const fn event_muts(&self) -> &Ports<EventMut, FixedRate> {
-        &self.event_muts
+    pub const fn event_in_place(&self) -> &Ports<EventInPlace, FixedRate> {
+        &self.event_in_place
     }
 
     /// The rate of the events that leave `source` when the events at each of the node's sinks
@@ -281,11 +281,11 @@ impl Declaration {
     /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
     ///
     /// let declaration = Declaration::builder()
-    ///     .event_mut(FixedRate::new(2).unwrap())
+    ///     .event_in_place(FixedRate::new(2).unwrap())
     ///     .build()?;
-    /// let [port] = declaration.event_muts().indices()?;
-    /// let rate = declaration.event_rate(EventSource::Mut(port), |sink| {
-    ///     assert_eq!(sink, EventSink::Mut(port));
+    /// let [port] = declaration.event_in_place().indices()?;
+    /// let rate = declaration.event_rate(EventSource::InPlace(port), |sink| {
+    ///     assert_eq!(sink, EventSink::InPlace(port));
     ///     Rate::new(10)
     /// });
     /// assert_eq!(rate, Some(Rate::new(12)));
@@ -301,10 +301,10 @@ impl Declaration {
             EventSource::Output(port) => {
                 self.event_outputs.get(port).map(|rate| rate.apply(rate_of))
             }
-            EventSource::Mut(port) => self
-                .event_muts
+            EventSource::InPlace(port) => self
+                .event_in_place
                 .get(port)
-                .map(|&added| Rate::from(added).saturating_add(rate_of(EventSink::Mut(port)))),
+                .map(|&added| Rate::from(added).saturating_add(rate_of(EventSink::InPlace(port)))),
         }
     }
 
@@ -312,7 +312,7 @@ impl Declaration {
     fn has_sink(&self, sink: EventSink) -> bool {
         match sink {
             EventSink::Input(port) => self.event_inputs.get(port).is_some(),
-            EventSink::Mut(port) => self.event_muts.get(port).is_some(),
+            EventSink::InPlace(port) => self.event_in_place.get(port).is_some(),
         }
     }
 
@@ -391,10 +391,10 @@ impl DeclarationBuilder {
                 latency: Latency::ZERO,
                 audio_inputs: Ports::new(),
                 audio_outputs: Ports::new(),
-                audio_muts: Ports::new(),
+                audio_in_place: Ports::new(),
                 event_inputs: Ports::new(),
                 event_outputs: Ports::new(),
-                event_muts: Ports::new(),
+                event_in_place: Ports::new(),
             },
             asked: [0; PortKind::ALL.len()],
         }
@@ -432,9 +432,9 @@ impl DeclarationBuilder {
 
     /// Adds an in-place audio port of `map`: one buffer that holds the sum of its wires when the
     /// node is called and the node's output after it.
-    pub fn audio_mut(mut self, map: ChannelMap) -> Self {
-        self.ask(PortKind::AudioMut);
-        keep(&mut self.declaration.audio_muts, map);
+    pub fn audio_in_place(mut self, map: ChannelMap) -> Self {
+        self.ask(PortKind::AudioInPlace);
+        keep(&mut self.declaration.audio_in_place, map);
         self
     }
 
@@ -456,9 +456,9 @@ impl DeclarationBuilder {
     /// Adds an in-place event port that may add at most `added` events in any window of `μ`
     /// frames to the events that arrive at it. A port that only edits or drops events adds
     /// [`FixedRate::ZERO`].
-    pub fn event_mut(mut self, added: FixedRate) -> Self {
-        self.ask(PortKind::EventMut);
-        keep(&mut self.declaration.event_muts, added);
+    pub fn event_in_place(mut self, added: FixedRate) -> Self {
+        self.ask(PortKind::EventInPlace);
+        keep(&mut self.declaration.event_in_place, added);
         self
     }
 

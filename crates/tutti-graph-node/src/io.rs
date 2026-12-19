@@ -2,7 +2,7 @@
 
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 use crate::port::{
-    AudioInput, AudioMut, AudioOutput, EventInput, EventMut, EventOutput, PortIndex, index,
+    AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, PortIndex, index,
 };
 use crate::rate_limiter::{EventPortState, EventWriter};
 use arrayvec::ArrayVec;
@@ -197,13 +197,13 @@ pub struct PortViews<'b, F: Float> {
     audio_outputs: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
     /// Whether the node marked each audio output silent during the call.
     output_silent: PortFlags,
-    audio_muts: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
+    audio_in_place: ArrayVec<PlanesMut<'b, F>, MAX_PORTS_PER_KIND>,
     /// Whether the input of each in-place audio port was silent, and so zero-filled for the call.
-    mut_silent: PortFlags,
+    in_place_silent: PortFlags,
     /// The stored events of each event input.
     event_inputs: ArrayVec<&'b [Timed<Ump>], MAX_PORTS_PER_KIND>,
     event_outputs: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
-    event_muts: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
+    event_in_place: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
     /// Whether the node reported idle during the call.
     idle: bool,
     /// Whether the events the in-place event ports hold were counted against their rates: once
@@ -257,11 +257,14 @@ impl<F: Float> PortViews<'_, F> {
                 (view.frames(), view.channels()),
             )
         });
-        let muts =
-            self.audio_muts.iter().enumerate().map(|(port, view)| {
-                short(PortKind::AudioMut, port, (view.frames(), view.channels()))
-            });
-        if let Some(error) = inputs.chain(outputs).chain(muts).flatten().next() {
+        let in_place = self.audio_in_place.iter().enumerate().map(|(port, view)| {
+            short(
+                PortKind::AudioInPlace,
+                port,
+                (view.frames(), view.channels()),
+            )
+        });
+        if let Some(error) = inputs.chain(outputs).chain(in_place).flatten().next() {
             return Err(error);
         }
         let events =
@@ -272,7 +275,7 @@ impl<F: Float> PortViews<'_, F> {
         }
         for (kind, ports) in [
             (PortKind::EventOutput, &self.event_outputs),
-            (PortKind::EventMut, &self.event_muts),
+            (PortKind::EventInPlace, &self.event_in_place),
         ] {
             for (port, EventPort { slots, state }) in ports.iter().enumerate() {
                 let len = state.len();
@@ -298,11 +301,11 @@ impl<'b, F: Float> PortViews<'b, F> {
             input_silent: PortFlags::NONE,
             audio_outputs: ArrayVec::new(),
             output_silent: PortFlags::NONE,
-            audio_muts: ArrayVec::new(),
-            mut_silent: PortFlags::NONE,
+            audio_in_place: ArrayVec::new(),
+            in_place_silent: PortFlags::NONE,
             event_inputs: ArrayVec::new(),
             event_outputs: ArrayVec::new(),
-            event_muts: ArrayVec::new(),
+            event_in_place: ArrayVec::new(),
             idle: false,
             stored_counted: false,
         }
@@ -374,15 +377,16 @@ impl<'b, F: Float> PortViews<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place audio ports.
-    pub fn push_audio_mut(
+    pub fn push_audio_in_place(
         &mut self,
         buffer: PlanesMut<'b, F>,
         silent: bool,
     ) -> Result<(), TooManyPorts> {
-        self.audio_muts
+        self.audio_in_place
             .try_push(buffer)
-            .map_err(|_| too_many(PortKind::AudioMut))?;
-        self.mut_silent.set(self.audio_muts.len() - 1, silent);
+            .map_err(|_| too_many(PortKind::AudioInPlace))?;
+        self.in_place_silent
+            .set(self.audio_in_place.len() - 1, silent);
         Ok(())
     }
 
@@ -396,14 +400,14 @@ impl<'b, F: Float> PortViews<'b, F> {
     /// # Errors
     ///
     /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place event ports.
-    pub fn push_event_mut(
+    pub fn push_event_in_place(
         &mut self,
         slots: &'b mut [Timed<Ump>],
         state: &'b mut EventPortState,
     ) -> Result<(), TooManyPorts> {
-        self.event_muts
+        self.event_in_place
             .try_push(EventPort { slots, state })
-            .map_err(|_| too_many(PortKind::EventMut))
+            .map_err(|_| too_many(PortKind::EventInPlace))
     }
 
     /// Whether the node marked each audio output silent during the call, in the order of the ports.
@@ -543,7 +547,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         if !views.stored_counted {
             views.stored_counted = true;
             let start = output.block_start();
-            for EventPort { slots, state } in &mut views.event_muts {
+            for EventPort { slots, state } in &mut views.event_in_place {
                 let (len, rate) = state.parts();
                 let stored = slots.get(..*len).unwrap_or(slots);
                 rate.count(stored.iter().map(|event| event.offset), start);
@@ -603,9 +607,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// If `port` is out of range for this node.
     #[must_use]
     #[track_caller]
-    pub fn audio_mut_is_silent(&self, port: AudioMut) -> bool {
-        let _ = entry(&self.views.audio_muts, port.position(), PortKind::AudioMut);
-        self.views.mut_silent.get(port.position())
+    pub fn audio_in_place_is_silent(&self, port: AudioInPlace) -> bool {
+        let _ = entry(
+            &self.views.audio_in_place,
+            port.position(),
+            PortKind::AudioInPlace,
+        );
+        self.views.in_place_silent.get(port.position())
     }
 
     /// Marks audio output `port` silent for this block and leaves it unwritten: it counts as
@@ -768,13 +776,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// If the node has no such port: a port index comes from the node's own declaration, so this is
     /// a bug in the node, which the renderer's fuse catches.
     #[track_caller]
-    pub fn audio_mut(&mut self, port: AudioMut) -> PlanesMut<'_, F> {
+    pub fn audio_in_place(&mut self, port: AudioInPlace) -> PlanesMut<'_, F> {
         let frames = self.frames;
         write(
             entry_mut(
-                &mut self.views.audio_muts,
+                &mut self.views.audio_in_place,
                 port.position(),
-                PortKind::AudioMut,
+                PortKind::AudioInPlace,
             ),
             frames,
         )
@@ -787,14 +795,14 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     ///
     /// # Panics
     ///
-    /// If the node has no such port, as [`audio_mut`](Self::audio_mut).
+    /// If the node has no such port, as [`audio_in_place`](Self::audio_in_place).
     #[track_caller]
-    pub fn event_mut(&mut self, port: EventMut) -> EventWriter<'_> {
+    pub fn event_in_place(&mut self, port: EventInPlace) -> EventWriter<'_> {
         let (frames, block_start) = (self.frames, self.block_start);
         entry_mut(
-            &mut self.views.event_muts,
+            &mut self.views.event_in_place,
             port.position(),
-            PortKind::EventMut,
+            PortKind::EventInPlace,
         )
         .writer(frames, block_start)
     }

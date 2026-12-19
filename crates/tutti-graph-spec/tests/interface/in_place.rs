@@ -8,8 +8,8 @@
 use crate::fixture::{any_audio, audio_value, event_value, layered};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
-    AudioMut, AudioOutput, AudioSource, Declaration, EventMut, EventOutput, FixedRate, PortKind,
-    Rate,
+    AudioInPlace, AudioOutput, AudioSource, Declaration, EventInPlace, EventOutput, FixedRate,
+    PortKind, Rate,
 };
 use tutti_graph_spec::{
     AnyLineSource, AudioLineSource, AudioSignal, Delay, Draft, EditError, EventSignal, GraphOutput,
@@ -34,14 +34,14 @@ fn source() -> (Declaration, AudioOutput, EventOutput) {
 }
 
 /// A node with one in-place stereo port and one in-place event port that adds 2 events.
-fn changer() -> (Declaration, AudioMut, EventMut) {
+fn changer() -> (Declaration, AudioInPlace, EventInPlace) {
     let declaration = Declaration::builder()
-        .audio_mut(ChannelMap::STEREO)
-        .event_mut(FixedRate::new(2).unwrap())
+        .audio_in_place(ChannelMap::STEREO)
+        .event_in_place(FixedRate::new(2).unwrap())
         .build()
         .unwrap();
-    let [audio] = declaration.audio_muts().indices().unwrap();
-    let [events] = declaration.event_muts().indices().unwrap();
+    let [audio] = declaration.audio_in_place().indices().unwrap();
+    let [events] = declaration.event_in_place().indices().unwrap();
     (declaration, audio, events)
 }
 
@@ -158,7 +158,7 @@ fn a_wire_runs_into_and_out_of_an_in_place_port() {
         .unwrap()
         .0;
     let into_out: Vec<_> = topology.audio_sources(Port::new(OUT, out_input)).collect();
-    assert_eq!(into_out, [Port::new(N, AudioSource::Mut(n_audio))]);
+    assert_eq!(into_out, [Port::new(N, AudioSource::InPlace(n_audio))]);
     // The in-place event port adds 2 to the 4 events that arrive.
     let rates = topology.event_rates(&tutti_graph_spec::Lifetimes::new());
     assert_eq!(rates.sink(Port::new(N, n_events)), Some(Rate::new(4)));
@@ -186,18 +186,18 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
     // A port the node does not have is named by its kind.
     let (_, s_audio, _) = source();
     let [_, other] = Declaration::builder()
-        .audio_mut(ChannelMap::STEREO)
-        .audio_mut(ChannelMap::STEREO)
+        .audio_in_place(ChannelMap::STEREO)
+        .audio_in_place(ChannelMap::STEREO)
         .build()
         .unwrap()
-        .audio_muts()
+        .audio_in_place()
         .indices()
         .unwrap();
     assert_eq!(
         topology.connect(Wire::audio(Port::new(S, s_audio), Port::new(N, other))),
         Err(EditError::UnknownPort {
             node: N,
-            port_kind: PortKind::AudioMut,
+            port_kind: PortKind::AudioInPlace,
             position: 1,
             port_count: 1,
         })
@@ -225,7 +225,7 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
         VerifyError::ProcessPortSize {
             at: op(&draft, N, 0),
             node: N,
-            port_kind: PortKind::EventMut,
+            port_kind: PortKind::EventInPlace,
             position: 0,
             expected: 6,
             found: 5,
@@ -391,7 +391,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         VerifyError::InPlaceSize {
             at: op(&narrow, N, 2),
             node: N,
-            port_kind: PortKind::AudioMut,
+            port_kind: PortKind::AudioInPlace,
             position: 0,
             input: 1,
             output: 2,
@@ -424,7 +424,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         VerifyError::WrongInput {
             at: op(&wrong, N, 3),
             node: N,
-            port_kind: PortKind::AudioMut,
+            port_kind: PortKind::AudioInPlace,
             position: 0,
             expected: Reading::Silence(2),
             found: Reading::Value(any_audio(2)),
@@ -611,7 +611,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
 fn beside(added: u32) -> (Topology, Draft) {
     let (s, _, _) = source();
     let z = Declaration::builder()
-        .event_mut(FixedRate::new(added).unwrap())
+        .event_in_place(FixedRate::new(added).unwrap())
         .build()
         .unwrap();
     let z_key = NodeKey::new(4);

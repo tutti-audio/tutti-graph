@@ -40,11 +40,11 @@ fn out(topology: &Topology, n: u64) -> Port<EventSource> {
         .event_outputs()
         .iter()
         .map(|(port, _)| EventSource::from(port));
-    let muts = declaration
-        .event_muts()
+    let in_place = declaration
+        .event_in_place()
         .iter()
         .map(|(port, _)| EventSource::from(port));
-    Port::new(key(n), outputs.chain(muts).next().unwrap())
+    Port::new(key(n), outputs.chain(in_place).next().unwrap())
 }
 
 /// The first event sink of node `n`: its first input, else its first in-place port.
@@ -54,11 +54,11 @@ fn input(topology: &Topology, n: u64) -> Port<EventSink> {
         .event_inputs()
         .iter()
         .map(|(port, ())| EventSink::from(port));
-    let muts = declaration
-        .event_muts()
+    let in_place = declaration
+        .event_in_place()
         .iter()
         .map(|(port, _)| EventSink::from(port));
-    Port::new(key(n), inputs.chain(muts).next().unwrap())
+    Port::new(key(n), inputs.chain(in_place).next().unwrap())
 }
 
 fn wire(topology: &mut Topology, from: u64, to: u64) {
@@ -79,7 +79,7 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
         .add_node(
             key(5),
             Declaration::builder()
-                .event_mut(FixedRate::new(4).unwrap())
+                .event_in_place(FixedRate::new(4).unwrap())
                 .build()
                 .unwrap(),
         )

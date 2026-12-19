@@ -10,18 +10,18 @@ fn rate(events: u32) -> FixedRate {
 }
 
 /// A node with two event inputs and one in-place event port that adds two events per window.
-fn two_inputs_and_a_mut() -> Declaration {
+fn two_inputs_and_an_in_place() -> Declaration {
     Declaration::builder()
         .event_input()
         .event_input()
-        .event_mut(rate(2))
+        .event_in_place(rate(2))
         .build()
         .unwrap()
 }
 
 #[test]
 fn a_relative_rate_is_its_constant_plus_each_factor_times_the_rate_of_its_input() {
-    let ports = two_inputs_and_a_mut();
+    let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
     let weighted = RelativeRate::new(rate(1)).plus(first, 2).plus(second, 3);
     let figure = weighted.apply(|sink| match sink {
@@ -48,13 +48,13 @@ fn a_fixed_rate_follows_no_input() {
 
 #[test]
 fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
-    let ports = two_inputs_and_a_mut();
+    let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let [edit] = ports.event_muts().indices().unwrap();
+    let [edit] = ports.event_in_place().indices().unwrap();
     let declaration = Declaration::builder()
         .event_input()
         .event_input()
-        .event_mut(rate(2))
+        .event_in_place(rate(2))
         .event_output(
             RelativeRate::new(FixedRate::ZERO)
                 .plus(first, 1)
@@ -67,7 +67,7 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     let arriving = |sink: EventSink| match sink {
         EventSink::Input(port) if port == first => Rate::new(5),
         EventSink::Input(_) => Rate::new(7),
-        EventSink::Mut(_) => Rate::new(11),
+        EventSink::InPlace(_) => Rate::new(11),
     };
     assert_eq!(
         declaration.event_rate(EventSource::Output(merged), arriving),
@@ -79,7 +79,7 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     );
     // The in-place port passes on what arrives at it and adds the two it states.
     assert_eq!(
-        declaration.event_rate(EventSource::Mut(edit), arriving),
+        declaration.event_rate(EventSource::InPlace(edit), arriving),
         Some(Rate::new(11 + 2))
     );
 }
@@ -92,7 +92,10 @@ fn the_rate_of_a_port_the_node_lacks_is_none() {
         .build()
         .unwrap();
     let [_, second] = wide.event_outputs().indices().unwrap();
-    let [edit] = two_inputs_and_a_mut().event_muts().indices().unwrap();
+    let [edit] = two_inputs_and_an_in_place()
+        .event_in_place()
+        .indices()
+        .unwrap();
     let narrow = Declaration::builder()
         .event_output(rate(1))
         .build()
@@ -102,16 +105,16 @@ fn the_rate_of_a_port_the_node_lacks_is_none() {
         None
     );
     assert_eq!(
-        narrow.event_rate(EventSource::Mut(edit), |_| Rate::ZERO),
+        narrow.event_rate(EventSource::InPlace(edit), |_| Rate::ZERO),
         None
     );
 }
 
 #[test]
 fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
-    let wide = two_inputs_and_a_mut();
+    let wide = two_inputs_and_an_in_place();
     let [_, second] = wide.event_inputs().indices().unwrap();
-    let [edit] = wide.event_muts().indices().unwrap();
+    let [edit] = wide.event_in_place().indices().unwrap();
     // The node below has one event input and no in-place port.
     let one_input = |rate: RelativeRate| {
         Declaration::builder()
@@ -132,7 +135,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
     assert!(matches!(
         one_input(RelativeRate::new(FixedRate::ZERO).plus(edit, 1)),
         Err(DeclarationError::UnknownRateInput {
-            input: EventSink::Mut(_),
+            input: EventSink::InPlace(_),
             ..
         })
     ));
@@ -140,7 +143,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
 
 #[test]
 fn a_rate_that_names_one_port_twice_is_refused_at_build_by_name() {
-    let ports = two_inputs_and_a_mut();
+    let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
     let refused = Declaration::builder()
         .event_input()
@@ -170,7 +173,7 @@ fn rate_arithmetic_stops_at_saturated() {
     assert!(Rate::SATURATED.saturating_add(Rate::new(1)).is_saturated());
     assert!(Rate::new(u64::MAX / 2).saturating_mul(3).is_saturated());
     assert!(!Rate::new(u64::MAX - 1).is_saturated());
-    let ports = two_inputs_and_a_mut();
+    let ports = two_inputs_and_an_in_place();
     let [first, _] = ports.event_inputs().indices().unwrap();
     let huge = RelativeRate::new(FixedRate::MAX).plus(first, u32::MAX);
     assert!(huge.apply(|_| Rate::new(u64::MAX / 4)).is_saturated());

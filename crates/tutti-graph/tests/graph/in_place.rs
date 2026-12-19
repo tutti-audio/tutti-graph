@@ -1,11 +1,11 @@
-//! In-place ports: an `AudioMut` or `EventMut` port is one occupant of the arena that the node reads
+//! In-place ports: an `AudioInPlace` or `EventInPlace` port is one occupant of the arena that the node reads
 //! and writes, an input another node still reads is copied first, and a render allocates nothing.
 
 use crate::nodes::EventSource as EventSourceNode;
 use crate::nodes::{
-    Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated, KeepFrom,
-    LatencyDelay, MutGain, Narrow, Recorder, RestDelayFx, RestGain, RestMutGain, RestPole,
-    RestSynth, Transpose, log, note,
+    Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated, IdleDelayFx,
+    IdleGain, IdleInPlaceGain, IdlePole, IdleSynth, InPlaceGain, KeepFrom, LatencyDelay, Narrow,
+    Recorder, Transpose, log, note,
 };
 use crate::rig::{Bits, audio_wire, event_wire, graph_f64, key, render_bits};
 use assert_no_alloc::assert_no_alloc;
@@ -65,11 +65,11 @@ fn ramp(scale: f64, at: u64, frames: usize) -> Vec<u64> {
 }
 
 #[test]
-fn an_audio_mut_gain_gives_the_same_bits_with_its_input_consumed_and_with_a_copy_of_it() {
+fn an_audio_in_place_gain_gives_the_same_bits_with_its_input_consumed_and_with_a_copy_of_it() {
     for workers in [0usize, 3] {
         let mut consumed = Rig::new(workers, 64);
         consumed.add(1, Counter(1.0));
-        consumed.add(2, MutGain(0.5));
+        consumed.add(2, InPlaceGain(0.5));
         consumed.output(10);
         consumed.wire(1, 2);
         consumed.wire(2, 10);
@@ -78,7 +78,7 @@ fn an_audio_mut_gain_gives_the_same_bits_with_its_input_consumed_and_with_a_copy
         // A second reader of the counter's value: the gain's input is still needed, so it gets a copy.
         let mut copied = Rig::new(workers, 64);
         copied.add(1, Counter(1.0));
-        copied.add(2, MutGain(0.5));
+        copied.add(2, InPlaceGain(0.5));
         copied.add(3, Gain(2.0));
         copied.output(10);
         copied.output(11);
@@ -111,7 +111,8 @@ fn three_notes() -> Vec<(usize, u32)> {
 }
 
 #[test]
-fn an_event_mut_transposer_gives_the_same_events_with_its_input_consumed_and_with_a_copy_of_it() {
+fn an_event_in_place_transposer_gives_the_same_events_with_its_input_consumed_and_with_a_copy_of_it()
+ {
     let render_all = |extra_reader: bool| {
         let mut rig = Rig::new(0, 32);
         let seen = log();
@@ -178,12 +179,12 @@ fn a_filter_keeps_the_exact_events_and_a_filter_then_a_transposer_chain_in_one_o
 }
 
 #[test]
-fn a_chain_of_ten_audio_mut_gains_multiplies_by_each_gain_at_any_participant_count() {
+fn a_chain_of_ten_audio_in_place_gains_multiplies_by_each_gain_at_any_participant_count() {
     for workers in [0usize, 3] {
         let mut rig = Rig::new(workers, 128);
         rig.add(1, Counter(1.0));
         for n in 2..=11 {
-            rig.add(n, MutGain(2.0));
+            rig.add(n, InPlaceGain(2.0));
         }
         rig.output(100);
         for n in 1..11 {
@@ -212,7 +213,7 @@ fn a_silent_input_is_zero_filled_in_the_occupant_and_never_read_stale() {
             calls: Calls::new(),
         },
     );
-    rig.add(2, MutGain(3.0));
+    rig.add(2, InPlaceGain(3.0));
     rig.output(10);
     rig.wire(1, 2);
     rig.wire(2, 10);
@@ -229,12 +230,12 @@ fn a_silent_input_is_zero_filled_in_the_occupant_and_never_read_stale() {
 }
 
 #[test]
-fn an_unwired_audio_mut_input_reads_silence_and_the_node_that_idles_is_skipped() {
+fn an_unwired_audio_in_place_input_reads_silence_and_the_node_that_idles_is_skipped() {
     let calls = Calls::new();
     let mut rig = Rig::new(0, 32);
     rig.add(
         1,
-        RestMutGain {
+        IdleInPlaceGain {
             g: 2.0,
             calls: calls.clone(),
         },
@@ -373,7 +374,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     let seen = log();
     // An in-place gain, a plain gain (so the in-place port gets a copy) and a latency on one counter.
     rig.add(1, Counter(1.0));
-    rig.add(2, MutGain(0.5));
+    rig.add(2, InPlaceGain(0.5));
     rig.add(3, Gain(2.0));
     rig.add(4, LatencyDelay(40));
     rig.output(100);
@@ -425,7 +426,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     );
     rig.add(
         302,
-        RestGain {
+        IdleGain {
             g: 2.0,
             work: 0,
             calls: Calls::new(),
@@ -435,7 +436,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     );
     rig.add(
         303,
-        RestPole {
+        IdlePole {
             a: 0.0625,
             b: 0.5,
             calls: Calls::new(),
@@ -444,7 +445,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     );
     rig.add(
         304,
-        RestDelayFx {
+        IdleDelayFx {
             len: 90,
             calls: Calls::new(),
             reports_idle: true,
@@ -461,7 +462,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delay_taps_and_skip
     );
     rig.add(
         307,
-        RestSynth {
+        IdleSynth {
             calls: Calls::new(),
             reports_idle: true,
         },

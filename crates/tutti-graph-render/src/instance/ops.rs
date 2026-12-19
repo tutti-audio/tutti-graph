@@ -116,7 +116,7 @@ impl<F: Float> Feeds<F> {
                 AudioSource::Output(output) => {
                     process.audio.outputs.get(output.position()).copied()
                 }
-                AudioSource::Mut(port) => process
+                AudioSource::InPlace(port) => process
                     .audio
                     .in_place
                     .get(port.position())
@@ -139,7 +139,7 @@ impl<F: Float> Feeds<F> {
                 EventSource::Output(output) => {
                     process.events.outputs.get(output.position()).copied()
                 }
-                EventSource::Mut(port) => process
+                EventSource::InPlace(port) => process
                     .events
                     .in_place
                     .get(port.position())

@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{
-    AudioMut, AudioSink, AudioSource, Declaration, EventMut, EventSink, EventSource, Rate,
+    AudioInPlace, AudioSink, AudioSource, Declaration, EventInPlace, EventSink, EventSource, Rate,
 };
 use tutti_graph_spec::{
     AudioLineSource, AudioSignal, Delay, EventRates, EventSignal, GenerationRange, GraphOutput,
@@ -234,7 +234,7 @@ impl Lowerer<'_> {
             })
             .collect();
         let in_place: Vec<_> = declaration
-            .audio_muts()
+            .audio_in_place()
             .iter()
             .map(|(port, map)| self.audio_in_place(group, node, port, map.channels()))
             .collect();
@@ -257,14 +257,14 @@ impl Lowerer<'_> {
         &mut self,
         group: usize,
         node: NodeKey,
-        port: AudioMut,
+        port: AudioInPlace,
         width: ChannelCount,
     ) -> InPlace<AudioSignal> {
-        let reading = self.audio_reading(group, Port::new(node, AudioSink::Mut(port)), width);
+        let reading = self.audio_reading(group, Port::new(node, AudioSink::InPlace(port)), width);
         let input = self.audio_value_of(group, reading, width);
         let output = self.new_audio(width);
         self.audio_source
-            .insert(Port::new(node, AudioSource::Mut(port)), output);
+            .insert(Port::new(node, AudioSource::InPlace(port)), output);
         InPlace { input, output }
     }
 
@@ -282,7 +282,7 @@ impl Lowerer<'_> {
             .map(|(port, ())| self.event_reading(group, Port::new(node, EventSink::Input(port))))
             .collect();
         let in_place: Vec<_> = declaration
-            .event_muts()
+            .event_in_place()
             .iter()
             .map(|(port, _)| self.event_in_place(group, node, port))
             .collect();
@@ -305,11 +305,11 @@ impl Lowerer<'_> {
         &mut self,
         group: usize,
         node: NodeKey,
-        port: EventMut,
+        port: EventInPlace,
     ) -> InPlace<EventSignal> {
-        let reading = self.event_reading(group, Port::new(node, EventSink::Mut(port)));
+        let reading = self.event_reading(group, Port::new(node, EventSink::InPlace(port)));
         let input = self.event_value_of(group, reading);
-        let source = Port::new(node, EventSource::Mut(port));
+        let source = Port::new(node, EventSource::InPlace(port));
         let output = self.new_event(self.source_rate(source));
         self.event_source.insert(source, output);
         InPlace { input, output }

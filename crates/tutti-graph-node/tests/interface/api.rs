@@ -65,12 +65,12 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
             "audio_input",
             "audio_output",
             "audio_block",
-            "audio_mut",
+            "audio_in_place",
             "event_input",
             "event_output",
-            "event_mut",
+            "event_in_place",
             "audio_input_is_silent",
-            "audio_mut_is_silent",
+            "audio_in_place_is_silent",
             "silence_audio_output",
             "report_idle"
         ])
@@ -95,8 +95,8 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_audio_output",
             "push_event_input",
             "push_event_output",
-            "push_audio_mut",
-            "push_event_mut",
+            "push_audio_in_place",
+            "push_event_in_place",
             "audio_outputs_silent",
             "idle_reported"
         ])

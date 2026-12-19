@@ -236,17 +236,17 @@ fn an_in_place_event_port_whose_input_another_node_reads_changes_a_copy() {
     let mut rig = Rig::new(0);
     let from = source(&mut rig, 1, 2, vec![(2, 7)]);
     let declaration = declare()
-        .event_mut(FixedRate::new(1).unwrap())
+        .event_in_place(FixedRate::new(1).unwrap())
         .audio_output(ChannelMap::STEREO)
         .build()
         .unwrap();
-    let [port] = declaration.event_muts().indices().unwrap();
+    let [port] = declaration.event_in_place().indices().unwrap();
     let [audio] = declaration.audio_outputs().indices().unwrap();
     let changer = rig.add(
         2,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            let mut events = io.event_mut(port);
+            let mut events = io.event_in_place(port);
             let _ = events.push(tagged(5, 8));
             let count = events.len() as f32;
             let (_, mut outputs) = io.audio();
@@ -280,17 +280,17 @@ fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count(
         let output = rig.output(9, ChannelMap::STEREO);
         rig.audio(out, output);
         let declaration = declare()
-            .event_mut(FixedRate::new(1).unwrap())
+            .event_in_place(FixedRate::new(1).unwrap())
             .audio_output(ChannelMap::STEREO)
             .build()
             .unwrap();
-        let [port] = declaration.event_muts().indices().unwrap();
+        let [port] = declaration.event_in_place().indices().unwrap();
         let [audio] = declaration.audio_outputs().indices().unwrap();
         let idling = rig.add(
             4,
             declaration,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-                let count = io.event_mut(port).len() as f32;
+                let count = io.event_in_place(port).len() as f32;
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(audio).plane_mut(0).fill(count);
                 outputs.get_mut(audio).plane_mut(1).fill(-count);

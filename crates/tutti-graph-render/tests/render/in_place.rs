@@ -4,20 +4,20 @@
 use crate::rig::{BLOCK, FnProcessor, Rig, declare};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
-use tutti_graph_node::{AudioMut, FixedRate, Io};
+use tutti_graph_node::{AudioInPlace, FixedRate, Io};
 use tutti_graph_spec::{NodeKey, Port};
 use tutti_ump::Ump;
 use tutti_units::Samples;
 
 /// A node with one mono in-place audio port that adds `1.0` to each sample.
-fn add_one(rig: &mut Rig, key: u64) -> Port<AudioMut> {
-    let declaration = declare().audio_mut(ChannelMap::MONO).build().unwrap();
-    let [port] = declaration.audio_muts().indices().unwrap();
+fn add_one(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
+    let declaration = declare().audio_in_place(ChannelMap::MONO).build().unwrap();
+    let [port] = declaration.audio_in_place().indices().unwrap();
     let node = rig.add(
         key,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            for sample in io.audio_mut(port).plane_mut(0) {
+            for sample in io.audio_in_place(port).plane_mut(0) {
                 *sample += 1.0;
             }
         }),
@@ -88,17 +88,17 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
     );
     // The node adds one event of its own to what it holds, and writes how many it holds as audio.
     let declaration = declare()
-        .event_mut(FixedRate::new(1).unwrap())
+        .event_in_place(FixedRate::new(1).unwrap())
         .audio_output(ChannelMap::MONO)
         .build()
         .unwrap();
-    let [port] = declaration.event_muts().indices().unwrap();
+    let [port] = declaration.event_in_place().indices().unwrap();
     let [audio] = declaration.audio_outputs().indices().unwrap();
     let node = rig.add(
         2,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            let mut events = io.event_mut(port);
+            let mut events = io.event_in_place(port);
             let _ = events.push(Timed {
                 offset: Samples::new(5),
                 value: Ump::masked([8, 0, 0, 0]),
@@ -136,13 +136,13 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
         }),
     );
     // A node that adds 1.0 in place and reports idle after each call.
-    let declaration = declare().audio_mut(ChannelMap::MONO).build().unwrap();
-    let [port] = declaration.audio_muts().indices().unwrap();
+    let declaration = declare().audio_in_place(ChannelMap::MONO).build().unwrap();
+    let [port] = declaration.audio_in_place().indices().unwrap();
     let node = rig.add(
         2,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            for sample in io.audio_mut(port).plane_mut(0) {
+            for sample in io.audio_in_place(port).plane_mut(0) {
                 *sample += 1.0;
             }
             io.report_idle();

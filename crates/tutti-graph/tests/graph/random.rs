@@ -2,7 +2,7 @@
 //! events every recorder sees do not depend on the number of threads.
 
 use crate::nodes::{
-    Chord, Counter, EventList, Gain, KeepFrom, LatencyDelay, Log, MutGain, Recorder, Transpose,
+    Chord, Counter, EventList, Gain, InPlaceGain, KeepFrom, LatencyDelay, Log, Recorder, Transpose,
     log, note,
 };
 use crate::rig::{Rng, audio_sink, audio_source, event_sink, event_source, graph_f64};
@@ -20,8 +20,8 @@ enum Kind {
     Counter(f64),
     Gain(f64),
     Latency(usize),
-    /// An in-place gain: an `AudioMut` port.
-    MutGain(f64),
+    /// An in-place gain: an `AudioInPlace` port.
+    InPlaceGain(f64),
 }
 
 struct Spec {
@@ -43,8 +43,8 @@ fn random_spec(seed: u64) -> Spec {
         } else {
             let kind = match rng.below(4) {
                 0 => Kind::Gain([1.0, 2.0, 0.5][rng.below(3) as usize]),
-                1 => Kind::MutGain([1.0, 2.0, 0.5][rng.below(3) as usize]),
-                2 => Kind::MutGain([4.0, 0.25][rng.below(2) as usize]),
+                1 => Kind::InPlaceGain([1.0, 2.0, 0.5][rng.below(3) as usize]),
+                2 => Kind::InPlaceGain([4.0, 0.25][rng.below(2) as usize]),
                 _ => Kind::Latency(1 + rng.below(200) as usize),
             };
             kinds.insert(key, kind);
@@ -82,7 +82,7 @@ fn build(spec: &Spec, workers: usize) -> (Graph<f64>, Renderer<f64>, i64) {
             Kind::Counter(s) => Box::new(Counter(*s)),
             Kind::Gain(g) => Box::new(Gain(*g)),
             Kind::Latency(l) => Box::new(LatencyDelay(*l)),
-            Kind::MutGain(g) => Box::new(MutGain(*g)),
+            Kind::InPlaceGain(g) => Box::new(InPlaceGain(*g)),
         };
         let declaration = graph.add(NodeKey::new(*key), node).unwrap();
         declarations.insert(*key, declaration);
@@ -122,7 +122,7 @@ fn ideal(spec: &Spec, n: u64, tau: i64) -> f64 {
     };
     match spec.kinds.get(&n) {
         Some(Kind::Counter(s)) => s * (tau as f64 + 1.0),
-        Some(Kind::Gain(g) | Kind::MutGain(g)) => g * sum(),
+        Some(Kind::Gain(g) | Kind::InPlaceGain(g)) => g * sum(),
         Some(Kind::Latency(_)) | None => sum(),
     }
 }
@@ -413,7 +413,7 @@ fn edited_ideal(
                 s * ((tau - start) as f64 + 1.0)
             }
         }
-        Some(Kind::Gain(g) | Kind::MutGain(g)) => g * sum(),
+        Some(Kind::Gain(g) | Kind::InPlaceGain(g)) => g * sum(),
         Some(Kind::Latency(_)) | None => sum(),
     }
 }

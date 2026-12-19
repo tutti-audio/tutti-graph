@@ -24,10 +24,10 @@ fn with_ports(kind: PortKind, count: usize) -> DeclarationBuilder {
     (0..count).fold(Declaration::builder(), |chain, _| match kind {
         PortKind::AudioInput => chain.audio_input(ChannelMap::MONO),
         PortKind::AudioOutput => chain.audio_output(ChannelMap::MONO),
-        PortKind::AudioMut => chain.audio_mut(ChannelMap::MONO),
+        PortKind::AudioInPlace => chain.audio_in_place(ChannelMap::MONO),
         PortKind::EventInput => chain.event_input(),
         PortKind::EventOutput => chain.event_output(capacity()),
-        PortKind::EventMut => chain.event_mut(FixedRate::ZERO),
+        PortKind::EventInPlace => chain.event_in_place(FixedRate::ZERO),
     })
 }
 
@@ -38,10 +38,10 @@ fn max_ports_per_kind_build_and_one_more_is_refused() {
         let len = match kind {
             PortKind::AudioInput => full.audio_inputs().len(),
             PortKind::AudioOutput => full.audio_outputs().len(),
-            PortKind::AudioMut => full.audio_muts().len(),
+            PortKind::AudioInPlace => full.audio_in_place().len(),
             PortKind::EventInput => full.event_inputs().len(),
             PortKind::EventOutput => full.event_outputs().len(),
-            PortKind::EventMut => full.event_muts().len(),
+            PortKind::EventInPlace => full.event_in_place().len(),
         };
         assert_eq!(len, MAX_PORTS_PER_KIND, "{kind}");
         assert_eq!(
@@ -302,13 +302,13 @@ fn a_port_index_prints_its_kind_and_position() {
     assert_eq!(event_input.to_string(), "event input 0");
     assert_eq!(event_output.to_string(), "event output 0");
     let in_place = Declaration::builder()
-        .audio_mut(ChannelMap::MONO)
-        .event_mut(FixedRate::ZERO)
-        .event_mut(FixedRate::ZERO)
+        .audio_in_place(ChannelMap::MONO)
+        .event_in_place(FixedRate::ZERO)
+        .event_in_place(FixedRate::ZERO)
         .build()
         .unwrap();
-    let [audio] = in_place.audio_muts().indices().unwrap();
-    let [_, events] = in_place.event_muts().indices().unwrap();
+    let [audio] = in_place.audio_in_place().indices().unwrap();
+    let [_, events] = in_place.event_in_place().indices().unwrap();
     assert_eq!(audio.to_string(), "in-place audio 0");
     assert_eq!(events.to_string(), "in-place event 1");
 }

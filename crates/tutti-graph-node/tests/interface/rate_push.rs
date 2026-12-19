@@ -7,8 +7,8 @@ use tutti_buffers::Float;
 use tutti_events::{PushError, Timed};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, Declaration, EventMut, EventOutput, FixedRate, Io, OutputFrame, Processor,
-    RenderMode,
+    Alignment, Arrival, Declaration, EventInPlace, EventOutput, FixedRate, Io, OutputFrame,
+    Processor, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
@@ -114,14 +114,14 @@ fn an_event_a_whole_window_after_the_oldest_is_taken_and_one_frame_less_is_not()
 
 /// Pushes at the given offsets into an in-place port.
 struct Adder {
-    port: EventMut,
+    port: EventInPlace,
     offsets: Vec<usize>,
     taken: Answers,
 }
 
 impl<F: Float> Processor<F> for Adder {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-        let mut events = io.event_mut(self.port);
+        let mut events = io.event_in_place(self.port);
         for &offset in &self.offsets {
             let taken = events.push(at(offset)).is_ok();
             self.taken.lock().unwrap().push(taken);
@@ -135,10 +135,10 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     // adds 1: a rate of 65. Holding 64 input events, the node's first push is taken and its second
     // is refused by the rate, which counts it; uncounted, the input would leave the rate room.
     let declaration = Declaration::builder()
-        .event_mut(FixedRate::new(1).unwrap())
+        .event_in_place(FixedRate::new(1).unwrap())
         .build()
         .unwrap();
-    let [port] = declaration.event_muts().indices().unwrap();
+    let [port] = declaration.event_in_place().indices().unwrap();
     let taken = Answers::default();
     let node = Adder {
         port,
@@ -147,7 +147,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     };
     let mut rig = NodeRig::<f32>::new(declaration, Box::new(node), config(RenderMode::Realtime));
     {
-        let mut events = rig.event_mut(port).events_mut(Samples::new(64));
+        let mut events = rig.event_in_place(port).events_mut(Samples::new(64));
         for offset in 0..64 {
             events.push(at(offset)).unwrap();
         }
@@ -164,10 +164,10 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
 #[test]
 fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     let declaration = Declaration::builder()
-        .event_mut(FixedRate::new(1).unwrap())
+        .event_in_place(FixedRate::new(1).unwrap())
         .build()
         .unwrap();
-    let [port] = declaration.event_muts().indices().unwrap();
+    let [port] = declaration.event_in_place().indices().unwrap();
     // A rate of 2 with one event stored: after the first `Io` counts it, one push is left, and a second
     // `Io` over the same table leaves it so.
     let mut state = tutti_graph_node::EventPortState::new(
@@ -180,11 +180,11 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     state.set_len(1);
     let mut slots = vec![at(0); 3];
     let mut views = tutti_graph_node::PortViews::<f32>::new();
-    views.push_event_mut(&mut slots, &mut state).unwrap();
+    views.push_event_in_place(&mut slots, &mut state).unwrap();
     let first = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
     let _ = first.block_frames();
     let mut io = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
-    let mut events = io.event_mut(port);
+    let mut events = io.event_in_place(port);
     assert!(events.push(at(1)).is_ok());
     assert!(matches!(events.push(at(2)), Err(PushError::Full(_))));
 }

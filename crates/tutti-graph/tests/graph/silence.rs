@@ -4,8 +4,8 @@
 #[cfg(debug_assertions)]
 use crate::nodes::Sloppy;
 use crate::nodes::{
-    AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, LatencyDelay, NegativeZero, RAMP,
-    RestDelayFx, RestGain, RestPole, RestSynth,
+    AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, IdleDelayFx, IdleGain, IdlePole,
+    IdleSynth, LatencyDelay, NegativeZero, RAMP,
 };
 use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
 use std::collections::BTreeMap;
@@ -204,7 +204,7 @@ fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly(
     );
     h.add(
         2,
-        RestSynth {
+        IdleSynth {
             calls: synth.clone(),
             reports_idle: true,
         },
@@ -349,14 +349,14 @@ mod payoff {
         for i in 0..CHAINS {
             h.add(
                 100 + i,
-                RestSynth {
+                IdleSynth {
                     calls: synths.clone(),
                     reports_idle,
                 },
             );
             h.add(
                 200 + i,
-                RestGain {
+                IdleGain {
                     g: 0.5,
                     work: 0,
                     calls: effects.clone(),
@@ -432,9 +432,9 @@ mod random {
         Synth(u64),
         Gain(f64),
         Latency(usize),
-        RestGain(f64),
-        RestPole(f64),
-        RestDelay(usize),
+        IdleGain(f64),
+        IdlePole(f64),
+        IdleDelay(usize),
     }
 
     struct Spec {
@@ -476,9 +476,9 @@ mod random {
                 let kind = match rng.below(6) {
                     0 => Kind::Gain([1.0, 2.0, 0.5, -1.5][rng.below(4) as usize]),
                     1 => Kind::Latency(1 + rng.below(150) as usize),
-                    2 | 3 => Kind::RestGain([1.0, -2.0, 0.25][rng.below(3) as usize]),
-                    4 => Kind::RestPole([0.25, 0.5, 0.0625][rng.below(3) as usize]),
-                    _ => Kind::RestDelay(1 + rng.below(150) as usize),
+                    2 | 3 => Kind::IdleGain([1.0, -2.0, 0.25][rng.below(3) as usize]),
+                    4 => Kind::IdlePole([0.25, 0.5, 0.0625][rng.below(3) as usize]),
+                    _ => Kind::IdleDelay(1 + rng.below(150) as usize),
                 };
                 kinds.insert(at, kind);
                 let count = 1 + rng.below(3);
@@ -522,7 +522,7 @@ mod random {
                 Kind::Synth(p) => {
                     h.add(
                         at,
-                        RestSynth {
+                        IdleSynth {
                             calls: Calls::new(),
                             reports_idle,
                         },
@@ -539,9 +539,9 @@ mod random {
                 }
                 Kind::Gain(g) => h.add(at, Gain(*g)),
                 Kind::Latency(l) => h.add(at, LatencyDelay(*l)),
-                Kind::RestGain(g) => h.add(
+                Kind::IdleGain(g) => h.add(
                     at,
-                    RestGain {
+                    IdleGain {
                         g: *g,
                         work: 0,
                         calls: Calls::new(),
@@ -549,18 +549,18 @@ mod random {
                         reports_idle,
                     },
                 ),
-                Kind::RestPole(a) => h.add(
+                Kind::IdlePole(a) => h.add(
                     at,
-                    RestPole {
+                    IdlePole {
                         a: *a,
                         b: 0.5,
                         calls: Calls::new(),
                         reports_idle,
                     },
                 ),
-                Kind::RestDelay(l) => h.add(
+                Kind::IdleDelay(l) => h.add(
                     at,
-                    RestDelayFx {
+                    IdleDelayFx {
                         len: *l,
                         calls: Calls::new(),
                         reports_idle,
@@ -617,7 +617,7 @@ mod random {
                     }
                 }
             }
-            // Rest is invisible: the nodes that never report it are called in every block, skip nothing and render the
+            // Idling is invisible: the nodes that never report it are called in every block, skip nothing and render the
             // same bits as the nodes that do.
             let mut called = build(&spec, 0, false);
             let got: Vec<Bits> = sizes.iter().map(|&n| called.render(n)).collect();

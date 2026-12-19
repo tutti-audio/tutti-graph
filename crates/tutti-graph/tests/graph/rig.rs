@@ -154,7 +154,7 @@ pub(crate) fn audio_source(key: NodeKey, declaration: &Declaration) -> Port<Audi
     match declaration.audio_outputs().indices::<1>() {
         Ok([out]) => Port::new(key, out.into()),
         Err(_) => {
-            let [port] = declaration.audio_muts().indices().unwrap();
+            let [port] = declaration.audio_in_place().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -165,7 +165,7 @@ pub(crate) fn audio_sink(key: NodeKey, declaration: &Declaration) -> Port<AudioS
     match declaration.audio_inputs().indices::<1>() {
         Ok([input]) => Port::new(key, input.into()),
         Err(_) => {
-            let [port] = declaration.audio_muts().indices().unwrap();
+            let [port] = declaration.audio_in_place().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -176,7 +176,7 @@ pub(crate) fn event_source(key: NodeKey, declaration: &Declaration) -> Port<Even
     match declaration.event_outputs().indices::<1>() {
         Ok([out]) => Port::new(key, out.into()),
         Err(_) => {
-            let [port] = declaration.event_muts().indices().unwrap();
+            let [port] = declaration.event_in_place().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -187,7 +187,7 @@ pub(crate) fn event_sink(key: NodeKey, declaration: &Declaration) -> Port<EventS
     match declaration.event_inputs().indices::<1>() {
         Ok([input]) => Port::new(key, input.into()),
         Err(_) => {
-            let [port] = declaration.event_muts().indices().unwrap();
+            let [port] = declaration.event_in_place().indices().unwrap();
             Port::new(key, port.into())
         }
     }
