@@ -24,6 +24,7 @@ use tutti_rt_log::{LevelFilter, Lost, MaxLevel, Receiver, Record};
 /// It is `Send` and `Sync`, so it can live on another thread than the graph, or be shared with
 /// another.
 #[derive(Debug)]
+#[must_use = "a drain nobody drains drops what nodes log once its ring is full"]
 pub struct LogDrain {
     /// Each ring's reader, in a cell that makes the drain `Sync`: only `&mut self` reaches it.
     receivers: Box<[ExclusiveCell<Receiver>]>,
