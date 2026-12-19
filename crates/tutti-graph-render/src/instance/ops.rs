@@ -15,8 +15,8 @@ use tutti_graph_node::{
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
-    AudioLineSource, AudioSignal, Draft, EventSignal, NodeKey, Operation, Plan, Process, Task,
-    ValueId,
+    AudioLineSource, AudioSignal, Draft, EventSignal, NodeKey, Operation, Plan, Port, Process,
+    Task, ValueId,
 };
 use tutti_rt_seqlock::Generation;
 
@@ -74,11 +74,25 @@ impl<F: Float> Feeds<F> {
             audio: BTreeMap::new(),
             events: BTreeMap::new(),
         };
+        // The lines of each node, found once: a process looks up its own and searches no other.
+        let mut audio_of: BTreeMap<NodeKey, Vec<(Port<AudioSource>, &LineRef<AudioRing<F>>)>> =
+            BTreeMap::new();
+        for (source, line) in &lines.audio {
+            if let AudioLineSource::Source(port) = source {
+                audio_of.entry(port.node).or_default().push((*port, line));
+            }
+        }
+        let mut events_of: BTreeMap<NodeKey, Vec<(Port<EventSource>, &LineRef<EventList>)>> =
+            BTreeMap::new();
+        for (port, line) in &lines.events {
+            events_of.entry(port.node).or_default().push((*port, line));
+        }
         for (_, operation) in draft.tasks.operations() {
             match operation {
                 Operation::Process(process) => {
-                    feeds.add_audio_of(process, lines);
-                    feeds.add_events_of(process, lines);
+                    let node = &process.node;
+                    feeds.add_audio_of(process, audio_of.get(node).map_or(&[], Vec::as_slice));
+                    feeds.add_events_of(process, events_of.get(node).map_or(&[], Vec::as_slice));
                 }
                 Operation::SumAudio(sum) => {
                     if let Some(line) = lines.audio.get(&AudioLineSource::Output(sum.port.node)) {
@@ -92,14 +106,12 @@ impl<F: Float> Feeds<F> {
     }
 
     /// Feeds each audio line whose source is a port of `process` from the value the port writes.
-    pub(super) fn add_audio_of(&mut self, process: &Process, lines: &Lines<F>) {
-        for (source, line) in &lines.audio {
-            let AudioLineSource::Source(port) = source else {
-                continue;
-            };
-            if port.node != process.node {
-                continue;
-            }
+    pub(super) fn add_audio_of(
+        &mut self,
+        process: &Process,
+        lines: &[(Port<AudioSource>, &LineRef<AudioRing<F>>)],
+    ) {
+        for &(port, line) in lines {
             let value = match port.index {
                 AudioSource::Output(output) => {
                     process.audio.outputs.get(output.position()).copied()
@@ -117,11 +129,12 @@ impl<F: Float> Feeds<F> {
     /// Feeds each event line whose source is a port of `process` from the value the port writes. A
     /// node added under the key of a removed one may lack the port: the line is then fed by
     /// nothing, and its retired wires empty it.
-    pub(super) fn add_events_of(&mut self, process: &Process, lines: &Lines<F>) {
-        for (port, line) in &lines.events {
-            if port.node != process.node {
-                continue;
-            }
+    pub(super) fn add_events_of(
+        &mut self,
+        process: &Process,
+        lines: &[(Port<EventSource>, &LineRef<EventList>)],
+    ) {
+        for &(port, line) in lines {
             let value = match port.index {
                 EventSource::Output(output) => {
                     process.events.outputs.get(output.position()).copied()
