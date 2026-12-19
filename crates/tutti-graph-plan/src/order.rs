@@ -1,28 +1,29 @@
 //! Ordering: the edges between tasks and their priorities.
 
-use crate::reach::{Reach, topological_order};
-use crate::strategy::Order;
+use crate::reach::Reach;
+use crate::strategy::{Order, Ordered};
 use crate::tasks::Dependencies;
 use crate::weights::Weights;
 use std::collections::BTreeSet;
 use tutti_graph_spec::{Placed, Priority, Task, TaskGraph};
 
-/// A task graph of `tasks` whose edges are `successors` (indices into `tasks`) and whose priority is `priority`. The tasks
-/// are pushed in a topological order, so the numbers of the graph follow it.
+/// A task graph of `tasks` whose edges are `successors` (indices into `tasks`, every edge leading to a higher index)
+/// and whose priority is `priority`. The tasks keep their numbers.
 fn assemble(tasks: Vec<Task>, successors: &[Vec<usize>], priority: Vec<Priority>) -> TaskGraph {
-    let order = topological_order(successors);
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); tasks.len()];
     for (from, list) in successors.iter().enumerate() {
         for &to in list {
             before[to].push(from);
         }
     }
+    let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
     TaskGraph::build(|topology| {
-        let mut placed: Vec<Option<Placed<'_>>> = vec![None; tasks.len()];
-        for &task in &order {
-            // Every predecessor comes earlier in a topological order, so it is placed.
-            let after = before[task].iter().filter_map(|&from| placed[from]);
-            placed[task] = Some(topology.push(tasks[task].clone(), priority[task], after));
+        let mut placed: Vec<Placed<'_>> = Vec::with_capacity(tasks.len());
+        for (at, slot) in tasks.iter_mut().enumerate() {
+            // Every predecessor has a lower index, so it is placed.
+            let after = before[at].iter().map(|&from| placed[from]);
+            let task = slot.take().expect("each task once");
+            placed.push(topology.push(task, priority[at], after));
         }
     })
 }
@@ -68,24 +69,17 @@ pub fn b_levels(tasks: &TaskGraph, weights: &Weights) -> Vec<u128> {
 pub struct CriticalPath;
 
 impl Order for CriticalPath {
-    fn order(&self, dependencies: Dependencies, weights: &Weights) -> TaskGraph {
+    fn order(&self, dependencies: Dependencies, reach: &Reach, weights: &Weights) -> Ordered {
         let Dependencies { tasks, successors } = dependencies;
         let count = tasks.len();
-        let topological = topological_order(&successors);
-        let reach = Reach::new(&successors, &topological);
-        let mut position = vec![0usize; count];
-        for (at, &task) in topological.iter().enumerate() {
-            position[task] = at;
-        }
         // An edge is implied when another successor of its source leads to its target. A successor that
-        // another leads to comes later in the topological order, so one pass in that order finds them.
+        // another leads to has a higher number, so one pass in that order finds them.
         let mut reduced: Vec<Vec<usize>> = Vec::with_capacity(count);
+        let mut covered = vec![0u64; reach.words()];
         for list in &successors {
-            let mut by_position = list.clone();
-            by_position.sort_unstable_by_key(|&task| position[task]);
-            let mut covered = vec![0u64; count.div_ceil(64)];
+            covered.fill(0);
             let mut kept = Vec::new();
-            for to in by_position {
+            for &to in list {
                 if covered[to / 64] >> (to % 64) & 1 == 1 {
                     continue;
                 }
@@ -94,12 +88,11 @@ impl Order for CriticalPath {
                     *word |= bits;
                 }
             }
-            kept.sort_unstable();
             reduced.push(kept);
         }
         // The b-level: the weight of the task and of the heaviest path after it.
         let mut b_level = vec![0u128; count];
-        for &task in topological.iter().rev() {
+        for task in (0..count).rev() {
             let after = reduced[task]
                 .iter()
                 .map(|&to| b_level[to])
@@ -108,7 +101,7 @@ impl Order for CriticalPath {
             b_level[task] = weights.task_weight_nanos(&tasks[task]) + after;
         }
         let priority = dense_ranks(&b_level);
-        assemble(tasks, &reduced, priority)
+        Ordered::kept(assemble(tasks, &reduced, priority))
     }
 }
 
@@ -121,12 +114,12 @@ impl Order for CriticalPath {
 pub struct StageLayers;
 
 impl Order for StageLayers {
-    fn order(&self, dependencies: Dependencies, weights: &Weights) -> TaskGraph {
+    fn order(&self, dependencies: Dependencies, _: &Reach, weights: &Weights) -> Ordered {
         let Dependencies { tasks, successors } = dependencies;
         let count = tasks.len();
-        let topological = topological_order(&successors);
+        // Every edge leads to a higher number, so one pass in number order finds each longest path.
         let mut layer = vec![0usize; count];
-        for &task in &topological {
+        for task in 0..count {
             for &to in &successors[task] {
                 layer[to] = layer[to].max(layer[task] + 1);
             }
@@ -170,6 +163,9 @@ impl Order for StageLayers {
             .iter()
             .map(|&task| slots[task].take().expect("each task once"))
             .collect();
-        assemble(tasks, &edges, priority)
+        Ordered {
+            graph: assemble(tasks, &edges, priority),
+            renumbering: Some(new_id),
+        }
     }
 }

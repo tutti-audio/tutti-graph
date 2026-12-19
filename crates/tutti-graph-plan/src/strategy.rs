@@ -7,6 +7,7 @@
 //! output.
 
 use crate::lower::Lowered;
+use crate::reach::Reach;
 use crate::tasks::{Dependencies, GroupEdges};
 use crate::weights::Weights;
 use core::fmt::Debug;
@@ -21,9 +22,33 @@ pub trait Cluster: Debug + Send + Sync {
 
 /// Decides the order between tasks and their priorities.
 pub trait Order: Debug + Send + Sync {
-    /// The task graph of `dependencies`: the same tasks (in any order), with edges that put every dependency in
-    /// order, the count of predecessors of each task, and a priority for each.
-    fn order(&self, dependencies: Dependencies, weights: &Weights) -> TaskGraph;
+    /// The task graph of `dependencies`: the same tasks (in any order), with edges that put
+    /// every dependency in order, the count of predecessors of each task, and a priority for each. `reach` is the
+    /// reachability of `dependencies`, which the compiler builds once and gives, renumbered as the order says,
+    /// to the [`Place`] strategy.
+    fn order(&self, dependencies: Dependencies, reach: &Reach, weights: &Weights) -> Ordered;
+}
+
+/// What an [`Order`] strategy makes: the task graph, and how its tasks are numbered against the dependencies.
+#[derive(Clone, Debug)]
+pub struct Ordered {
+    /// The task graph.
+    pub graph: TaskGraph,
+    /// The number in `graph` of each task of the dependencies, or `None` when `graph` numbers its tasks as the
+    /// dependencies do. The compiler uses it to hand the [`Place`] strategy the one reachability, in the numbering
+    /// of `graph`.
+    pub renumbering: Option<Vec<usize>>,
+}
+
+impl Ordered {
+    /// A `graph` numbered as the dependencies are.
+    #[must_use]
+    pub const fn kept(graph: TaskGraph) -> Self {
+        Self {
+            graph,
+            renumbering: None,
+        }
+    }
 }
 
 /// What a [`Place`] strategy is given.
@@ -33,6 +58,8 @@ pub struct PlaceInput<'a> {
     pub lowered: &'a Lowered,
     /// The task graph the values are placed against.
     pub tasks: &'a TaskGraph,
+    /// The reachability between the tasks, numbered as `tasks` numbers them.
+    pub reach: &'a Reach,
 }
 
 /// Puts every value in an arena.

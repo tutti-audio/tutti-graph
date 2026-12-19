@@ -348,17 +348,17 @@ pub struct BestFit;
 impl Place for BestFit {
     fn place(&self, input: &PlaceInput<'_>) -> Storage {
         let (audio, events, pinned) = lengths(input);
-        let reach = Reach::from_tasks(input.tasks);
+        let reach = input.reach;
         let (audio_offsets, audio_len) = place_values::<AudioSignal>(
             input.tasks,
             values_of::<AudioSignal>(input.tasks, &audio, &pinned),
-            &reach,
+            reach,
         );
         let none = vec![false; events.len()];
         let (event_offsets, event_len) = place_values::<EventSignal>(
             input.tasks,
             values_of::<EventSignal>(input.tasks, &events, &none),
-            &reach,
+            reach,
         );
         Storage::new(
             arena(audio_len, audio_offsets),

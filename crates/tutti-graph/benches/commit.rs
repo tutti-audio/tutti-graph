@@ -10,7 +10,7 @@ const FRAMES: usize = 64;
 
 fn commit(c: &mut Criterion) {
     let mut group = c.benchmark_group("commit/dag_events");
-    for nodes in [100, 1000] {
+    for nodes in [100, 1000, 5000] {
         let mut rig = Rig::new(Shape::DagEvents, nodes, FRAMES, 0);
         group.bench_function(BenchmarkId::from_parameter(format!("n{nodes}")), |b| {
             b.iter_custom(|iters| {

@@ -45,41 +45,36 @@ pub(crate) fn topological_order(successors: &[Vec<usize>]) -> Vec<usize> {
     order
 }
 
-/// The tasks reachable from each task by one edge or more.
-pub(crate) struct Reach {
+/// The tasks reachable from each task by one edge or more, one bit for each pair.
+///
+/// A compile builds it once, over the [`Dependencies`](crate::Dependencies) of the program, and gives the
+/// same one to its [`Order`](crate::Order) and its [`Place`](crate::Place): the transitive reduction an order
+/// keeps leaves what a task reaches unchanged. Tasks are numbered as the dependencies number them, and an
+/// order keeps that numbering.
+#[derive(Clone, Debug)]
+pub struct Reach {
     words_per_row: usize,
     bits: Vec<u64>,
 }
 
 impl Reach {
-    /// The reachability of `successors`, given a topological `order` of them.
-    pub(crate) fn new(successors: &[Vec<usize>], order: &[usize]) -> Self {
-        Self::walk(successors.len(), order.iter().rev().copied(), |task| {
-            successors[task].iter().copied()
-        })
-    }
-
-    /// The reachability of the edges of `tasks`, walked from the last task back.
-    pub(crate) fn from_tasks(tasks: &TaskGraph) -> Self {
-        Self::walk(tasks.len(), (0..tasks.len()).rev(), |task| {
-            successors(tasks, task)
-        })
-    }
-
-    /// The reachability of `count` tasks, taken so that each comes after every task it leads to.
-    fn walk<I: Iterator<Item = usize>>(
-        count: usize,
-        last_first: impl Iterator<Item = usize>,
-        successors: impl Fn(usize) -> I,
-    ) -> Self {
+    /// The reachability of `successors`, whose every edge leads to a higher index.
+    ///
+    /// # Panics
+    ///
+    /// If an edge leads to the same task or a lower one: the compiler's own edges never do.
+    #[must_use]
+    pub fn new(successors: &[Vec<usize>]) -> Self {
+        let count = successors.len();
         let words_per_row = count.div_ceil(64);
         let mut reach = Self {
             words_per_row,
             bits: vec![0; count * words_per_row],
         };
-        for task in last_first {
+        for task in (0..count).rev() {
             let row = task * words_per_row;
-            for to in successors(task) {
+            for &to in &successors[task] {
+                assert!(to > task, "the task edges lead forward");
                 let other = to * words_per_row;
                 for word in 0..words_per_row {
                     let bits = reach.bits[other + word];
@@ -91,13 +86,37 @@ impl Reach {
         reach
     }
 
+    /// The same reachability with task `task` renamed `number[task]`, `number` being a permutation.
+    #[must_use]
+    pub fn renumbered(&self, number: &[usize]) -> Self {
+        let mut renamed = Self {
+            words_per_row: self.words_per_row,
+            bits: vec![0; self.bits.len()],
+        };
+        for (from, &renamed_from) in number.iter().enumerate() {
+            let row = renamed_from * self.words_per_row;
+            for (at, &word) in self.row(from).iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let to = at * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let target = number[to];
+                    renamed.bits[row + target / 64] |= 1 << (target % 64);
+                }
+            }
+        }
+        renamed
+    }
+
     /// Whether task `to` is reachable from task `from`.
-    pub(crate) fn leads_to(&self, from: usize, to: usize) -> bool {
+    #[must_use]
+    pub fn leads_to(&self, from: usize, to: usize) -> bool {
         self.bits[from * self.words_per_row + to / 64] >> (to % 64) & 1 == 1
     }
 
     /// The number of tasks.
-    pub(crate) fn rows(&self) -> usize {
+    #[must_use]
+    pub fn rows(&self) -> usize {
         self.bits.len().checked_div(self.words_per_row).unwrap_or(0)
     }
 
@@ -109,5 +128,30 @@ impl Reach {
     /// The row of `task` as words.
     pub(crate) fn row(&self, task: usize) -> &[u64] {
         &self.bits[task * self.words_per_row..(task + 1) * self.words_per_row]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reach;
+
+    #[test]
+    fn a_chain_reaches_every_later_task_and_renumbering_renames_the_pairs() {
+        // 0 -> 1 -> 2, and 0 -> 3: task 0 reaches 1, 2 and 3, task 1 reaches 2.
+        let reach = Reach::new(&[vec![1, 3], vec![2], vec![], vec![]]);
+        let pairs = [(0, 1), (0, 2), (0, 3), (1, 2)];
+        for from in 0..4 {
+            for to in 0..4 {
+                assert_eq!(reach.leads_to(from, to), pairs.contains(&(from, to)));
+            }
+        }
+        // Task 0 becomes 2, 1 becomes 0, 2 becomes 3 and 3 becomes 1: the pairs (2,0) (2,3) (2,1) (0,3).
+        let renamed = reach.renumbered(&[2, 0, 3, 1]);
+        let pairs = [(2, 0), (2, 3), (2, 1), (0, 3)];
+        for from in 0..4 {
+            for to in 0..4 {
+                assert_eq!(renamed.leads_to(from, to), pairs.contains(&(from, to)));
+            }
+        }
     }
 }

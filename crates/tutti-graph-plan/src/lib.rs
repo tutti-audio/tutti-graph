@@ -17,7 +17,8 @@ pub use error::CompileError;
 pub use lower::{Group, Lowered, LoweredOperation, lower};
 pub use order::{CriticalPath, StageLayers, b_levels};
 pub use place::{BestFit, SizeClasses};
-pub use strategy::{Cluster, Order, Place, PlaceInput, Strategy};
+pub use reach::Reach;
+pub use strategy::{Cluster, Order, Ordered, Place, PlaceInput, Strategy};
 pub use tasks::{Dependencies, GroupEdges};
 pub use weights::Weights;
 
@@ -70,10 +71,17 @@ pub fn draft(
     let edges = GroupEdges::new(&lowered);
     let chains = strategy.cluster.chains(&edges);
     let dependencies = Dependencies::new(&lowered, &edges, &chains);
-    let tasks = strategy.order.order(dependencies, weights);
+    let reach = Reach::new(&dependencies.successors);
+    let Ordered { graph, renumbering } = strategy.order.order(dependencies, &reach, weights);
+    let reach = match renumbering {
+        Some(number) => reach.renumbered(&number),
+        None => reach,
+    };
+    let tasks = graph;
     let storage = strategy.place.place(&PlaceInput {
         lowered: &lowered,
         tasks: &tasks,
+        reach: &reach,
     });
     let program = Program::new(
         ValueSizes::new(lowered.audio.iter().copied()),

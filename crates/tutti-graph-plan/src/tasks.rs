@@ -2,6 +2,7 @@
 //! dependencies between the tasks that result.
 
 use crate::lower::{Group, Lowered};
+use crate::reach::topological_order;
 use std::collections::BTreeMap;
 use tutti_graph_spec::{AudioSignal, EventSignal, Input, NodeKey, Task, ValueId};
 
@@ -127,7 +128,8 @@ impl GroupEdges {
 /// them: what an [`Order`](crate::Order) strategy turns into a [`TaskGraph`](tutti_graph_spec::TaskGraph).
 #[derive(Clone, Debug)]
 pub struct Dependencies {
-    /// The tasks, each of at least one operation, in the order of their first group.
+    /// The tasks, each of at least one operation, in a topological order of the edges (Kahn's algorithm, ties by
+    /// the order of their first group), so every edge leads to a higher number.
     pub tasks: Vec<Task>,
     /// For each task, the tasks that read what it writes or follow the group that feeds a line it taps, each once,
     /// in task order. Every data edge of the program between two tasks is one of these, so any order that
@@ -177,6 +179,30 @@ impl Dependencies {
             list.sort_unstable();
             list.dedup();
         }
+        Self::numbered(tasks, successors)
+    }
+
+    /// `tasks` and `successors` renumbered in a topological order.
+    fn numbered(tasks: Vec<Task>, successors: Vec<Vec<usize>>) -> Self {
+        let count = tasks.len();
+        let listed = topological_order(&successors);
+        let mut new_id = vec![0usize; count];
+        for (at, &task) in listed.iter().enumerate() {
+            new_id[task] = at;
+        }
+        let mut slots: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
+        let tasks = listed
+            .iter()
+            .map(|&task| slots[task].take().expect("each task once"))
+            .collect();
+        let successors = listed
+            .iter()
+            .map(|&task| {
+                let mut list: Vec<usize> = successors[task].iter().map(|&to| new_id[to]).collect();
+                list.sort_unstable();
+                list
+            })
+            .collect();
         Self { tasks, successors }
     }
 }
