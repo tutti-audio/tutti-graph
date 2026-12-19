@@ -1,0 +1,39 @@
+[package]
+name = "tutti-graph-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The compiler of the tutti graph: lowers a Graph to operations, cuts them into tasks, orders the tasks by critical path, places the values, and has the verifier make the Plan"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "graph", "dag", "scheduling", "compiler"]
+categories = ["multimedia::audio"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# The spec crate it compiles to uses std, and so does this one.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The graph, the program, the task graph, the storage and the verifier that makes a plan.
+tutti-graph-spec.workspace = true
+# The port indices and wire ends a lowering reads off each declaration, and `Rate`.
+tutti-graph-node.workspace = true
+# `Samples`: the length of a delay.
+tutti-units.workspace = true
+# `ChannelCount`: the width of an audio value.
+tutti-buffers.workspace = true
+# The `Error` derive of `CompileError`.
+thiserror.workspace = true
+
+[[test]]
+name = "interface"
+path = "tests/interface/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -441,6 +441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-graph-plan"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tutti-buffers",
+ "tutti-graph-node",
+ "tutti-graph-spec",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-graph-pool"
 version = "0.1.0"
 dependencies = [

@@ -35,6 +35,7 @@ debug_assert_with_mut_call = "warn"
 # The crates of this repository, by the level they sit at (see the README). A crate is added here
 # with the crate itself.
 tutti-graph-node = { path = "crates/tutti-graph-node", version = "0.1.0" }
+tutti-graph-spec = { path = "crates/tutti-graph-spec", version = "0.1.0" }
 #
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same revision of each upstream, or its types do not unify.

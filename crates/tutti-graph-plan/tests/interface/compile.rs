@@ -1,0 +1,212 @@
+//! The compiler over the model's diamond and seeded random graphs: every draft it makes is a plan.
+
+use crate::support::{Rng, diamond, random_graph};
+use tutti_graph_node::Rate;
+use tutti_graph_plan::{Strategy, Weights, compile, draft};
+use tutti_graph_spec::{AudioLineSource, Operation, Plan};
+
+#[test]
+fn the_diamond_compiles_to_the_numbers_of_the_model() {
+    let graph = diamond();
+    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let draft = plan.draft();
+    // Four tasks, whose sources are S, A, B, M, and the edges of the diamond: S to A and B, A and B to M.
+    let sources: Vec<u64> = draft
+        .tasks
+        .tasks()
+        .map(|(_, task)| task.source.get())
+        .collect();
+    assert_eq!(sources, [1, 2, 3, 4]);
+    let successors: Vec<Vec<u32>> = (0..4)
+        .map(|task| {
+            draft
+                .tasks
+                .successors()
+                .of(tutti_graph_spec::TaskId::new(task))
+                .iter()
+                .map(|t| t.get())
+                .collect()
+        })
+        .collect();
+    assert_eq!(successors, [vec![1, 2], vec![3], vec![3], vec![]]);
+    assert_eq!(draft.tasks.required(), [0, 1, 1, 2]);
+    // Seven operations: four Process, two taps and one sum.
+    let (mut processes, mut taps, mut sums) = (0, 0, 0);
+    for (_, operation) in draft.tasks.operations() {
+        match operation {
+            Operation::Process(_) => processes += 1,
+            Operation::DelayAudio(_) | Operation::DelayEvents(_) => taps += 1,
+            Operation::SumAudio(_) | Operation::SumEvents(_) => sums += 1,
+            Operation::CopyAudio(_) | Operation::CopyEvents(_) => unreachable!("no in-place port"),
+        }
+    }
+    assert_eq!((processes, taps, sums), (4, 2, 1));
+    // The line of A's output is 192 frames and 2 wide, the line of S's events 256 frames, of the rate of S, 16 events.
+    let audio: Vec<_> = plan
+        .audio_lines()
+        .iter()
+        .map(|l| (l.length.get(), l.size.count()))
+        .collect();
+    let events: Vec<_> = plan
+        .event_lines()
+        .iter()
+        .map(|l| (l.length.get(), l.size))
+        .collect();
+    assert_eq!(
+        (audio, events),
+        (vec![(192, 2)], vec![(256, Rate::new(16))])
+    );
+    assert!(matches!(
+        plan.audio_lines().iter().next().unwrap().source,
+        AudioLineSource::Source(_)
+    ));
+    // Six stereo values of two planes in three places of the audio arena, and two event values of 16
+    // slots that one task orders (the tap is written after the writer's task has run), so they share their slots.
+    assert_eq!(draft.storage.audio.len, 3 * 2);
+    assert_eq!(draft.storage.events.len, 16);
+    assert_eq!(plan.silence_width().count(), 2);
+    assert_eq!(plan.alignment().get().get(), 256);
+}
+
+#[test]
+fn the_compiler_is_deterministic() {
+    let graph = random_graph(5, 20, 2);
+    let first = draft(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    assert_eq!(
+        first,
+        draft(&graph, &Weights::default(), &Strategy::default()).unwrap()
+    );
+}
+
+#[test]
+fn every_random_graph_compiles_to_a_plan() {
+    let mut taps = 0;
+    for seed in 1..=300u64 {
+        let nodes = 3 + seed % 40;
+        let graph = random_graph(seed, nodes, 1 + seed % 3);
+        // The baseline's draft is a plan too: the verifier checks every strategy's output.
+        compile(&graph, &Weights::default(), &Strategy::baseline())
+            .unwrap_or_else(|error| panic!("baseline, seed {seed}: {error}"));
+        let plan = compile(&graph, &Weights::default(), &Strategy::default())
+            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        taps += plan
+            .draft()
+            .tasks
+            .operations()
+            .filter(|(_, operation)| {
+                matches!(
+                    operation,
+                    Operation::DelayAudio(_) | Operation::DelayEvents(_)
+                )
+            })
+            .count();
+    }
+    // The graphs have delays: the property is not about graphs that need none.
+    assert!(taps > 300, "{taps} taps");
+}
+
+#[test]
+fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
+    use tutti_graph_spec::{NodeKey, Port, Wire};
+    let mut compiled = 0;
+    for seed in 1..=30u64 {
+        let mut rng = Rng(seed * 7919 + 1);
+        let mut graph = crate::support::new_graph();
+        let mut ports = std::collections::BTreeMap::new();
+        for key in 1..=12u64 {
+            let latency = if rng.below(2) == 0 {
+                rng.below(150) as usize
+            } else {
+                0
+            };
+            let (declaration, p) =
+                crate::support::declaration(latency, tutti_buffers::ChannelMap::MONO, 2);
+            graph.add_node(NodeKey::new(key), declaration).unwrap();
+            ports.insert(key, p);
+        }
+        let mut outputs = Vec::new();
+        for o in 0..2u64 {
+            outputs.push((
+                100 + o,
+                graph
+                    .add_output(NodeKey::new(100 + o), tutti_buffers::ChannelMap::MONO)
+                    .unwrap(),
+            ));
+        }
+        for _ in 0..80 {
+            let (a, b) = (1 + rng.below(12), 1 + rng.below(12));
+            match rng.below(8) {
+                0..=3 => {
+                    let _ = graph.connect(Wire::audio(
+                        Port::new(NodeKey::new(a), ports[&a].audio_out),
+                        Port::new(NodeKey::new(b), ports[&b].audio_in),
+                    ));
+                }
+                4 => {
+                    let _ = graph.connect(Wire::event(
+                        Port::new(NodeKey::new(a), ports[&a].event_out),
+                        Port::new(NodeKey::new(b), ports[&b].event_in),
+                    ));
+                }
+                5 => {
+                    let (_, input) = outputs[rng.below(2) as usize];
+                    let _ = graph.connect(Wire::audio(
+                        Port::new(NodeKey::new(a), ports[&a].audio_out),
+                        input,
+                    ));
+                }
+                _ => {
+                    let wires: Vec<_> = graph.wires().collect();
+                    if !wires.is_empty() {
+                        let _ = graph.disconnect(wires[rng.below(wires.len() as u64) as usize]);
+                    }
+                }
+            }
+            for strategy in [Strategy::default(), Strategy::baseline()] {
+                Plan::verify(
+                    &graph,
+                    tutti_graph_plan::draft(&graph, &Weights::default(), &strategy).unwrap(),
+                )
+                .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+            }
+            compiled += 1;
+        }
+    }
+    assert_eq!(compiled, 2400);
+}
+
+/// An event sum is a count of slots: three sources of the largest capacity into one port, past what one output can
+/// declare, compile to a plan whose sum holds all of them.
+#[test]
+fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
+    use tutti_graph_node::{Declaration, FixedRate};
+    use tutti_graph_spec::{Graph, NodeKey, Port, Wire};
+    use tutti_units::Latency;
+    let big = FixedRate::MAX.get();
+    let mut graph = Graph::new();
+    let sink = Declaration::new(Latency::ZERO)
+        .event_input()
+        .build()
+        .unwrap();
+    let [input] = sink.event_inputs().indices().unwrap();
+    graph.add_node(NodeKey::new(100), sink).unwrap();
+    for n in 0..3u64 {
+        let source = Declaration::new(Latency::ZERO)
+            .event_output(FixedRate::new(big).unwrap())
+            .build()
+            .unwrap();
+        let [output] = source.event_outputs().indices().unwrap();
+        graph.add_node(NodeKey::new(n), source).unwrap();
+        graph
+            .connect(Wire::event(
+                Port::new(NodeKey::new(n), output),
+                Port::new(NodeKey::new(100), input),
+            ))
+            .unwrap();
+    }
+    let plan = compile(&graph, &Weights::default(), &Strategy::default()).unwrap();
+    let mut sizes: Vec<u64> = plan.draft().program.events.iter().map(Rate::get).collect();
+    sizes.sort_unstable();
+    let big = u64::from(big);
+    assert_eq!(sizes, [big, big, big, 3 * big]);
+}
