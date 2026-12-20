@@ -107,3 +107,50 @@ fn a_long_chain_names_one_root_from_every_member() {
         assert!((0..1000).all(|member| sets.root(member) == 0));
     }
 }
+
+/// A fixed-seed xorshift generator.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+}
+
+#[test]
+fn symmetrize_sets_each_bit_whose_mirror_is_set_across_the_word_boundaries() {
+    let mut random = Random(0x1234_5678_9abc_def1);
+    for size in [1, 2, 63, 64, 65, 127, 128, 130, 200] {
+        for density in [0, 2, 7, 20] {
+            let mut matrix = BitMatrix::new(size, size);
+            let mut input = vec![false; size * size];
+            for row in 0..size {
+                for column in 0..size {
+                    if random.below(100) < density {
+                        matrix.insert(row, column);
+                        input[row * size + column] = true;
+                    }
+                }
+            }
+            matrix.symmetrize();
+            for row in 0..size {
+                for column in 0..size {
+                    assert_eq!(
+                        matrix.contains(row, column),
+                        input[row * size + column] || input[column * size + row],
+                        "bit {row},{column} of {size}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "square")]
+fn symmetrize_refuses_a_table_that_is_not_square() {
+    BitMatrix::new(2, 3).symmetrize();
+}

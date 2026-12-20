@@ -4,8 +4,8 @@ use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
-    AudioSignal, BitMatrix, DisjointSets, EventSignal, Input, Operation, SignalKind, Storage,
-    TaskGraph, ValueLayout,
+    AudioSignal, BitMatrix, BitRow, DisjointSets, EventSignal, Input, Operation, SignalKind,
+    Storage, TaskGraph, ValueLayout,
 };
 
 /// A place in the task graph: a task and a position in it.
@@ -216,13 +216,13 @@ fn freed_before(
 /// there, and the second case is tested only for the values `w` is used with in a task, so no pair of unrelated
 /// values is tested. The relation is symmetric: the matrix has both bits of a pair.
 struct Sharing {
-    may_share: ShareMatrix,
+    may_share: BitMatrix,
 }
 
 impl Sharing {
     fn new(values: &[PlacedValue], reach: &Reach) -> Self {
         let count = values.len();
-        let mut may_share = ShareMatrix::new(count);
+        let mut may_share = BitMatrix::new(count, count);
         let tasks = reach.rows();
         let mut written_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
         let mut used_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
@@ -258,78 +258,6 @@ impl Sharing {
     }
 }
 
-/// A square bit matrix of `count` rows, stored with a multiple of 64 rows and columns so that [`symmetrize`] works
-/// on 64 by 64 blocks.
-///
-/// [`symmetrize`]: ShareMatrix::symmetrize
-struct ShareMatrix {
-    /// Words in a row, which is also the number of 64-row blocks.
-    stride: usize,
-    words: Vec<u64>,
-}
-
-impl ShareMatrix {
-    const BITS: usize = u64::BITS as usize;
-
-    fn new(count: usize) -> Self {
-        let stride = count.div_ceil(Self::BITS);
-        Self {
-            stride,
-            words: vec![0; stride * Self::BITS * stride],
-        }
-    }
-
-    fn insert(&mut self, row: usize, column: usize) {
-        self.words[row * self.stride + column / Self::BITS] |= 1 << (column % Self::BITS);
-    }
-
-    #[cfg(test)]
-    fn contains(&self, row: usize, column: usize) -> bool {
-        self.row(row)[column / Self::BITS] >> (column % Self::BITS) & 1 == 1
-    }
-
-    fn row(&self, row: usize) -> &[u64] {
-        &self.words[row * self.stride..(row + 1) * self.stride]
-    }
-
-    /// Sets the bit `(column, row)` for every bit `(row, column)` that is set, a block at a time.
-    fn symmetrize(&mut self) {
-        let stride = self.stride;
-        let block = |at: &Self, row: usize, column: usize| -> [u64; 64] {
-            std::array::from_fn(|i| at.words[(row * 64 + i) * stride + column])
-        };
-        for row in 0..stride {
-            for column in row..stride {
-                let mut upper = block(self, row, column);
-                let mut lower = block(self, column, row);
-                transpose(&mut upper);
-                transpose(&mut lower);
-                for i in 0..64 {
-                    self.words[(row * 64 + i) * stride + column] |= lower[i];
-                    self.words[(column * 64 + i) * stride + row] |= upper[i];
-                }
-            }
-        }
-    }
-}
-
-/// Transposes a 64 by 64 bit block whose bit `c` of word `r` is the element `(r, c)`.
-fn transpose(block: &mut [u64; 64]) {
-    let mut half = 32;
-    let mut low = 0x0000_0000_ffff_ffff_u64;
-    while half != 0 {
-        let mut at = 0;
-        while at < 64 {
-            let swap = ((block[at] >> half) ^ block[at + half]) & low;
-            block[at] ^= swap << half;
-            block[at + half] ^= swap;
-            at = (at + half + 1) & !half;
-        }
-        half >>= 1;
-        low ^= low << half;
-    }
-}
-
 /// A placed value: the range of the arena it takes.
 #[derive(Clone, Copy)]
 struct PlacedRange {
@@ -341,12 +269,12 @@ struct PlacedRange {
 /// The offset for a value of `len` among `placed`, which is sorted by start: the start of the smallest gap that is
 /// long enough between the ranges it may not share with, or the end of those ranges. A value in `may_share` takes
 /// no room from it.
-fn smallest_gap(placed: &[PlacedRange], may_share: &[u64], len: usize) -> usize {
+fn smallest_gap(placed: &[PlacedRange], may_share: BitRow<'_>, len: usize) -> usize {
     let mut cursor = 0;
     // The size of the best gap so far and where it starts.
     let mut best: Option<(usize, usize)> = None;
     for range in placed {
-        if may_share[range.value / 64] >> (range.value % 64) & 1 == 1 {
+        if may_share.contains(range.value) {
             continue;
         }
         if range.start > cursor {
@@ -396,13 +324,13 @@ fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
 
 /// The offset of each value of `lengths`, placed in `order`: each takes [`smallest_gap`] among the ranges placed
 /// before it, with the values in its row of `may_share` taking no room.
-fn pack(order: &[usize], lengths: &[usize], may_share: &ShareMatrix) -> Vec<usize> {
+fn pack(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
     let mut offsets = vec![0usize; lengths.len()];
     // The placed values, sorted by start and then by end.
     let mut placed: Vec<PlacedRange> = Vec::with_capacity(lengths.len());
     for &value in order {
         let len = lengths[value];
-        let offset = smallest_gap(&placed, may_share.row(value), len);
+        let offset = smallest_gap(&placed, may_share.row_bits(value), len);
         offsets[value] = offset;
         let at = placed.partition_point(|range| (range.start, range.end) < (offset, offset + len));
         placed.insert(
@@ -670,7 +598,7 @@ mod tests {
     /// The rule in plain words, over the units of the arena: a unit is taken when a placed value that the new value
     /// may not share with covers it. A gap is a run of free units with a taken unit after it; the value takes the
     /// start of the shortest gap that is long enough, the lowest of equals, else the unit after the last taken one.
-    fn plain_offsets(order: &[usize], lengths: &[usize], may_share: &ShareMatrix) -> Vec<usize> {
+    fn plain_offsets(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
         let mut offsets = vec![0usize; lengths.len()];
         let mut placed: Vec<usize> = Vec::new();
         for &value in order {
@@ -716,7 +644,7 @@ mod tests {
             let longest = [2, 4, 9, 40][case % 4];
             let lengths: Vec<usize> = (0..count).map(|_| 1 + random.below(longest)).collect();
             let density = [0, 1, 3, 6, 9][case % 5];
-            let mut may_share = ShareMatrix::new(count);
+            let mut may_share = BitMatrix::new(count, count);
             for value in 0..count {
                 for other in 0..count {
                     if other != value && random.below(10) < density {
@@ -731,34 +659,6 @@ mod tests {
                 plain_offsets(&order, &lengths, &may_share),
                 "case {case}"
             );
-        }
-    }
-
-    /// A symmetrized matrix has the bit `(a, b)` exactly when the input has `(a, b)` or `(b, a)`.
-    #[test]
-    fn symmetrize_is_the_union_with_the_transpose() {
-        let mut random = Random(0x1234_5678_9abc_def1);
-        for count in [1, 63, 64, 65, 130, 200] {
-            let mut matrix = ShareMatrix::new(count);
-            let mut input = vec![false; count * count];
-            for row in 0..count {
-                for column in 0..count {
-                    if random.below(7) == 0 {
-                        matrix.insert(row, column);
-                        input[row * count + column] = true;
-                    }
-                }
-            }
-            matrix.symmetrize();
-            for row in 0..count {
-                for column in 0..count {
-                    assert_eq!(
-                        matrix.contains(row, column),
-                        input[row * count + column] || input[column * count + row],
-                        "{row},{column} of {count}"
-                    );
-                }
-            }
         }
     }
 }
