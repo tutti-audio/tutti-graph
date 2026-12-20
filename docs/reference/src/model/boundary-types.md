@@ -89,7 +89,7 @@ plan and the verifier are unchanged, and the executor still takes every task.
   node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
   `Io::output_frame` on its next call.
 - **Node API.** `Io` has four methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)` and
-  `report_idle()`. There is no new trait and no declaration field.
+  `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). There is no new trait and no declaration field.
 - **Contract.** Rendering a node through sound, silence and sound again gives the same bits and events whether its idle
   reports are honoured or dropped. A node that reports idle but would write `-0.0`, or that changes its state while silent,
   breaks it.

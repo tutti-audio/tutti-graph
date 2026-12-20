@@ -37,10 +37,83 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     let declaration = d.build().unwrap();
     let [first, second]: [AudioInput; 2] = declaration.audio_inputs().indices().unwrap();
     let [port]: [AudioInPlace; 1] = declaration.audio_in_place().indices().unwrap();
-    let io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
+    let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
     assert!(io.audio_input_is_silent(first));
     assert!(!io.audio_input_is_silent(second));
     assert!(io.audio_in_place_is_silent(port));
+    // The inputs view of `audio` carries the flags the views were given, input by input.
+    let (inputs, _) = io.audio();
+    assert!(inputs.is_silent(first));
+    assert!(!inputs.is_silent(second));
+}
+
+/// Writes the flag of each of its two inputs, read through the inputs view of `audio`, to the two
+/// channels of its output.
+struct ViewFlags {
+    inputs: [AudioInput; 2],
+    output: AudioOutput,
+}
+
+impl<F: Float> Processor<F> for ViewFlags {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        let through_io = self.inputs.map(|input| io.audio_input_is_silent(input));
+        let (inputs, mut outputs) = io.audio();
+        let through_view = self.inputs.map(|input| inputs.is_silent(input));
+        // A flag that differs between the two readings is written as 2, so the test sees it.
+        let mut out = outputs.get_mut(self.output);
+        for ((plane, via_io), via_view) in out.iter_mut().zip(through_io).zip(through_view) {
+            plane.fill(F::lit(if via_io == via_view {
+                if via_view { 1.0 } else { 0.0 }
+            } else {
+                2.0
+            }));
+        }
+    }
+}
+
+#[test]
+fn the_inputs_view_of_audio_reads_the_flag_the_rig_marked_and_the_one_io_reads() {
+    let mut d = Declaration::builder();
+    let first = d.audio_input(ChannelMap::MONO);
+    let second = d.audio_input(ChannelMap::MONO);
+    let output = d.audio_output(ChannelMap::STEREO);
+    let mut rig = NodeRig::<f32>::new(
+        d.build().unwrap(),
+        Box::new(ViewFlags {
+            inputs: [first, second],
+            output,
+        }),
+        config(RenderMode::Realtime),
+    );
+    let frames = Samples::new(4);
+    let flags = |rig: &NodeRig<f32>| {
+        let out = rig.audio_output(output);
+        [out.plane(0)[0], out.plane(1)[0]]
+    };
+    rig.run(frames, at_zero()).unwrap();
+    assert_eq!(flags(&rig), [0.0, 0.0], "no input is marked");
+    rig.silence_audio_input(second);
+    rig.run(frames, at_zero()).unwrap();
+    assert_eq!(flags(&rig), [0.0, 1.0], "the mark names the second input");
+    rig.silence_audio_input(first);
+    rig.run(frames, at_zero()).unwrap();
+    assert_eq!(flags(&rig), [1.0, 0.0], "the mark ended with the run");
+}
+
+#[test]
+fn the_inputs_view_refuses_a_port_the_node_lacks() {
+    let silent = PlanesBuf::<f32>::zero(ChannelMap::MONO.channels(), Samples::new(8));
+    let mut views = PortViews::new();
+    views.push_audio_input(silent.as_planes(), true).unwrap();
+    let mut d = Declaration::builder();
+    d.audio_input(ChannelMap::MONO);
+    let other = d.audio_input(ChannelMap::MONO);
+    let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
+    let (inputs, _) = io.audio();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inputs.is_silent(other)))
+        .unwrap_err();
+    let text = panic.downcast_ref::<String>().unwrap();
+    assert!(text.contains("out of range"), "{text}");
 }
 
 /// Marks its first output silent, writes its second, and reports idle when asked.

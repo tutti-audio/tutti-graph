@@ -81,7 +81,7 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
 fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_the_renderer_need() {
     assert_eq!(
         fns_of(IO, "impl<'b, F: Float> AudioInputs<'_, 'b, F> {"),
-        set(["len", "is_empty", "get", "iter"])
+        set(["len", "is_empty", "get", "is_silent", "iter"])
     );
     assert_eq!(
         fns_of(IO, "impl<'b, F: Float> AudioOutputs<'_, 'b, F> {"),

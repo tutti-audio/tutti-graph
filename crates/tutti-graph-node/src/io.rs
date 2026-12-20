@@ -585,7 +585,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// Whether audio input `port` is silent in this block: every sample reads as exact zero. A
     /// silent input's planes are the shared silence buffer, so a node that never asks computes what
-    /// it would on zeros.
+    /// it would on zeros. A node that holds [`audio`](Self::audio) reads the same flag from
+    /// [`AudioInputs::is_silent`].
     ///
     /// # Panics
     ///
@@ -649,17 +650,20 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.idle = true;
     }
 
-    /// Every audio input and every audio output, for a node that visits several ports.
+    /// Every audio input, with whether each is silent, and every audio output, for a node that
+    /// visits several ports.
     pub fn audio(&mut self) -> (AudioInputs<'_, 'b, F>, AudioOutputs<'_, 'b, F>) {
         let frames = self.frames;
         let PortViews {
             audio_inputs,
             audio_outputs,
+            input_silent,
             ..
         } = &mut *self.views;
         (
             AudioInputs {
                 buffers: audio_inputs,
+                silent: *input_silent,
                 frames,
             },
             AudioOutputs {
@@ -815,6 +819,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 #[derive(Debug)]
 pub struct AudioInputs<'a, 'b, F: Float> {
     buffers: &'a [Planes<'b, F>],
+    /// Whether each input is silent, as [`Io::audio_input_is_silent`] reads it.
+    silent: PortFlags,
     frames: Samples,
 }
 
@@ -843,6 +849,20 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
             port_at(self.buffers, port.position(), PortKind::AudioInput),
             self.frames,
         )
+    }
+
+    /// Whether the input at `port` is silent in this block, as [`Io::audio_input_is_silent`]: its
+    /// planes read as exact zeros.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node.
+    #[must_use]
+    #[track_caller]
+    pub fn is_silent(&self, port: AudioInput) -> bool {
+        // The port's buffer bounds the index: a flag is read only for a port the node has.
+        let _ = port_at(self.buffers, port.position(), PortKind::AudioInput);
+        self.silent.get(port.position())
     }
 
     /// Every input in port order.
