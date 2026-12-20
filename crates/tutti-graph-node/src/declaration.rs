@@ -5,14 +5,14 @@ use crate::port::{
     EventSource, PortIndex, index,
 };
 use crate::rate::{FixedRate, OutputRate, Rate};
-use arrayvec::ArrayVec;
 use core::marker::PhantomData;
 use tutti_buffers::ChannelMap;
 use tutti_units::Latency;
 
 /// The most ports of one kind on one side of a node.
 ///
-/// A [`Ports`] list holds at most this many, so a port index, a `u8`, never names one past it.
+/// A [`Ports`] list holds at most this many, since [`DeclarationBuilder::build`] refuses more, so a
+/// port index, a `u8`, never names one past it.
 pub const MAX_PORTS_PER_KIND: usize = 64;
 
 /// The six kinds of port: an input, an output and an in-place port, of audio and of events.
@@ -103,14 +103,16 @@ pub struct WrongPortCount {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ports<P, V> {
-    values: ArrayVec<V, MAX_PORTS_PER_KIND>,
+    values: Box<[V]>,
     kind: PhantomData<fn() -> P>,
 }
 
 impl<P, V> Ports<P, V> {
-    fn new() -> Self {
+    /// The ports of `values`, which [`DeclarationBuilder::build`] has checked are at most
+    /// [`MAX_PORTS_PER_KIND`].
+    fn new(values: Vec<V>) -> Self {
         Self {
-            values: ArrayVec::new(),
+            values: values.into_boxed_slice(),
             kind: PhantomData,
         }
     }
@@ -362,19 +364,17 @@ pub enum DeclarationError {
 
 /// The chain that builds a [`Declaration`]: one call per port, then [`build`](Self::build).
 ///
-/// A port past [`MAX_PORTS_PER_KIND`] of its kind is counted and not kept; `build` is where it is
-/// refused.
+/// The chain keeps every port it is given; `build` refuses a kind past [`MAX_PORTS_PER_KIND`].
 #[derive(Clone, Debug)]
 #[must_use = "a declaration builder does nothing until `build` is called"]
 pub struct DeclarationBuilder {
-    declaration: Declaration,
-    /// How many ports the chain asked for, in the order of [`PortKind::ALL`].
-    asked: [usize; PortKind::ALL.len()],
-}
-
-/// Adds `value` to `ports`, or leaves it out when the list is full: `build` refuses the chain then.
-fn keep<P, V>(ports: &mut Ports<P, V>, value: V) {
-    let _ = ports.values.try_push(value);
+    latency: Latency,
+    audio_inputs: Vec<ChannelMap>,
+    audio_outputs: Vec<ChannelMap>,
+    audio_in_place: Vec<ChannelMap>,
+    event_inputs: Vec<()>,
+    event_outputs: Vec<OutputRate>,
+    event_in_place: Vec<FixedRate>,
 }
 
 impl Default for DeclarationBuilder {
@@ -387,16 +387,13 @@ impl DeclarationBuilder {
     /// A builder of a declaration with no ports and no latency.
     pub fn new() -> Self {
         Self {
-            declaration: Declaration {
-                latency: Latency::ZERO,
-                audio_inputs: Ports::new(),
-                audio_outputs: Ports::new(),
-                audio_in_place: Ports::new(),
-                event_inputs: Ports::new(),
-                event_outputs: Ports::new(),
-                event_in_place: Ports::new(),
-            },
-            asked: [0; PortKind::ALL.len()],
+            latency: Latency::ZERO,
+            audio_inputs: Vec::new(),
+            audio_outputs: Vec::new(),
+            audio_in_place: Vec::new(),
+            event_inputs: Vec::new(),
+            event_outputs: Vec::new(),
+            event_in_place: Vec::new(),
         }
     }
 
@@ -405,51 +402,39 @@ impl DeclarationBuilder {
     ///
     /// Latency is processing delay only: a musical delay is not latency.
     pub const fn latency(mut self, latency: Latency) -> Self {
-        self.declaration.latency = latency;
+        self.latency = latency;
         self
-    }
-
-    /// Counts one more port of `kind` asked for.
-    fn ask(&mut self, kind: PortKind) {
-        if let Some(asked) = self.asked.get_mut(kind as usize) {
-            *asked = asked.saturating_add(1);
-        }
     }
 
     /// Adds an audio input port of `map`.
     pub fn audio_input(mut self, map: ChannelMap) -> Self {
-        self.ask(PortKind::AudioInput);
-        keep(&mut self.declaration.audio_inputs, map);
+        self.audio_inputs.push(map);
         self
     }
 
     /// Adds an audio output port of `map`.
     pub fn audio_output(mut self, map: ChannelMap) -> Self {
-        self.ask(PortKind::AudioOutput);
-        keep(&mut self.declaration.audio_outputs, map);
+        self.audio_outputs.push(map);
         self
     }
 
     /// Adds an in-place audio port of `map`: one buffer that holds the sum of its wires when the
     /// node is called and the node's output after it.
     pub fn audio_in_place(mut self, map: ChannelMap) -> Self {
-        self.ask(PortKind::AudioInPlace);
-        keep(&mut self.declaration.audio_in_place, map);
+        self.audio_in_place.push(map);
         self
     }
 
     /// Adds an event input port.
     pub fn event_input(mut self) -> Self {
-        self.ask(PortKind::EventInput);
-        keep(&mut self.declaration.event_inputs, ());
+        self.event_inputs.push(());
         self
     }
 
     /// Adds an event output port of rate `rate`: a [`FixedRate`] for a true source, or a
     /// [`RelativeRate`](crate::RelativeRate) that follows the node's event inputs.
     pub fn event_output(mut self, rate: impl Into<OutputRate>) -> Self {
-        self.ask(PortKind::EventOutput);
-        keep(&mut self.declaration.event_outputs, rate.into());
+        self.event_outputs.push(rate.into());
         self
     }
 
@@ -457,8 +442,7 @@ impl DeclarationBuilder {
     /// frames to the events that arrive at it. A port that only edits or drops events adds
     /// [`FixedRate::ZERO`].
     pub fn event_in_place(mut self, added: FixedRate) -> Self {
-        self.ask(PortKind::EventInPlace);
-        keep(&mut self.declaration.event_in_place, added);
+        self.event_in_place.push(added);
         self
     }
 
@@ -473,16 +457,33 @@ impl DeclarationBuilder {
     ///   first relative rate, in the order of the outputs and of their terms, that names a port the
     ///   node does not have, or one port twice.
     pub fn build(self) -> Result<Declaration, DeclarationError> {
+        let counts = [
+            self.audio_inputs.len(),
+            self.audio_outputs.len(),
+            self.audio_in_place.len(),
+            self.event_inputs.len(),
+            self.event_outputs.len(),
+            self.event_in_place.len(),
+        ];
         let past = PortKind::ALL
             .into_iter()
-            .zip(self.asked)
+            .zip(counts)
             .find(|&(_, count)| count > MAX_PORTS_PER_KIND);
         if let Some((port_kind, count)) = past {
             return Err(TooManyPorts { port_kind, count }.into());
         }
-        match self.declaration.rate_error() {
+        let declaration = Declaration {
+            latency: self.latency,
+            audio_inputs: Ports::new(self.audio_inputs),
+            audio_outputs: Ports::new(self.audio_outputs),
+            audio_in_place: Ports::new(self.audio_in_place),
+            event_inputs: Ports::new(self.event_inputs),
+            event_outputs: Ports::new(self.event_outputs),
+            event_in_place: Ports::new(self.event_in_place),
+        };
+        match declaration.rate_error() {
             Some(error) => Err(error),
-            None => Ok(self.declaration),
+            None => Ok(declaration),
         }
     }
 }

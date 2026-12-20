@@ -14,8 +14,9 @@ width from anything else.
 *Test:* none; by construction (types).
 
 <a id="r8"></a>**R8.** `Declaration::build` shall refuse with `TooManyPorts` a declaration with more than `MAX_PORTS_PER_KIND` ports of
-one kind on one side. A port index is a `u8` with no public constructor and a kept set of ports is an
-`ArrayVec<_, MAX_PORTS_PER_KIND>`, so a port past the bound cannot be named.
+one kind on one side. A port index is a `u8` with no public constructor and a finished declaration holds
+exactly the ports it was built with, at most `MAX_PORTS_PER_KIND` of a kind, so a port past the bound
+cannot be named.
 
 *Test* (`node`): `max_ports_per_kind_build_and_one_more_is_refused`; `indices_are_refused_unless_the_count_is_n`.
 

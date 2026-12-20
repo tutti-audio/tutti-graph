@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "tutti-buffers"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=29f465ee1dd4def12311a442216f12eb053abddc#29f465ee1dd4def12311a442216f12eb053abddc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=ecd581c2c84948449579933bd557053db5d13d6f#ecd581c2c84948449579933bd557053db5d13d6f"
 dependencies = [
  "bytemuck",
  "libm",
@@ -715,7 +715,7 @@ dependencies = [
 [[package]]
 name = "tutti-events"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=29f465ee1dd4def12311a442216f12eb053abddc#29f465ee1dd4def12311a442216f12eb053abddc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=ecd581c2c84948449579933bd557053db5d13d6f#ecd581c2c84948449579933bd557053db5d13d6f"
 dependencies = [
  "bytemuck",
  "thiserror",
@@ -812,7 +812,7 @@ dependencies = [
  "tutti-graph-pool",
  "tutti-graph-spec",
  "tutti-rt-log",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699)",
+ "tutti-rt-metrics",
  "tutti-rt-panic",
  "tutti-rt-scope",
  "tutti-rt-seqlock",
@@ -836,12 +836,12 @@ dependencies = [
 [[package]]
 name = "tutti-midi-set"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=21813d2d31bd2772d46944b660bfe4317092fa81#21813d2d31bd2772d46944b660bfe4317092fa81"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=404373753210178b7a3ef3de2bb65311d95d6c51#404373753210178b7a3ef3de2bb65311d95d6c51"
 
 [[package]]
 name = "tutti-midi1"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=21813d2d31bd2772d46944b660bfe4317092fa81#21813d2d31bd2772d46944b660bfe4317092fa81"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=404373753210178b7a3ef3de2bb65311d95d6c51#404373753210178b7a3ef3de2bb65311d95d6c51"
 dependencies = [
  "bytemuck",
  "thiserror",
@@ -853,7 +853,7 @@ dependencies = [
 [[package]]
 name = "tutti-music"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=a07dfef20428fea44435f269ef4effab71a414f5#a07dfef20428fea44435f269ef4effab71a414f5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=f915eb9bddb4deac51422e20021c9a5181badb6f#f915eb9bddb4deac51422e20021c9a5181badb6f"
 dependencies = [
  "libm",
  "thiserror",
@@ -876,19 +876,9 @@ dependencies = [
  "rtrb",
  "tracing",
  "tutti-rt-lock",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699)",
+ "tutti-rt-metrics",
  "tutti-rt-panic",
  "tutti-rt-scope",
-]
-
-[[package]]
-name = "tutti-rt-metrics"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=59db2d614f11884fb067d356eaf842410b0d9cb3#59db2d614f11884fb067d356eaf842410b0d9cb3"
-dependencies = [
- "atomic",
- "bytemuck",
- "loom",
 ]
 
 [[package]]
@@ -907,7 +897,7 @@ name = "tutti-rt-panic"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699#870049428acf06553fdebe460280c9522e4b7699"
 dependencies = [
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699)",
+ "tutti-rt-metrics",
  "tutti-rt-scope",
 ]
 
@@ -923,7 +913,7 @@ source = "git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe
 dependencies = [
  "bytemuck",
  "loom",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699)",
+ "tutti-rt-metrics",
 ]
 
 [[package]]
@@ -939,7 +929,7 @@ dependencies = [
 [[package]]
 name = "tutti-test-support"
 version = "0.0.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=a07dfef20428fea44435f269ef4effab71a414f5#a07dfef20428fea44435f269ef4effab71a414f5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=f915eb9bddb4deac51422e20021c9a5181badb6f#f915eb9bddb4deac51422e20021c9a5181badb6f"
 dependencies = [
  "serde",
  "serde_json",
@@ -948,7 +938,7 @@ dependencies = [
 [[package]]
 name = "tutti-ump"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=21813d2d31bd2772d46944b660bfe4317092fa81#21813d2d31bd2772d46944b660bfe4317092fa81"
+source = "git+https://github.com/tutti-audio/tutti-midi-spec?rev=404373753210178b7a3ef3de2bb65311d95d6c51#404373753210178b7a3ef3de2bb65311d95d6c51"
 dependencies = [
  "bytemuck",
  "libm",
@@ -963,19 +953,19 @@ dependencies = [
 [[package]]
 name = "tutti-units"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=a07dfef20428fea44435f269ef4effab71a414f5#a07dfef20428fea44435f269ef4effab71a414f5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=f915eb9bddb4deac51422e20021c9a5181badb6f#f915eb9bddb4deac51422e20021c9a5181badb6f"
 dependencies = [
  "bytemuck",
  "libm",
  "thiserror",
- "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=59db2d614f11884fb067d356eaf842410b0d9cb3)",
+ "tutti-rt-metrics",
  "tutti-units-derive",
 ]
 
 [[package]]
 name = "tutti-units-derive"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=a07dfef20428fea44435f269ef4effab71a414f5#a07dfef20428fea44435f269ef4effab71a414f5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=f915eb9bddb4deac51422e20021c9a5181badb6f#f915eb9bddb4deac51422e20021c9a5181badb6f"
 dependencies = [
  "proc-macro2",
  "quote",

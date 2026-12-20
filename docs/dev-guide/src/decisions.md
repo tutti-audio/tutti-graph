@@ -14,6 +14,12 @@ the reference states it. A retired entry stays so that its id is never reused. D
 
 ## Decided
 
+<a id="o33"></a>
+- **O33. A declaration holds exactly its ports.** (2026-12-20; the owner left the choice to the coordinator) With
+  `MAX_CHANNELS` at 64 in tutti-buffers a `ChannelMap` is 258 bytes, and an inline `ArrayVec<_, MAX_PORTS_PER_KIND>` per kind
+  made a `Declaration` 51 KB, which a debug build copied at every builder call until the stack overflowed. A boxed `ArrayVec`
+  would reserve 64 entries per kind for every node. A finished declaration keeps a boxed slice of its ports and the builder
+  keeps lists that `build` checks; the bound and the `u8` index are unchanged. See [R8](../../reference/src/requirements/nodes-wires.md#r8).
 <a id="o31"></a>
 - **O31. An edit that lowers a rate.** (owner, 2026-12-19; rewritten 2026-12-20) A model showed that a ring made per instance
   overflowed a delay at any commit, and a second that per-source floors refused the honest pushes of a relative node. The ring
