@@ -22,7 +22,7 @@ use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
 use crate::run::{ResolvedCall, ResolvedOperation};
-use crate::value::AudioIn;
+use crate::value::{AudioIn, Flags};
 use core::alloc::Layout;
 use core::alloc::LayoutError;
 use std::collections::BTreeMap;
@@ -59,6 +59,8 @@ pub struct Instance<F: Float> {
     pub(crate) events: SharedBuffer<Timed<Ump>>,
     /// The silence buffer in `audio`: whole planes of the largest block, never written.
     pub(crate) silence: Region,
+    /// The silent flag of each audio value and the event count of each event value.
+    pub(crate) flags: Flags,
     /// The frames of the largest block: the length of every plane of a value.
     pub(crate) block: usize,
     /// The graph's outputs and what each reads.
@@ -171,6 +173,7 @@ impl<F: Float> Instance<F> {
                 read: values.audio_read(output.value),
             })
             .collect();
+        let flags = values.into_flags();
         let schedule = schedule(draft);
         let alignment = plan.alignment();
         let event_lists = built_lines.event_lists();
@@ -185,6 +188,7 @@ impl<F: Float> Instance<F> {
             audio,
             events,
             silence,
+            flags,
             block,
             outputs,
             alignment,
