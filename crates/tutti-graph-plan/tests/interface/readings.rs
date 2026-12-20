@@ -5,7 +5,7 @@ use crate::support::{Readings, declaration, diamond, new_graph, random_graph};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, Rate};
 use tutti_graph_plan::{Strategy, Weights, compile};
-use tutti_graph_spec::{NodeKey, Plan, Port, Topology, Wire};
+use tutti_graph_spec::{AudioLineSource, NodeKey, Plan, Port, Site, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
 fn stats_of(topology: &Topology, strategy: &Strategy) -> Readings {
@@ -431,5 +431,62 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         lines,
         [(100, Rate::new(1024))],
         "one line, of the rate of its source"
+    );
+}
+
+/// The figures the reference works out by hand for the diamond: the arrivals and the alignment, slack on exactly the
+/// wire from `A` and the event wire, one line for each with that slack as its length, and both event values in one
+/// place of the source's rate.
+#[test]
+fn the_diamond_has_the_timing_lines_and_places_the_reference_works_out() {
+    let topology = diamond();
+    let timing = topology.timing();
+    let arrivals: Vec<(u64, usize)> = timing
+        .arrivals()
+        .map(|(node, arrival)| (node.get(), arrival.get().get()))
+        .collect();
+    assert_eq!(arrivals, [(1, 0), (2, 0), (3, 0), (4, 256), (5, 256)]);
+    assert_eq!(timing.alignment().get().get(), 256);
+    let slack = |wire: Wire| timing.slack(Site::Wire(wire)).unwrap().get();
+    let slacks: Vec<usize> = topology.wires().map(slack).collect();
+    // `w1` to `w6` in the order the fixture connects them: S to A, S to B, A to M, B to M, M to Out, S's events to M.
+    assert_eq!(slacks, [0, 0, 192, 0, 0, 256]);
+    assert_eq!(
+        timing.slack(Site::Output(NodeKey::new(5))).unwrap().get(),
+        0
+    );
+    let plan = compile(
+        &topology,
+        &tutti_graph_spec::Lifetimes::new(),
+        &Weights::default(),
+        &Strategy::default(),
+    )
+    .unwrap();
+    // The line of `A`'s output, the source of `w3`, and of `S`'s events, the source of `w5`: the only lines.
+    let wires: Vec<Wire> = topology.wires().collect();
+    let (Wire::Audio { from: from_a, .. }, Wire::Event { from: from_s, .. }) = (wires[2], wires[5])
+    else {
+        panic!("w3 is audio and w5 events: {wires:?}")
+    };
+    assert_eq!((plan.audio_lines().len(), plan.event_lines().len()), (1, 1));
+    let audio_line = plan
+        .audio_lines()
+        .get(AudioLineSource::Source(from_a))
+        .unwrap();
+    assert_eq!(
+        (
+            from_a.node.get(),
+            audio_line.length.get(),
+            audio_line.size.count()
+        ),
+        (2, 192, 2)
+    );
+    let event_line = plan.event_lines().get(from_s).unwrap();
+    assert_eq!((from_s.node.get(), event_line.length.get()), (1, 256));
+    let storage = &plan.draft().storage;
+    assert_eq!(storage.audio.len, 3 * 2);
+    assert_eq!(
+        (storage.events.len, &storage.events.offsets[..]),
+        (16, &[0, 0][..])
     );
 }
