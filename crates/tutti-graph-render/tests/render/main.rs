@@ -12,6 +12,7 @@ mod events;
 mod in_place;
 mod lines;
 mod memory;
+mod realtime;
 mod rig;
 mod schedule;
 mod sums;

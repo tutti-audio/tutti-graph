@@ -238,6 +238,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "flush-denormals"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/flush-denormals?rev=b438703814f8e762ef4a953408e132473f42f267#b438703814f8e762ef4a953408e132473f42f267"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -796,6 +801,7 @@ dependencies = [
  "assert_no_alloc",
  "atomic_refcell",
  "bytemuck",
+ "flush-denormals",
  "thiserror",
  "tutti-buffers",
  "tutti-events",
@@ -807,6 +813,7 @@ dependencies = [
  "tutti-rt-log",
  "tutti-rt-metrics 0.1.0 (git+https://github.com/tutti-audio/tutti-rt?rev=870049428acf06553fdebe460280c9522e4b7699)",
  "tutti-rt-panic",
+ "tutti-rt-scope",
  "tutti-rt-seqlock",
  "tutti-rt-slot",
  "tutti-ump",
