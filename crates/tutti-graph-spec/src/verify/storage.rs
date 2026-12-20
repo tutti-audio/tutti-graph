@@ -3,6 +3,7 @@
 use super::AnyValueId;
 use super::order::Reach;
 use super::{Dataflow, PerSignal, VerifyError};
+use crate::disjoint_sets::DisjointSets;
 use crate::plan::Draft;
 use crate::program::{Operation, ValueId};
 use crate::signal::{AudioSignal, EventSignal};
@@ -29,6 +30,9 @@ struct Occupant<K> {
 }
 
 /// Whether `earlier` is done with its units before `later` is first written.
+///
+/// The compiler places memory by the same rule with a faster test of its own; this one states the rule
+/// plainly and shares no code with it, so a fault in the compiler's test cannot pass the check.
 fn freed_before<K>(reach: &Reach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
     !earlier.pinned
         && earlier
@@ -37,19 +41,10 @@ fn freed_before<K>(reach: &Reach, earlier: &Occupant<K>, later: &Occupant<K>) ->
             .all(|&used| reach.before(used, later.writer))
 }
 
-/// The root of `at` in a union-find forest, halving the path on the way.
-fn root(parent: &mut [usize], mut at: usize) -> usize {
-    while parent[at] != at {
-        parent[at] = parent[parent[at]];
-        at = parent[at];
-    }
-    at
-}
-
 /// The values of one signal joined by the in-place ports: each joined pair is at one offset.
 struct Joined {
-    /// A union-find forest over the values: the chain each value is in.
-    parent: Vec<usize>,
+    /// The chain each value is in.
+    sets: DisjointSets,
     /// Whether the value is the output of an in-place port.
     is_output: Vec<bool>,
 }
@@ -61,7 +56,7 @@ impl Joined {
         let arena = K::arena(draft);
         let count = arena.offsets.len();
         let mut joined = Self {
-            parent: (0..count).collect(),
+            sets: DisjointSets::new(count),
             is_output: vec![false; count],
         };
         for (_, operation) in draft.tasks.operations() {
@@ -77,11 +72,7 @@ impl Joined {
                     });
                 }
                 joined.is_output[output] = true;
-                let (input_root, output_root) = (
-                    root(&mut joined.parent, input),
-                    root(&mut joined.parent, output),
-                );
-                joined.parent[output_root] = input_root;
+                joined.sets.join(input, output);
             }
         }
         Ok(joined)
@@ -103,7 +94,7 @@ fn occupants<K: PerSignal>(
         let value = ValueId::from_position(position);
         let start = u64::from(arena.offsets[position]);
         let end = start + K::units(size);
-        let slot = *occupant_of[root(&mut joined.parent, position)].get_or_insert_with(|| {
+        let slot = *occupant_of[joined.sets.root(position)].get_or_insert_with(|| {
             occupants.push(Occupant {
                 head: value,
                 writer: access.writer_of(value),

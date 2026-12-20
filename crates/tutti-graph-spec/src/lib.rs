@@ -3,6 +3,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod bit_matrix;
+mod disjoint_sets;
 mod lifetime;
 mod plan;
 mod program;
@@ -15,6 +16,7 @@ mod verify;
 mod wire;
 
 pub use bit_matrix::{BitMatrix, BitRow};
+pub use disjoint_sets::DisjointSets;
 pub use lifetime::{DrainingWire, GenerationRange, Lifetimes};
 pub use plan::{Draft, Plan, Storage, ValueLayout};
 pub use program::{

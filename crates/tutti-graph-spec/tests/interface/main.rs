@@ -8,5 +8,6 @@ mod in_place;
 mod latency;
 mod property;
 mod rates;
+mod tables;
 mod tasks;
 mod verify;

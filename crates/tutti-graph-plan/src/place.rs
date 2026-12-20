@@ -4,8 +4,8 @@ use crate::reach::{Reach, successors};
 use crate::strategy::{Place, PlaceInput};
 use std::collections::BTreeMap;
 use tutti_graph_spec::{
-    AudioSignal, BitMatrix, BitRow, EventSignal, Input, Operation, SignalKind, Storage, TaskGraph,
-    ValueLayout,
+    AudioSignal, BitMatrix, BitRow, DisjointSets, EventSignal, Input, Operation, SignalKind,
+    Storage, TaskGraph, ValueLayout,
 };
 
 /// A place in the task graph: a task and a position in it.
@@ -72,7 +72,7 @@ fn placed_values_of<K: SignalKind>(
 /// The in-place chains of one signal: a union-find forest in which an in-place port's input and output
 /// have one root, and which values are the output of an in-place port.
 struct Chains {
-    parent: Vec<usize>,
+    sets: DisjointSets,
     in_place_output: Vec<bool>,
 }
 
@@ -80,7 +80,7 @@ impl Chains {
     /// The chains of the `count` values of signal `K` in `tasks`.
     fn new<K: SignalKind>(tasks: &TaskGraph, count: usize) -> Self {
         let mut chains = Self {
-            parent: (0..count).collect(),
+            sets: DisjointSets::new(count),
             in_place_output: vec![false; count],
         };
         for (_, operation) in tasks.operations() {
@@ -90,11 +90,7 @@ impl Chains {
             for port in process.ports::<K>().in_place.iter() {
                 let (input, output) = (port.input.get() as usize, port.output.get() as usize);
                 chains.in_place_output[output] = true;
-                let (a, b) = (
-                    root(&mut chains.parent, input),
-                    root(&mut chains.parent, output),
-                );
-                chains.parent[b] = a;
+                chains.sets.join(input, output);
             }
         }
         chains
@@ -103,12 +99,12 @@ impl Chains {
     /// The dense index of each value's chain, numbered by the first value of each, and the number of
     /// chains.
     fn indices(mut self) -> (Vec<usize>, usize) {
-        let count = self.parent.len();
+        let count = self.sets.len();
         let mut index_of_root: Vec<Option<usize>> = vec![None; count];
         let mut next = 0;
         let indices = (0..count)
             .map(|value| {
-                let root = root(&mut self.parent, value);
+                let root = self.sets.root(value);
                 *index_of_root[root].get_or_insert_with(|| {
                     next += 1;
                     next - 1
@@ -117,15 +113,6 @@ impl Chains {
             .collect();
         (indices, next)
     }
-}
-
-/// The root of `at` in a union-find forest, halving the path on the way.
-fn root(parent: &mut [usize], mut at: usize) -> usize {
-    while parent[at] != at {
-        parent[at] = parent[parent[at]];
-        at = parent[at];
-    }
-    at
 }
 
 /// Joins the values of the in-place ports of `tasks`: a port's input and output share one range, so they are one
@@ -137,14 +124,14 @@ fn occupants_of<K: SignalKind>(
 ) -> (Vec<PlacedValue>, Vec<usize>) {
     let count = values.len();
     let Chains {
-        mut parent,
+        mut sets,
         in_place_output,
     } = Chains::new::<K>(tasks, count);
     let mut slot_of_root: Vec<Option<usize>> = vec![None; count];
     let mut occupant_of = vec![0usize; count];
     let mut occupants: Vec<PlacedValue> = Vec::new();
     for (index, value) in values.into_iter().enumerate() {
-        let root = root(&mut parent, index);
+        let root = sets.root(index);
         let slot = *slot_of_root[root].get_or_insert_with(|| {
             occupants.push(PlacedValue {
                 len: 0,
@@ -193,6 +180,8 @@ fn tasks_after_all_uses(reach: &Reach, value: &PlacedValue) -> BitMatrix {
 
 /// Whether the memory of `earlier` is free before `later` is written, under the order of `reach`. `after` is
 /// [`tasks_after_all_uses`] of `earlier`.
+///
+/// `Plan::verify` checks the placement by the same rule, stated plainly in code of its own.
 fn freed_before(
     reach: &Reach,
     earlier: &PlacedValue,

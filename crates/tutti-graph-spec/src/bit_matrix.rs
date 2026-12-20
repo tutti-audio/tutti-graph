@@ -54,7 +54,11 @@ impl BitMatrix {
     #[inline]
     #[must_use]
     pub fn contains(&self, row: usize, column: usize) -> bool {
-        assert!(column < self.columns, "the column is in range");
+        assert!(
+            column < self.columns,
+            "column {column} is out of range of the {} columns",
+            self.columns
+        );
         self.words[row * self.words_per_row + column / WORD_BITS] >> (column % WORD_BITS) & 1 == 1
     }
 
@@ -65,7 +69,11 @@ impl BitMatrix {
     /// If `row` or `column` is out of range.
     #[inline]
     pub fn insert(&mut self, row: usize, column: usize) {
-        assert!(column < self.columns, "the column is in range");
+        assert!(
+            column < self.columns,
+            "column {column} is out of range of the {} columns",
+            self.columns
+        );
         self.words[row * self.words_per_row + column / WORD_BITS] |= 1 << (column % WORD_BITS);
     }
 
@@ -199,7 +207,11 @@ impl BitRow<'_> {
     #[inline]
     #[must_use]
     pub fn contains(&self, column: usize) -> bool {
-        assert!(column < self.columns, "the column is in range");
+        assert!(
+            column < self.columns,
+            "column {column} is out of range of the {} columns",
+            self.columns
+        );
         self.words[column / WORD_BITS] >> (column % WORD_BITS) & 1 == 1
     }
 }
