@@ -54,6 +54,8 @@ tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049
 tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
 tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
+tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "870049428acf06553fdebe460280c9522e4b7699", version = "0.1.0" }
+flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "b438703814f8e762ef4a953408e132473f42f267", version = "0.1.0" }
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
 bytemuck = { version = "1.16", default-features = false }

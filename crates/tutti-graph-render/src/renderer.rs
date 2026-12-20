@@ -5,11 +5,12 @@ use crate::log::LogDrain;
 use crate::run::{BlockContext, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
-use tutti_graph_node::RenderConfig;
+use tutti_graph_node::{RenderConfig, RenderMode};
 use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
 use tutti_rt_metrics::{Gauge, GaugeWriter, SharedCounter, gauge};
+use tutti_rt_scope::RealtimeScope;
 use tutti_rt_seqlock::Generation;
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
 use tutti_units::{Frame, Samples};
@@ -153,19 +154,32 @@ impl<F: Float> Renderer<F> {
     ///
     /// After each block, `outputs` is called once for each output of the graph, with the offset of
     /// the block in this call, the output's key and its frames. Zero frames render nothing.
+    ///
+    /// Every participant, the calling thread and each worker, works with denormal floats flushed
+    /// to zero. Prepared [`Realtime`](RenderMode::Realtime), each works inside a
+    /// [`RealtimeScope`], so a checking allocator or lock refuses an allocation, a free or a wait
+    /// there; prepared [`Offline`](RenderMode::Offline), a node may block and allocate.
     pub fn render(
         &mut self,
         frames: Samples,
         mut outputs: impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        let largest = self.config.max_block().samples().get();
-        let total = frames.get();
-        let mut done = 0;
-        while done < total {
-            let block = Samples::new((total - done).min(largest));
-            self.render_block(block, Samples::new(done), &mut outputs);
-            done += block.get();
-        }
+        let _scope = self.is_realtime().then(RealtimeScope::enter);
+        flush_denormals::with_no_denormals(|| {
+            let largest = self.config.max_block().samples().get();
+            let total = frames.get();
+            let mut done = 0;
+            while done < total {
+                let block = Samples::new((total - done).min(largest));
+                self.render_block(block, Samples::new(done), &mut outputs);
+                done += block.get();
+            }
+        });
+    }
+
+    /// Whether the graph was prepared to render in real time.
+    fn is_realtime(&self) -> bool {
+        self.config.mode() == RenderMode::Realtime
     }
 
     fn render_block(
@@ -176,6 +190,7 @@ impl<F: Float> Renderer<F> {
     ) {
         // The new instance, if one was sent, replaces the old one, which goes back whole; it takes
         // the old one's rate windows and line contents before any task runs.
+        let realtime = self.is_realtime();
         let (start, lost) = (self.frame.get(), &self.lost_line_events);
         let Some(instance) = self
             .receiver
@@ -197,11 +212,16 @@ impl<F: Float> Renderer<F> {
             &instance.schedule,
             &mut self.participants,
             |participant, task| {
-                if participant.log_level_block != blocks {
-                    participant.log_level_block = blocks;
-                    tutti_rt_log::set_max_level(level);
-                }
-                instance.run_task(participant, task, block);
+                // The calling thread is already marked and flushed; a worker is marked and flushed
+                // here, for the length of the task, since the mode and the mark are per thread.
+                let _scope = realtime.then(RealtimeScope::enter);
+                flush_denormals::with_no_denormals(|| {
+                    if participant.log_level_block != blocks {
+                        participant.log_level_block = blocks;
+                        tutti_rt_log::set_max_level(level);
+                    }
+                    instance.run_task(participant, task, block);
+                });
             },
         );
         self.blocks = blocks.wrapping_add(1);

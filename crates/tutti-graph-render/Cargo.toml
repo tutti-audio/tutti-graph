@@ -39,6 +39,10 @@ tutti-units.workspace = true
 tutti-rt-panic.workspace = true
 # The slot that hands an instance to the audio thread and the old one back.
 tutti-rt-slot.workspace = true
+# The mark a render prepared `Realtime` runs under, so an allocation or a wait inside it is caught.
+tutti-rt-scope.workspace = true
+# Denormals flushed to zero on every participant while it runs tasks.
+flush-denormals.workspace = true
 # The metrics the audio thread writes.
 tutti-rt-metrics.workspace = true
 # `Generation`, the ticket of an adopted instance.

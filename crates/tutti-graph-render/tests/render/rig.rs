@@ -47,6 +47,11 @@ pub(crate) fn config() -> RenderConfig {
 impl Rig {
     /// A rig whose pool has `workers` threads besides the caller.
     pub(crate) fn new(workers: usize) -> Self {
+        Self::with_config(workers, config())
+    }
+
+    /// A rig whose pool has `workers` threads besides the caller, rendering with `config`.
+    pub(crate) fn with_config(workers: usize, config: RenderConfig) -> Self {
         // Each worker runs on a std thread until the pool, which the renderer owns, is dropped.
         let pool = ThreadPoolBuilder::new()
             .workers(workers)
@@ -58,7 +63,7 @@ impl Rig {
             })
             .build()
             .unwrap();
-        let (renderer, control, mut log) = Renderer::new(pool, config(), 64);
+        let (renderer, control, mut log) = Renderer::new(pool, config, 64);
         log.set_max_level(Some(LevelFilter::TRACE));
         Self {
             topology: Topology::new(),
@@ -69,7 +74,7 @@ impl Rig {
             renderer,
             control,
             log,
-            config: config(),
+            config,
             generation: 0,
         }
     }
