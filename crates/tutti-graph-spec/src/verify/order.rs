@@ -2,7 +2,7 @@
 //! input of an in-place port is read by nothing after the call.
 
 use super::AnyValueId;
-use super::derive::{Derived, output_port};
+use super::derive::{GraphFacts, output_port};
 use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, source_value};
 use crate::bit_matrix::BitMatrix;
 use crate::plan::Draft;
@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 use tutti_graph_node::{EventSource, PortIndex, PortKind};
 
 /// Which tasks each task leads to, by the edges of the task graph: one bit per pair.
-pub(super) struct Reach {
+pub(super) struct TaskReach {
     leads_to: BitMatrix,
 }
 
-impl Reach {
+impl TaskReach {
     /// The transitive closure of the task graph's edges, walked from the last task back: every edge
     /// leads to a later task.
     fn new(draft: &Draft) -> Self {
@@ -52,10 +52,10 @@ impl Reach {
 pub(super) fn check(
     topology: &Topology,
     draft: &Draft,
-    derived: &Derived,
+    derived: &GraphFacts,
     dataflow: &Dataflow,
-) -> Result<Reach, VerifyError> {
-    let reach = Reach::new(draft);
+) -> Result<TaskReach, VerifyError> {
+    let reach = TaskReach::new(draft);
     check_reads::<AudioSignal>(dataflow, &reach)?;
     check_reads::<EventSignal>(dataflow, &reach)?;
     let feeds = Feeds::new(topology, draft, derived, dataflow)?;
@@ -74,7 +74,7 @@ pub(super) fn check(
 fn check_audio_delays(
     dataflow: &Dataflow,
     feeds: &Feeds,
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     for (&DelayKey { line, .. }, delay) in &dataflow.audio_delays {
         let feeder = feeds.audio[&line];
@@ -92,7 +92,7 @@ fn check_audio_delays(
 fn check_event_delays(
     dataflow: &Dataflow,
     feeds: &Feeds,
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     for (
         &DelayKey {
@@ -119,7 +119,7 @@ fn check_event_delays(
 }
 
 /// Every reader of a value runs after its writer.
-fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &Reach) -> Result<(), VerifyError> {
+fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &TaskReach) -> Result<(), VerifyError> {
     let access = K::access(dataflow);
     for (value, &writer) in access.writer.iter().enumerate() {
         for &reader in &access.readers[value] {
@@ -139,7 +139,7 @@ fn check_delay(
     line: AnyLineSource,
     delay: OperationId,
     feeder: OperationId,
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     if reach.before(feeder, delay) {
         Ok(())
@@ -166,7 +166,7 @@ impl Feeds {
     fn new(
         topology: &Topology,
         draft: &Draft,
-        derived: &Derived,
+        derived: &GraphFacts,
         dataflow: &Dataflow,
     ) -> Result<Self, VerifyError> {
         let mut feeds = Self {
@@ -268,7 +268,7 @@ fn check_in_place<K: PerSignal>(
     process: &NodeCall,
     dataflow: &Dataflow,
     feeds: &BTreeMap<ValueId<K>, AnyLineSource>,
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     for port in crate::signal::in_place::<K>(process) {
         let value = port.input;
@@ -301,7 +301,7 @@ fn check_not_read_after<K: PerSignal>(
     at: OperationId,
     value: ValueId<K>,
     dataflow: &Dataflow,
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     let mut reads_by_call = 0;
     for &reader in K::access(dataflow).readers_of(value) {

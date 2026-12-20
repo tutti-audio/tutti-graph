@@ -1,6 +1,6 @@
 //! The first check: the draft is well formed and agrees with the declarations and the rates.
 
-use super::derive::Derived;
+use super::derive::GraphFacts;
 use super::{
     AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, ValueAccess, VerifyError,
 };
@@ -18,7 +18,7 @@ use tutti_graph_node::{Declaration, EventSource, PortKind};
 pub(super) fn check(
     topology: &Topology,
     draft: &Draft,
-    derived: &Derived,
+    derived: &GraphFacts,
 ) -> Result<Dataflow, VerifyError> {
     check_tasks(topology, draft)?;
     check_output_keys(topology, draft)?;
@@ -53,7 +53,7 @@ pub(super) fn check(
 fn check_process_ports(
     topology: &Topology,
     draft: &Draft,
-    derived: &Derived,
+    derived: &GraphFacts,
 ) -> Result<(), VerifyError> {
     for (at, operation) in draft.tasks.operations() {
         if let Operation::Call(process) = operation {
@@ -264,7 +264,7 @@ fn check_event_ports(
     at: OperationId,
     process: &NodeCall,
     declaration: &Declaration,
-    derived: &Derived,
+    derived: &GraphFacts,
 ) -> Result<(), VerifyError> {
     let rate = |source: EventSource| derived.source_rate(Port::new(process.node, source)).get();
     let needs = Needs {
@@ -462,7 +462,7 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
 /// and no two read one line the same length back for the same plans.
 fn check_delay_form<K: PerSignal>(
     draft: &Draft,
-    derived: &Derived,
+    derived: &GraphFacts,
 ) -> Result<Delays<K>, VerifyError> {
     let mut delays: Delays<K> = BTreeMap::new();
     for (at, operation) in draft.tasks.operations() {

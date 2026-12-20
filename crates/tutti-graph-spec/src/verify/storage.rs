@@ -1,7 +1,7 @@
 //! The third check: values that share units of an arena are never live at once.
 
 use super::AnyValueId;
-use super::order::Reach;
+use super::order::TaskReach;
 use super::{Dataflow, PerSignal, VerifyError};
 use crate::disjoint_sets::DisjointSets;
 use crate::plan::Draft;
@@ -9,7 +9,11 @@ use crate::program::{Operation, ValueId};
 use crate::signal::{AudioSignal, EventSignal};
 use crate::taskgraph::OperationId;
 
-pub(super) fn check(draft: &Draft, dataflow: &Dataflow, reach: &Reach) -> Result<(), VerifyError> {
+pub(super) fn check(
+    draft: &Draft,
+    dataflow: &Dataflow,
+    reach: &TaskReach,
+) -> Result<(), VerifyError> {
     check_signal::<AudioSignal>(draft, dataflow, &dataflow.output_values, reach)?;
     check_signal::<EventSignal>(draft, dataflow, &[], reach)
 }
@@ -33,7 +37,7 @@ struct Occupant<K> {
 ///
 /// The compiler places memory by the same rule with a faster test of its own; this one states the rule
 /// plainly and shares no code with it, so a fault in the compiler's test cannot pass the check.
-fn freed_before<K>(reach: &Reach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
+fn freed_before<K>(reach: &TaskReach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
     !earlier.pinned
         && earlier
             .uses
@@ -124,7 +128,7 @@ fn check_signal<K: PerSignal>(
     draft: &Draft,
     dataflow: &Dataflow,
     output_values: &[ValueId<K>],
-    reach: &Reach,
+    reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     let mut pinned = vec![false; K::arena(draft).offsets.len()];
     for value in output_values {

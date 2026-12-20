@@ -15,7 +15,7 @@ use tutti_graph_node::{Alignment, Arrival, AudioInput, EventSink, EventSource, R
 use tutti_units::{Latency, Samples};
 
 /// The timing and rates of a graph, derived by a first-in first-out walk over its wires.
-pub(super) struct Derived {
+pub(super) struct GraphFacts {
     latency: BTreeMap<NodeKey, Latency>,
     arrival: BTreeMap<NodeKey, u64>,
     alignment: u64,
@@ -79,7 +79,7 @@ impl Walk {
     }
 }
 
-impl Derived {
+impl GraphFacts {
     pub(super) fn new(topology: &Topology, lifetimes: &Lifetimes) -> Self {
         let Walk {
             latency,

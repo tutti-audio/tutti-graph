@@ -7,14 +7,14 @@ mod order;
 mod storage;
 mod wiring;
 
-use crate::plan::{Derived as PlanDerived, Draft, ValueLayout};
+use crate::plan::{Draft, ValueLayout, VerifiedFacts};
 use crate::program::{DelayLines, Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
 use crate::topology::Topology;
 use crate::topology::ends::{self, End};
 use crate::wire::{NodeKey, Port};
-use derive::Derived;
+use derive::GraphFacts;
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind, Rate};
@@ -28,14 +28,14 @@ pub(crate) fn check(
     topology: &Topology,
     lifetimes: &Lifetimes,
     draft: &Draft,
-) -> Result<PlanDerived, VerifyError> {
-    let derived = Derived::new(topology, lifetimes);
+) -> Result<VerifiedFacts, VerifyError> {
+    let derived = GraphFacts::new(topology, lifetimes);
     let dataflow = form::check(topology, draft, &derived)?;
     let reach = order::check(topology, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
     wiring::check_delays(&derived, &dataflow)?;
     wiring::check(topology, draft, &derived, &dataflow)?;
-    Ok(PlanDerived {
+    Ok(VerifiedFacts {
         silence_width: silence_width(topology, draft),
         alignment: derived.alignment(),
         arrivals: derived.arrivals(),
@@ -144,15 +144,15 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn delays(dataflow: &Dataflow) -> &Delays<Self>;
     fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
     fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId>;
-    fn lines(derived: &Derived) -> &DelayLines<Self>;
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<DelayKey<Self>>;
+    fn lines(derived: &GraphFacts) -> &DelayLines<Self>;
+    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>>;
     /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
     /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
     /// draining one, since it delivers only that wire's events.
-    fn delay_size(derived: &Derived, key: DelayKey<Self>) -> u64;
+    fn delay_size(derived: &GraphFacts, key: DelayKey<Self>) -> u64;
     /// What a wire from `from` to `to` delivers.
     fn wire_generations(
-        derived: &Derived,
+        derived: &GraphFacts,
         from: Port<Self::SourceEnd>,
         to: Port<Self::SinkEnd>,
     ) -> Self::Generations;
@@ -160,7 +160,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     /// list them: after its wires, the sink reads these.
     fn draining_delays(
         topology: &Topology,
-        derived: &Derived,
+        derived: &GraphFacts,
         sink: Port<Self::SinkEnd>,
     ) -> Vec<DelayKey<Self>>;
     fn any_line_source(source: Self::LineSource) -> AnyLineSource;
@@ -220,20 +220,20 @@ impl PerSignal for AudioSignal {
     fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
         &dataflow.audio_copies
     }
-    fn lines(derived: &Derived) -> &DelayLines<Self> {
+    fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
         &derived.audio_lines
     }
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<DelayKey<Self>> {
+    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
         &derived.audio_delays
     }
-    fn delay_size(derived: &Derived, key: DelayKey<Self>) -> u64 {
+    fn delay_size(derived: &GraphFacts, key: DelayKey<Self>) -> u64 {
         derived
             .audio_lines
             .get(key.line)
             .map_or(0, |line| Self::units(line.size))
     }
-    fn wire_generations(_: &Derived, _: Port<AudioSource>, _: Port<AudioSink>) {}
-    fn draining_delays(_: &Topology, _: &Derived, _: Port<AudioSink>) -> Vec<DelayKey<Self>> {
+    fn wire_generations(_: &GraphFacts, _: Port<AudioSource>, _: Port<AudioSink>) {}
+    fn draining_delays(_: &Topology, _: &GraphFacts, _: Port<AudioSink>) -> Vec<DelayKey<Self>> {
         Vec::new()
     }
     fn any_line_source(source: AudioLineSource) -> AnyLineSource {
@@ -278,14 +278,14 @@ impl PerSignal for EventSignal {
     fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
         &dataflow.event_copies
     }
-    fn lines(derived: &Derived) -> &DelayLines<Self> {
+    fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
         &derived.event_lines
     }
-    fn needed(derived: &Derived) -> &std::collections::BTreeSet<DelayKey<Self>> {
+    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
         &derived.event_delays
     }
     fn delay_size(
-        derived: &Derived,
+        derived: &GraphFacts,
         DelayKey {
             line,
             length,
@@ -305,7 +305,7 @@ impl PerSignal for EventSignal {
         Self::units(rate)
     }
     fn wire_generations(
-        derived: &Derived,
+        derived: &GraphFacts,
         from: Port<EventSource>,
         to: Port<EventSink>,
     ) -> GenerationRange {
@@ -313,7 +313,7 @@ impl PerSignal for EventSignal {
     }
     fn draining_delays(
         topology: &Topology,
-        derived: &Derived,
+        derived: &GraphFacts,
         sink: Port<EventSink>,
     ) -> Vec<DelayKey<Self>> {
         derive::delivering(topology, &derived.lifetimes)

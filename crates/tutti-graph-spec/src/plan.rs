@@ -92,12 +92,12 @@ impl Draft {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     draft: Draft,
-    derived: Derived,
+    derived: VerifiedFacts,
 }
 
 /// What the verifier derived from the graph while it checked a draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Derived {
+pub(crate) struct VerifiedFacts {
     pub(crate) silence_width: ChannelCount,
     pub(crate) alignment: Alignment,
     pub(crate) arrivals: BTreeMap<NodeKey, Arrival>,

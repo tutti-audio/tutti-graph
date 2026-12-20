@@ -2,7 +2,7 @@
 //! what its wires give.
 
 use super::AnyValueId;
-use super::derive::{Derived, output_line, output_port};
+use super::derive::{GraphFacts, output_line, output_port};
 use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, sink_input, source_value};
 use crate::plan::Draft;
 use crate::program::{Input, NodeCall, Operation, PortValues, ValueId};
@@ -16,13 +16,13 @@ use tutti_graph_node::Declaration;
 use tutti_units::Samples;
 
 /// A delay is at every wire and output whose slack is positive, of that length, and nowhere else.
-pub(super) fn check_delays(derived: &Derived, dataflow: &Dataflow) -> Result<(), VerifyError> {
+pub(super) fn check_delays(derived: &GraphFacts, dataflow: &Dataflow) -> Result<(), VerifyError> {
     check_delays_of::<AudioSignal>(derived, dataflow)?;
     check_delays_of::<EventSignal>(derived, dataflow)
 }
 
 fn check_delays_of<K: PerSignal>(
-    derived: &Derived,
+    derived: &GraphFacts,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
     let needed = K::needed(derived);
@@ -52,7 +52,7 @@ fn check_delays_of<K: PerSignal>(
 pub(super) fn check(
     topology: &Topology,
     draft: &Draft,
-    derived: &Derived,
+    derived: &GraphFacts,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
     let mut wiring = Wiring {
@@ -74,7 +74,7 @@ pub(super) fn check(
 struct Wiring<'a> {
     topology: &'a Topology,
     draft: &'a Draft,
-    derived: &'a Derived,
+    derived: &'a GraphFacts,
     dataflow: &'a Dataflow,
     /// The sums and copies some port reads.
     claimed: BTreeSet<OperationId>,
