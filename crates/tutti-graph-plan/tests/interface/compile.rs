@@ -205,15 +205,13 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
 
     let big = FixedRate::MAX.get();
     let mut topology = Topology::new();
-    let mut d = Declaration::builder();
-    let input = d.event_input();
-    let sink = d.build().unwrap();
+    let mut sink = Declaration::new();
+    let input = sink.event_input();
     topology.add_node(NodeKey::new(100), sink).unwrap();
     for n in 0..3u64 {
-        let mut d = Declaration::builder();
+        let mut d = Declaration::new();
         let output = d.event_output(FixedRate::new(big).unwrap());
-        let source = d.build().unwrap();
-        topology.add_node(NodeKey::new(n), source).unwrap();
+        topology.add_node(NodeKey::new(n), d).unwrap();
         topology
             .connect(Wire::event(
                 Port::new(NodeKey::new(n), output),
@@ -238,16 +236,14 @@ fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 
-    let mut d = Declaration::builder();
-    let output = d.event_output(FixedRate::MAX);
-    let source = d.build().unwrap();
-    let mut d = Declaration::builder();
+    let mut source = Declaration::new();
+    let output = source.event_output(FixedRate::MAX);
+    let mut d = Declaration::new();
     let input = d.event_input();
     d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor));
-    let multiplier = d.build().unwrap();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
-    topology.add_node(NodeKey::new(2), multiplier).unwrap();
+    topology.add_node(NodeKey::new(2), d).unwrap();
     topology
         .connect(Wire::event(
             Port::new(NodeKey::new(1), EventSource::from(output)),

@@ -108,7 +108,7 @@ impl FixedRate {
 ///
 /// It is built from the constant with [`new`](Self::new) and one [`plus`](Self::plus) per
 /// input. A term names an [`EventSink`], an event input or an in-place event port, of the same node;
-/// [`DeclarationBuilder::build`](crate::DeclarationBuilder::build) refuses a term that names a port
+/// [`Declaration::check`](crate::Declaration::check) refuses a term that names a port
 /// the node does not have, or one port twice.
 ///
 /// ```
@@ -117,7 +117,7 @@ impl FixedRate {
 /// use tutti_graph_node::Declaration;
 ///
 /// // A chord of three notes for every note in, and one more event per window.
-/// let mut d = Declaration::builder();
+/// let mut d = Declaration::new();
 /// let notes = d.event_input();
 /// let chord = RelativeRate::new(FixedRate::new(1).unwrap()).plus(notes, 3);
 /// assert_eq!(chord.apply(|_| Rate::new(10)), Rate::new(31));
@@ -172,7 +172,7 @@ impl RelativeRate {
 /// The rate a node states for an event output: [`Fixed`](Self::Fixed) for a true source,
 /// [`Relative`](Self::Relative) for one that follows its inputs.
 ///
-/// Both convert into it, so [`event_output`](crate::DeclarationBuilder::event_output) takes either.
+/// Both convert into it, so [`event_output`](crate::Declaration::event_output) takes either.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OutputRate {
     /// The output's own rate.

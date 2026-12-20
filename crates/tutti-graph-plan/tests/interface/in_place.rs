@@ -25,8 +25,8 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
         0
     };
     let shape = rng.below(3);
-    let mut builder = Declaration::builder();
-    builder.latency(Latency::new(Samples::new(latency)).unwrap());
+    let mut builder = Declaration::new();
+    builder.set_latency(Latency::new(Samples::new(latency)).unwrap());
     let mut first_input = None;
     if shape != 1 {
         builder.audio_input(ChannelMap::MONO);
@@ -48,54 +48,53 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
             );
         }
     }
-    let declaration = builder.build().unwrap();
     let ends = Ends {
-        audio_sources: declaration
+        audio_sources: builder
             .audio_outputs()
             .iter()
             .map(|(port, _)| AudioSource::from(port))
             .chain(
-                declaration
-                    .audio_in_place()
+                builder
+                    .audio_in_places()
                     .iter()
                     .map(|(port, _)| AudioSource::from(port)),
             )
             .collect(),
-        audio_sinks: declaration
+        audio_sinks: builder
             .audio_inputs()
             .iter()
             .map(|(port, _)| AudioSink::from(port))
             .chain(
-                declaration
-                    .audio_in_place()
+                builder
+                    .audio_in_places()
                     .iter()
                     .map(|(port, _)| AudioSink::from(port)),
             )
             .collect(),
-        event_sources: declaration
+        event_sources: builder
             .event_outputs()
             .iter()
             .map(|(port, _)| EventSource::from(port))
             .chain(
-                declaration
-                    .event_in_place()
+                builder
+                    .event_in_places()
                     .iter()
                     .map(|(port, _)| EventSource::from(port)),
             )
             .collect(),
-        event_sinks: declaration
+        event_sinks: builder
             .event_inputs()
             .iter()
             .map(|(port, ())| EventSink::from(port))
             .chain(
-                declaration
-                    .event_in_place()
+                builder
+                    .event_in_places()
                     .iter()
                     .map(|(port, _)| EventSink::from(port)),
             )
             .collect(),
     };
-    (declaration, ends)
+    (builder, ends)
 }
 
 /// A seeded random graph of `nodes` nodes (keys 1..) with plain and in-place ports, each sink wired
@@ -217,15 +216,13 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
 
 /// `S` (a mono source) wired into the in-place port of `N`, and `extra` more wires from `S`.
 fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> Plan {
-    let mut d = Declaration::builder();
-    let out = d.audio_output(ChannelMap::MONO);
-    let source = d.build().unwrap();
-    let mut d = Declaration::builder();
+    let mut source = Declaration::new();
+    let out = source.audio_output(ChannelMap::MONO);
+    let mut d = Declaration::new();
     let both = d.audio_in_place(ChannelMap::MONO);
-    let changer = d.build().unwrap();
     let mut topology = new_graph();
     topology.add_node(NodeKey::new(1), source).unwrap();
-    topology.add_node(NodeKey::new(2), changer).unwrap();
+    topology.add_node(NodeKey::new(2), d).unwrap();
     let from = Port::new(NodeKey::new(1), AudioSource::from(out));
     topology
         .connect(Wire::audio(from, Port::new(NodeKey::new(2), both)))
@@ -250,10 +247,9 @@ fn a_port_that_is_its_inputs_only_reader_changes_it_and_shares_its_place() {
 #[test]
 fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
     let read_elsewhere = source_into_changer(|topology, from| {
-        let mut d = Declaration::builder();
+        let mut d = Declaration::new();
         let input = d.audio_input(ChannelMap::MONO);
-        let reader = d.build().unwrap();
-        topology.add_node(NodeKey::new(3), reader).unwrap();
+        topology.add_node(NodeKey::new(3), d).unwrap();
         topology
             .connect(Wire::audio(from, Port::new(NodeKey::new(3), input)))
             .unwrap();
@@ -270,12 +266,11 @@ fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
 
 #[test]
 fn a_port_with_no_wire_changes_a_copy_of_silence() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.audio_in_place(ChannelMap::STEREO);
     d.event_in_place(FixedRate::new(3).unwrap());
-    let changer = d.build().unwrap();
     let mut topology = new_graph();
-    topology.add_node(NodeKey::new(1), changer).unwrap();
+    topology.add_node(NodeKey::new(1), d).unwrap();
     let plan = compile(
         &topology,
         &tutti_graph_spec::Lifetimes::new(),

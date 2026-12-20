@@ -41,10 +41,9 @@
 //!     MaxBlock::new(Samples::new(64)).unwrap(),
 //!     RenderMode::Realtime,
 //! );
-//! let mut d = Declaration::builder();
+//! let mut d = Declaration::new();
 //! let out = d.audio_output(ChannelMap::MONO);
-//! let declaration = d.build()?;
-//! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
+//! let mut rig = NodeRig::<f32>::new(d, Box::new(Ones), config)?;
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
 //! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -52,8 +51,8 @@
 
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
-    AudioInPlace, AudioInput, AudioOutput, Declaration, EventInPlace, EventInput, EventOutput,
-    EventPortState, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
+    AudioInPlace, AudioInput, AudioOutput, Declaration, DeclarationError, EventInPlace, EventInput,
+    EventOutput, EventPortState, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
     PrepareError, Processor, Rate, RateLimiter, RenderConfig,
 };
 use arrayvec::ArrayVec;
@@ -194,15 +193,20 @@ impl<F: Float> NodeRig<F> {
     /// An event input and the input side of an in-place event port hold one event per frame of the
     /// largest block, and an event output holds its rate with every input at that rate.
     ///
+    /// # Errors
+    ///
+    /// [`DeclarationError`] when `declaration` fails [`Declaration::check`]; no buffer is built
+    /// and `processor` is dropped unrun.
+    ///
     /// # Panics
     ///
     /// If an event port's rate is more than memory gives.
-    #[must_use]
     pub fn new(
         declaration: Declaration,
         processor: Box<dyn Processor<F>>,
         config: RenderConfig,
-    ) -> Self {
+    ) -> Result<Self, DeclarationError> {
+        declaration.check()?;
         let longest = config.max_block().samples();
         let audio_inputs = declaration
             .audio_inputs()
@@ -215,7 +219,7 @@ impl<F: Float> NodeRig<F> {
             .map(|(_, map)| buffer_of(map.channels(), longest))
             .collect();
         let audio_in_place = declaration
-            .audio_in_place()
+            .audio_in_places()
             .iter()
             .map(|(_, map)| buffer_of(map.channels(), longest))
             .collect();
@@ -236,7 +240,7 @@ impl<F: Float> NodeRig<F> {
             .map(|(port, _)| rate_of(EventSource::Output(port)))
             .collect();
         let in_place_sources: Vec<_> = declaration
-            .event_in_place()
+            .event_in_places()
             .iter()
             .map(|(port, _)| rate_of(EventSource::InPlace(port)))
             .collect();
@@ -256,7 +260,7 @@ impl<F: Float> NodeRig<F> {
             .iter()
             .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
             .collect();
-        Self {
+        Ok(Self {
             config,
             processor,
             audio_inputs,
@@ -270,24 +274,29 @@ impl<F: Float> NodeRig<F> {
             marked_silent: ArrayVec::new(),
             idle: false,
             silent_inputs: declaration.audio_inputs().iter().map(|_| false).collect(),
-            silent_in_place: declaration.audio_in_place().iter().map(|_| false).collect(),
+            silent_in_place: declaration
+                .audio_in_places()
+                .iter()
+                .map(|_| false)
+                .collect(),
             honour_idle: false,
             skipped: false,
             fuse: Fuse::new(),
             payload: None,
             last: longest,
             declaration,
-        }
+        })
     }
 
     /// A rig over what `node` prepares for `config`.
     ///
     /// # Errors
     ///
-    /// The node's [`PrepareError`].
+    /// The node's [`PrepareError`], which is [`PrepareError::Declaration`] when its declaration
+    /// fails [`Declaration::check`].
     pub fn prepare(node: &mut impl Node<F>, config: RenderConfig) -> Result<Self, PrepareError> {
         let (declaration, processor) = node.prepare(&config)?;
-        Ok(Self::new(declaration, processor, config))
+        Ok(Self::new(declaration, processor, config)?)
     }
 
     /// The node's declaration.

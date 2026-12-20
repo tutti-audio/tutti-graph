@@ -120,11 +120,13 @@ impl<F: Float> Graph<F> {
     /// Prepares `node` for the graph's configuration and adds it under `key`, and returns its
     /// declaration, from which the caller reads its ports.
     ///
-    /// `prepare` runs on the calling thread, under a guard: a panic in it is caught.
+    /// `prepare` runs on the calling thread, under a guard: a panic in it is caught. The graph then
+    /// checks the declaration ([`Declaration::check`]) and drops the processor of one that fails.
     ///
     /// # Errors
     ///
-    /// [`AddError::Prepare`] when `prepare` fails or panics, and [`AddError::Edit`] with
+    /// [`AddError::Prepare`] when `prepare` fails or panics or the declaration fails its check
+    /// ([`PrepareError::Declaration`]), and [`AddError::Edit`] with
     /// [`EditError::DuplicateNode`] when `key` is taken. Each gives `node` back; the graph is
     /// unchanged.
     pub fn add<N: Node<F> + 'static>(
@@ -144,6 +146,9 @@ impl<F: Float> Graph<F> {
                 return Err(AddError::Prepare(PrepareError::Panicked, node));
             }
         };
+        if let Err(error) = declaration.check() {
+            return Err(AddError::Prepare(error.into(), node));
+        }
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }

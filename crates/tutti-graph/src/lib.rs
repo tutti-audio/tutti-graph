@@ -52,11 +52,10 @@
 //!         &mut self,
 //!         config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::builder();
+//!         let mut d = Declaration::new();
 //!         let out = d.audio_output(ChannelMap::MONO);
-//!         let declaration = d.build()?;
 //!         let step = self.0 / config.sample_rate().get() as f32;
-//!         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
+//!         Ok((d, Box::new(SineProcessor { out, phase: 0.0, step })))
 //!     }
 //! }
 //!
@@ -83,11 +82,10 @@
 //! # struct SineProcessor { out: AudioOutput, phase: f32, step: f32 }
 //! # impl Node<f32> for Sine {
 //! #     fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//! #         let mut d = Declaration::builder();
+//! #         let mut d = Declaration::new();
 //! #         let out = d.audio_output(ChannelMap::MONO);
-//! #         let declaration = d.build()?;
 //! #         let step = self.0 / config.sample_rate().get() as f32;
-//! #         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
+//! #         Ok((d, Box::new(SineProcessor { out, phase: 0.0, step })))
 //! #     }
 //! # }
 //! # impl Processor<f32> for SineProcessor {
@@ -152,10 +150,9 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::builder();
+//!         let mut d = Declaration::new();
 //!         let out = d.event_output(FixedRate::new(1).unwrap());
-//!         let declaration = d.build()?;
-//!         Ok((declaration, Box::new(NotesProcessor(out))))
+//!         Ok((d, Box::new(NotesProcessor(out))))
 //!     }
 //! }
 //!
@@ -176,11 +173,10 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::builder();
+//!         let mut d = Declaration::new();
 //!         let input = d.event_input();
 //!         let out = d.audio_output(ChannelMap::MONO);
-//!         let declaration = d.build()?;
-//!         Ok((declaration, Box::new(ClicksProcessor(input, out))))
+//!         Ok((d, Box::new(ClicksProcessor(input, out))))
 //!     }
 //! }
 //!
@@ -254,9 +250,9 @@ pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
-    Declaration, DeclarationBuilder, DeclarationError, EventInPlace, EventInput, EventOutput,
-    EventWriter, FixedRate, Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate,
-    RelativeRate, RenderConfig, RenderMode,
+    Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
+    Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate, RelativeRate, RenderConfig,
+    RenderMode,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

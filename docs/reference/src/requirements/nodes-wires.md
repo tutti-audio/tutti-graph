@@ -13,15 +13,17 @@ width from anything else.
 
 *Test:* none; by construction (types).
 
-<a id="r8"></a>**R8.** `Declaration::build` shall refuse with `TooManyPorts` a declaration with more than `MAX_PORTS_PER_KIND` ports of
-one kind on one side. A port index is a `u8` with no public constructor. The builder returns the index of each port as the port is
-added, and it returns one for a port past the bound too, but `build` then returns no declaration; a finished declaration holds
-exactly the ports it was built with, at most `MAX_PORTS_PER_KIND` of a kind, and its `indices` and `iter` list the same
-indices the builder returned. So an index reaches a processor only through a declaration that built, and a port past the
-bound cannot be used.
+<a id="r8"></a>**R8.** The graph shall check a node's `Declaration` when it accepts the node (`Graph::add`, and the node rig of the `testing`
+module) and refuse with `PrepareError::Declaration(TooManyPorts)` a declaration with more than `MAX_PORTS_PER_KIND` ports of
+one kind on one side. A port index is a `u8` with no public constructor. Adding a port returns its index, and returns one for a port past
+the bound too, but the check then refuses the declaration; a declaration that passes has exactly the ports it was given, at most
+`MAX_PORTS_PER_KIND` of a kind, and its `indices` and `iter` list the same indices the port calls returned. So an index reaches a processor
+only through a declaration that passed the check, and a port past the bound cannot be used.
 
-*Test* (`node`): `max_ports_per_kind_build_and_one_more_is_refused`; `the_port_past_the_bound_gets_an_index_but_build_refuses_every_kind`;
-`the_index_a_port_gets_when_added_is_the_one_the_finished_declaration_lists`; `indices_are_refused_unless_the_count_is_n`.
+*Test* (`node`): `max_ports_per_kind_pass_the_check_and_one_more_is_refused`; `adding_a_port_never_refuses_before_the_check`;
+`the_port_past_the_bound_gets_an_index_but_the_check_refuses_every_kind`; `the_node_rig_refuses_a_declaration_that_fails_the_check_with_the_prepare_error`;
+`the_index_a_port_gets_when_added_is_the_one_the_finished_declaration_lists`; `indices_are_refused_unless_the_count_is_n`. *Test* (`graph`):
+`a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back`.
 
 <a id="r10"></a>**R10.** A node that changes width shall state different input and output maps. The graph never guesses a dry path.
 

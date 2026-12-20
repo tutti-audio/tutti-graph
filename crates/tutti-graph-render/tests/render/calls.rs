@@ -14,10 +14,9 @@ use tutti_rt_seqlock::Generation;
 fn ramp_source(rig: &mut Rig, key: u64) -> Port<tutti_graph_node::AudioOutput> {
     let mut d = declare();
     let out = d.audio_output(ChannelMap::STEREO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         key,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let frame = io.output_frame().get();
             let (_, mut outputs) = io.audio();
@@ -89,11 +88,10 @@ fn idling(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> Node
     let mut d = declare();
     d.audio_input(ChannelMap::MONO);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let calls = Arc::clone(calls);
     rig.add(
         key,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             calls.fetch_add(1, Ordering::Relaxed);
             let (_, mut outputs) = io.audio();
@@ -127,10 +125,9 @@ fn an_output_the_node_marks_silent_reads_silence_whatever_it_wrote() {
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         1,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(5.0);
@@ -149,12 +146,11 @@ fn a_node_that_panics_is_not_called_again_its_output_reads_silence_and_its_panic
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let node = rig.add(
         4,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             if counted.fetch_add(1, Ordering::Relaxed) == 1 {
                 panic!("the second call panics");
@@ -189,10 +185,9 @@ fn a_record_a_node_logs_names_the_node_and_the_block_it_was_logged_in() {
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         6,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             tutti_rt_log::warn!(port = 3u64, "a warning");
             let (_, mut outputs) = io.audio();
@@ -217,10 +212,9 @@ fn busy(rig: &mut Rig) {
         let mut d = declare();
         let input = d.audio_input(ChannelMap::STEREO);
         let out = d.audio_output(ChannelMap::STEREO);
-        let declaration = d.build().unwrap();
         let node = rig.add(
             key,
-            declaration,
+            d,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                 let frame = io.output_frame().get();
                 let (inputs, mut outputs) = io.audio();
@@ -296,12 +290,11 @@ fn a_render_after_a_caught_panic_allocates_nothing_and_the_node_reads_silence() 
         let mut rig = Rig::new(workers);
         let mut d = declare();
         let out = d.audio_output(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
         let node = rig.add(
             4,
-            declaration,
+            d,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                 // What the node wrote before it panicked, or writes if it is called again, is a one.
                 let (_, mut outputs) = io.audio();
@@ -340,10 +333,9 @@ fn a_node_that_logs_through_the_renderer_allocates_nothing_and_its_records_reach
         let mut rig = Rig::new(workers);
         let mut d = declare();
         let out = d.audio_output(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         let node = rig.add(
             6,
-            declaration,
+            d,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                 // One record logged twice in a call, which count as one with a repeat, and a distinct one.
                 for _ in 0..2 {
@@ -398,11 +390,10 @@ fn a_skipped_nodes_outputs_read_silent_even_where_its_buffer_is_shared() {
             let mut builder = declare();
             let out = builder.audio_output(ChannelMap::MONO);
             let input = (key > 1).then(|| builder.audio_input(ChannelMap::MONO));
-            let declaration = builder.build().unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
             let node = rig.add(
                 key,
-                declaration,
+                builder,
                 FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                     let (inputs, mut outputs) = io.audio();
                     let mut planes = outputs.get_mut(out);
@@ -487,10 +478,9 @@ fn a_block_that_skips_a_node_adds_no_sample_to_its_call_time() {
     let mut d = declare();
     d.audio_input(ChannelMap::MONO);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         1,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             // The call lasts until the clock has moved, so the measurement around it is never zero.
             let start = web_time::Instant::now();
@@ -528,11 +518,10 @@ fn every_block_publishes_a_call_time_of_at_least_the_time_the_call_lasted() {
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let calls = Arc::clone(&blocks);
     let node = rig.add(
         1,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let k = calls.fetch_add(1, Ordering::Relaxed) + 1;
             let lasts = std::time::Duration::from_millis(2 * k);

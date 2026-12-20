@@ -11,10 +11,9 @@ use tutti_graph_spec::Port;
 fn graph(rig: &mut Rig) {
     let mut d = declare();
     let out = d.audio_output(ChannelMap::STEREO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         1,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             for plane in outputs.get_mut(out).iter_mut() {
@@ -59,8 +58,7 @@ fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let node = rig.add(4, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
+    let node = rig.add(4, d, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
     let output = rig.output(9, ChannelMap::MONO);
     rig.audio(tutti_graph_spec::Port::new(node, out), output);
     rig.forget_state(node);

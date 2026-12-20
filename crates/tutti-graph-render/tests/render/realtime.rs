@@ -41,11 +41,10 @@ fn render(mode: RenderMode, workers: usize) -> Arc<Seen> {
     for key in 1..=16 {
         let mut d = declare();
         let out = d.audio_output(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         let seen = Arc::clone(&seen);
         let node = rig.add(
             key,
-            declaration,
+            d,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                 seen.calls.fetch_add(1, Ordering::Relaxed);
                 if RealtimeScope::is_inside() {
@@ -133,8 +132,7 @@ fn an_instance_or_a_node_state_dropped_inside_a_block_panics_in_a_debug_build() 
     let mut rig = Rig::new(0);
     let mut d = declare();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let node = rig.add(1, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
+    let node = rig.add(1, d, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
     let output = rig.output(2, ChannelMap::MONO);
     rig.audio(tutti_graph_spec::Port::new(node, out), output);
     let instance = rig.build().unwrap();

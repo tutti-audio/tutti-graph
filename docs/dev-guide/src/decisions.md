@@ -14,14 +14,24 @@ the reference states it. A retired entry stays so that its id is never reused. D
 
 ## Decided
 
+<a id="o36"></a>
+- **O36. The declaration is a plain value the graph checks.** (owner, 2026-12-21) `Declaration::new()` returns the declaration
+  itself and each port call and `set_latency` take `&mut self`; there is no builder and no `build`, as `std::process::Command` has
+  none: its errors surface where it is handed over. `Declaration::check` makes the checks `build` made (`TooManyPorts` per kind, then
+  the rate errors, in the same order), and `Graph::add` and the node rig (`NodeRig::new`, `NodeRig::prepare`) call it on the declaration
+  a node returns, refusing with `PrepareError::Declaration`; a processor of a refused declaration is dropped and never run, so an index
+  reaches an `Io` only through a declaration that passed. `check` is public because the graph crate and the node rig, in different crates,
+  both accept declarations from nodes. The in-place getters are `audio_in_places` and `event_in_places`, since `audio_in_place` and
+  `event_in_place` add a port. This follows O35 and keeps its guarantee. See [D3](../../reference/src/model/node-interface.md#d3),
+  [D49](../../reference/src/model/node-interface.md#d49) and [R8](../../reference/src/requirements/nodes-wires.md#r8).
 <a id="o35"></a>
-- **O35. The builder returns each index as the port is added.** (owner, 2026-12-21) `Declaration::builder()` returns a
-  `DeclarationBuilder`, and each port call (`audio_input`, `audio_output`, `audio_in_place`, `event_input`, `event_output`,
-  `event_in_place`) takes `&mut self` and returns the index of the port it added; `build(self)` finishes it. This supersedes the
+- **O35. The builder returns each index as the port is added.** (owner, 2026-12-21) `Declaration::new()` returns a
+  value, and each port call (`audio_input`, `audio_output`, `audio_in_place`, `event_input`, `event_output`,
+  `event_in_place`) takes `&mut self` and returns the index of the port it added; [O36](#o36) replaces the builder with the plain value and the check. This supersedes the
   2026-12-17 ruling that port indices come only from the finished declaration. That ruling protected a processor from an index
   the declaration never built: a port past `MAX_PORTS_PER_KIND`, or a position of another node. The guarantee that matters is
-  kept: `build` refuses a kind past the bound and returns no declaration, so an index reaches a processor, and so an `Io`, only
-  after a successful build, and an index type still has no public constructor. A node built with the new rule needs no second
+  kept: the declaration check ([O36](#o36)) refuses a kind past the bound, so an index reaches a processor, and so an `Io`, only
+  through a declaration that passed, and an index type still has no public constructor. A node built with the new rule needs no second
   pass over its declaration to read its indices, and a relative rate names the index of an input as the input is added. A node
   with run-time port counts still uses `Ports::indices` and `iter`. See [D3](../../reference/src/model/node-interface.md#d3),
   [D49](../../reference/src/model/node-interface.md#d49) and [R8](../../reference/src/requirements/nodes-wires.md#r8).
@@ -34,9 +44,9 @@ the reference states it. A retired entry stays so that its id is never reused. D
 <a id="o33"></a>
 - **O33. A declaration holds exactly its ports.** (2026-12-20; the owner left the choice to the coordinator) With
   `MAX_CHANNELS` at 64 in tutti-buffers a `ChannelMap` is 258 bytes, and an inline `ArrayVec<_, MAX_PORTS_PER_KIND>` per kind
-  made a `Declaration` 51 KB, which a debug build copied at every builder call until the stack overflowed. A boxed `ArrayVec`
-  would reserve 64 entries per kind for every node. A finished declaration keeps a boxed slice of its ports and the builder
-  keeps lists that `build` checks; the bound and the `u8` index are unchanged. See [R8](../../reference/src/requirements/nodes-wires.md#r8).
+  made a `Declaration` 51 KB, which a debug build copied at every call until the stack overflowed. A boxed `ArrayVec`
+  would reserve 64 entries per kind for every node. A declaration keeps a `Vec` of ports per kind ([O36](#o36)) and
+  `Declaration::check` refuses a kind past the bound; the bound and the `u8` index are unchanged. See [R8](../../reference/src/requirements/nodes-wires.md#r8).
 <a id="o31"></a>
 - **O31. An edit that lowers a rate.** (owner, 2026-12-19; rewritten 2026-12-20) A model showed that a ring made per instance
   overflowed a delay at any commit, and a second that per-source floors refused the honest pushes of a relative node. The ring

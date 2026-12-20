@@ -17,12 +17,11 @@ fn relay(
     let mut d = declare(latency);
     let input = d.audio_input(ChannelMap::MONO);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let key = NodeKey::new(key);
     graph
         .add(
             key,
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(0.0);
             }),

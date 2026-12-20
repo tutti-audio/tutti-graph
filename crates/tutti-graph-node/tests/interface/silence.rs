@@ -30,13 +30,12 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     views
         .push_audio_in_place(in_place.as_planes_mut(), true)
         .unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
     d.audio_input(ChannelMap::MONO);
     d.audio_in_place(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let [first, second]: [AudioInput; 2] = declaration.audio_inputs().indices().unwrap();
-    let [port]: [AudioInPlace; 1] = declaration.audio_in_place().indices().unwrap();
+    let [first, second]: [AudioInput; 2] = d.audio_inputs().indices().unwrap();
+    let [port]: [AudioInPlace; 1] = d.audio_in_places().indices().unwrap();
     let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
     assert!(io.audio_input_is_silent(first));
     assert!(!io.audio_input_is_silent(second));
@@ -73,18 +72,19 @@ impl<F: Float> Processor<F> for ViewFlags {
 
 #[test]
 fn the_inputs_view_of_audio_reads_the_flag_the_rig_marked_and_the_one_io_reads() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let first = d.audio_input(ChannelMap::MONO);
     let second = d.audio_input(ChannelMap::MONO);
     let output = d.audio_output(ChannelMap::STEREO);
     let mut rig = NodeRig::<f32>::new(
-        d.build().unwrap(),
+        d,
         Box::new(ViewFlags {
             inputs: [first, second],
             output,
         }),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     let frames = Samples::new(4);
     let flags = |rig: &NodeRig<f32>| {
         let out = rig.audio_output(output);
@@ -105,7 +105,7 @@ fn the_inputs_view_refuses_a_port_the_node_lacks() {
     let silent = PlanesBuf::<f32>::zero(ChannelMap::MONO.channels(), Samples::new(8));
     let mut views = PortViews::new();
     views.push_audio_input(silent.as_planes(), true).unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
     let other = d.audio_input(ChannelMap::MONO);
     let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
@@ -139,20 +139,20 @@ impl<F: Float> Processor<F> for Quiet {
 
 #[test]
 fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let marked = d.audio_output(ChannelMap::MONO);
     let written = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     for idle in [false, true] {
         let mut rig = tutti_graph_node::testing::NodeRig::<f32>::new(
-            declaration.clone(),
+            d.clone(),
             Box::new(Quiet {
                 marked,
                 written,
                 idle,
             }),
             config(RenderMode::Realtime),
-        );
+        )
+        .unwrap();
         rig.run(Samples::new(8), at_zero()).unwrap();
         assert!(rig.audio_output_is_silent(marked));
         assert!(!rig.audio_output_is_silent(written));
@@ -174,7 +174,7 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
     );
     let mut views = PortViews::<f32>::new();
     views.push_event_output(&mut slots, &mut state).unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let port = d.audio_input(ChannelMap::MONO);
     let io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -228,14 +228,13 @@ fn probe_rig(
     AudioOutput,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let input = d.audio_input(ChannelMap::MONO);
     let in_place = d.audio_in_place(ChannelMap::MONO);
     let output = d.audio_output(ChannelMap::Discrete(tutti_buffers::ChannelCount::QUAD));
-    let declaration = d.build().unwrap();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let rig = NodeRig::new(
-        declaration,
+        d,
         Box::new(Probe {
             input,
             in_place,
@@ -244,7 +243,8 @@ fn probe_rig(
             calls: calls.clone(),
         }),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     (rig, input, in_place, output, calls)
 }
 
@@ -382,19 +382,19 @@ impl<F: Float> Processor<F> for Moody {
 
 #[test]
 fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let input = d.audio_input(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let quiet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut rig = NodeRig::<f32>::new(
-        declaration,
+        d,
         Box::new(Moody {
             quiet: quiet.clone(),
             calls: counter.clone(),
         }),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     rig.honour_idle(true);
     for _ in 0..2 {
         rig.silence_audio_input(input);
@@ -413,20 +413,20 @@ fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
 
 #[test]
 fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let inbox = d.event_input();
     let port = d.event_in_place(FixedRate::new(4).unwrap());
-    let declaration = d.build().unwrap();
     let quiet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut rig = NodeRig::<f32>::new(
-        declaration,
+        d,
         Box::new(Moody {
             quiet,
             calls: counter.clone(),
         }),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     rig.honour_idle(true);
     let frames = Samples::new(8);
     let event = || tutti_events::Timed {
@@ -465,14 +465,10 @@ impl<F: Float> Processor<F> for MarksOnly {
 
 #[test]
 fn an_output_the_node_marked_silent_and_left_unwritten_reads_as_zeros_and_is_finite() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let mut rig = NodeRig::<f32>::new(
-        declaration,
-        Box::new(MarksOnly(out)),
-        config(RenderMode::Realtime),
-    );
+    let mut rig =
+        NodeRig::<f32>::new(d, Box::new(MarksOnly(out)), config(RenderMode::Realtime)).unwrap();
     rig.run(Samples::new(8), at_zero()).unwrap();
     assert!(rig.audio_output_is_silent(out));
     assert_eq!(rig.audio_output(out).plane(0), &[0.0; 8]);

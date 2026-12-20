@@ -22,9 +22,8 @@ struct Delayed {
 }
 
 fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: bool) -> Delayed {
-    let mut d = declare();
-    let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
+    let mut declaration = declare();
+    let out = declaration.audio_output(ChannelMap::MONO);
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -51,10 +50,9 @@ fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: 
     let direct = d.audio_input(ChannelMap::MONO);
     let late = d.audio_input(ChannelMap::MONO);
     let mixed = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let mix = rig.add(
         3,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let silent = io.audio_input_is_silent(direct);
             let (inputs, mut outputs) = io.audio();
@@ -90,14 +88,13 @@ fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
     } else {
         graph.late_key + 1
     };
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(length)).unwrap());
+    let mut d = Declaration::new();
+    d.set_latency(Latency::new(Samples::new(length)).unwrap());
     let input = d.audio_input(ChannelMap::MONO);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let late = rig.add(
         graph.late_key,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(0.0);
@@ -272,10 +269,9 @@ struct EventDelayed {
 }
 
 fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed {
-    let mut d = declare();
-    let audio = d.audio_output(ChannelMap::MONO);
-    let events = d.event_output(FixedRate::new(2).unwrap());
-    let declaration = d.build().unwrap();
+    let mut declaration = declare();
+    let audio = declaration.audio_output(ChannelMap::MONO);
+    let events = declaration.event_output(FixedRate::new(2).unwrap());
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -303,10 +299,9 @@ fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed
     let late = d.audio_input(ChannelMap::MONO);
     let input = d.event_input();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let sink = rig.add(
         3,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut seen = [0.0f32; BLOCK];
             for event in io.event_input(input).iter() {
@@ -434,9 +429,8 @@ fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
 /// A graph whose output, of `map`, is its source delayed 24 frames: the source, key 1, writes
 /// `u + 1` at each of its frames `u` counted from its first call, on every channel.
 fn delayed_of(rig: &mut Rig, map: ChannelMap) {
-    let mut d = declare();
-    let out = d.audio_output(map);
-    let declaration = d.build().unwrap();
+    let mut declaration = declare();
+    let out = declaration.audio_output(map);
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -454,11 +448,10 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
             next += frames as u64;
         }),
     );
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(24)).unwrap());
-    let late_in = d.audio_input(map);
-    let late_out = d.audio_output(map);
-    let late = d.build().unwrap();
+    let mut late = Declaration::new();
+    late.set_latency(Latency::new(Samples::new(24)).unwrap());
+    let late_in = late.audio_input(map);
+    let late_out = late.audio_output(map);
     let late = rig.add(
         2,
         late,
@@ -470,11 +463,10 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
                 .for_each(|plane| plane.fill(0.0));
         }),
     );
-    let mut d = declare();
-    let direct = d.audio_input(map);
-    let delayed = d.audio_input(map);
-    let mixed = d.audio_output(map);
-    let mix = d.build().unwrap();
+    let mut mix = declare();
+    let direct = mix.audio_input(map);
+    let delayed = mix.audio_input(map);
+    let mixed = mix.audio_output(map);
     let mix = rig.add(
         3,
         mix,
@@ -520,10 +512,9 @@ fn an_audio_line_of_a_new_width_starts_silent() {
 /// latency: a delay of `length` frames on the event wire. With a `length` of 0 the wire waits nothing and has no line.
 fn event_line_rig(rate: u32, length: usize) -> Rig {
     let mut rig = Rig::new(0);
-    let mut d = declare();
-    let audio = d.audio_output(ChannelMap::MONO);
-    let events = d.event_output(FixedRate::new(rate).unwrap());
-    let declaration = d.build().unwrap();
+    let mut declaration = declare();
+    let audio = declaration.audio_output(ChannelMap::MONO);
+    let events = declaration.event_output(FixedRate::new(rate).unwrap());
     let source = rig.add(
         1,
         declaration,
@@ -532,11 +523,10 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
             outputs.get_mut(audio).plane_mut(0).fill(0.0);
         }),
     );
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(length)).unwrap());
-    let late_in = d.audio_input(ChannelMap::MONO);
-    let late_out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
+    let mut declaration = Declaration::new();
+    declaration.set_latency(Latency::new(Samples::new(length)).unwrap());
+    let late_in = declaration.audio_input(ChannelMap::MONO);
+    let late_out = declaration.audio_output(ChannelMap::MONO);
     let late = rig.add(
         2,
         declaration,
@@ -549,10 +539,9 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
     let sink_audio = d.audio_input(ChannelMap::MONO);
     let sink_events = d.event_input();
     let sink_out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let sink = rig.add(
         3,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(sink_out).plane_mut(0).fill(0.0);

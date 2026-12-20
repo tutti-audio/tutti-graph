@@ -16,23 +16,20 @@ use tutti_units::{Latency, Samples};
 /// frames' latency: the event wire is delayed 64 frames, through a line of S.
 fn delayed_events() -> (Topology, Port<EventSource>, Port<EventSink>) {
     let mut topology = Topology::new();
-    let mut d = Declaration::builder();
-    let events = d.event_output(FixedRate::new(2).unwrap());
-    let source = d.build().unwrap();
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(64)).unwrap());
-    d.audio_input(ChannelMap::MONO);
-    let late_out = d.audio_output(ChannelMap::MONO);
-    let late = d.build().unwrap();
-    let mut d = Declaration::builder();
+    let mut source = Declaration::new();
+    let events = source.event_output(FixedRate::new(2).unwrap());
+    let mut late = Declaration::new();
+    late.set_latency(Latency::new(Samples::new(64)).unwrap());
+    late.audio_input(ChannelMap::MONO);
+    let late_out = late.audio_output(ChannelMap::MONO);
+    let mut d = Declaration::new();
     let sink_audio = d.audio_input(ChannelMap::MONO);
     let sink_events = d.event_input();
     let sink_out = d.audio_output(ChannelMap::MONO);
-    let sink = d.build().unwrap();
     let (s, l, m) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
     topology.add_node(s, source).unwrap();
     topology.add_node(l, late).unwrap();
-    topology.add_node(m, sink).unwrap();
+    topology.add_node(m, d).unwrap();
     let output = topology
         .add_output(NodeKey::new(9), ChannelMap::MONO)
         .unwrap();
@@ -126,24 +123,20 @@ fn a_draining_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_li
 #[test]
 fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_widens_the_line() {
     let mut topology = Topology::new();
-    let mut d = Declaration::builder();
-    let events = d.event_output(FixedRate::new(2).unwrap());
-    let source = d.build().unwrap();
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(64)).unwrap());
-    let late_out = d.audio_output(ChannelMap::MONO);
-    let late = d.build().unwrap();
-    let mut d = Declaration::builder();
-    let edit_audio = d.audio_input(ChannelMap::MONO);
-    let edit_events = d.event_in_place(FixedRate::ZERO);
-    let edit = d.build().unwrap();
-    let mut d = Declaration::builder();
+    let mut source = Declaration::new();
+    let events = source.event_output(FixedRate::new(2).unwrap());
+    let mut late = Declaration::new();
+    late.set_latency(Latency::new(Samples::new(64)).unwrap());
+    let late_out = late.audio_output(ChannelMap::MONO);
+    let mut edit = Declaration::new();
+    let edit_audio = edit.audio_input(ChannelMap::MONO);
+    let edit_events = edit.event_in_place(FixedRate::ZERO);
+    let mut d = Declaration::new();
     let other_events = d.event_input();
-    let other = d.build().unwrap();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), late).unwrap();
     topology.add_node(NodeKey::new(3), edit).unwrap();
-    topology.add_node(NodeKey::new(4), other).unwrap();
+    topology.add_node(NodeKey::new(4), d).unwrap();
     let from = Port::new(NodeKey::new(1), events);
     topology
         .connect(Wire::event(from, Port::new(NodeKey::new(3), edit_events)))
@@ -223,11 +216,10 @@ fn a_draining_wire_with_no_line_has_no_delay() {
 fn later_feeder() -> (Topology, Lifetimes) {
     let mut topology = Topology::new();
     for n in [1, 2] {
-        let mut d = Declaration::builder();
+        let mut d = Declaration::new();
         d.event_input();
         d.event_output(FixedRate::new(2).unwrap());
-        let declaration = d.build().unwrap();
-        topology.add_node(NodeKey::new(n), declaration).unwrap();
+        topology.add_node(NodeKey::new(n), d).unwrap();
     }
     let declaration = topology.declaration(NodeKey::new(1)).unwrap();
     let [input] = declaration.event_inputs().indices().unwrap();
@@ -308,13 +300,12 @@ fn a_draining_wires_delay_runs_before_or_after_the_feed_of_its_line_but_never_be
 
 #[test]
 fn a_nodes_event_rates_come_in_port_order_outputs_then_in_place_ports() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let in_place = d.event_in_place(FixedRate::new(7).unwrap());
     let first = d.event_output(FixedRate::new(3).unwrap());
     let second = d.event_output(FixedRate::new(4).unwrap());
-    let declaration = d.build().unwrap();
     let mut topology = Topology::new();
-    topology.add_node(NodeKey::new(5), declaration).unwrap();
+    topology.add_node(NodeKey::new(5), d).unwrap();
     let plan = compiled(&topology, &Lifetimes::new());
     let rates: Vec<(EventSource, Rate)> = plan.event_rates(NodeKey::new(5)).collect();
     assert_eq!(

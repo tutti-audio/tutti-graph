@@ -71,12 +71,11 @@ fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
         MaxBlock::new(Samples::new(64)).unwrap(),
         mode,
     );
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let input = d.audio_input(ChannelMap::STEREO);
     let output = d.audio_output(ChannelMap::STEREO);
     let event_inputs = d.event_input();
     let event_outputs = d.event_output(FixedRate::new(8).unwrap());
-    let declaration = d.build().unwrap();
     let node = Everything {
         input,
         output,
@@ -84,7 +83,7 @@ fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
         event_outputs,
     };
     (
-        NodeRig::new(declaration, Box::new(node), config),
+        NodeRig::new(d, Box::new(node), config).unwrap(),
         event_inputs,
     )
 }
@@ -148,10 +147,9 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
         MaxBlock::new(Samples::new(8)).unwrap(),
         RenderMode::Realtime,
     );
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let mut rig = NodeRig::<f32>::new(declaration, Box::new(Panics), config);
+    let mut rig = NodeRig::<f32>::new(d, Box::new(Panics), config).unwrap();
     let output = OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),

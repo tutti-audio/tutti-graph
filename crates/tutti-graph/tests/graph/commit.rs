@@ -7,6 +7,8 @@ use tutti_graph::{
     AddError, ChannelMap, CommitError, EditError, Graph, Node, NodeKey, PrepareError,
 };
 use tutti_graph::{CompileError, FixedRate, Port, RelativeRate, Wire};
+use tutti_graph::{Declaration, DeclarationError};
+use tutti_graph_node::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 
 #[test]
 fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_from_then() {
@@ -62,14 +64,13 @@ fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     let (mut graph, _renderer, _log) = graph();
     let mut d = declare(0);
     d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     graph
-        .add(NodeKey::new(1), Prepared::new(declaration.clone(), |_| {}))
+        .add(NodeKey::new(1), Prepared::new(d.clone(), |_| {}))
         .unwrap();
     let before = graph.topology().clone();
 
     // A key already taken: the node is never prepared, so it comes back ready to prepare.
-    let taken = graph.add(NodeKey::new(1), Prepared::new(declaration, |_| {}));
+    let taken = graph.add(NodeKey::new(1), Prepared::new(d, |_| {}));
     let Err(AddError::Edit(EditError::DuplicateNode(key), mut node)) = taken else {
         panic!("a taken key is refused by name: {taken:?}");
     };
@@ -105,6 +106,57 @@ fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     assert_eq!(*graph.topology(), before);
 }
 
+#[test]
+fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back() {
+    let (mut graph, _renderer, _log) = graph();
+    let before = graph.topology().clone();
+
+    let mut crowded = declare(0);
+    for _ in 0..=MAX_PORTS_PER_KIND {
+        crowded.audio_output(ChannelMap::MONO);
+    }
+    let refused = graph.add(NodeKey::new(1), Prepared::new(crowded.clone(), |_| {}));
+    let Err(AddError::Prepare(error, mut node)) = refused else {
+        panic!("too many ports are refused: {refused:?}");
+    };
+    assert!(
+        matches!(
+            error,
+            PrepareError::Declaration(DeclarationError::TooManyPorts(TooManyPorts {
+                port_kind: PortKind::AudioOutput,
+                count,
+            })) if count == MAX_PORTS_PER_KIND + 1
+        ),
+        "{error:?}"
+    );
+    // The node's processor was made and is dropped unrun: the node, prepared once, is spent.
+    assert!(node.prepare(&config()).is_err());
+
+    // A relative rate that names a port the node lacks.
+    let mut lacking = declare(0);
+    let ghost = Declaration::new().event_input();
+    let out = lacking.event_output(RelativeRate::new(FixedRate::ZERO).plus(ghost, 1));
+    let refused = graph.add(NodeKey::new(1), Prepared::new(lacking, |_| {}));
+    assert!(
+        matches!(
+            refused,
+            Err(AddError::Prepare(
+                PrepareError::Declaration(DeclarationError::UnknownRateInput { output, .. }),
+                _
+            )) if output == out
+        ),
+        "{refused:?}"
+    );
+
+    // Nothing was added, so the key is free and the graph is as it was.
+    assert_eq!(*graph.topology(), before);
+    let mut fine = declare(0);
+    fine.audio_output(ChannelMap::MONO);
+    graph
+        .add(NodeKey::new(1), Prepared::new(fine, |_| {}))
+        .unwrap();
+}
+
 /// A chain of sources and gains whose samples are not round numbers, into the output 99.
 fn busy(graph: &mut Graph<f32>) {
     let output = graph
@@ -114,11 +166,10 @@ fn busy(graph: &mut Graph<f32>) {
         let mut d = declare(0);
         let input = d.audio_input(ChannelMap::MONO);
         let out = d.audio_output(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         graph
             .add(
                 NodeKey::new(key),
-                Prepared::new(declaration, move |io| {
+                Prepared::new(d, move |io| {
                     let frame = io.output_frame().get();
                     let (inputs, mut outputs) = io.audio();
                     let source = inputs.get(input);
@@ -233,9 +284,8 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
-    let mut d = declare(0);
-    let out = d.event_output(FixedRate::new(1 << 20).unwrap());
-    let declaration = d.build().unwrap();
+    let mut declaration = declare(0);
+    let out = declaration.event_output(FixedRate::new(1 << 20).unwrap());
     graph
         .add(NodeKey::new(2), Prepared::new(declaration, |_| {}))
         .unwrap();
@@ -244,9 +294,8 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
         let mut d = declare(0);
         let input = d.event_input();
         let next = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, u32::MAX));
-        let declaration = d.build().unwrap();
         graph
-            .add(NodeKey::new(key), Prepared::new(declaration, |_| {}))
+            .add(NodeKey::new(key), Prepared::new(d, |_| {}))
             .unwrap();
         graph
             .connect(Wire::event(from, Port::new(NodeKey::new(key), input)))

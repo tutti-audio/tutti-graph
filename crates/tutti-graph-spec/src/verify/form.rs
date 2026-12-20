@@ -250,7 +250,7 @@ fn check_audio_ports(
         in_place: Expected {
             kind: PortKind::AudioInPlace,
             sizes: declaration
-                .audio_in_place()
+                .audio_in_places()
                 .iter()
                 .map(|(_, map)| channels(map))
                 .collect(),
@@ -284,7 +284,7 @@ fn check_event_ports(
         in_place: Expected {
             kind: PortKind::EventInPlace,
             sizes: declaration
-                .event_in_place()
+                .event_in_places()
                 .iter()
                 .map(|(port, _)| rate(EventSource::InPlace(port)))
                 .collect(),

@@ -38,10 +38,9 @@ pub use error::EditError;
 /// use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 ///
 /// let mut topology = Topology::new();
-/// let mut d = Declaration::builder();
+/// let mut d = Declaration::new();
 /// let from = d.audio_output(ChannelMap::STEREO);
-/// let source = d.build()?;
-/// topology.add_node(NodeKey::new(1), source)?;
+/// topology.add_node(NodeKey::new(1), d)?;
 /// let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
 /// topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
 /// assert_eq!(topology.wires().count(), 1);

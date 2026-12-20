@@ -9,11 +9,10 @@ use tutti_graph::{ChannelMap, NodeKey, Port};
 fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::AudioOutput> {
     let mut d = declare(0);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "a warning");
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(0.0);
@@ -116,11 +115,10 @@ fn five_distinct_warnings(
     assert_eq!(tutti_rt_log::BATCH_CAPACITY, 4);
     let mut d = declare(0);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "first");
                 tutti_rt_log::warn!(channel = 1u32, "second");
                 tutti_rt_log::warn!(channel = 2u32, "third");
@@ -208,11 +206,10 @@ fn a_render_makes_no_call_into_tracing_and_the_drain_makes_them() {
         let warns = warning(&mut graph, 1);
         let mut d = declare(0);
         let out = d.audio_output(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         graph
             .add(
                 NodeKey::new(2),
-                Prepared::new(declaration, move |io| {
+                Prepared::new(d, move |io| {
                     let (_, mut outputs) = io.audio();
                     outputs.get_mut(out).plane_mut(0).fill(1.0);
                     panic!("the node fails in its first call");

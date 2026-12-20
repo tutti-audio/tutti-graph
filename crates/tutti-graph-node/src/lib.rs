@@ -24,9 +24,11 @@
 //! [`Declaration`] and its [`Processor`]. The declaration is the only copy of the node's shape: the
 //! graph reads the channel map of each audio port, the count of event inputs, the rate of each event
 //! output, the events each in-place event port may add and the latency from it, and from nothing
-//! else. The builder returns the index of each port as the port is added, and `build` refuses a node
-//! with more ports of a kind than [`MAX_PORTS_PER_KIND`], so an index reaches a processor only
-//! through a declaration that built.
+//! else. A [`Declaration`] is a plain value: each call that adds a port returns the port's index, and
+//! the graph checks the declaration when it accepts the node, refusing one with more ports of a kind
+//! than [`MAX_PORTS_PER_KIND`] (or a rate that names a port the node lacks) with
+//! [`PrepareError::Declaration`], so an index reaches a processor only through a declaration that
+//! passed the check.
 //!
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
@@ -46,11 +48,10 @@
 //!         &mut self,
 //!         _config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
-//!         let mut d = Declaration::builder();
+//!         let mut d = Declaration::new();
 //!         d.audio_input(ChannelMap::STEREO);
 //!         d.audio_output(ChannelMap::STEREO);
-//!         let declaration = d.build()?;
-//!         Ok((declaration, Box::new(GainProcessor { gain: F::from_design(self.0) })))
+//!         Ok((d, Box::new(GainProcessor { gain: F::from_design(self.0) })))
 //!     }
 //! }
 //!
@@ -93,8 +94,8 @@ mod rate_limiter;
 pub mod testing;
 
 pub use declaration::{
-    Declaration, DeclarationBuilder, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports,
-    TooManyPorts, WrongPortCount,
+    Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports, TooManyPorts,
+    WrongPortCount,
 };
 pub use io::{Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};

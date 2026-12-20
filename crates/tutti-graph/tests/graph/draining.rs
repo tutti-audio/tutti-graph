@@ -12,11 +12,10 @@ use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Renderer, Wire};
 fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
     let mut d = declare(0);
     let out = d.event_output(FixedRate::new(count as u32).unwrap());
-    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 let frames = io.block_frames().get();
                 let mut writer = io.event_output(out);
                 for i in 0..count {
@@ -36,11 +35,10 @@ fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
     let mut d = declare(0);
     let input = d.event_input();
     let out = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, 1));
-    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(2),
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 let mut events = [Timed {
                     offset: Samples::ZERO,
                     value: Ump::masked([0; 4]),
@@ -70,9 +68,8 @@ fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
 /// and the late node, key 4, of 32 frames, whose audio the sink also reads, so the relay's wire
 /// into the sink is a line of 32 frames.
 fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
-    let mut d = declare(2 * BLOCK);
-    let late_out = d.audio_output(ChannelMap::MONO);
-    let late = d.build().unwrap();
+    let mut late = declare(2 * BLOCK);
+    let late_out = late.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(4),
@@ -86,12 +83,11 @@ fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
     let audio = d.audio_input(ChannelMap::MONO);
     let input = d.event_input();
     d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
-    let [out]: [AudioOutput; 1] = declaration.audio_outputs().indices().unwrap();
+    let [out]: [AudioOutput; 1] = d.audio_outputs().indices().unwrap();
     graph
         .add(
             NodeKey::new(3),
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 let count = io.event_input(input).iter().count() as f32;
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(count);

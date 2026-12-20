@@ -40,7 +40,7 @@ fills its line and no event is lost on a line.
 A node declares it in one of two forms (`OutputRate`):
 - **absolute**, `κ ∈ FixedRate`, for a true source;
 - **relative**, `b + Σᵢ aᵢ · rate(inputᵢ)` over one or more of the node's own event inputs, with `aᵢ` and `b` counts; each
-  input is named once, and a name that is not an event input of the node is refused when the declaration is built.
+  input is named once, and a name that is not an event input of the node is refused when the graph checks the declaration.
   `EventInPlace` is the relative case `b + 1 × its tied input`, with `b` the events the node may add.
 
 The rate of an input port is the sum of the rates of its sources, and 0 for an input with no wire. So a sum's rate is the sum

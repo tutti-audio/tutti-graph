@@ -24,14 +24,13 @@ fn stage(
     let mut builder = declare();
     let out = builder.audio_output(ChannelMap::MONO);
     let input = (!preds.is_empty()).then(|| builder.audio_input(ChannelMap::MONO));
-    let declaration = builder.build().unwrap();
     let mine = Arc::clone(&done[&key]);
     let before: Vec<Arc<AtomicU64>> = preds.iter().map(|p| Arc::clone(&done[p])).collect();
     let violations = Arc::clone(violations);
     let mut block = 0u64;
     let node = rig.add(
         key,
-        declaration,
+        builder,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             block += 1;
             for pred in &before {

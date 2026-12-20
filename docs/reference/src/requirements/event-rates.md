@@ -12,7 +12,7 @@ graph's, and hold the sizes of the draft to them.
 `a_sum_of_event_wires_past_the_capacity_of_one_output_is_accepted`; (`spec` verify): `an_event_output_of_the_wrong_capacity_is_refused`;
 `a_sum_of_events_holds_the_sum_of_its_inputs`; (`node`): `a_relative_rate_is_its_constant_plus_each_factor_times_the_rate_of_its_input`;
 `the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names`;
-`a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name`; `a_rate_that_names_one_port_twice_is_refused_at_build_by_name`;
+`a_rate_that_names_a_port_the_node_lacks_is_refused_by_the_check_by_name`; `a_rate_that_names_one_port_twice_is_refused_by_the_check_by_name`;
 (`plan`): `an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total`; (`tutti-graph`):
 `rates_propagate_through_a_chain_and_a_sum_to_the_hand_figures`;
 `a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delayed_wire_loses_nothing`;

@@ -21,17 +21,18 @@ impl<F: Float> Processor<F> for Recorder {
 /// audio output; a tap has none.
 fn recorder(with_output: bool, latency: usize) -> (NodeRig<f32>, Arc<AtomicU64>) {
     let cell = Arc::new(AtomicU64::new(u64::MAX));
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(latency)).unwrap());
+    let mut d = Declaration::new();
+    d.set_latency(Latency::new(Samples::new(latency)).unwrap());
     d.audio_input(ChannelMap::MONO);
     if with_output {
         d.audio_output(ChannelMap::MONO);
     }
     let rig = NodeRig::new(
-        d.build().unwrap(),
+        d,
         Box::new(Recorder(cell.clone())),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     (rig, cell)
 }
 
@@ -178,14 +179,14 @@ fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_
     }
     let read = |arrival: usize| {
         let cell = Arc::new(AtomicU64::new(0));
-        let mut d = Declaration::builder();
+        let mut d = Declaration::new();
         d.audio_input(ChannelMap::MONO);
-        let declaration = d.build().unwrap();
         let mut rig = NodeRig::<f32>::new(
-            declaration,
+            d,
             Box::new(Reader(cell.clone())),
             config(RenderMode::Offline),
-        );
+        )
+        .unwrap();
         let output = OutputFrame::new(
             Frame::new(512),
             Alignment::new(Samples::new(ALIGNMENT)),

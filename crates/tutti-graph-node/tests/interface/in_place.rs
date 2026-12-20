@@ -34,14 +34,10 @@ impl<F: Float> Processor<F> for Double {
 
 #[test]
 fn an_in_place_audio_port_holds_the_input_on_entry_and_the_output_after() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let port = d.audio_in_place(ChannelMap::STEREO);
-    let declaration = d.build().unwrap();
-    let mut rig = NodeRig::<f32>::new(
-        declaration,
-        Box::new(Double(port)),
-        config(RenderMode::Realtime),
-    );
+    let mut rig =
+        NodeRig::<f32>::new(d, Box::new(Double(port)), config(RenderMode::Realtime)).unwrap();
     {
         let mut buffer = rig.audio_in_place(port);
         for (channel, plane) in buffer.iter_mut().enumerate() {
@@ -91,14 +87,10 @@ fn event(offset: usize, word: u32) -> Timed<Ump> {
 
 #[test]
 fn an_in_place_event_port_holds_the_input_events_on_entry_and_the_output_after() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let port = d.event_in_place(FixedRate::new(1).unwrap());
-    let declaration = d.build().unwrap();
-    let mut rig = NodeRig::<f32>::new(
-        declaration,
-        Box::new(Edit(port)),
-        config(RenderMode::Realtime),
-    );
+    let mut rig =
+        NodeRig::<f32>::new(d, Box::new(Edit(port)), config(RenderMode::Realtime)).unwrap();
     {
         let mut events = rig.event_in_place(port).events_mut(Samples::new(8));
         for (offset, word) in [(0, 10), (1, 20), (2, 30), (5, 40)] {
@@ -127,11 +119,10 @@ impl<F: Float> Processor<F> for Panics {
 
 #[test]
 fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let audio = d.audio_in_place(ChannelMap::MONO);
     let events = d.event_in_place(FixedRate::ZERO);
-    let declaration = d.build().unwrap();
-    let mut rig = NodeRig::<f32>::new(declaration, Box::new(Panics), config(RenderMode::Realtime));
+    let mut rig = NodeRig::<f32>::new(d, Box::new(Panics), config(RenderMode::Realtime)).unwrap();
     rig.audio_in_place(audio)
         .iter_mut()
         .for_each(|plane| plane.fill(1.0));
@@ -155,7 +146,7 @@ fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
 
 #[test]
 fn each_port_index_converts_into_the_wire_end_that_holds_it_and_prints_as_its_port() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let audio_in = d.audio_input(ChannelMap::MONO);
     let audio_out = d.audio_output(ChannelMap::MONO);
     let audio_in_place = d.audio_in_place(ChannelMap::MONO);

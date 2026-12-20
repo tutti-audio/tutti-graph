@@ -22,24 +22,24 @@ fn at_zero() -> OutputFrame {
 
 /// A node with one port of each kind.
 fn narrow() -> Declaration {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
     d.audio_output(ChannelMap::MONO);
     d.event_input();
     d.event_output(FixedRate::new(4).unwrap());
-    d.build().unwrap()
+    d
 }
 
 /// A node with two ports of each kind, whose second index is out of range for a node of one.
 fn wide() -> Declaration {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     for _ in 0..2 {
         d.audio_input(ChannelMap::MONO);
         d.audio_output(ChannelMap::MONO);
         d.event_input();
         d.event_output(FixedRate::new(4).unwrap());
     }
-    d.build().unwrap()
+    d
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,13 +120,15 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
             own_input,
             own_output,
         };
-        let mut rig = NodeRig::<f32>::new(narrow(), Box::new(stale), config(RenderMode::Realtime));
+        let mut rig =
+            NodeRig::<f32>::new(narrow(), Box::new(stale), config(RenderMode::Realtime)).unwrap();
         // A bystander of the same shape renders its analytic figure every block.
         let mut bystander = NodeRig::<f32>::new(
             narrow(),
             Box::new(Constant(0.25)),
             config(RenderMode::Realtime),
-        );
+        )
+        .unwrap();
         let [out] = rig.declaration().audio_outputs().indices().unwrap();
         for block in 1..=3 {
             rig.run(Samples::new(8), at_zero()).unwrap();
@@ -166,12 +168,14 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
         wide(),
         Box::new(WritesSecond(second)),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     let mut b = NodeRig::<f32>::new(
         wide(),
         Box::new(Constant(7.0)),
         config(RenderMode::Realtime),
-    );
+    )
+    .unwrap();
     b.run(Samples::new(8), at_zero()).unwrap();
     a.run(Samples::new(8), at_zero()).unwrap();
     let [a0, a1] = a.declaration().audio_outputs().indices().unwrap();

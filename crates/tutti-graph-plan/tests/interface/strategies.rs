@@ -456,21 +456,19 @@ fn two_wires_between_the_same_two_nodes_do_not_cut_a_chain() {
     use tutti_graph_spec::{NodeKey, Port, Wire};
 
     let map = ChannelMap::MONO;
-    let mut d = Declaration::builder();
-    d.audio_output(map);
-    d.audio_output(map);
-    let a = d.build().unwrap();
-    let mut d = Declaration::builder();
+    let mut a = Declaration::new();
+    a.audio_output(map);
+    a.audio_output(map);
+    let mut d = Declaration::new();
     d.audio_input(map);
     d.audio_input(map);
     d.audio_output(map);
-    let b = d.build().unwrap();
     let [a_first, a_second] = a.audio_outputs().indices().unwrap();
-    let [b_first, b_second] = b.audio_inputs().indices().unwrap();
-    let [b_out] = b.audio_outputs().indices().unwrap();
+    let [b_first, b_second] = d.audio_inputs().indices().unwrap();
+    let [b_out] = d.audio_outputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), a).unwrap();
-    topology.add_node(NodeKey::new(2), b).unwrap();
+    topology.add_node(NodeKey::new(2), d).unwrap();
     let out = topology.add_output(NodeKey::new(3), map).unwrap();
     let k = NodeKey::new;
     for wire in [

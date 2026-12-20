@@ -178,9 +178,9 @@ impl Rig {
 }
 
 /// A declaration of no latency with these ports.
-pub(crate) fn declare() -> tutti_graph_node::DeclarationBuilder {
-    let mut d = Declaration::builder();
-    d.latency(tutti_units::Latency::new(Samples::ZERO).unwrap());
+pub(crate) fn declare() -> tutti_graph_node::Declaration {
+    let mut d = Declaration::new();
+    d.set_latency(tutti_units::Latency::new(Samples::ZERO).unwrap());
     d
 }
 

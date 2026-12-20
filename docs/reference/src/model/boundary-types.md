@@ -29,7 +29,7 @@ stores graphs, never plans.
 <a id="d69"></a>**D69 `AudioInPlace` ports and ties.** In-place processing is a port kind, not a node trait, named in std's vocabulary:
 the node receives the port as `&mut`, as `get_mut` sits beside `get`. `AudioInPlace` is a fifth
 `PortKind` beside `AudioInput`, `AudioOutput`, `EventInput` and `EventOutput`, declared with
-`DeclarationBuilder::audio_in_place(map)`. An in-place port has one channel map and is both a wire's destination
+`Declaration::audio_in_place(map)`. An in-place port has one channel map and is both a wire's destination
 (its wires sum into it, as into an input) and a wire's source (its result is read, as an output). Wire ends are typed
 by two sealed traits: `AudioSource`, implemented by `AudioOutput` and `AudioInPlace`, and `AudioSink`, implemented by
 `AudioInput` and `AudioInPlace`.

@@ -1,4 +1,4 @@
-//! D72, R138: the rate a node states for an event output, and what `build` refuses of it.
+//! D72, R138: the rate a node states for an event output, and what the check refuses of it.
 
 use tutti_graph_node::{
     Declaration, DeclarationError, EventSink, EventSource, FixedRate, OutputRate, Rate,
@@ -11,11 +11,11 @@ fn rate(events: u32) -> FixedRate {
 
 /// A node with two event inputs and one in-place event port that adds two events per window.
 fn two_inputs_and_an_in_place() -> Declaration {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.event_input();
     d.event_input();
     d.event_in_place(rate(2));
-    d.build().unwrap()
+    d
 }
 
 #[test]
@@ -49,8 +49,8 @@ fn a_fixed_rate_follows_no_input() {
 fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let [edit] = ports.event_in_place().indices().unwrap();
-    let mut d = Declaration::builder();
+    let [edit] = ports.event_in_places().indices().unwrap();
+    let mut d = Declaration::new();
     d.event_input();
     d.event_input();
     d.event_in_place(rate(2));
@@ -60,60 +60,58 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
             .plus(second, 1),
     );
     let chord = d.event_output(RelativeRate::new(rate(4)).plus(edit, 3));
-    let declaration = d.build().unwrap();
     let arriving = |sink: EventSink| match sink {
         EventSink::Input(port) if port == first => Rate::new(5),
         EventSink::Input(_) => Rate::new(7),
         EventSink::InPlace(_) => Rate::new(11),
     };
     assert_eq!(
-        declaration.event_rate(EventSource::Output(merged), arriving),
+        d.event_rate(EventSource::Output(merged), arriving),
         Some(Rate::new(12))
     );
     assert_eq!(
-        declaration.event_rate(EventSource::Output(chord), arriving),
+        d.event_rate(EventSource::Output(chord), arriving),
         Some(Rate::new(4 + 3 * 11))
     );
     // The in-place port passes on what arrives at it and adds the two it states.
     assert_eq!(
-        declaration.event_rate(EventSource::InPlace(edit), arriving),
+        d.event_rate(EventSource::InPlace(edit), arriving),
         Some(Rate::new(11 + 2))
     );
 }
 
 #[test]
 fn the_rate_of_a_port_the_node_lacks_is_none() {
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.event_output(rate(1));
     let second = d.event_output(rate(1));
     let [edit] = two_inputs_and_an_in_place()
-        .event_in_place()
+        .event_in_places()
         .indices()
         .unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.event_output(rate(1));
-    let narrow = d.build().unwrap();
     assert_eq!(
-        narrow.event_rate(EventSource::Output(second), |_| Rate::ZERO),
+        d.event_rate(EventSource::Output(second), |_| Rate::ZERO),
         None
     );
     assert_eq!(
-        narrow.event_rate(EventSource::InPlace(edit), |_| Rate::ZERO),
+        d.event_rate(EventSource::InPlace(edit), |_| Rate::ZERO),
         None
     );
 }
 
 #[test]
-fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
+fn a_rate_that_names_a_port_the_node_lacks_is_refused_by_the_check_by_name() {
     let wide = two_inputs_and_an_in_place();
     let [_, second] = wide.event_inputs().indices().unwrap();
-    let [edit] = wide.event_in_place().indices().unwrap();
+    let [edit] = wide.event_in_places().indices().unwrap();
     // The node below has one event input and no in-place port.
     let one_input = |rate: RelativeRate| {
-        let mut d = Declaration::builder();
+        let mut d = Declaration::new();
         d.event_input();
         d.event_output(rate);
-        d.build()
+        d.check()
     };
     let refused = one_input(RelativeRate::new(FixedRate::ZERO).plus(second, 1)).unwrap_err();
     let DeclarationError::UnknownRateInput { output, input } = refused else {
@@ -135,10 +133,10 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
 }
 
 #[test]
-fn a_rate_that_names_one_port_twice_is_refused_at_build_by_name() {
+fn a_rate_that_names_one_port_twice_is_refused_by_the_check_by_name() {
     let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     d.event_input();
     d.event_input();
     d.event_output(
@@ -147,7 +145,7 @@ fn a_rate_that_names_one_port_twice_is_refused_at_build_by_name() {
             .plus(second, 1)
             .plus(first, 2),
     );
-    let refused = d.build().unwrap_err();
+    let refused = d.check().unwrap_err();
     assert!(matches!(
         refused,
         DeclarationError::RepeatedRateInput { input, .. } if input == EventSink::Input(first)

@@ -231,7 +231,7 @@ impl Lowerer<'_> {
             })
             .collect();
         let in_place: Vec<_> = declaration
-            .audio_in_place()
+            .audio_in_places()
             .iter()
             .map(|(port, map)| self.audio_in_place(group, node, port, map.channels()))
             .collect();
@@ -279,7 +279,7 @@ impl Lowerer<'_> {
             .map(|(port, ())| self.event_input(group, Port::new(node, EventSink::Input(port))))
             .collect();
         let in_place: Vec<_> = declaration
-            .event_in_place()
+            .event_in_places()
             .iter()
             .map(|(port, _)| self.event_in_place(group, node, port))
             .collect();

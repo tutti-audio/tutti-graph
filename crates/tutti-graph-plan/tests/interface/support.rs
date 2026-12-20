@@ -34,15 +34,14 @@ pub(crate) struct Ports {
 }
 
 pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Declaration, Ports) {
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(latency)).unwrap());
+    let mut d = Declaration::new();
+    d.set_latency(Latency::new(Samples::new(latency)).unwrap());
     let audio_in = d.audio_input(map);
     let audio_out = d.audio_output(map);
     let event_in = d.event_input();
     let event_out = d.event_output(FixedRate::new(events).unwrap());
-    let declaration = d.build().unwrap();
     (
-        declaration,
+        d,
         Ports {
             audio_in,
             audio_out,
@@ -57,8 +56,8 @@ pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Decl
 pub(crate) fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
     let build = |latency: usize, event_in: bool, event_out: bool| {
-        let mut builder = Declaration::builder();
-        builder.latency(Latency::new(Samples::new(latency)).unwrap());
+        let mut builder = Declaration::new();
+        builder.set_latency(Latency::new(Samples::new(latency)).unwrap());
         builder.audio_output(map);
         if latency > 0 || event_in || !event_out {
             builder.audio_input(map);
@@ -69,7 +68,7 @@ pub(crate) fn diamond() -> Topology {
         if event_out {
             builder.event_output(FixedRate::new(16).unwrap());
         }
-        builder.build().unwrap()
+        builder
     };
     let (s, a, b, m) = (
         build(0, false, true),
@@ -167,11 +166,10 @@ pub(crate) fn mixed_graph(seed: u64, pipelines: u64, hops: u64) -> Topology {
     ];
     let width = ChannelMap::STEREO;
     let node = |input: Option<ChannelMap>, output: ChannelMap| {
-        let mut builder = D::builder();
+        let mut builder = D::new();
         let output_index = builder.audio_output(output);
         let input_index = input.map(|input| builder.audio_input(input));
-        let declaration = builder.build().unwrap();
-        (declaration, input_index, output_index)
+        (builder, input_index, output_index)
     };
     let mut topology = new_graph();
     let (source, _, source_out) = node(None, width);

@@ -16,11 +16,10 @@ use tutti_units::Samples;
 fn source(rig: &mut Rig) -> NodeKey {
     let mut d = declare();
     let out = d.event_output(FixedRate::new(2).unwrap());
-    let declaration = d.build().unwrap();
     // A key above the sink's, so the order of tasks is not the order of keys.
     rig.add(
         7,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let offset = if io.output_frame().get() == 0 {
                 BLOCK - 1
@@ -43,10 +42,9 @@ fn sink(rig: &mut Rig, from: NodeKey) {
     let mut d = declare();
     let input = d.event_input();
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let node = rig.add(
         2,
-        declaration,
+        d,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(0.0);

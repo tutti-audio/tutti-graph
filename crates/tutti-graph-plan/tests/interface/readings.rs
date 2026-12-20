@@ -88,11 +88,10 @@ fn wide_output_graph(wires: u64, slack: usize) -> Topology {
     let mut topology = new_graph();
     let mut ports = Vec::new();
     let source = |latency: usize| -> (Declaration, tutti_graph_node::AudioOutput) {
-        let mut d = Declaration::builder();
-        d.latency(Latency::new(Samples::new(latency)).unwrap());
+        let mut d = Declaration::new();
+        d.set_latency(Latency::new(Samples::new(latency)).unwrap());
         let out = d.audio_output(map);
-        let declaration = d.build().unwrap();
-        (declaration, out)
+        (d, out)
     };
     for key in 1..=wires {
         let (declaration, out) = source(0);
@@ -163,11 +162,10 @@ fn worst_case_graph(ports: u64) -> Topology {
     let mut topology = new_graph();
     let mut outs = Vec::new();
     let source = |latency: Latency| {
-        let mut d = Declaration::builder();
-        d.latency(latency);
+        let mut d = Declaration::new();
+        d.set_latency(latency);
         let out = d.audio_output(map);
-        let declaration = d.build().unwrap();
-        (declaration, out)
+        (d, out)
     };
     for key in 1..=ports {
         let (declaration, out) = source(Latency::ZERO);
@@ -176,14 +174,13 @@ fn worst_case_graph(ports: u64) -> Topology {
     }
     let (slow, slow_out) = source(Latency::new(Samples::new(SLOW)).unwrap());
     topology.add_node(NodeKey::new(1000), slow).unwrap();
-    let mut d = Declaration::builder();
+    let mut d = Declaration::new();
     let mix_a = d.audio_input(map);
     let mix_b = d.audio_input(map);
-    let mixer = d.build().unwrap();
     // Two mixers, so each source port feeds two wires that wait, and one line holds both.
     for mixer_key in [2000u64, 2001] {
         topology
-            .add_node(NodeKey::new(mixer_key), mixer.clone())
+            .add_node(NodeKey::new(mixer_key), d.clone())
             .unwrap();
         for key in 1..=ports {
             topology
@@ -331,8 +328,8 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     let k = NodeKey::new;
     let m = ChannelMap::MONO;
     let decl = |latency: usize, audio_in: bool, event_in: bool, event_out: Option<u32>| {
-        let mut b = Declaration::builder();
-        b.latency(Latency::new(Samples::new(latency)).unwrap());
+        let mut b = Declaration::new();
+        b.set_latency(Latency::new(Samples::new(latency)).unwrap());
         b.audio_output(m);
         if audio_in {
             b.audio_input(m);
@@ -343,7 +340,7 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         if let Some(c) = event_out {
             b.event_output(FixedRate::new(c).unwrap());
         }
-        b.build().unwrap()
+        b
     };
     let q = decl(100, false, false, None);
     let x = decl(0, true, false, Some(1024));

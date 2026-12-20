@@ -16,7 +16,7 @@
 | `AddError<F>` | `Graph::add` | `Prepare(PrepareError, Box<dyn Node<F>>)`, `Edit(EditError, Box<dyn Node<F>>)` ([R97](../../../reference/src/graph/edits.md#r97)) |
 | `CommitError` | `Graph::commit`, `Graph::rebalance` | `InFlight`, `Disconnected`, `Compile(CompileError)`, `Build(BuildError)`; nothing is sent and the edits wait ([R102](../../../reference/src/graph/memory-limit.md#r102)) |
 | `GraphBuildError` | `GraphBuilder::build` | `Pool(ThreadPoolBuildError)`, `Memory(CapacityError)` |
-| `DeclarationError` | `DeclarationBuilder::build` | `TooManyPorts`, `UnknownRateInput`, `RepeatedRateInput` |
+| `DeclarationError` | `Declaration::check` | `TooManyPorts`, `UnknownRateInput`, `RepeatedRateInput` |
 | `PushError<T>` | `EventWriter::push` | `PastBlock`, `OutOfOrder`, `Full`; each returns the refused event ([R80](../../../reference/src/requirements/node-contract.md#r80), [R139](../../../reference/src/requirements/event-rates.md#r139)) |
 
 `disconnect` returns a `#[must_use] Result<bool, EditError>` (`Ok(false)`: the wire was not there); `remove` returns a

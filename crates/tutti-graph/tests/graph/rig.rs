@@ -1,13 +1,13 @@
 //! Nodes made of closures, and a graph to put them in.
 
 use std::collections::BTreeMap;
+use tutti_graph::AudioOutput;
 use tutti_graph::LogDrain;
 use tutti_graph::port::{AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph::{
     AudioInput, ChannelMap, Declaration, Float, Graph, Io, MaxBlock, Node, NodeKey, Port,
     PrepareError, Processor, RenderConfig, RenderMode, Renderer, Wire,
 };
-use tutti_graph::{AudioOutput, DeclarationBuilder};
 use tutti_graph::{Latency, Samples};
 
 /// The largest block of every test graph.
@@ -37,9 +37,9 @@ pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
 }
 
 /// A declaration of `latency` frames, to be given ports.
-pub(crate) fn declare(latency: usize) -> DeclarationBuilder {
-    let mut d = Declaration::builder();
-    d.latency(Latency::new(Samples::new(latency)).unwrap());
+pub(crate) fn declare(latency: usize) -> Declaration {
+    let mut d = Declaration::new();
+    d.set_latency(Latency::new(Samples::new(latency)).unwrap());
     d
 }
 
@@ -84,12 +84,11 @@ pub(crate) fn constant(
 ) -> Port<AudioOutput> {
     let mut d = declare(latency);
     let out = d.audio_output(ChannelMap::MONO);
-    let declaration = d.build().unwrap();
     let key = NodeKey::new(key);
     graph
         .add(
             key,
-            Prepared::new(declaration, move |io| {
+            Prepared::new(d, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(value);
             }),
@@ -163,7 +162,7 @@ pub(crate) fn audio_source(key: NodeKey, declaration: &Declaration) -> Port<Audi
     match declaration.audio_outputs().indices::<1>() {
         Ok([out]) => Port::new(key, out.into()),
         Err(_) => {
-            let [port] = declaration.audio_in_place().indices().unwrap();
+            let [port] = declaration.audio_in_places().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -174,7 +173,7 @@ pub(crate) fn audio_sink(key: NodeKey, declaration: &Declaration) -> Port<AudioS
     match declaration.audio_inputs().indices::<1>() {
         Ok([input]) => Port::new(key, input.into()),
         Err(_) => {
-            let [port] = declaration.audio_in_place().indices().unwrap();
+            let [port] = declaration.audio_in_places().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -185,7 +184,7 @@ pub(crate) fn event_source(key: NodeKey, declaration: &Declaration) -> Port<Even
     match declaration.event_outputs().indices::<1>() {
         Ok([out]) => Port::new(key, out.into()),
         Err(_) => {
-            let [port] = declaration.event_in_place().indices().unwrap();
+            let [port] = declaration.event_in_places().indices().unwrap();
             Port::new(key, port.into())
         }
     }
@@ -196,7 +195,7 @@ pub(crate) fn event_sink(key: NodeKey, declaration: &Declaration) -> Port<EventS
     match declaration.event_inputs().indices::<1>() {
         Ok([input]) => Port::new(key, input.into()),
         Err(_) => {
-            let [port] = declaration.event_in_place().indices().unwrap();
+            let [port] = declaration.event_in_places().indices().unwrap();
             Port::new(key, port.into())
         }
     }

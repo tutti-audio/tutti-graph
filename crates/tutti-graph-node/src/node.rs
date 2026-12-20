@@ -20,8 +20,9 @@ pub trait Node<F: Float>: Send {
     ///
     /// # Errors
     ///
-    /// [`PrepareError`], with the node's own reason in [`Failed`](PrepareError::Failed). A port past
-    /// [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) and a wrong port count reach it through `?`.
+    /// [`PrepareError`], with the node's own reason in [`Failed`](PrepareError::Failed). A wrong port count reaches it through `?`. The
+    /// caller that accepts the declaration runs [`Declaration::check`] and refuses it with
+    /// [`PrepareError::Declaration`] before it runs the processor.
     fn prepare(
         &mut self,
         config: &RenderConfig,
