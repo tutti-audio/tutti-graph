@@ -119,3 +119,26 @@ fn every_node_call_and_the_output_callback_flush_denormals_and_the_calling_threa
         }
     }
 }
+
+/// Whether dropping `value` inside a real-time scope panics.
+fn drop_inside_a_block_panics<T>(value: T) -> bool {
+    let _block = RealtimeScope::enter();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(value))).is_err()
+}
+
+#[test]
+fn an_instance_or_a_node_state_dropped_inside_a_block_panics_in_a_debug_build() {
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(1, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
+    let output = rig.output(2, ChannelMap::MONO);
+    rig.audio(tutti_graph_spec::Port::new(node, out), output);
+    let instance = rig.build().unwrap();
+    assert_eq!(drop_inside_a_block_panics(instance), cfg!(debug_assertions));
+    // A node's state carries the guard through its metric writers.
+    let (state, _metrics) = tutti_graph_render::NodeState::<f32>::new(Box::new(FnProcessor(
+        |_: &mut Io<'_, '_, f32>| {},
+    )));
+    assert_eq!(drop_inside_a_block_panics(state), cfg!(debug_assertions));
+}

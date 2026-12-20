@@ -1,7 +1,9 @@
-//! The arithmetic of a sum, and what NaN, infinity and subnormal values do in every operation the renderer has.
+//! The arithmetic of a sum, and what NaN, infinity and subnormal values do in every operation the renderer has, in
+//! the flush-to-zero mode every participant renders in.
 
 use crate::nodes::{Gain, InPlaceGain, LatencyDelay};
 use crate::rig::{Bits, Rng, audio_wire, graph_f64, key};
+use std::hint::black_box;
 use tutti_graph::{
     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, Port, PrepareError, Processor,
     RenderConfig, Renderer, Samples, Wire,
@@ -333,13 +335,22 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         let frames = (until + delay) as usize + BLOCK * 6;
         let got = render_bits(&mut renderer, frames);
         let sample = |t: u64| (t >= delay).then(|| (a.at(t - delay), b.at(t - delay)));
+        // The figures are the arithmetic of the render's mode: a subnormal operand reads as a zero of
+        // its sign and a subnormal result is a zero, so the oracle computes with denormals flushed.
+        let flushed = |figure: fn(f64, f64) -> f64| {
+            move |t: u64| {
+                flush_denormals::with_no_denormals(|| {
+                    sample(t).map_or(0.0, |(a, b)| figure(black_box(a), black_box(b)))
+                })
+            }
+        };
         assert_figure(
-            |t| sample(t).map_or(0.0, |(a, b)| 0.5 * (a + b)),
+            flushed(|a, b| 0.5 * (a + b)),
             &got[&100],
             &format!("the in-place gain, {workers} workers"),
         );
         assert_figure(
-            |t| sample(t).map_or(0.0, |(a, b)| 2.0 * a + b),
+            flushed(|a, b| 2.0 * a + b),
             &got[&101],
             &format!("the delayed sum, {workers} workers"),
         );

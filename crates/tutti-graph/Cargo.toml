@@ -63,6 +63,8 @@ assert_no_alloc.workspace = true
 tracing.workspace = true
 # The benches in `benches/`.
 criterion.workspace = true
+# The arithmetic a test's oracle computes in: the mode every participant renders in.
+flush-denormals.workspace = true
 
 [[test]]
 name = "graph"

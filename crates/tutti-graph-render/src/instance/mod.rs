@@ -34,6 +34,7 @@ use tutti_graph_node::{Alignment, RenderConfig, RingTooLarge};
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_metrics::SharedCounter;
+use tutti_rt_scope::ControlDrop;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 
@@ -70,6 +71,9 @@ pub struct Instance<F: Float> {
     calls: Box<[CallSite]>,
     /// The event lists of the plan, which take what the lists they replace hold at adoption.
     event_lists: Box<[Arc<EventList>]>,
+    /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
+    /// every instance back to the control side whole.
+    _control: ControlDrop<Instance<F>>,
 }
 
 /// A graph output: the node whose name it carries and the audio it reads.
@@ -181,6 +185,7 @@ impl<F: Float> Instance<F> {
         Ok(Self {
             calls: ops.calls,
             event_lists,
+            _control: ControlDrop::new(),
             plan,
             generation,
             schedule,
