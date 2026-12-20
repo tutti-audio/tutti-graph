@@ -35,7 +35,5 @@ placement that keeps V2 is a plan ([R114](../requirements/compiler.md#r114)).
 
 <a id="d46"></a>**D46 Weights.** `Weights: K → Duration`, the measured process time of each node, plain data the caller builds with
 `from_iter` ([R70](../requirements/compiler.md#r70)). A node never measured weighs `Weights::UNMEASURED = Duration::MAX`, which sorts before every
-measured weight; a task weighs the saturating sum of its `NodeCall` operations, any other operation weighing zero
-(`Weights::task_weight`). The compiler reads no gauge, clock or Declaration for it. Weights affect only the priorities
-([R71](../requirements/compiler.md#r71)). `Strategy { cluster, order, place }` names one implementation per subproblem ([D66](../../../dev-guide/src/strategies/policy.md#d66)); `Strategy::dataflow()` is
-the default and `Strategy::staged()` the stage design.
+measured weight; a task weighs the sum of its `NodeCall` operations in nanoseconds, with no saturation, any other operation weighing zero. The compiler reads no gauge, clock or Declaration for it. Weights affect only the priorities
+([R71](../requirements/compiler.md#r71)).

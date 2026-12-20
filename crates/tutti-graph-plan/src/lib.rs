@@ -8,24 +8,21 @@ mod lower;
 mod order;
 mod place;
 mod reach;
-mod strategy;
 mod tasks;
 mod weights;
 
-pub use cluster::MaximalChains;
 pub use error::CompileError;
-pub use lower::{GroupId, GroupOperation, Lowering, NodeGroup, lower};
-pub use order::{CriticalPath, StageLayers, b_levels};
-pub use place::{BestFit, SizeClasses};
-pub use reach::Reach;
-pub use strategy::{Cluster, Order, Ordered, Place, PlaceInput, Strategy};
-pub use tasks::{Dependencies, GroupEdges};
 pub use weights::Weights;
 
+use cluster::maximal_chains;
+use lower::lower;
+use order::critical_path;
+use place::place;
+use reach::Reach;
+use tasks::{Dependencies, GroupEdges};
 use tutti_graph_spec::{Draft, Lifetimes, Plan, Program, Signal, Topology, ValueSizes};
 
-/// The draft of `graph` with the wires `lifetimes` states, made by `strategy`, with `weights` for the
-/// priorities. It holds for blocks of any length.
+/// The draft of `graph` with the wires `lifetimes` states, with `weights` for the priorities. It holds for blocks of any length.
 ///
 /// # Errors
 ///
@@ -37,7 +34,6 @@ pub fn draft(
     topology: &Topology,
     lifetimes: &Lifetimes,
     weights: &Weights,
-    strategy: &Strategy,
 ) -> Result<Draft, CompileError> {
     let timing = topology.timing();
     let rates = topology.event_rates(lifetimes);
@@ -80,18 +76,12 @@ pub fn draft(
         }
     }
     let edges = GroupEdges::new(&lowering);
-    let chains = strategy.cluster.chains(&edges);
+    let chains = maximal_chains(&edges);
     let dependencies = Dependencies::new(&lowering, &edges, &chains);
     let reach = Reach::new(&dependencies.successors_by_index());
-    let Ordered {
-        graph: tasks,
-        reach,
-    } = strategy.order.order(dependencies, &reach, weights);
-    let storage = strategy.place.place(&PlaceInput {
-        lowering: &lowering,
-        tasks: &tasks,
-        reach: &reach,
-    });
+    let tasks = critical_path(dependencies, &reach, weights);
+    // The task graph's edges reach what the dependencies reach, so `reach` is the reachability of `tasks`.
+    let storage = place(&lowering, &tasks, &reach);
     let program = Program::new(
         ValueSizes::new(lowering.audio_widths.iter().copied()),
         ValueSizes::new(lowering.event_rates.iter().copied()),
@@ -105,7 +95,7 @@ fn total(units: impl Iterator<Item = u64>) -> u64 {
     units.fold(0, u64::saturating_add)
 }
 
-/// The plan of `graph` with the wires `lifetimes` states: its draft, made by `strategy` with
+/// The plan of `graph` with the wires `lifetimes` states: its draft, made with
 /// `weights` for the priorities, verified against the same lifetimes.
 ///
 /// A pure function: equal arguments give equal plans, and no state carries from an earlier compile.
@@ -118,11 +108,10 @@ pub fn compile(
     topology: &Topology,
     lifetimes: &Lifetimes,
     weights: &Weights,
-    strategy: &Strategy,
 ) -> Result<Plan, CompileError> {
     Ok(Plan::verify(
         topology,
         lifetimes,
-        draft(topology, lifetimes, weights, strategy)?,
+        draft(topology, lifetimes, weights)?,
     )?)
 }

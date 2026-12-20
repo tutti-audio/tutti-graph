@@ -20,5 +20,5 @@
 | `PushError<T>` | `EventWriter::push` | `PastBlock`, `OutOfOrder`, `Full`; each returns the refused event ([R80](../../../reference/src/requirements/node-contract.md#r80), [R139](../../../reference/src/requirements/event-rates.md#r139)) |
 
 `disconnect` returns a `#[must_use] Result<bool, EditError>` (`Ok(false)`: the wire was not there); `remove` returns a
-`#[must_use] Result`. `order`, `lower` and the strategies are total on a valid graph whose rates are not saturated; `draft`
+`#[must_use] Result`. `order`, `lower` and the compiler's steps are total on a valid graph whose rates are not saturated; `draft`
 alone returns `CompileError::EventRateSaturated`, before it lowers.

@@ -27,18 +27,18 @@ use tutti_units::Samples;
 
 /// The position of a [`NodeGroup`] in [`Lowering::groups`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GroupId(usize);
+pub(crate) struct GroupId(usize);
 
 impl GroupId {
     /// The group at position `index`.
     #[must_use]
-    pub const fn new(index: usize) -> Self {
+    pub(crate) const fn new(index: usize) -> Self {
         Self(index)
     }
 
     /// The position.
     #[must_use]
-    pub const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         self.0
     }
 }
@@ -46,7 +46,7 @@ impl GroupId {
 /// An operation and the groups that must run before it beyond the values it reads: the group that
 /// feeds the line a delay reads, when the delay is in another group.
 #[derive(Clone, Debug)]
-pub struct GroupOperation {
+pub(crate) struct GroupOperation {
     /// The operation.
     pub operation: Operation,
     /// The groups that must run before it.
@@ -56,7 +56,7 @@ pub struct GroupOperation {
 /// The operations that serve one node or output, in the order they run: the delays, sums and copies
 /// of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
 #[derive(Clone, Debug)]
-pub struct NodeGroup {
+pub(crate) struct NodeGroup {
     /// The node or output.
     pub node: NodeKey,
     /// The operations.
@@ -65,7 +65,7 @@ pub struct NodeGroup {
 
 /// What lowering makes: the groups in the graph's order, and the values the program records.
 #[derive(Clone, Debug)]
-pub struct Lowering {
+pub(crate) struct Lowering {
     /// One group for each node and output, in [`Topology::topological_order`].
     pub groups: Vec<NodeGroup>,
     /// The channels of each audio value.
@@ -79,7 +79,7 @@ pub struct Lowering {
 /// Lowers `graph`, whose timing is `timing` and whose event rates are `rates`, with the wires
 /// `lifetimes` states, taking its nodes and outputs in `order`.
 #[must_use]
-pub fn lower(
+pub(crate) fn lower(
     topology: &Topology,
     timing: &Timing,
     rates: &EventRates,

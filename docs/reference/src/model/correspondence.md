@@ -59,9 +59,8 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 
 | Type | Field or method | Symbol | Where |
 |---|---|---|---|
-| `Weights` | `get`, `task_weight` | `wt` | compiler input |
-| `compile`, `draft`, `lower`, `order` | the compiler's steps | `ι`, `Θ`, `H`, `ℓ`, the chains, `β` | `tutti-graph-plan` |
-| `Strategy` | `cluster`, `order`, `place` | one choice per subproblem | `tutti-graph-plan` |
+| `Weights` | `get` | `wt` | compiler input |
+| `compile`, `draft` | the compiler | `ι`, `Θ`, `H`, `ℓ`, the chains, `β` | `tutti-graph-plan` |
 | `VerifyError` | one variant per refusal | the failed check | `tutti-graph-spec` |
 | `Instance` | built by `Instance::new` from a plan and the handles | the renderer's state ([D23](../renderer/instance.md#d23)) | `tutti-graph-render` |
 | `LineStorage`, `NodeHandle` | the handles that outlive an instance | [D73](delay-lines.md#d73) | `tutti-graph-render` |

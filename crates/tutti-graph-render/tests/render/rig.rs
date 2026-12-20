@@ -5,7 +5,7 @@ use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph_node::{Declaration, Io, Processor, RenderConfig, RenderMode};
-use tutti_graph_plan::{Strategy, Weights, compile};
+use tutti_graph_plan::{Weights, compile};
 use tutti_graph_pool::ThreadPoolBuilder;
 use tutti_graph_render::{
     Control, Instance, LineStorage, LogDrain, NodeHandle, NodeMetrics, NodeState, Renderer,
@@ -127,13 +127,7 @@ impl Rig {
         self.free_returned();
         self.generation += 1;
         let generation = Generation::new(self.generation);
-        let plan = compile(
-            &self.topology,
-            lifetimes,
-            &Weights::default(),
-            &Strategy::default(),
-        )
-        .unwrap();
+        let plan = compile(&self.topology, lifetimes, &Weights::default()).unwrap();
         let instance = Instance::new(
             plan,
             &self.config,
@@ -224,7 +218,6 @@ impl Rig {
             &self.topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::default(),
         )
         .unwrap();
         Instance::new(

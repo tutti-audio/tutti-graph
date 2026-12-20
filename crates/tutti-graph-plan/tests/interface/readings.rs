@@ -4,34 +4,27 @@
 use crate::support::{Readings, declaration, diamond, new_graph, random_graph};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, Rate};
-use tutti_graph_plan::{Strategy, Weights, compile};
+use tutti_graph_plan::{Weights, compile};
 use tutti_graph_spec::{AudioLineSource, NodeKey, Plan, Port, Site, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
-fn stats_of(topology: &Topology, strategy: &Strategy) -> Readings {
+fn stats(topology: &Topology) -> Readings {
     Readings::new(
         &compile(
             topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            strategy,
         )
         .unwrap(),
     )
 }
 
-fn stats(topology: &Topology) -> Readings {
-    stats_of(topology, &Strategy::default())
-}
-
 /// The diamond of the model: the writer feeds the line, so the value of `A`, which only feeds a line, is dead once `A`
-/// has run. The dataflow strategy places its six stereo values in three places (six planes), where the staged strategy needs four.
+/// has run. The compiler places its six stereo values in three places (six planes).
 #[test]
 fn the_diamond_needs_three_places_for_its_audio_values() {
     let s = stats(&diamond());
     assert_eq!(s.audio_arena_planes, 3 * 2);
-    let staged = stats_of(&diamond(), &Strategy::staged());
-    assert_eq!(staged.audio_arena_planes, 4 * 2);
     assert_eq!((s.lines, s.audio_line_frames, s.delays), (2, 384, 2));
 }
 
@@ -235,7 +228,6 @@ fn a_task_head_that_does_not_head_its_chain_is_accepted_and_changes_no_operation
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     // The task of M, whose head is 4, takes the head 5: the output, which has no task of its own.
@@ -266,7 +258,6 @@ fn a_shared_delay_is_at_the_end_of_the_task_of_its_feeder() {
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     let tasks = &plan.draft().tasks;
@@ -320,20 +311,8 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
         .map(|(n, _)| (n, core::time::Duration::from_micros(100 - n.get() % 7)))
         .collect();
     let (a, b) = (
-        compile(
-            &topology,
-            &tutti_graph_spec::Lifetimes::new(),
-            &heavy,
-            &Strategy::default(),
-        )
-        .unwrap(),
-        compile(
-            &topology,
-            &tutti_graph_spec::Lifetimes::new(),
-            &light,
-            &Strategy::default(),
-        )
-        .unwrap(),
+        compile(&topology, &tutti_graph_spec::Lifetimes::new(), &heavy).unwrap(),
+        compile(&topology, &tutti_graph_spec::Lifetimes::new(), &light).unwrap(),
     );
     assert_eq!(a.draft().program, b.draft().program);
     assert_eq!(a.draft().storage, b.draft().storage);
@@ -398,23 +377,9 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         .unwrap();
     g.connect(Wire::event(Port::new(k(3), y_ev), Port::new(k(5), m_ev)))
         .unwrap();
-    assert!(
-        compile(
-            &g,
-            &tutti_graph_spec::Lifetimes::new(),
-            &Weights::default(),
-            &Strategy::default()
-        )
-        .is_ok()
-    );
+    assert!(compile(&g, &tutti_graph_spec::Lifetimes::new(), &Weights::default(),).is_ok());
     assert_eq!(g.disconnect(q_to_x), Ok(true), "removal is not refused");
-    let plan = compile(
-        &g,
-        &tutti_graph_spec::Lifetimes::new(),
-        &Weights::default(),
-        &Strategy::default(),
-    )
-    .unwrap();
+    let plan = compile(&g, &tutti_graph_spec::Lifetimes::new(), &Weights::default()).unwrap();
     let draft = plan.draft();
     let sizes: Vec<Rate> = draft.program.events.iter().collect();
     assert_eq!(
@@ -459,7 +424,6 @@ fn the_diamond_has_the_timing_lines_and_places_the_reference_works_out() {
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     // The line of `A`'s output, the source of `w3`, and of `S`'s events, the source of `w5`: the only lines.

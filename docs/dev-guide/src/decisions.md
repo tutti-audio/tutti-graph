@@ -14,6 +14,12 @@ the reference states it. A retired entry stays so that its id is never reused. D
 
 ## Decided
 
+<a id="o34"></a>
+- **O34. One strategy, called directly.** (2026-12-20; the owner asked for no ceremony) The compiler's three steps
+  (maximal chains, reduced task edges ranked by b-level, best-fit placement) are plain functions with no trait, `Strategy`
+  value or argument; `compile` is a pure function of `(Topology, Lifetimes, Weights)`, and the crate's public items are
+  `compile`, `draft`, `Weights` and `CompileError`. The stage design is no longer compiled. See
+  [D66](strategies/policy.md#d66) and [R89](../../reference/src/requirements/compiler.md#r89).
 <a id="o33"></a>
 - **O33. A declaration holds exactly its ports.** (2026-12-20; the owner left the choice to the coordinator) With
   `MAX_CHANNELS` at 64 in tutti-buffers a `ChannelMap` is 258 bytes, and an inline `ArrayVec<_, MAX_PORTS_PER_KIND>` per kind

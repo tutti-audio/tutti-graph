@@ -1,7 +1,7 @@
 //! The event arena: one range of slots for every event value, shared by values that are not live together.
 
 use crate::support::{diamond, random_graph};
-use tutti_graph_plan::{Strategy, Weights, compile};
+use tutti_graph_plan::{Weights, compile};
 use tutti_graph_spec::Draft;
 
 /// `(placed, values)`: the slots of the arena the plan places, and the sum of the values' rates.
@@ -19,7 +19,6 @@ fn the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them() {
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::default(),
         )
         .unwrap();
         let (placed, values) = event_memory(plan.draft());
@@ -31,7 +30,6 @@ fn the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them() {
         &diamond(),
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     let (placed, values) = event_memory(plan.draft());
