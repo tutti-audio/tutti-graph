@@ -234,10 +234,7 @@ impl Sharing {
                 used_in[used.task].push(index);
             }
         }
-        let mut link = |earlier: usize, later: usize| {
-            may_share.insert(earlier, later);
-            may_share.insert(later, earlier);
-        };
+        let mut link = |earlier: usize, later: usize| may_share.insert(earlier, later);
         for (earlier, value) in values.iter().enumerate() {
             if value.pinned {
                 continue;
@@ -256,12 +253,8 @@ impl Sharing {
                 }
             }
         }
+        may_share.symmetrize();
         Self { may_share }
-    }
-
-    /// The values `value` may share memory with.
-    fn row(&self, value: usize) -> BitRow<'_> {
-        self.may_share.row_bits(value)
     }
 }
 
@@ -318,15 +311,27 @@ fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
         )
     });
     let sharing = Sharing::new(values, reach);
-    let mut offsets = vec![0usize; values.len()];
+    let lengths: Vec<usize> = values.iter().map(|value| value.len).collect();
+    let offsets = pack(&by_size, &lengths, &sharing.may_share);
+    let top = offsets
+        .iter()
+        .zip(&lengths)
+        .map(|(&offset, &len)| offset + len)
+        .max()
+        .unwrap_or(0);
+    (offsets, top)
+}
+
+/// The offset of each value of `lengths`, placed in `order`: each takes [`smallest_gap`] among the ranges placed
+/// before it, with the values in its row of `may_share` taking no room.
+fn pack(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
+    let mut offsets = vec![0usize; lengths.len()];
     // The placed values, sorted by start and then by end.
-    let mut placed: Vec<PlacedRange> = Vec::with_capacity(values.len());
-    let mut top = 0;
-    for &value in &by_size {
-        let len = values[value].len;
-        let offset = smallest_gap(&placed, sharing.row(value), len);
+    let mut placed: Vec<PlacedRange> = Vec::with_capacity(lengths.len());
+    for &value in order {
+        let len = lengths[value];
+        let offset = smallest_gap(&placed, may_share.row_bits(value), len);
         offsets[value] = offset;
-        top = top.max(offset + len);
         let at = placed.partition_point(|range| (range.start, range.end) < (offset, offset + len));
         placed.insert(
             at,
@@ -337,7 +342,7 @@ fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
             },
         );
     }
-    (offsets, top)
+    offsets
 }
 
 /// The lengths of the audio values, the lengths of the event values, and which audio values an output reads.
@@ -571,5 +576,89 @@ impl Place for SizeClasses {
             arena_of_buffers(&audio_buffer, &audio_buffers),
             arena_of_buffers(&event_buffer, &event_buffers),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fixed-seed xorshift generator.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+    }
+
+    /// The rule in plain words, over the units of the arena: a unit is taken when a placed value that the new value
+    /// may not share with covers it. A gap is a run of free units with a taken unit after it; the value takes the
+    /// start of the shortest gap that is long enough, the lowest of equals, else the unit after the last taken one.
+    fn plain_offsets(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
+        let mut offsets = vec![0usize; lengths.len()];
+        let mut placed: Vec<usize> = Vec::new();
+        for &value in order {
+            let mut taken: Vec<bool> = Vec::new();
+            for &other in &placed {
+                if !may_share.contains(value, other) {
+                    taken.resize(taken.len().max(offsets[other] + lengths[other]), false);
+                    for unit in &mut taken[offsets[other]..offsets[other] + lengths[other]] {
+                        *unit = true;
+                    }
+                }
+            }
+            let mut best: Option<(usize, usize)> = None;
+            let mut unit = 0;
+            while unit < taken.len() {
+                if taken[unit] {
+                    unit += 1;
+                    continue;
+                }
+                let start = unit;
+                while unit < taken.len() && !taken[unit] {
+                    unit += 1;
+                }
+                let gap = unit - start;
+                if unit < taken.len() && gap >= lengths[value] && best.is_none_or(|(n, _)| gap < n)
+                {
+                    best = Some((gap, start));
+                }
+            }
+            offsets[value] = best.map_or(taken.len(), |(_, start)| start);
+            placed.push(value);
+        }
+        offsets
+    }
+
+    /// The placement equals the plain rule over random lengths and random sets of values that take no room from
+    /// each other, with lengths small enough that gaps tie and ranges touch.
+    #[test]
+    fn placement_equals_the_plain_best_fit_rule() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for case in 0..500 {
+            let count = 1 + random.below(120);
+            let longest = [2, 4, 9, 40][case % 4];
+            let lengths: Vec<usize> = (0..count).map(|_| 1 + random.below(longest)).collect();
+            let density = [0, 1, 3, 6, 9][case % 5];
+            let mut may_share = BitMatrix::new(count, count);
+            for value in 0..count {
+                for other in 0..count {
+                    if other != value && random.below(10) < density {
+                        may_share.insert(value, other);
+                    }
+                }
+            }
+            let mut order: Vec<usize> = (0..count).collect();
+            order.sort_by_key(|&value| std::cmp::Reverse(lengths[value]));
+            assert_eq!(
+                pack(&order, &lengths, &may_share),
+                plain_offsets(&order, &lengths, &may_share),
+                "case {case}"
+            );
+        }
     }
 }

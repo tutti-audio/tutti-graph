@@ -138,6 +138,48 @@ impl BitMatrix {
         }
     }
 
+    /// Sets the bit at `(column, row)` wherever the bit at `(row, column)` is set, so a relation
+    /// over the rows becomes symmetric.
+    ///
+    /// It moves 64 by 64 blocks of bits, a word per row at a time, so it costs a few word operations per 64 pairs.
+    ///
+    /// # Panics
+    ///
+    /// If the table is not square.
+    pub fn symmetrize(&mut self) {
+        let size = self.columns;
+        assert_eq!(self.rows(), size, "the table is square");
+        let stride = self.words_per_row;
+        // The block of 64 rows from `row` at the word `column`; rows past the last are zero.
+        let gather = |matrix: &Self, row: usize, column: usize| -> [u64; WORD_BITS] {
+            std::array::from_fn(|at| {
+                let row = row * WORD_BITS + at;
+                if row < size {
+                    matrix.words[row * stride + column]
+                } else {
+                    0
+                }
+            })
+        };
+        for row in 0..stride {
+            for column in row..stride {
+                let mut upper = gather(self, row, column);
+                let mut lower = gather(self, column, row);
+                transpose_block(&mut upper);
+                transpose_block(&mut lower);
+                for at in 0..WORD_BITS {
+                    let (first, second) = (row * WORD_BITS + at, column * WORD_BITS + at);
+                    if first < size {
+                        self.words[first * stride + column] |= lower[at];
+                    }
+                    if second < size {
+                        self.words[second * stride + row] |= upper[at];
+                    }
+                }
+            }
+        }
+    }
+
     /// The columns set in `row`, in increasing order.
     #[inline]
     pub fn iter_ones(&self, row: usize) -> impl Iterator<Item = usize> + '_ {
@@ -169,6 +211,24 @@ impl BitMatrix {
     #[inline]
     fn row_mut(&mut self, row: usize) -> &mut [u64] {
         &mut self.words[row * self.words_per_row..(row + 1) * self.words_per_row]
+    }
+}
+
+/// Transposes a block of 64 by 64 bits, in which bit `c` of word `r` is the element `(r, c)`.
+fn transpose_block(block: &mut [u64; WORD_BITS]) {
+    let mut half = WORD_BITS / 2;
+    let mut low = u64::MAX >> half;
+    while half != 0 {
+        let mut at = 0;
+        while at < WORD_BITS {
+            // Swaps the high half of word `at` with the low half of word `at + half`.
+            let swap = ((block[at] >> half) ^ block[at + half]) & low;
+            block[at] ^= swap << half;
+            block[at + half] ^= swap;
+            at = (at + half + 1) & !half;
+        }
+        half >>= 1;
+        low ^= low << half;
     }
 }
 
