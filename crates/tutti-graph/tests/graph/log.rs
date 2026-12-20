@@ -157,3 +157,82 @@ fn a_fifth_distinct_record_in_one_node_call_is_counted_lost() {
     assert_eq!(log.lost().batch_full, 2);
     assert_eq!(log.lost().ring_full, 0);
 }
+
+/// A subscriber that wants everything and counts each call `tracing` makes into it.
+struct Counting(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Counting {
+    fn bump(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl tracing::Subscriber for Counting {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        self.bump();
+        true
+    }
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(LevelFilter::TRACE)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        self.bump();
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {
+        self.bump();
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {
+        self.bump();
+    }
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.bump();
+    }
+    fn enter(&self, _: &tracing::span::Id) {
+        self.bump();
+    }
+    fn exit(&self, _: &tracing::span::Id) {
+        self.bump();
+    }
+}
+
+#[test]
+fn a_render_makes_no_call_into_tracing_and_the_drain_makes_them() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Counting(calls.clone()), || {
+        let (mut graph, mut renderer, mut log) = graph();
+        // One node logs a warning in each call, and another panics in its first call, so its panic is logged too.
+        let warns = warning(&mut graph, 1);
+        let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
+        let [out] = declaration.audio_outputs().indices().unwrap();
+        graph
+            .add(
+                NodeKey::new(2),
+                Prepared::new(declaration, move |io| {
+                    let (_, mut outputs) = io.audio();
+                    outputs.get_mut(out).plane_mut(0).fill(1.0);
+                    panic!("the node fails in its first call");
+                }),
+            )
+            .unwrap();
+        let speaker = speaker(&mut graph, 9, warns);
+        graph
+            .connect(tutti_graph::Wire::audio(
+                Port::new(NodeKey::new(2), out),
+                speaker,
+            ))
+            .unwrap();
+        graph.commit().unwrap();
+        let before = calls.load(Ordering::Relaxed);
+        render(&mut renderer, BLOCK * 3, 9);
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            before,
+            "the render called into tracing"
+        );
+        // The records are there, and the drain is what hands them to `tracing`.
+        assert!(log.drain() > 0);
+        assert!(calls.load(Ordering::Relaxed) > before);
+    });
+}

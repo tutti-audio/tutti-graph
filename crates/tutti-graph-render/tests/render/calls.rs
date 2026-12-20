@@ -461,3 +461,65 @@ fn a_skipped_nodes_outputs_read_silent_even_where_its_buffer_is_shared() {
         }
     }
 }
+
+#[test]
+fn the_last_instance_goes_back_to_the_control_side_when_the_renderer_is_dropped() {
+    for workers in [0, 2] {
+        let mut rig = Rig::new(workers);
+        let from = ramp_source(&mut rig, 1);
+        let output = rig.output(9, ChannelMap::STEREO);
+        rig.audio(from, output);
+        rig.commit();
+        rig.render(BLOCK);
+        assert!(rig.control.take_back().is_none(), "{workers} workers");
+        let Rig {
+            renderer,
+            mut control,
+            ..
+        } = rig;
+        drop(renderer);
+        let instance = control.take_back();
+        assert!(instance.is_some(), "{workers} workers");
+        assert!(control.take_back().is_none(), "{workers} workers");
+    }
+}
+
+#[test]
+fn a_block_that_skips_a_node_adds_no_sample_to_its_call_time() {
+    let mut rig = Rig::new(0);
+    let declaration = declare()
+        .audio_input(ChannelMap::MONO)
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            // Enough work that a call is never measured as no time.
+            let mut sum = 0u64;
+            for i in 0..100_000u64 {
+                sum = std::hint::black_box(sum.wrapping_add(i));
+            }
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(sum as f32);
+            io.report_idle();
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    assert_eq!(rig.node(node).last_call_time().get(), 0.0);
+    // The first block calls the node, which reports idle on an input with no wire.
+    rig.render(BLOCK);
+    let measured = rig.node(node).last_call_time().get();
+    assert!(measured > 0.0);
+    // The next blocks skip it: the reading is the one sample it has.
+    rig.render(BLOCK * 3);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+    assert_eq!(
+        rig.node(node).last_call_time().get().to_bits(),
+        measured.to_bits()
+    );
+}

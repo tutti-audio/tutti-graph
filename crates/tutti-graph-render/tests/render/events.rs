@@ -86,6 +86,42 @@ fn events_of_two_wires_merge_by_offset_and_in_source_order_at_one_offset() {
 }
 
 #[test]
+fn events_at_one_offset_from_two_ports_of_one_node_merge_in_the_order_of_the_ports_before_a_node_of_a_higher_key()
+ {
+    let mut rig = Rig::new(0);
+    let declaration = declare()
+        .event_output(FixedRate::new(4).unwrap())
+        .event_output(FixedRate::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [first, second] = declaration.event_outputs().indices().unwrap();
+    let two = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            if io.output_frame().get() != 0 {
+                return;
+            }
+            let _ = io.event_output(first).push(tagged(3, 11));
+            let _ = io.event_output(second).push(tagged(3, 12));
+        }),
+    );
+    let later = source(&mut rig, 2, 4, vec![(3, 21)]);
+    let (input, out) = sink(&mut rig, 3);
+    // The wires are made in the reverse of the order they merge in.
+    rig.event(later, input);
+    rig.event(Port::new(two, second), input);
+    rig.event(Port::new(two, first), input);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.audio(out, output);
+    rig.commit();
+    let seen = rig.render(BLOCK);
+    let channels = &seen[&NodeKey::new(9)];
+    assert_eq!(channels[0][..4], [11.0, 12.0, 21.0, 0.0]);
+    assert_eq!(channels[1][..3], [3.0, 3.0, 3.0]);
+}
+
+#[test]
 fn a_push_past_the_rate_is_refused_and_counted_on_the_node() {
     let mut rig = Rig::new(0);
     let from = source(&mut rig, 1, 2, vec![(0, 1), (1, 2), (2, 3), (3, 4)]);

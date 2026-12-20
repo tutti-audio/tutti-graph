@@ -16,6 +16,7 @@ mod in_place;
 mod log;
 mod memory;
 mod nodes;
+mod numeric;
 mod random;
 mod rates;
 mod rig;
