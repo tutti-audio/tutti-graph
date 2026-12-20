@@ -433,7 +433,6 @@ fn a_skipped_nodes_outputs_read_silent_even_where_its_buffer_is_shared() {
             &rig.topology,
             &tutti_graph_spec::Lifetimes::new(),
             &tutti_graph_plan::Weights::default(),
-            &tutti_graph_plan::Strategy::default(),
         )
         .unwrap();
         let offsets = &plan.draft().storage.audio.offsets;

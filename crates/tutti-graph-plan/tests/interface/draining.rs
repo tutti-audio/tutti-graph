@@ -4,7 +4,7 @@
 
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
-use tutti_graph_plan::{Strategy, Weights, compile, draft};
+use tutti_graph_plan::{Weights, compile, draft};
 use tutti_graph_spec::{
     DrainingWire, GenerationRange, Lifetimes, NodeKey, Operation, Plan, Port, Priority, Task,
     TaskGraph, Topology, VerifyError, Wire,
@@ -103,13 +103,7 @@ fn reconnected(from: Port<EventSource>, to: Port<EventSink>) -> Lifetimes {
 }
 
 fn compiled(topology: &Topology, lifetimes: &Lifetimes) -> Plan {
-    compile(
-        topology,
-        lifetimes,
-        &Weights::default(),
-        &Strategy::default(),
-    )
-    .unwrap()
+    compile(topology, lifetimes, &Weights::default()).unwrap()
 }
 
 #[test]
@@ -209,21 +203,9 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
 fn a_draft_without_the_draining_wire_is_refused() {
     let (topology, from, to) = delayed_events();
     let lifetimes = reconnected(from, to);
-    let without = draft(
-        &topology,
-        &Lifetimes::new(),
-        &Weights::default(),
-        &Strategy::default(),
-    )
-    .unwrap();
+    let without = draft(&topology, &Lifetimes::new(), &Weights::default()).unwrap();
     assert!(Plan::verify(&topology, &lifetimes, without).is_err());
-    let with = draft(
-        &topology,
-        &lifetimes,
-        &Weights::default(),
-        &Strategy::default(),
-    )
-    .unwrap();
+    let with = draft(&topology, &lifetimes, &Weights::default()).unwrap();
     assert!(Plan::verify(&topology, &lifetimes, with).is_ok());
 }
 
@@ -279,10 +261,8 @@ fn later_feeder() -> (Topology, Lifetimes) {
 fn a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line() {
     let (topology, lifetimes) = later_feeder();
     // The verifier refuses a delay of a draining wire that may run beside its line's feed.
-    for strategy in [Strategy::dataflow(), Strategy::staged()] {
-        let plan = compile(&topology, &lifetimes, &Weights::default(), &strategy).unwrap();
-        assert_eq!(delays(&plan).len(), 1);
-    }
+    let plan = compile(&topology, &lifetimes, &Weights::default()).unwrap();
+    assert_eq!(delays(&plan).len(), 1);
 }
 
 /// The draft of `a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line`
@@ -290,13 +270,7 @@ fn a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_it
 /// the call of node 2, which feeds the line.
 fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
     let (topology, lifetimes) = later_feeder();
-    let mut draft = draft(
-        &topology,
-        &lifetimes,
-        &Weights::default(),
-        &Strategy::dataflow(),
-    )
-    .unwrap();
+    let mut draft = draft(&topology, &lifetimes, &Weights::default()).unwrap();
     // Every operation but the call of node 2 goes in task 0, that call in task 1.
     let feeds = |operation: &Operation| matches!(operation, Operation::Call(process) if process.node == NodeKey::new(2));
     let operations: Vec<Operation> = draft

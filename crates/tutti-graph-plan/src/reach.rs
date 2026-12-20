@@ -1,17 +1,6 @@
 //! Which tasks lead to which: topological order and reachability in bitsets.
 
-use tutti_graph_spec::{BitMatrix, TaskGraph, TaskId};
-
-/// The successors of task `task` of `tasks`, as indices.
-///
-/// [`TaskGraph::build`] makes every edge lead to a later task, so the task order is a topological
-/// order and a walk over a task graph needs no other.
-pub(crate) fn successors(tasks: &TaskGraph, task: usize) -> impl Iterator<Item = usize> + '_ {
-    tasks
-        .successors(TaskId::from_position(task))
-        .iter()
-        .map(|next| next.index())
-}
+use tutti_graph_spec::BitMatrix;
 
 /// An order of the tasks in which every task follows the tasks that lead to it directly: Kahn's algorithm, ties by
 /// index.
@@ -46,12 +35,10 @@ pub(crate) fn topological_order(successors: &[Vec<usize>]) -> Vec<usize> {
 
 /// The tasks reachable from each task by one edge or more, one bit for each pair.
 ///
-/// A compile builds it once, over the [`Dependencies`](crate::Dependencies) of the program, and gives it to
-/// the [`Order`](crate::Order). The order returns the reachability of the task graph it made: the same one when
-/// its edges are the dependencies or their transitive reduction, which reach what the dependencies reach, and
-/// another when it adds edges of its own. The [`Place`](crate::Place) strategy reads that one.
+/// A compile builds it once, over the [`Dependencies`](crate::tasks::Dependencies) of the program. The task graph's
+/// edges are their transitive reduction, which reaches what the dependencies reach, so placement reads the same one.
 #[derive(Clone, Debug)]
-pub struct Reach {
+pub(crate) struct Reach {
     leads_to: BitMatrix,
 }
 
@@ -62,7 +49,7 @@ impl Reach {
     ///
     /// If an edge leads to the same task or a lower one: the compiler's own edges never do.
     #[must_use]
-    pub fn new(successors: &[Vec<usize>]) -> Self {
+    pub(crate) fn new(successors: &[Vec<usize>]) -> Self {
         let count = successors.len();
         let mut leads_to = BitMatrix::new(count, count);
         for task in (0..count).rev() {
@@ -77,13 +64,13 @@ impl Reach {
 
     /// Whether task `to` is reachable from task `from`.
     #[must_use]
-    pub fn leads_to(&self, from: usize, to: usize) -> bool {
+    pub(crate) fn leads_to(&self, from: usize, to: usize) -> bool {
         self.leads_to.contains(from, to)
     }
 
     /// The number of tasks.
     #[must_use]
-    pub fn rows(&self) -> usize {
+    pub(crate) fn rows(&self) -> usize {
         self.leads_to.rows()
     }
 

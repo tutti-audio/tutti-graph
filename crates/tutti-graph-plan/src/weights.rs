@@ -10,7 +10,7 @@ use tutti_graph_spec::{NodeKey, Operation, Task};
 /// reads a gauge, a clock or a declaration for it. A node with no entry was never measured and weighs
 /// [`UNMEASURED`](Self::UNMEASURED), `Duration::MAX`: more than every measured time, so a list sorted
 /// longest first starts with it. An operation that is not a `NodeCall` weighs zero, and a task weighs the
-/// saturating sum of its operations, so a task with an unmeasured operation is unmeasured too. The
+/// sum of its operations in nanoseconds, so a task with an unmeasured operation weighs at least `UNMEASURED`. The
 /// head of a task is the tie-break when the compiler orders tasks of equal weight.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Weights {
@@ -30,18 +30,6 @@ impl Weights {
             .copied()
             .unwrap_or(Self::UNMEASURED)
     }
-
-    /// The weight of `task`: the saturating sum of the weights of its operations.
-    #[must_use]
-    pub fn task_weight(&self, task: &Task) -> Duration {
-        task.operations
-            .iter()
-            .map(|operation| match operation {
-                Operation::Call(process) => self.get(process.node),
-                _ => Duration::ZERO,
-            })
-            .fold(Duration::ZERO, Duration::saturating_add)
-    }
 }
 
 impl Weights {
@@ -49,7 +37,7 @@ impl Weights {
     /// number wide enough that the sum over a whole graph of unmeasured nodes does not wrap. The priorities and
     /// the critical path are computed from it.
     #[must_use]
-    pub fn task_weight_nanos(&self, task: &Task) -> u128 {
+    pub(crate) fn task_weight_nanos(&self, task: &Task) -> u128 {
         task.operations
             .iter()
             .map(|operation| match operation {
@@ -67,3 +55,6 @@ impl FromIterator<(NodeKey, Duration)> for Weights {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

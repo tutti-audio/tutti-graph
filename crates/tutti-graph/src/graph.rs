@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::{AllocError, Memory};
 use tutti_graph_node::{Alignment, AudioInput, Declaration, Node, PrepareError, RenderConfig};
-use tutti_graph_plan::{CompileError, Strategy, Weights, compile};
+use tutti_graph_plan::{CompileError, Weights, compile};
 use tutti_graph_render::{
     BuildError, Control, Instance, LineStorage, Metrics, NodeHandle, NodeMetrics, NodeState,
 };
@@ -345,12 +345,7 @@ impl<F: Float> Graph<F> {
             frames,
             self.config.max_block().samples(),
         );
-        let plan = compile(
-            &self.topology,
-            next.lifetimes(),
-            &self.measured_weights(),
-            &Strategy::default(),
-        )?;
+        let plan = compile(&self.topology, next.lifetimes(), &self.measured_weights())?;
         let instance = Instance::new(
             plan.clone(),
             &self.config,

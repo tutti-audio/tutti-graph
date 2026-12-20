@@ -1,4 +1,4 @@
-//! The tasks of a lowered program: the edges between groups, the clusters a strategy cuts them into, and the
+//! The tasks of a lowered program: the edges between groups, the clusters they are cut into, and the
 //! dependencies between the tasks that result.
 
 use crate::lower::{GroupId, Lowering, NodeGroup};
@@ -6,12 +6,12 @@ use crate::reach::topological_order;
 use std::collections::BTreeMap;
 use tutti_graph_spec::{AudioSignal, EventSignal, Input, NodeKey, Task, TaskId, ValueId};
 
-/// The edges between the groups of a lowered program: what a [`Cluster`](crate::Cluster) strategy cuts.
+/// The edges between the groups of a lowered program: what the clustering cuts.
 ///
 /// An edge joins a group to another that reads a value it writes, reads an output's value from it, or delays a line
 /// it feeds. Two groups have at most one edge between them: a group that reads two values of one writer has one.
 #[derive(Clone, Debug)]
-pub struct GroupEdges {
+pub(crate) struct GroupEdges {
     /// For each group, the group at the start of each edge into it, in group order.
     pub feeders: Vec<Vec<GroupId>>,
     /// For each group, the number of edges out of it.
@@ -83,7 +83,7 @@ fn reads_of(group: &NodeGroup) -> Vec<AnyValue> {
 impl GroupEdges {
     /// The edges of `lowering`.
     #[must_use]
-    pub fn new(lowering: &Lowering) -> Self {
+    pub(crate) fn new(lowering: &Lowering) -> Self {
         let groups = lowering.groups.len();
         let writers = Writers::new(lowering);
         let group_of_node: BTreeMap<NodeKey, GroupId> = lowering
@@ -133,10 +133,10 @@ impl GroupEdges {
     }
 }
 
-/// The tasks of a program and the edges between them that its data edges induce, before any strategy orders
-/// them: what an [`Order`](crate::Order) strategy turns into a [`TaskGraph`](tutti_graph_spec::TaskGraph).
+/// The tasks of a program and the edges between them that its data edges induce, before the order
+/// reduces them: what becomes the [`TaskGraph`](tutti_graph_spec::TaskGraph).
 #[derive(Clone, Debug)]
-pub struct Dependencies {
+pub(crate) struct Dependencies {
     /// The tasks, each of at least one operation, in a topological order of the edges (Kahn's algorithm, ties by
     /// the order of their first group), so every edge leads to a higher number.
     pub tasks: Vec<Task>,
@@ -150,7 +150,7 @@ impl Dependencies {
     /// The tasks of `chains`, which partition the groups of `lowering`, and the edges `edges` induces between them.
     /// A cluster that holds no operation (an output with no delay and no sum) is dropped.
     #[must_use]
-    pub fn new(lowering: &Lowering, edges: &GroupEdges, chains: &[Vec<GroupId>]) -> Self {
+    pub(crate) fn new(lowering: &Lowering, edges: &GroupEdges, chains: &[Vec<GroupId>]) -> Self {
         let mut task_of_group: Vec<Option<usize>> = vec![None; lowering.groups.len()];
         let mut tasks = Vec::new();
         for chain in chains {

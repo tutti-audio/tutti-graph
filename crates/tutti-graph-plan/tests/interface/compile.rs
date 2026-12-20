@@ -2,7 +2,7 @@
 
 use crate::support::{Rng, diamond, random_graph};
 use tutti_graph_node::Rate;
-use tutti_graph_plan::{Strategy, Weights, compile, draft};
+use tutti_graph_plan::{Weights, compile, draft};
 use tutti_graph_spec::{AudioLineSource, Operation, Plan};
 
 #[test]
@@ -12,7 +12,6 @@ fn the_diamond_compiles_to_the_numbers_of_the_model() {
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     let draft = plan.draft();
@@ -82,7 +81,6 @@ fn the_compiler_is_deterministic() {
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     assert_eq!(
@@ -91,7 +89,6 @@ fn the_compiler_is_deterministic() {
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::default()
         )
         .unwrap()
     );
@@ -103,19 +100,10 @@ fn every_random_graph_compiles_to_a_plan() {
     for seed in 1..=300u64 {
         let nodes = 3 + seed % 40;
         let topology = random_graph(seed, nodes, 1 + seed % 3);
-        // The staged strategy's draft is a plan too: the verifier checks every strategy's output.
-        compile(
-            &topology,
-            &tutti_graph_spec::Lifetimes::new(),
-            &Weights::default(),
-            &Strategy::staged(),
-        )
-        .unwrap_or_else(|error| panic!("staged, seed {seed}: {error}"));
         let plan = compile(
             &topology,
             &tutti_graph_spec::Lifetimes::new(),
             &Weights::default(),
-            &Strategy::default(),
         )
         .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         delays += plan
@@ -191,20 +179,17 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
                     }
                 }
             }
-            for strategy in [Strategy::default(), Strategy::staged()] {
-                Plan::verify(
+            Plan::verify(
+                &topology,
+                &tutti_graph_spec::Lifetimes::new(),
+                tutti_graph_plan::draft(
                     &topology,
                     &tutti_graph_spec::Lifetimes::new(),
-                    tutti_graph_plan::draft(
-                        &topology,
-                        &tutti_graph_spec::Lifetimes::new(),
-                        &Weights::default(),
-                        &strategy,
-                    )
-                    .unwrap(),
+                    &Weights::default(),
                 )
-                .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-            }
+                .unwrap(),
+            )
+            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
             compiled += 1;
         }
     }
@@ -241,7 +226,6 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
     let mut sizes: Vec<u64> = plan.draft().program.events.iter().map(Rate::get).collect();
@@ -289,7 +273,6 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
         &multiplied(4095),
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -305,7 +288,6 @@ fn values_that_pass_what_an_arena_counts_are_refused_by_name() {
         &multiplied(fits),
         &tutti_graph_spec::Lifetimes::new(),
         &Weights::default(),
-        &Strategy::default(),
     )
     .unwrap();
 }

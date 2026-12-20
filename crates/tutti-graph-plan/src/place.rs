@@ -1,8 +1,7 @@
 //! Placement: offsets in the audio arena and the event arena.
 
-use crate::reach::{Reach, successors};
-use crate::strategy::{Place, PlaceInput};
-use std::collections::BTreeMap;
+use crate::lower::Lowering;
+use crate::reach::Reach;
 use tutti_graph_spec::{
     AudioSignal, BitMatrix, BitRow, DisjointSets, EventSignal, Input, Operation, SignalKind,
     Storage, TaskGraph, ValueLayout,
@@ -94,24 +93,6 @@ impl Chains {
             }
         }
         chains
-    }
-
-    /// The dense index of each value's chain, numbered by the first value of each, and the number of
-    /// chains.
-    fn indices(mut self) -> (Vec<usize>, usize) {
-        let count = self.sets.len();
-        let mut index_of_root: Vec<Option<usize>> = vec![None; count];
-        let mut next = 0;
-        let indices = (0..count)
-            .map(|value| {
-                let root = self.sets.root(value);
-                *index_of_root[root].get_or_insert_with(|| {
-                    next += 1;
-                    next - 1
-                })
-            })
-            .collect();
-        (indices, next)
     }
 }
 
@@ -348,21 +329,19 @@ fn pack(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize>
 /// The lengths of the audio values, the lengths of the event values, and which audio values an output reads.
 ///
 /// An event value's length is its rate; `draft` checked that the rates together fit a `usize`.
-fn value_sizes(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
-    let audio: Vec<usize> = input
-        .lowering
+fn value_sizes(lowering: &Lowering) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
+    let audio: Vec<usize> = lowering
         .audio_widths
         .iter()
         .map(|&width| width.count())
         .collect();
-    let events: Vec<usize> = input
-        .lowering
+    let events: Vec<usize> = lowering
         .event_rates
         .iter()
         .map(|rate| usize::try_from(rate.get()).expect("draft checked that the rates fit a u32"))
         .collect();
     let mut pinned = vec![false; audio.len()];
-    for output in &input.lowering.outputs {
+    for output in &lowering.outputs {
         if let Input::Value(value) = output.value {
             pinned[value.get() as usize] = true;
         }
@@ -370,164 +349,28 @@ fn value_sizes(input: &PlaceInput<'_>) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
     (audio, events, pinned)
 }
 
-/// The dataflow strategy: greedy by size, best fit, with the reuse of memory decided by the order of the task graph.
+/// The storage of the program: greedy by size, best fit, with the reuse of memory decided by the order of the task
+/// graph.
 ///
 /// Two values share memory only when one of them is free before the other is written: its writer and every
-/// reader come before the writer of the other, by a path between their tasks or by position within one task.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BestFit;
-
-impl Place for BestFit {
-    fn place(&self, input: &PlaceInput<'_>) -> Storage {
-        let (audio, events, pinned) = value_sizes(input);
-        let reach = input.reach;
-        let (audio_offsets, audio_len) = place_values::<AudioSignal>(
-            input.tasks,
-            placed_values_of::<AudioSignal>(input.tasks, &audio, &pinned),
-            reach,
-        );
-        let none = vec![false; events.len()];
-        let (event_offsets, event_len) = place_values::<EventSignal>(
-            input.tasks,
-            placed_values_of::<EventSignal>(input.tasks, &events, &none),
-            reach,
-        );
-        Storage::new(
-            arena(audio_len, audio_offsets),
-            arena(event_len, event_offsets),
-        )
-    }
-}
-
-/// The stages a value is live in, from `first` to `last`.
-#[derive(Clone, Copy)]
-struct StageSpan {
-    first: usize,
-    last: usize,
-}
-
-impl StageSpan {
-    /// The span of a value no operation touched: it starts after every stage and ends before every one.
-    const EMPTY: Self = Self {
-        first: usize::MAX,
-        last: 0,
-    };
-
-    /// The span that holds both `self` and `other`.
-    fn merge(&mut self, other: Self) {
-        self.first = self.first.min(other.first);
-        self.last = self.last.max(other.last);
-    }
-
-    /// The span that also holds `stage`.
-    fn include(&mut self, stage: usize) {
-        self.first = self.first.min(stage);
-        self.last = self.last.max(stage);
-    }
-}
-
-/// The stage span of each value: from the stage of its writer to the stage of its last reader, and for an output's
-/// value to one past the last stage.
-fn stage_spans<K: SignalKind>(
-    tasks: &TaskGraph,
-    stage_of_task: &[usize],
-    count: usize,
-    pinned: &[bool],
-    after_last: usize,
-) -> Vec<StageSpan> {
-    let mut spans = vec![StageSpan::EMPTY; count];
-    for (at, operation) in tasks.operations() {
-        let stage = stage_of_task[at.task.index()];
-        for value in operation.writes::<K>() {
-            spans[value.get() as usize].include(stage);
-        }
-        for value in operation.reads::<K>() {
-            let span = &mut spans[value.get() as usize];
-            span.last = span.last.max(stage);
-        }
-    }
-    for (span, &pinned) in spans.iter_mut().zip(pinned) {
-        if pinned {
-            span.last = after_last;
-        }
-    }
-    spans
-}
-
-/// Left-edge assignment of buffers to values of `lengths` with stage `spans`: a value takes the lowest buffer of its
-/// length that is free when it starts. Returns the buffer of each value and the length of each buffer.
-fn assign_buffers(lengths: &[usize], spans: &[StageSpan]) -> (Vec<usize>, Vec<usize>) {
-    let mut order: Vec<usize> = (0..lengths.len()).collect();
-    order.sort_by_key(|&value| (spans[value].first, value));
-    let mut buffer_of = vec![0usize; lengths.len()];
-    let mut buffer_lengths: Vec<usize> = Vec::new();
-    let mut free: BTreeMap<usize, std::collections::BTreeSet<usize>> = BTreeMap::new();
-    let mut busy: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
-    for value in order {
-        let length = lengths[value];
-        let StageSpan { first, last } = spans[value];
-        let busy_of_length = busy.entry(length).or_default();
-        let released: Vec<usize> = busy_of_length.range(..first).map(|(&end, _)| end).collect();
-        for end in released {
-            for buffer in busy_of_length.remove(&end).unwrap_or_default() {
-                free.entry(length).or_default().insert(buffer);
-            }
-        }
-        let buffer = match free.entry(length).or_default().pop_first() {
-            Some(buffer) => buffer,
-            None => {
-                buffer_lengths.push(length);
-                buffer_lengths.len() - 1
-            }
-        };
-        busy_of_length
-            .entry(last.max(first))
-            .or_default()
-            .push(buffer);
-        buffer_of[value] = buffer;
-    }
-    (buffer_of, buffer_lengths)
-}
-
-/// [`assign_buffers`] over the in-place chains of `tasks`: a chain takes one buffer, as long as its longest
-/// value, for the union of its values' spans. Returns the buffer of each value and the length of
-/// each buffer.
-fn assign_chain_buffers<K: SignalKind>(
-    tasks: &TaskGraph,
-    lengths: &[usize],
-    spans: &[StageSpan],
-) -> (Vec<usize>, Vec<usize>) {
-    let (chain_of, chains) = Chains::new::<K>(tasks, lengths.len()).indices();
-    let mut chain_lengths = vec![0usize; chains];
-    let mut chain_spans = vec![StageSpan::EMPTY; chains];
-    for (value, &chain) in chain_of.iter().enumerate() {
-        chain_lengths[chain] = chain_lengths[chain].max(lengths[value]);
-        chain_spans[chain].merge(spans[value]);
-    }
-    let (buffer_of_chain, buffers) = assign_buffers(&chain_lengths, &chain_spans);
-    (
-        chain_of
-            .iter()
-            .map(|&chain| buffer_of_chain[chain])
-            .collect(),
-        buffers,
-    )
-}
-
-/// An arena that holds the buffers one after another, and the offset of each value: the offset of its buffer.
-fn arena_of_buffers<K: SignalKind>(
-    buffer_of: &[usize],
-    buffer_lengths: &[usize],
-) -> ValueLayout<K> {
-    let mut starts = Vec::with_capacity(buffer_lengths.len());
-    let mut len = 0;
-    for &buffer in buffer_lengths {
-        starts.push(len);
-        len += buffer;
-    }
-    arena(
-        len,
-        buffer_of.iter().map(|&buffer| starts[buffer]).collect(),
+/// reader come before the writer of the other, by a path between their tasks (`reach`, the reachability of `tasks`)
+/// or by position within one task.
+pub(crate) fn place(lowering: &Lowering, tasks: &TaskGraph, reach: &Reach) -> Storage {
+    let (audio, events, pinned) = value_sizes(lowering);
+    let (audio_offsets, audio_len) = place_values::<AudioSignal>(
+        tasks,
+        placed_values_of::<AudioSignal>(tasks, &audio, &pinned),
+        reach,
+    );
+    let none = vec![false; events.len()];
+    let (event_offsets, event_len) = place_values::<EventSignal>(
+        tasks,
+        placed_values_of::<EventSignal>(tasks, &events, &none),
+        reach,
+    );
+    Storage::new(
+        arena(audio_len, audio_offsets),
+        arena(event_len, event_offsets),
     )
 }
 
@@ -541,42 +384,6 @@ fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
     let unit =
         |count: usize| u32::try_from(count).expect("draft checked that the arena fits a u32");
     ValueLayout::new(unit(len), offsets.into_iter().map(unit))
-}
-
-/// The placement of the staged strategy: values of the same length share a buffer only when their stage spans are
-/// disjoint (left-edge assignment, optimal for equal lengths), and the buffers lie one after another in the arena.
-///
-/// A stage is a level of the task graph, and the assignment is safe only when every task of a level precedes every
-/// task of the next, as [`StageLayers`](crate::StageLayers) makes it. Against any other order the verifier refuses
-/// the draft.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SizeClasses;
-
-impl Place for SizeClasses {
-    fn place(&self, input: &PlaceInput<'_>) -> Storage {
-        let (audio, events, pinned) = value_sizes(input);
-        // Every edge leads to a later task, so one pass in task order finds each level.
-        let mut level = vec![0usize; input.tasks.len()];
-        for task in 0..input.tasks.len() {
-            for to in successors(input.tasks, task) {
-                level[to] = level[to].max(level[task] + 1);
-            }
-        }
-        let after_last = level.iter().max().map_or(0, |top| top + 1);
-        let audio_spans =
-            stage_spans::<AudioSignal>(input.tasks, &level, audio.len(), &pinned, after_last);
-        let none = vec![false; events.len()];
-        let event_spans =
-            stage_spans::<EventSignal>(input.tasks, &level, events.len(), &none, after_last);
-        let (audio_buffer, audio_buffers) =
-            assign_chain_buffers::<AudioSignal>(input.tasks, &audio, &audio_spans);
-        let (event_buffer, event_buffers) =
-            assign_chain_buffers::<EventSignal>(input.tasks, &events, &event_spans);
-        Storage::new(
-            arena_of_buffers(&audio_buffer, &audio_buffers),
-            arena_of_buffers(&event_buffer, &event_buffers),
-        )
-    }
 }
 
 #[cfg(test)]
