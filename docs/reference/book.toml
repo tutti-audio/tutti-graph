@@ -1,0 +1,9 @@
+[book]
+title = "The tutti-graph Reference"
+authors = ["The tutti authors"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/tutti-audio/tutti-graph"
+no-section-label = true

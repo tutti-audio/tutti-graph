@@ -1,0 +1,54 @@
+# The node interface
+
+<a id="d3"></a>**D3 Declaration.** The record `prepare` returns beside the processor, built by one chain:
+`Declaration::builder()`, then `latency(latency)` (default none), `audio_input(map)`, `audio_output(map)`, `event_input()`, `event_output(rate)`,
+`audio_in_place(map)` and `event_in_place(added)` once per port, then `build()`. `rate` is a `FixedRate` or a `RelativeRate` ([D72](delay-lines.md#d72)) and
+`added` is the `b` of an in-place event port ([D71](boundary-types.md#d71)). `build` refuses, by `DeclarationError`, a node with more than
+`MAX_PORTS_PER_KIND` ports of one kind on one side (`TooManyPorts`), a relative rate that names an event input the node does not
+have (`UnknownRateInput`) and a relative rate that names one input twice (`RepeatedRateInput`). It states the audio ports, the
+count of event inputs, the rate of each event output and the latency, and is the only copy of the node's shape. It states no tail, cost,
+param, smoothing, subscription or wake request.
+
+<a id="d49"></a>**D49 Port index.** One of `AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`, each a `u8` that is a position
+in its Declaration's list for its kind. It has no public constructor: `indices` and `iter` of a finished Declaration
+are its only source. It means only a position in the Declaration of the node that holds it ([R82](../requirements/node-contract.md#r82)).
+
+<a id="d50"></a>**D50 RenderConfig.** The one record every node's `prepare` and the renderer read ([R83](../requirements/node-contract.md#r83)): `sample_rate`, `max_block`
+and `mode`, read through getters of the same names. The `Graph` carries it; the `Topology` does not. Its fields are private;
+`RenderConfig::builder()` makes one, with the defaults 48 kHz, a largest block of 512 frames and `Realtime`, and refuses a largest
+block of 0 frames or more than `u32::MAX` (`RenderConfigError::MaxBlock`); `Graph::builder()` takes the same settings. Its `max_block` is the one `μ`, read by the renderer and the `Graph` ([R100](../graph/memory-limit.md#r100)); no plan holds it.
+
+<a id="d10"></a>**D10 Event.** `Event = Timed<Ump>`: `offset` (`Samples`), a frame within the block, and `value`, a UMP message.
+
+<a id="d43"></a>**D43 Block.** `tutti_buffers::Block` pairs an input and an output channel view of the same frames; `Io::audio_block`
+returns one.
+
+<a id="d48"></a>**D48 Output frame.** `Io::output_frame()`, a `tutti_units::Frame`, is the frame of the outputs at which this block's
+first input frame of `n` comes out along a direct path. With `f` the frame number at the start of the block and `A` the
+alignment, it is `(f + A).saturating_sub(a(n))` (a node with no in-wire has `a = 0`; an output's frame is `f`). A node
+with no outputs has the same frame; its own `λ` is not a term. A node that arrives later than `A` gets a frame that
+differs from the unsaturated value only in the first `a(n) − A` frames of a render. `OutputFrame::new(frame,
+alignment, arrival)` builds it. Device latency past the outputs is the session's.
+
+The node interface, as signatures:
+
+```text
+pub trait Node<F: Float>: Send {
+    fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
+}
+pub trait Processor<F: Float>: Send {
+    fn process(&mut self, io: &mut Io<'_, '_, F>);       // writes every sample of every audio output (R79)
+}
+// Io: block_frames() -> Samples; output_frame() -> Frame; audio() -> (AudioInputs, AudioOutputs);
+//     audio_input(AudioInput) -> Planes; audio_output(AudioOutput) -> PlanesMut;
+//     audio_block(AudioInput, AudioOutput) -> Block; event_input(EventInput) -> Events<Ump>;
+//     event_output(EventOutput) -> EventWriter; audio_in_place(AudioInPlace) -> PlanesMut;
+//     event_in_place(EventInPlace) -> EventWriter; audio_input_is_silent(AudioInput) -> bool;
+//     audio_in_place_is_silent(AudioInPlace) -> bool; silence_audio_output(AudioOutput); report_idle()
+// AudioInputs: get(port), iter(), len(); AudioOutputs: get_mut(port), iter_mut(), len()
+```
+
+`PrepareError` has the node's own reason (`Failed`), `Declaration` (a `DeclarationError`), `PortCount` and `Panicked` (the
+graph's mapping of a blown fuse). `Events` is the sorted read view of `tutti-buffers`. The write view of an event output is
+`EventWriter`: `push(item)` returns the item with the reason (`PastBlock`, `OutOfOrder` or `Full`; `Full` also names an event
+past the port's rate, [R139](../requirements/event-rates.md#r139)), `push_at(offset, event)` is `push` of the `Timed` it makes, and `remaining()` gives the room left.
