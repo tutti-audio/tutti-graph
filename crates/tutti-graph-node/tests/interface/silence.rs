@@ -3,9 +3,10 @@
 
 use crate::config;
 use tutti_buffers::{ChannelMap, Float, PlanesBuf};
+use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    Alignment, Arrival, AudioInPlace, AudioInput, AudioOutput, Declaration, Io, OutputFrame,
-    PortViews, Processor, Rate, RateLimiter, RenderMode,
+    Alignment, Arrival, AudioInPlace, AudioInput, AudioOutput, Declaration, FixedRate, Io,
+    OutputFrame, PortViews, Processor, Rate, RateLimiter, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
@@ -115,4 +116,309 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
     .unwrap_err();
     let text = panic.downcast_ref::<String>().unwrap();
     assert!(text.contains("out of range"), "{text}");
+}
+
+/// Writes, to its output, the flag of each input and the first sample each input and in-place
+/// port holds: one output channel per reading, in the order flag(input), sample(input),
+/// flag(in place), sample(in place). Reports idle when asked and counts its calls.
+struct Probe {
+    input: AudioInput,
+    in_place: AudioInPlace,
+    output: AudioOutput,
+    idle: bool,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl<F: Float> Processor<F> for Probe {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let flag = |silent: bool| F::lit(if silent { 1.0 } else { 0.0 });
+        let readings = [
+            flag(io.audio_input_is_silent(self.input)),
+            io.audio_input(self.input).plane(0)[0],
+            flag(io.audio_in_place_is_silent(self.in_place)),
+            io.audio_in_place(self.in_place).plane(0)[0],
+        ];
+        let (_, mut outputs) = io.audio();
+        let mut out = outputs.get_mut(self.output);
+        for (plane, reading) in out.iter_mut().zip(readings) {
+            plane.fill(reading);
+        }
+        if self.idle {
+            io.report_idle();
+        }
+    }
+}
+
+/// A rig over a `Probe` with one input, one in-place port and four output channels, and the call counter.
+fn probe_rig(
+    idle: bool,
+) -> (
+    NodeRig<f32>,
+    AudioInput,
+    AudioInPlace,
+    AudioOutput,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let declaration = Declaration::builder()
+        .audio_input(ChannelMap::MONO)
+        .audio_in_place(ChannelMap::MONO)
+        .audio_output(ChannelMap::Discrete(tutti_buffers::ChannelCount::QUAD))
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let [in_place] = declaration.audio_in_place().indices().unwrap();
+    let [output] = declaration.audio_outputs().indices().unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rig = NodeRig::new(
+        declaration,
+        Box::new(Probe {
+            input,
+            in_place,
+            output,
+            idle,
+            calls: calls.clone(),
+        }),
+        config(RenderMode::Realtime),
+    );
+    (rig, input, in_place, output, calls)
+}
+
+fn calls(counter: &std::sync::atomic::AtomicUsize) -> usize {
+    counter.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn fill(rig: &mut NodeRig<f32>, input: AudioInput, in_place: AudioInPlace) {
+    rig.audio_input_mut(input).plane_mut(0).fill(5.0);
+    rig.audio_in_place(in_place).plane_mut(0).fill(7.0);
+}
+
+#[test]
+fn the_rig_marks_an_input_and_an_in_place_port_silent_for_one_run_and_zeroes_them() {
+    let (mut rig, input, in_place, output, _) = probe_rig(false);
+    let frames = Samples::new(4);
+    fill(&mut rig, input, in_place);
+    rig.run(frames, at_zero()).unwrap();
+    let out = rig.audio_output(output);
+    assert_eq!(
+        [
+            out.plane(0)[0],
+            out.plane(1)[0],
+            out.plane(2)[0],
+            out.plane(3)[0]
+        ],
+        [0.0, 5.0, 0.0, 7.0]
+    );
+    fill(&mut rig, input, in_place);
+    rig.silence_audio_input(input);
+    rig.silence_audio_in_place(in_place);
+    rig.run(frames, at_zero()).unwrap();
+    let out = rig.audio_output(output);
+    assert_eq!(
+        [
+            out.plane(0)[0],
+            out.plane(1)[0],
+            out.plane(2)[0],
+            out.plane(3)[0]
+        ],
+        [1.0, 0.0, 1.0, 0.0]
+    );
+    // The mark ended with the run.
+    fill(&mut rig, input, in_place);
+    rig.run(frames, at_zero()).unwrap();
+    let out = rig.audio_output(output);
+    assert_eq!([out.plane(0)[0], out.plane(2)[0]], [0.0, 0.0]);
+}
+
+#[test]
+fn the_rig_marks_one_port_without_marking_the_other() {
+    let (mut rig, input, in_place, output, _) = probe_rig(false);
+    fill(&mut rig, input, in_place);
+    rig.silence_audio_input(input);
+    rig.run(Samples::new(4), at_zero()).unwrap();
+    let out = rig.audio_output(output);
+    assert_eq!(
+        [
+            out.plane(0)[0],
+            out.plane(1)[0],
+            out.plane(2)[0],
+            out.plane(3)[0]
+        ],
+        [1.0, 0.0, 0.0, 7.0]
+    );
+}
+
+#[test]
+fn an_idle_node_with_every_input_marked_silent_is_skipped_only_when_the_rig_honours_idle() {
+    let frames = Samples::new(4);
+    for honour in [false, true] {
+        let (mut rig, input, in_place, output, counter) = probe_rig(true);
+        rig.honour_idle(honour);
+        let run = |rig: &mut NodeRig<f32>| {
+            rig.silence_audio_input(input);
+            rig.silence_audio_in_place(in_place);
+            rig.run(frames, at_zero()).unwrap();
+        };
+        // The first call is made: the node has not reported idle yet.
+        run(&mut rig);
+        assert!(!rig.skipped());
+        assert!(rig.idle_reported());
+        run(&mut rig);
+        assert_eq!(rig.skipped(), honour);
+        assert_eq!(calls(&counter), if honour { 1 } else { 2 });
+        // A skipped call leaves silence; a call the node answers writes its flags.
+        let out = rig.audio_output(output);
+        let zeros = out.iter().all(|plane| plane.iter().all(|x| *x == 0.0));
+        assert_eq!(zeros, honour);
+        assert_eq!(rig.audio_output_is_silent(output), honour);
+        assert!(rig.outputs_finite());
+        assert!(rig.idle_reported());
+    }
+}
+
+#[test]
+fn a_skipped_node_is_called_again_when_an_input_or_an_in_place_port_has_sound() {
+    let frames = Samples::new(4);
+    let (mut rig, input, in_place, _, counter) = probe_rig(true);
+    rig.honour_idle(true);
+    for _ in 0..2 {
+        rig.silence_audio_input(input);
+        rig.silence_audio_in_place(in_place);
+        rig.run(frames, at_zero()).unwrap();
+    }
+    assert!(rig.skipped());
+    assert_eq!(calls(&counter), 1);
+    // The input has sound.
+    rig.silence_audio_in_place(in_place);
+    rig.run(frames, at_zero()).unwrap();
+    assert!(!rig.skipped());
+    assert_eq!(calls(&counter), 2);
+    // The in-place port has sound.
+    rig.silence_audio_input(input);
+    rig.run(frames, at_zero()).unwrap();
+    assert!(!rig.skipped());
+    assert_eq!(calls(&counter), 3);
+}
+
+/// Reports idle only when `quiet` is set, and counts its calls.
+struct Moody {
+    quiet: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl<F: Float> Processor<F> for Moody {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.quiet.load(std::sync::atomic::Ordering::Relaxed) {
+            io.report_idle();
+        }
+    }
+}
+
+#[test]
+fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
+    let declaration = Declaration::builder()
+        .audio_input(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let quiet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut rig = NodeRig::<f32>::new(
+        declaration,
+        Box::new(Moody {
+            quiet: quiet.clone(),
+            calls: counter.clone(),
+        }),
+        config(RenderMode::Realtime),
+    );
+    rig.honour_idle(true);
+    for _ in 0..2 {
+        rig.silence_audio_input(input);
+        rig.run(Samples::new(4), at_zero()).unwrap();
+        assert!(!rig.skipped());
+    }
+    assert_eq!(calls(&counter), 2);
+    quiet.store(true, std::sync::atomic::Ordering::Relaxed);
+    rig.silence_audio_input(input);
+    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.silence_audio_input(input);
+    rig.run(Samples::new(4), at_zero()).unwrap();
+    assert!(rig.skipped());
+    assert_eq!(calls(&counter), 3);
+}
+
+#[test]
+fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
+    let declaration = Declaration::builder()
+        .event_input()
+        .event_in_place(FixedRate::new(4).unwrap())
+        .build()
+        .unwrap();
+    let [inbox] = declaration.event_inputs().indices().unwrap();
+    let [port] = declaration.event_in_place().indices().unwrap();
+    let quiet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut rig = NodeRig::<f32>::new(
+        declaration,
+        Box::new(Moody {
+            quiet,
+            calls: counter.clone(),
+        }),
+        config(RenderMode::Realtime),
+    );
+    rig.honour_idle(true);
+    let frames = Samples::new(8);
+    let event = || tutti_events::Timed {
+        offset: Samples::ZERO,
+        value: Ump::default(),
+    };
+    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, at_zero()).unwrap();
+    assert!(rig.skipped());
+    assert_eq!(calls(&counter), 1);
+    rig.event_input_mut(inbox)
+        .events_mut(frames)
+        .push(event())
+        .unwrap();
+    rig.run(frames, at_zero()).unwrap();
+    assert!(!rig.skipped());
+    assert_eq!(calls(&counter), 2);
+    rig.event_input_mut(inbox).clear();
+    rig.event_in_place(port)
+        .events_mut(frames)
+        .push(event())
+        .unwrap();
+    rig.run(frames, at_zero()).unwrap();
+    assert!(!rig.skipped());
+    assert_eq!(calls(&counter), 3);
+}
+
+/// Marks its output silent and writes nothing.
+struct MarksOnly(AudioOutput);
+
+impl<F: Float> Processor<F> for MarksOnly {
+    fn process(&mut self, io: &mut Io<'_, '_, F>) {
+        io.silence_audio_output(self.0);
+    }
+}
+
+#[test]
+fn an_output_the_node_marked_silent_and_left_unwritten_reads_as_zeros_and_is_finite() {
+    let declaration = Declaration::builder()
+        .audio_output(ChannelMap::MONO)
+        .build()
+        .unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut rig = NodeRig::<f32>::new(
+        declaration,
+        Box::new(MarksOnly(out)),
+        config(RenderMode::Realtime),
+    );
+    rig.run(Samples::new(8), at_zero()).unwrap();
+    assert!(rig.audio_output_is_silent(out));
+    assert_eq!(rig.audio_output(out).plane(0), &[0.0; 8]);
+    assert!(rig.outputs_finite());
 }

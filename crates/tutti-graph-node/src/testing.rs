@@ -5,8 +5,19 @@
 //! a [`Fuse`]; a panic silences the outputs and counts one fault, and the node
 //! is skipped from then on. It is built on the public API of this crate only.
 //!
+//! A test marks an audio input or an in-place port silent for the next run
+//! ([`silence_audio_input`](NodeRig::silence_audio_input), [`silence_audio_in_place`](NodeRig::silence_audio_in_place)):
+//! the rig zeroes its buffer and the node reads it as silent through [`Io`]. With
+//! [`honour_idle`](NodeRig::honour_idle) on, a run is skipped as the renderer skips a call: the node
+//! reported idle in its last call, every audio input and in-place port is marked silent and no event
+//! arrives. A skipped run does not call the node, leaves its outputs silent and is reported by
+//! [`skipped`](NodeRig::skipped). With it off the node is called every block.
+//!
 //! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
 //! with finite inputs, [`outputs_finite`](NodeRig::outputs_finite) is false after a call that skipped one.
+//! An output the node marked silent with [`Io::silence_audio_output`] counts as written, as in the
+//! renderer, where a reader of a silent value reads zeros: the rig zeroes it after the call. R79's
+//! rule holds for every output not marked.
 //!
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
@@ -135,6 +146,11 @@ pub struct NodeRig<F: Float> {
     /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     idle: bool,
+    /// Whether the next run sees each audio input and in-place audio port as silent.
+    silent_inputs: ArrayVec<bool, MAX_PORTS_PER_KIND>,
+    silent_in_place: ArrayVec<bool, MAX_PORTS_PER_KIND>,
+    honour_idle: bool,
+    skipped: bool,
     fuse: Fuse,
     payload: Option<Payload>,
     /// The frames of the last block: the part of each buffer a call wrote.
@@ -240,7 +256,6 @@ impl<F: Float> NodeRig<F> {
             .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
             .collect();
         Self {
-            declaration,
             config,
             processor,
             audio_inputs,
@@ -253,9 +268,14 @@ impl<F: Float> NodeRig<F> {
             in_place_rates,
             marked_silent: ArrayVec::new(),
             idle: false,
+            silent_inputs: declaration.audio_inputs().iter().map(|_| false).collect(),
+            silent_in_place: declaration.audio_in_place().iter().map(|_| false).collect(),
+            honour_idle: false,
+            skipped: false,
             fuse: Fuse::new(),
             payload: None,
             last: longest,
+            declaration,
         }
     }
 
@@ -288,6 +308,43 @@ impl<F: Float> NodeRig<F> {
     /// If `port` is not a port of this rig's declaration.
     pub fn audio_input_mut(&mut self, port: AudioInput) -> PlanesMut<'_, F> {
         self.audio_inputs[port.position()].as_planes_mut()
+    }
+
+    /// Marks audio input `port` silent for the next [`run`](Self::run), which zeroes its buffer: the
+    /// node reads zeros and [`Io::audio_input_is_silent`] is true, as for a silent value in the
+    /// renderer. The mark ends with the run.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is not a port of this rig's declaration.
+    pub fn silence_audio_input(&mut self, port: AudioInput) {
+        self.silent_inputs[port.position()] = true;
+    }
+
+    /// Marks in-place audio port `port` silent for the next [`run`](Self::run), which zeroes its
+    /// buffer: [`Io::audio_in_place_is_silent`] is true and the node finds zeros in it. The mark ends
+    /// with the run.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is not a port of this rig's declaration.
+    pub fn silence_audio_in_place(&mut self, port: AudioInPlace) {
+        self.silent_in_place[port.position()] = true;
+    }
+
+    /// Whether [`run`](Self::run) skips the node as the renderer does, when the node's last call
+    /// reported idle, every audio input and in-place port is marked silent and no event input or
+    /// in-place event port holds an event. Off when the rig is made: the node is called every block.
+    pub const fn honour_idle(&mut self, honour: bool) {
+        self.honour_idle = honour;
+    }
+
+    /// Whether the last [`run`](Self::run) skipped the node: it was not called, its outputs and
+    /// in-place ports are silent, its event ports are empty and [`audio_output_is_silent`](Self::audio_output_is_silent)
+    /// is true for every output.
+    #[must_use]
+    pub const fn skipped(&self) -> bool {
+        self.skipped
     }
 
     /// The events at event input `port`, to fill before a [`run`](Self::run) through
@@ -399,6 +456,32 @@ impl<F: Float> NodeRig<F> {
             });
         }
         self.last = frames;
+        let silent_inputs = self.silent_inputs.clone();
+        let silent_in_place = self.silent_in_place.clone();
+        self.silent_inputs.iter_mut().for_each(|s| *s = false);
+        self.silent_in_place.iter_mut().for_each(|s| *s = false);
+        for (buf, _) in self
+            .audio_inputs
+            .iter_mut()
+            .zip(&silent_inputs)
+            .chain(self.audio_in_place.iter_mut().zip(&silent_in_place))
+            .filter(|(buf, silent)| **silent && buf.channels() != ChannelCount::EMPTY)
+        {
+            buf.as_planes_mut().silence();
+        }
+        self.skipped = self.honour_idle
+            && self.idle
+            && silent_inputs.iter().chain(&silent_in_place).all(|&s| s)
+            && self
+                .event_inputs
+                .iter()
+                .chain(&self.event_in_place)
+                .all(EventSlots::is_empty);
+        if self.skipped {
+            self.silence();
+            self.marked_silent = self.audio_outputs.iter().map(|_| true).collect();
+            return Ok(());
+        }
         for out in &mut self.audio_outputs {
             let nan = F::from_design(f64::NAN);
             out.as_planes_mut()
@@ -420,9 +503,9 @@ impl<F: Float> NodeRig<F> {
             ..
         } = self;
         let mut views = PortViews::new();
-        for buf in audio_inputs.iter() {
+        for (buf, &silent) in audio_inputs.iter().zip(&silent_inputs) {
             views
-                .push_audio_input(buf.as_planes(), false)
+                .push_audio_input(buf.as_planes(), silent)
                 .expect("the declaration bounds the ports");
         }
         for buf in audio_outputs.iter_mut() {
@@ -441,9 +524,9 @@ impl<F: Float> NodeRig<F> {
                 .push_event_output(&mut buf.slots, state)
                 .expect("the declaration bounds the ports");
         }
-        for buf in audio_in_place.iter_mut() {
+        for (buf, &silent) in audio_in_place.iter_mut().zip(&silent_in_place) {
             views
-                .push_audio_in_place(buf.as_planes_mut(), false)
+                .push_audio_in_place(buf.as_planes_mut(), silent)
                 .expect("the declaration bounds the ports");
         }
         for (buf, state) in event_in_place.iter_mut().zip(in_place_rates.iter_mut()) {
@@ -464,6 +547,14 @@ impl<F: Float> NodeRig<F> {
         }
         for (buf, state) in self.event_in_place.iter_mut().zip(&self.in_place_rates) {
             buf.len = state.len();
+        }
+        for (out, _) in self
+            .audio_outputs
+            .iter_mut()
+            .zip(&marked_silent)
+            .filter(|(out, silent)| **silent && out.channels() != ChannelCount::EMPTY)
+        {
+            out.as_planes_mut().silence();
         }
         self.marked_silent = marked_silent;
         self.idle = idle;
