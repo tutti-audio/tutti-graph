@@ -1,5 +1,5 @@
 //! The values of an instance as the audio path finds them: each resolved once, on the control side,
-//! to its range of memory and the cell that says whether it holds anything this block.
+//! to its range of memory and its id in the instance's [`Flags`], which say whether it holds anything this block.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tutti_buffers::ChannelCount;
@@ -16,22 +16,24 @@ use tutti_graph_memory::Region;
 /// its instance owns, so a flag is one load from the table and no value owns an allocation.
 #[derive(Debug)]
 pub(crate) struct Flags {
-    silent: Box<[Cell<AtomicBool>]>,
-    lens: Box<[Cell<AtomicUsize>]>,
+    silent: Box<[FlagCell<AtomicBool>]>,
+    lens: Box<[FlagCell<AtomicUsize>]>,
 }
 
 /// A cell of a table, padded to a quarter of a cache line: a task that reads many values finds them
 /// near each other, and few values that different tasks write at once share a line.
 #[derive(Debug)]
 #[repr(align(16))]
-struct Cell<T>(T);
+struct FlagCell<T>(T);
 
 impl Flags {
     /// The tables for `audio` audio values, none silent, and `events` event values, none holding an event.
     pub(crate) fn new(audio: usize, events: usize) -> Self {
         Self {
-            silent: (0..audio).map(|_| Cell(AtomicBool::new(false))).collect(),
-            lens: (0..events).map(|_| Cell(AtomicUsize::new(0))).collect(),
+            silent: (0..audio)
+                .map(|_| FlagCell(AtomicBool::new(false)))
+                .collect(),
+            lens: (0..events).map(|_| FlagCell(AtomicUsize::new(0))).collect(),
         }
     }
 }

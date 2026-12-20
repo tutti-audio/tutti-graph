@@ -497,13 +497,13 @@ fn a_block_that_skips_a_node_adds_no_sample_to_its_call_time() {
         1,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            // Enough work that a call is never measured as no time.
-            let mut sum = 0u64;
-            for i in 0..100_000u64 {
-                sum = std::hint::black_box(sum.wrapping_add(i));
+            // The call lasts until the clock has moved, so the measurement around it is never zero.
+            let start = web_time::Instant::now();
+            while start.elapsed().is_zero() {
+                std::hint::spin_loop();
             }
             let (_, mut outputs) = io.audio();
-            outputs.get_mut(out).plane_mut(0).fill(sum as f32);
+            outputs.get_mut(out).plane_mut(0).fill(1.0);
             io.report_idle();
         }),
     );
