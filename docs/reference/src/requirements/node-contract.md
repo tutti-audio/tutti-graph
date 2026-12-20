@@ -1,0 +1,90 @@
+# 4.6 The node contract
+
+<a id="s4-6"></a>
+
+<a id="r40"></a>**R40.** `prepare` shall build the node's DSP for the given `RenderConfig` and return, together, the Declaration and the
+processor. It may allocate, lock and fail and is never called from the audio thread. A node has one `prepare` per
+processor.
+
+*Test* (`node`): `prepare_is_called_once_per_processor_with_the_config_the_node_rig_keeps`.
+
+<a id="r41"></a>**R41.** `Graph::add` shall run `prepare` under a `Fuse`. A call whose fuse reports a panic is mapped to
+`PrepareError::Panicked`; the node is not inserted and the graph is not poisoned.
+
+*Test* (`tutti-graph`): `a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged`.
+
+<a id="r42"></a>**R42.** A processor shall not allocate, lock, wait, call `tracing`, `log` or a print macro, or keep a reference from `io`
+past the call. What it has to say it logs with `tutti-rt-log`'s macros ([R128](../renderer/panics-logs.md#r128)). `process` is never called with no frames.
+
+*Test* (`node`): `the_processor_trait_has_the_one_method_process`; `io_has_no_loss_counter_and_no_log`; `a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was`;
+(realtime) `every_entry_point_of_io_runs_without_allocating_at_f64`.
+
+<a id="r43"></a>**R43.** A processor shall never latch a NaN or an infinity from its input: a block that wrote one is passed on and its
+recursive state is cleared after it.
+
+*Test:* none; a rule on node authors (a plugin or node contract suite feeds NaN to a node; the graph's own part is `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches`).
+
+
+<a id="r45"></a>**R45.** The graph shall read a node's widths, event rates and latency only from its Declaration; no `Processor`
+method returns one.
+
+*Test:* none; by construction (types).
+
+<a id="r46"></a>**R46.** `Io` shall give a node one reading of time, `Io::output_frame`, equal to `(f + A).saturating_sub(a(n))` ([D48](../model/node-interface.md#d48)), and
+no other time fact. A fact the session owns is published state a node reads at `io.output_frame()`; a fact already in
+`RenderConfig` or `Io` is not repeated. A block is never split for transport, loop or tempo.
+
+*Test* (`node`): `output_frame_is_the_saturating_value_of_f_plus_a_less_arrival`; `a_node_with_no_in_wire_records_f_plus_a_and_an_output_records_f`;
+`a_node_with_no_outputs_records_the_frame_of_its_input_whatever_its_latency`; `io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else`.
+
+<a id="r78"></a>**R78.** Every view `process` is given shall have exactly the width of its port's `ChannelMap` and `block_frames` frames.
+The inputs and outputs of one `NodeCall` never alias, except a mut port, whose input and output are one occupant ([D69](../model/boundary-types.md#d69)):
+an operation never writes over a value it reads otherwise ([D53](../model/storage.md#d53) is strict). Two input ports fed by one value share
+its range and are read only. An unwired input port, or a silent value, is read through the silence buffer.
+
+*Test* (`node`): `every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block`; (`spec` verify):
+`two_values_that_are_live_together_in_one_place_are_refused`; `an_operation_never_writes_over_a_value_it_reads`.
+
+<a id="r79"></a>**R79. Outputs.** The contents of an audio output are unspecified on entry: its buffer holds what an earlier plan wrote,
+any bits including NaN and infinity, and the renderer does not clear it. `process` shall write every sample of every
+audio output it has, on every call, and shall not read an output sample before writing it; a node with nothing to say
+writes silence. A plugin adapter silences any channel its plugin leaves unwritten (outside this repository). An event
+output is empty on entry (the renderer clears it); no push is a block without events. [T5](../renderer/determinism.md#t5) depends on this rule ([D16](../model/program.md#d16)).
+
+*Test* (`node`): `the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first_is_caught`; (`tutti-graph`):
+`a_node_that_skips_frames_shows_the_nan_pattern_and_one_that_writes_them_all_does_not`. The adapter is outside this repository (its own suite).
+
+<a id="r80"></a>**R80. Events.** An `Events` input shall be sorted by offset, non-decreasing, with events at equal offsets in the source
+order of [R16](nodes-wires.md#r16), and every offset below `block_frames`. `EventWriter::push` shall refuse an event and return it in the error,
+storing nothing and never waiting, when its offset is at or past `block_frames` (`PastBlock`), when it is before the
+offset of the last event pushed this block (`OutOfOrder`; an equal offset is accepted), or when the port holds its slots or the
+event is past the port's rate (`Full`, [R139](event-rates.md#r139)); when several apply, the first in that order names the refusal.
+
+*Test* (`node`): `pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity`; `an_event_that_is_past_the_block_and_out_of_order_is_past_the_block`.
+
+<a id="r82"></a>**R82.** A port index shall mean a position in the Declaration of the node that holds it, and nothing else. `Io` resolves
+every index through the node's own port table; the one check is a bounds compare of the index against the table's
+length, once per lookup, the same in every build. An index from another node cannot reach another node's buffers; if
+it is out of range it panics and the node's fuse turns the panic into silence ([R52](../renderer/failure.md#r52)).
+
+*Test* (`node`): `an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alone`;
+`an_index_that_is_in_range_names_this_nodes_own_port_at_that_position`.
+
+<a id="r83"></a>**R83.** `mode` shall stay in `RenderConfig`, mirroring the processing setup the plugin formats ask for (VST3
+`ProcessSetup.processMode`, CLAP's activate with its render setting, AU's offline render). One `RenderConfig` is given
+to every node's `prepare` and kept by the `Graph`. Prepared `Realtime`, a render shall run inside an `RtScope` so that
+an allocation or a free aborts a test; prepared `Offline`, it may block and allocate.
+
+*Test* (`node`): `prepare_is_called_once_per_processor_with_the_config_the_node_rig_keeps` (equal config).
+
+<a id="r84"></a>**R84.** There shall be no capability traits: a node implements `Node` and nothing else in the graph's view. Port shape is
+data in the Declaration, because a plugin's ports are known only after loading.
+
+*Test* (`node`): `the_public_traits_are_node_processor_and_the_index_bound`.
+
+<a id="r85"></a>**R85.** A node owns its own counters (a `Counter<Losses>` for the events it could not push); the session reads them. `Io` has no
+`count_lost`; what a node logs goes through `tutti-rt-log`'s macros ([R128](../renderer/panics-logs.md#r128)). The renderer counts, for each node, the events its outputs refused
+past their rate (`NodeMetrics::refused_events`, [R139](event-rates.md#r139)). A delay line loses nothing ([D80](../model/editing.md#d80)). A push a
+node's output refuses is returned to the node ([R80](node-contract.md#r80)).
+
+*Test* (`node`): `a_node_that_counts_its_refusals_owns_the_count`; `io_has_no_loss_counter_and_no_log`.

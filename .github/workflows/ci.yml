@@ -201,16 +201,29 @@ jobs:
           tool: cargo-deny@0.20.2
       - run: cargo deny check
 
+  # The two books build with no warning, and every test the reference names exists. Needs no
+  # Rust build, so it runs whether or not `crates/` holds a crate.
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.3
+      - run: mdbook build docs/reference
+      - run: mdbook build docs/dev-guide
+      - run: bash docs/check-tests.sh
+
   # The one job a branch rule requires: it fails when any job above did not succeed.
   result:
     name: CI result
     if: always()
-    needs: [inventory, check, targets, loom, min-versions, msrv, package, deny]
+    needs: [inventory, check, targets, loom, min-versions, msrv, package, deny, docs]
     runs-on: ubuntu-latest
     steps:
       # A job skipped for want of a crate counts as passed; a failed or cancelled one does not.
       - run: |
           test "${{ needs.inventory.result }}" = success
-          for result in "${{ needs.check.result }}" "${{ needs.targets.result }}" "${{ needs.loom.result }}" "${{ needs.min-versions.result }}" "${{ needs.msrv.result }}" "${{ needs.package.result }}" "${{ needs.deny.result }}"; do
+          for result in "${{ needs.check.result }}" "${{ needs.targets.result }}" "${{ needs.loom.result }}" "${{ needs.min-versions.result }}" "${{ needs.msrv.result }}" "${{ needs.package.result }}" "${{ needs.deny.result }}" "${{ needs.docs.result }}"; do
             case "$result" in success|skipped) ;; *) echo "a job ended $result"; exit 1;; esac
           done

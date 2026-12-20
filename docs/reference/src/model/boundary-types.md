@@ -1,0 +1,113 @@
+# 2.11 The plan's boundary types
+
+<a id="s2-11"></a>
+
+Strategies write a plan; the renderer reads it; the verifier judges it. The types between them are the stable
+boundary, as MIR is for rustc's passes: a change of algorithm changes a strategy, never these types, the verifier
+or the renderer. The boundary is the general form of Definition 4, so no strategy's restriction is written into it.
+
+<a id="d68"></a>**D68 The boundary.** A plan consists of:
+
+- **`Program`:** the values, operations, delay lines and outputs ([2.4](program.md#s2-4)). It is forced by the graph (G2, V5), and no
+  strategy chooses any part of it.
+- **The order:** tasks that partition the operations into non-empty ordered chains, and any graph over the tasks that
+  `TaskGraph::build` makes (acyclic by construction) whose order implies every data edge (V2). A level order, a transitive
+  reduction, a graph with storage edges added, and a static list per participant are all instances of it. The verifier does not
+  require any of them.
+- **The placement:** one arena per kind of value (audio samples of `F`, event slots), with an offset for each
+  value. Size classes, best fit and chain covers are ways of choosing offsets, not types.
+- **The hints:** a priority per task, and (reserved) a participant per task. A hint never changes the bits or the
+  safety of a render; the verifier checks only that a hint exists for each task.
+
+**R125.** The renderer and the pool shall depend only on the boundary types, never on how a strategy chose them.
+A strategy shall write only the boundary types; anything a strategy needs that they cannot express is a change to
+the boundary, made together with the verifier.
+
+**R126.** The boundary carries no serialized format. It is stable across algorithms, not across versions. The board
+stores graphs, never plans.
+
+<a id="d69"></a>**D69 `AudioInPlace` ports and ties.** In-place processing is a port kind, not a node trait, named in std's vocabulary:
+the node receives the port as `&mut`, as `get_mut` sits beside `get`. `AudioInPlace` is a fifth
+`PortKind` beside `AudioInput`, `AudioOutput`, `EventInput` and `EventOutput`, declared with
+`DeclarationBuilder::audio_in_place(map)`. An in-place port has one channel map and is both a wire's destination
+(its wires sum into it, as into an input) and a wire's source (its result is read, as an output). Wire ends are typed
+by two sealed traits: `AudioSource`, implemented by `AudioOutput` and `AudioInPlace`, and `AudioSink`, implemented by
+`AudioInput` and `AudioInPlace`.
+
+- **Semantics.** `Io::audio_in_place(port)` returns one `PlanesMut` that already holds the port's input; what the node
+  leaves in it is the port's output. An `AudioOutput` also gives a `PlanesMut`, but one that starts unwritten (as a
+  `MaybeUninit`) and must be written whole; an `AudioInPlace` starts initialized with the input (as a `&mut T`). The node
+  transforms that buffer, and whatever it does with it is its meaning. The node never sees two buffers, so it makes no
+  promise to read before it writes, and the borrow checker forbids aliasing.
+- **Topology semantics.** To the graph an `AudioInPlace` port is a by-value map of its input, done in place when the input is
+  consumed, as std's `into_iter().map(f).collect()` reuses its source's allocation; when the input is still read
+  elsewhere it is cloned first (the `Copy` below).
+- **Ties.** Lowering ties the port's input value `x` to its output value `y`. Tied values form one **occupant** (a
+  union of ties) with one offset, whose lifetime runs from `x`'s writer to `y`'s last reader. V3 is stated over
+  occupants, unchanged: occupants whose memory overlaps are ordered by `⊲`. A value with no tie is an occupant on its
+  own.
+- **Consumption.** A tied input is consumed: every other reader of `x` comes before the tying operation, and `x` is
+  not the silence buffer, an output value or a delay ring. The verifier checks this (V2). When `x` is still needed,
+  lowering inserts a `Copy` operation `x → x′` and ties `x′`, as a compiler's two-address pass inserts a copy for a
+  tied operand. The node starts from a buffer equal to `x` either way, so the bits are the same with or without the
+  copy (C2).
+- **Plugins.** A CLAP audio port with an `in_place_pair` is declared as an in-place port; a VST3 or AU plugin that
+  supports in-place processing may be. Every other plugin port is ordinary.
+
+<a id="d71"></a>**D71 The event arena and `EventInPlace`.** Event values share one arena of slots, as audio values share samples: a
+value is `arena[offset .. offset + rate]`, with a count per value that resets each block. Writers and readers
+use the two views of `tutti-events` only (`EventsMut::new` over slots and a count, `Events::new` over the stored
+slice), so event storage has one representation; an owned buffer of `tutti-events` is the same slots and count. Placement packs
+event values by lifetime with the audio placement. `EventInPlace` is the event twin of `AudioInPlace` ([D69](boundary-types.md#d69)): the node gets
+an `EventsMut` holding its input events, edits them through `values_mut` and `retain` (the two edits that keep the
+events sorted) or pushes, and lowering ties or copies as for audio. Its output's rate is `b + 1 ×` the rate of its own input, with `b` the events its declaration says it may add, so an edit never truncates ([D72](delay-lines.md#d72)). A wire end names its kind in its type (an output
+or an in-place port for a source, an input or an in-place port for a sink); no port index encodes a kind.
+
+<a id="d70"></a>**D70 Silence.** Silence is constant propagation of zero at run time. It changes no boundary type: `Program`, the
+plan and the verifier are unchanged, and the executor still takes every task.
+
+- **States.** Each value has a state per block, silent or sound. A silent audio value reads as `+0.0` in every
+  sample, bit for bit; a silent event value holds no events. The instance keeps one atomic byte per value. The writer
+  stores it and later readers load it with `Relaxed`, because the executor's counters already order the writer's task
+  before every reader's.
+- **Reading.** A silent value is read through the plan's silence buffer, never through its arena memory, so silence
+  costs no fill. The silence buffer is as wide as the widest value of the program, and the plan records that width
+  (V1 checks it). An `AudioInPlace` port whose input is silent is filled with zeros when its node runs.
+- **Transfer rules:**
+  - **`Sum`.** Silent if every input is silent. Otherwise it is defined as the left fold, in its fixed order, of its
+    inputs with sound: the first is copied and the others are added. So a silent input never changes a sign of zero.
+  - **`Copy` and ties.** These carry the state of their source.
+  - **A delay.** Silent when its read window lies wholly in frames written silent. Each ring keeps the frame since
+    which everything written has been silent. While that stretch is shorter than the ring, a silent block writes zeros;
+    once it reaches the ring's length, writes stop. A ring that takes over from a smaller one ([2.10](editing.md#s2-10)) keeps the delay
+    shortcut off while it still reads the older ring.
+  - **`NodeCall`.** Skipped, with every output silent, when the node is idle, every audio input is silent and every
+    event input is empty. A running node may mark an audio output silent and leave it unwritten; it then counts as
+    written. A node whose fuse has blown has its outputs marked silent.
+- **Idle is the node's report.** At the end of a call, a node may report idle (`Io::report_idle`): while its inputs stay silent and no
+  event arrives, its outputs stay silent (as `+0.0`) and its state does not change. The default is not idle, so a
+  node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
+  `Io::output_frame` on its next call.
+- **Node API.** `Io` has four methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)` and
+  `report_idle()`. There is no new trait and no declaration field.
+- **Contract.** Rendering a node through sound, silence and sound again gives the same bits and events whether its idle
+  reports are honoured or dropped. A node that reports idle but would write `-0.0`, or that changes its state while silent,
+  breaks it.
+- **Plugins.** CLAP maps onto it directly: `CLAP_PROCESS_SLEEP` is idle, and `constant_mask` carries the states both
+  ways. VST3 maps through `silenceFlags` both ways, with idle once the plugin's tail has elapsed.
+- **Metrics.** The instance counts the calls skipped and the frames written into rings in each block.
+- **Mute and deactivation are not silence.** Mute is a declicked gain to zero; downstream savings follow once tails
+  ring out. Deactivating a node is a session matter: it removes the node or stops wiring it.
+
+**The expressibility table.** This is the test of the boundary: every challenger on the board, and what it needs.
+
+| Challenger | Lifts | Expressible? |
+|---|---|---|
+| Stage barriers (the baseline) | none | Yes: a level order. |
+| Dependency counting, b-level priority | S1, S3 | Yes: the order and a hint. |
+| Storage edges ([D64](../../../dev-guide/src/strategies/policy.md#d64)) | S2 | Yes: edges added to the order. |
+| Cost-aware clustering, a minimum task cost | S5 | Yes: a different partition into tasks. |
+| Size classes, best fit, chain cover | S6 | Yes: offsets. |
+| Static per-participant lists, affinity | S8 | Yes: the reserved participant hint. |
+| In-place reuse | G4 | Yes, by [D69](boundary-types.md#d69): an `AudioInPlace` port ties its input and output into one occupant. |
+| Skipping silent work | S7 | Yes, by [D70](boundary-types.md#d70): a per-block state of each value, kept by the instance; `Program`, the plan and the verifier are unchanged. |
