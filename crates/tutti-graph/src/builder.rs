@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use tutti_buffers::Float;
+use tutti_buffers::{Float, MaxBlock};
 use tutti_graph_memory::{CapacityError, Memory};
-use tutti_graph_node::{RenderConfigBuilder, RenderConfigError, RenderMode};
+use tutti_graph_node::{RenderConfig, RenderMode};
 use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError, ThreadPoolBuilder};
 use tutti_graph_render::{LogDrain, Renderer};
 use tutti_units::SampleRate;
@@ -21,17 +21,17 @@ type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 /// for every setting.
 ///
 /// The render settings ([`sample_rate`](Self::sample_rate), [`max_block`](Self::max_block),
-/// [`mode`](Self::mode)) start at [`RenderConfig`](crate::RenderConfig)'s defaults: 48 kHz, blocks of at most 512 frames,
+/// [`mode`](Self::mode)) start at [`RenderConfig`]'s defaults: 48 kHz, blocks of at most 512 frames,
 /// realtime.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_graph::{Graph, SampleRate};
+/// use tutti_graph::{Graph, MaxBlock, SampleRate, Samples};
 ///
 /// let parts = Graph::<f32>::builder()
 ///     .sample_rate(SampleRate::HZ_44100)
-///     .max_block(256)
+///     .max_block(MaxBlock::new(Samples::new(256)).unwrap())
 ///     .workers(0)
 ///     .build()?;
 /// assert_eq!(parts.graph.config().max_block().get(), 256);
@@ -40,7 +40,9 @@ type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 #[must_use]
 pub struct GraphBuilder<F: Float> {
     float: PhantomData<fn() -> F>,
-    config: RenderConfigBuilder,
+    sample_rate: SampleRate,
+    max_block: MaxBlock,
+    mode: RenderMode,
     workers: Option<usize>,
     spawn: Option<SpawnHandler>,
     memory_capacity: usize,
@@ -51,7 +53,9 @@ pub struct GraphBuilder<F: Float> {
 impl<F: Float> core::fmt::Debug for GraphBuilder<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GraphBuilder")
-            .field("config", &self.config)
+            .field("sample_rate", &self.sample_rate)
+            .field("max_block", &self.max_block)
+            .field("mode", &self.mode)
             .field("workers", &self.workers)
             .field("spawn_handler", &self.spawn.is_some())
             .field("memory_capacity", &self.memory_capacity)
@@ -75,7 +79,9 @@ impl<F: Float> GraphBuilder<F> {
     pub fn new() -> Self {
         Self {
             float: PhantomData,
-            config: RenderConfigBuilder::new(),
+            sample_rate: RenderConfig::DEFAULT_SAMPLE_RATE,
+            max_block: RenderConfig::DEFAULT_MAX_BLOCK,
+            mode: RenderMode::Realtime,
             workers: None,
             spawn: None,
             memory_capacity: 0,
@@ -86,21 +92,20 @@ impl<F: Float> GraphBuilder<F> {
 
     /// The sample rate every node is prepared for. The default is 48 kHz.
     pub fn sample_rate(mut self, sample_rate: SampleRate) -> Self {
-        self.config = self.config.sample_rate(sample_rate);
+        self.sample_rate = sample_rate;
         self
     }
 
     /// The largest block, in frames, the renderer renders at once: a longer render is cut into
-    /// blocks of at most this many, and every node is prepared for it. It must be from 1 to
-    /// `u32::MAX`. The default is 512.
-    pub fn max_block(mut self, frames: usize) -> Self {
-        self.config = self.config.max_block(frames);
+    /// blocks of at most this many, and every node is prepared for it. The default is 512.
+    pub fn max_block(mut self, max_block: MaxBlock) -> Self {
+        self.max_block = max_block;
         self
     }
 
     /// Whether blocks arrive under realtime pressure. The default is [`RenderMode::Realtime`].
     pub fn mode(mut self, mode: RenderMode) -> Self {
-        self.config = self.config.mode(mode);
+        self.mode = mode;
         self
     }
 
@@ -153,11 +158,10 @@ impl<F: Float> GraphBuilder<F> {
     ///
     /// # Errors
     ///
-    /// [`GraphBuildError::Config`] when the largest block is 0 or past `u32::MAX` frames,
     /// [`GraphBuildError::Pool`] when the pool cannot be built or a worker not started, and
     /// [`GraphBuildError::Memory`] when the memory capacity cannot be made.
     pub fn build(self) -> Result<GraphParts<F>, GraphBuildError> {
-        let config = self.config.build()?;
+        let config = RenderConfig::new(self.sample_rate, self.max_block, self.mode);
         let workers = self.workers.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(0, |count| count.get() - 1)
         });
@@ -236,9 +240,6 @@ fn start(
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum GraphBuildError {
-    /// The render settings are refused.
-    #[error(transparent)]
-    Config(#[from] RenderConfigError),
     /// The pool cannot be built, or a worker was not started.
     #[error(transparent)]
     Pool(#[from] ThreadPoolBuildError),

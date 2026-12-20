@@ -95,7 +95,7 @@ fn a_ring_past_its_capacity_counts_what_it_refused() {
     } = tutti_graph::Graph::<f32>::builder()
         .workers(0)
         .log_capacity(2)
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     log.set_max_level(Some(LevelFilter::WARN));

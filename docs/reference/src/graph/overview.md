@@ -20,7 +20,7 @@ a spawn handler, the graph starts no thread and the handler sets each thread's p
 `memory_limit` (default: none; a cap the memory never grows past) and `log_capacity` (default 1024; the records each participant
 holds between two drains). `GraphBuilder<F>` is generic over the float, so `build() -> Result<GraphParts<F>, GraphBuildError>`
 needs no annotation; it builds the `RenderConfig` from the builder's settings (48 kHz, a largest block of 512 frames and
-`Realtime` unless set; a largest block of 0 frames is `GraphBuildError::Config`), the pool and the memory and hands the pool to the renderer and the
+`Realtime` unless set), the pool and the memory and hands the pool to the renderer and the
 memory to the graph. The graph joins the workers it started that have returned when it is dropped; a worker returns once the
 renderer is dropped ([R98](../renderer/failure.md#r98)). A refused request for real-time priority is counted in `Graph::workers_without_priority()`.
 `Graph::new` does not exist: the control half is never the constructor of the audio half.

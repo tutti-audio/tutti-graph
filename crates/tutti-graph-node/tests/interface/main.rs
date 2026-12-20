@@ -1,7 +1,9 @@
 //! The interface of the node crate: the declaration, the port indices, the output frame and the
 //! views, checked through the public API and the rig of the `testing` module.
 
+use tutti_buffers::MaxBlock;
 use tutti_graph_node::{RenderConfig, RenderMode};
+use tutti_units::Samples;
 
 mod api;
 mod declaration;
@@ -17,9 +19,9 @@ mod views;
 
 /// The config of every test: 48 kHz, blocks of at most 64 frames.
 fn config(mode: RenderMode) -> RenderConfig {
-    RenderConfig::builder()
-        .max_block(64)
-        .mode(mode)
-        .build()
-        .unwrap()
+    RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(64)).unwrap(),
+        mode,
+    )
 }

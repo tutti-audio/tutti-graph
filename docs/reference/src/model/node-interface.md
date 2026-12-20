@@ -15,8 +15,8 @@ are its only source. It means only a position in the Declaration of the node tha
 
 <a id="d50"></a>**D50 RenderConfig.** The one record every node's `prepare` and the renderer read ([R83](../requirements/node-contract.md#r83)): `sample_rate`, `max_block`
 and `mode`, read through getters of the same names. The `Graph` carries it; the `Topology` does not. Its fields are private;
-`RenderConfig::builder()` makes one, with the defaults 48 kHz, a largest block of 512 frames and `Realtime`, and refuses a largest
-block of 0 frames or more than `u32::MAX` (`RenderConfigError::MaxBlock`); `Graph::builder()` takes the same settings. Its `max_block` is the one `μ`, read by the renderer and the `Graph` ([R100](../graph/memory-limit.md#r100)); no plan holds it.
+`RenderConfig::new(sample_rate, max_block, mode)` makes one from a `MaxBlock`, a largest block of 1 to `u32::MAX` frames, and
+`RenderConfig::default()` is 48 kHz, a largest block of 512 frames and `Realtime`; `Graph::builder()` takes the same settings. Its `max_block` is the one `μ`, read by the renderer and the `Graph` ([R100](../graph/memory-limit.md#r100)); no plan holds it.
 
 <a id="d10"></a>**D10 Event.** `Event = Timed<Ump>`: `offset` (`Samples`), a frame within the block, and `value`, a UMP message.
 

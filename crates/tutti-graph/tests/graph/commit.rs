@@ -154,7 +154,7 @@ fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
             ..
         } = Graph::<f32>::builder()
             .workers(workers)
-            .max_block(crate::rig::BLOCK)
+            .max_block(crate::rig::max_block(crate::rig::BLOCK))
             .build()
             .unwrap();
         busy(&mut graph);
@@ -295,7 +295,7 @@ fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
                 .spawn(move || worker.run())
                 .map(drop)
         })
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     assert_eq!(started.load(Ordering::Relaxed), 3);

@@ -31,7 +31,7 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   handler.
 
 ```rust
-use tutti_graph::{AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port};
+use tutti_graph::{AudioOutput, ChannelMap, Declaration, Graph, Io, MaxBlock, Node, NodeKey, Port};
 use tutti_graph::{PrepareError, Processor, RenderConfig, Samples, Wire};
 
 /// A node that writes one value on every frame.
@@ -56,7 +56,10 @@ impl Processor<f32> for ConstantProcessor {
     }
 }
 
-let parts = Graph::<f32>::builder().max_block(64).workers(0).build()?;
+let parts = Graph::<f32>::builder()
+    .max_block(MaxBlock::new(Samples::new(64)).unwrap())
+    .workers(0)
+    .build()?;
 let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 
 // Edit, then commit: the edits take effect together at one block boundary.

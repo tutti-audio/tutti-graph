@@ -6,8 +6,8 @@ use std::time::Duration;
 use tutti_graph::Latency;
 use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph,
-    Io, LogDrain, Node, NodeKey, Port, PrepareError, Processor, RelativeRate, RenderConfig,
-    Renderer, Samples, Timed, Ump, Wire,
+    Io, LogDrain, MaxBlock, Node, NodeKey, Port, PrepareError, Processor, RelativeRate,
+    RenderConfig, Renderer, Samples, Timed, Ump, Wire,
 };
 
 /// The workers each bench measures.
@@ -332,7 +332,7 @@ impl Rig {
     /// adopted and a few blocks are rendered.
     pub(crate) fn new(shape: Shape, nodes: usize, frames: usize, workers: usize) -> Self {
         let parts = Graph::<f32>::builder()
-            .max_block(frames)
+            .max_block(MaxBlock::new(Samples::new(frames)).unwrap())
             .workers(workers)
             .build()
             .unwrap();

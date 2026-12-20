@@ -1,7 +1,7 @@
 //! R42: `Io` and the rig's call allocate nothing, on every entry point of `Io`.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_buffers::{ChannelMap, Float};
+use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_events::Timed;
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
@@ -66,11 +66,11 @@ impl<F: Float> Processor<F> for Everything {
 }
 
 fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
-    let config = RenderConfig::builder()
-        .max_block(64)
-        .mode(mode)
-        .build()
-        .unwrap();
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(64)).unwrap(),
+        mode,
+    );
     let declaration = Declaration::builder()
         .audio_input(ChannelMap::STEREO)
         .audio_output(ChannelMap::STEREO)
@@ -148,11 +148,11 @@ fn a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing() {
             panic!("the first call blows the fuse");
         }
     }
-    let config = RenderConfig::builder()
-        .max_block(8)
-        .mode(RenderMode::Realtime)
-        .build()
-        .unwrap();
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(8)).unwrap(),
+        RenderMode::Realtime,
+    );
     let declaration = Declaration::builder()
         .audio_output(ChannelMap::MONO)
         .build()

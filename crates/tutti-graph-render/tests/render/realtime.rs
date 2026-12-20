@@ -5,9 +5,10 @@ use crate::rig::{BLOCK, FnProcessor, Rig, declare};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tutti_buffers::ChannelMap;
+use tutti_buffers::{ChannelMap, MaxBlock};
 use tutti_graph_node::{Io, RenderConfig, RenderMode};
 use tutti_rt_scope::RealtimeScope;
+use tutti_units::Samples;
 
 /// Calls of the nodes and of the output callback, and how many of each found the thread inside a
 /// real-time scope and found a subnormal product flushed to zero.
@@ -29,11 +30,11 @@ fn subnormal() -> f32 {
 /// Renders 100 blocks of 16 independent sources into one output, each recording what it sees, so
 /// the workers take part in every block.
 fn render(mode: RenderMode, workers: usize) -> Arc<Seen> {
-    let config = RenderConfig::builder()
-        .max_block(BLOCK)
-        .mode(mode)
-        .build()
-        .unwrap();
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+        mode,
+    );
     let mut rig = Rig::with_config(workers, config);
     let seen = Arc::new(Seen::default());
     let output = rig.output(100, ChannelMap::MONO);

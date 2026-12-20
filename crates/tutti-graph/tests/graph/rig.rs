@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use tutti_graph::LogDrain;
 use tutti_graph::port::{AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph::{
-    AudioInput, ChannelMap, Declaration, Float, Graph, Io, Node, NodeKey, Port, PrepareError,
-    Processor, RenderConfig, Renderer, Wire,
+    AudioInput, ChannelMap, Declaration, Float, Graph, Io, MaxBlock, Node, NodeKey, Port,
+    PrepareError, Processor, RenderConfig, RenderMode, Renderer, Wire,
 };
 use tutti_graph::{AudioOutput, DeclarationBuilder};
 use tutti_graph::{Latency, Samples};
@@ -13,14 +13,23 @@ use tutti_graph::{Latency, Samples};
 /// The largest block of every test graph.
 pub(crate) const BLOCK: usize = 16;
 
+/// `frames` as a largest block.
+pub(crate) fn max_block(frames: usize) -> MaxBlock {
+    MaxBlock::new(Samples::new(frames)).unwrap()
+}
+
 pub(crate) fn config() -> RenderConfig {
-    RenderConfig::builder().max_block(BLOCK).build().unwrap()
+    RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        max_block(BLOCK),
+        RenderMode::Realtime,
+    )
 }
 
 /// A graph, its renderer and its drain, with no worker.
 pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
     let parts = Graph::<f32>::builder()
-        .max_block(BLOCK)
+        .max_block(max_block(BLOCK))
         .workers(0)
         .build()
         .unwrap();
@@ -117,7 +126,7 @@ pub(crate) fn render(renderer: &mut Renderer<f32>, frames: usize, key: u64) -> V
 /// starts, its renderer and its drain.
 pub(crate) fn graph_f64(workers: usize, max_block: usize) -> (Graph<f64>, Renderer<f64>, LogDrain) {
     let parts = Graph::<f64>::builder()
-        .max_block(max_block)
+        .max_block(self::max_block(max_block))
         .workers(workers)
         .build()
         .unwrap();

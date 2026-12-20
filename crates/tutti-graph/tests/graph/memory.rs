@@ -80,7 +80,7 @@ fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_pla
     } = Graph::<f32>::builder()
         .workers(0)
         .memory_limit(64 * 1024)
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
@@ -120,7 +120,7 @@ fn reclaim_never_shrinks_the_memory_below_its_capacity_and_reserve_adds_room() {
     } = Graph::<f32>::builder()
         .workers(0)
         .memory_capacity(capacity)
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     // Nothing is allocated, and `reclaim` keeps the capacity all the same.
@@ -158,7 +158,7 @@ fn latencies_that_sum_past_any_memory_are_refused_by_name_and_the_running_plan_s
     } = Graph::<f32>::builder()
         .workers(0)
         .memory_limit(64 * 1024)
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
@@ -202,7 +202,7 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
     } = Graph::<f32>::builder()
         .workers(0)
         .memory_limit(LIMIT)
-        .max_block(crate::rig::BLOCK)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
         .build()
         .unwrap();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();

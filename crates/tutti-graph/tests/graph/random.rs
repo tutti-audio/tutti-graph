@@ -456,7 +456,7 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
         log: _log,
         ..
     } = Graph::<f64>::builder()
-        .max_block(128)
+        .max_block(crate::rig::max_block(128))
         .workers(0)
         .memory_limit(limit)
         .build()

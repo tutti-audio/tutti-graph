@@ -14,11 +14,11 @@
 //! default: 48 kHz, blocks of at most 512 frames, a worker thread per spare core.
 //!
 //! ```
-//! use tutti_graph::{Graph, SampleRate};
+//! use tutti_graph::{Graph, MaxBlock, SampleRate, Samples};
 //!
 //! let parts = Graph::<f32>::builder()
 //!     .sample_rate(SampleRate::HZ_44100)
-//!     .max_block(256)
+//!     .max_block(MaxBlock::new(Samples::new(256)).unwrap())
 //!     .build()?;
 //! let (graph, renderer, log) = (parts.graph, parts.renderer, parts.log);
 //! # drop((renderer, graph, log));
@@ -97,9 +97,12 @@
 //! #         }
 //! #     }
 //! # }
-//! use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Samples, Wire};
+//! use tutti_graph::{ChannelMap, Graph, MaxBlock, NodeKey, Port, Samples, Wire};
 //!
-//! let parts = Graph::<f32>::builder().max_block(64).workers(0).build()?;
+//! let parts = Graph::<f32>::builder()
+//!     .max_block(MaxBlock::new(Samples::new(64)).unwrap())
+//!     .workers(0)
+//!     .build()?;
 //! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 //!
 //! // Edits: a sine wave into a mono output.
@@ -135,8 +138,8 @@
 //!
 //! ```
 //! use tutti_graph::{
-//!     ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph, Io, Node, NodeKey, Port,
-//!     PrepareError, Processor, RenderConfig, Samples, Ump, Wire,
+//!     ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph, Io, MaxBlock, Node,
+//!     NodeKey, Port, PrepareError, Processor, RenderConfig, Samples, Ump, Wire,
 //! };
 //!
 //! /// A note on at the start of every block.
@@ -195,7 +198,10 @@
 //!     }
 //! }
 //!
-//! let parts = Graph::<f32>::builder().max_block(64).workers(0).build()?;
+//! let parts = Graph::<f32>::builder()
+//!     .max_block(MaxBlock::new(Samples::new(64)).unwrap())
+//!     .workers(0)
+//!     .build()?;
 //! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 //! let notes = graph.add(NodeKey::new(1), Notes).map_err(|error| error.to_string())?;
 //! let clicks = graph.add(NodeKey::new(2), Clicks).map_err(|error| error.to_string())?;
@@ -249,7 +255,7 @@ pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationBuilder, DeclarationError, EventInPlace, EventInput, EventOutput,
     EventWriter, FixedRate, Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate,
-    RelativeRate, RenderConfig, RenderConfigBuilder, RenderConfigError, RenderMode,
+    RelativeRate, RenderConfig, RenderMode,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

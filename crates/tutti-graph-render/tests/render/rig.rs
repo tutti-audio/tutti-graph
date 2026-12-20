@@ -1,10 +1,10 @@
 //! A graph built on the public API: a topology, its nodes' states, the memory and the renderer.
 
 use std::collections::BTreeMap;
-use tutti_buffers::{ChannelMap, Float};
+use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{AudioInput, AudioSink, AudioSource, EventSink, EventSource};
-use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
+use tutti_graph_node::{Declaration, Io, Processor, RenderConfig, RenderMode};
 use tutti_graph_plan::{Strategy, Weights, compile};
 use tutti_graph_pool::ThreadPoolBuilder;
 use tutti_graph_render::{
@@ -41,7 +41,11 @@ pub(crate) struct Rig {
 }
 
 pub(crate) fn config() -> RenderConfig {
-    RenderConfig::builder().max_block(BLOCK).build().unwrap()
+    RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+        RenderMode::Realtime,
+    )
 }
 
 impl Rig {

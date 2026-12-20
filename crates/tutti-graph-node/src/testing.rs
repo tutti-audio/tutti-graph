@@ -25,7 +25,11 @@
 //!     }
 //! }
 //!
-//! let config = RenderConfig::builder().max_block(64).build()?;
+//! let config = RenderConfig::new(
+//!     SampleRate::HZ_48000,
+//!     MaxBlock::new(Samples::new(64)).unwrap(),
+//!     RenderMode::Realtime,
+//! );
 //! let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
 //! let [out] = declaration.audio_outputs().indices()?;
 //! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
