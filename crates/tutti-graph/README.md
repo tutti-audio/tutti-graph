@@ -86,3 +86,8 @@ graph.reclaim();
 [`Graph::output_latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.output_latency
 [`Graph::reclaim`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.reclaim
 [`Graph::rebalance`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.rebalance
+
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [5. The `Graph`](../../docs/reference/src/graph/overview.md), [5.1 Edits](../../docs/reference/src/graph/edits.md), [5.3 Commit, swap and reuse](../../docs/reference/src/graph/commit.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [The crates](../../docs/dev-guide/src/crates/overview.md), [How to test](../../docs/dev-guide/src/testing.md).
+

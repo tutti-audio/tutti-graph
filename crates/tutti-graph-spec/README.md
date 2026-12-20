@@ -83,3 +83,8 @@ assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 ```
 
 The crate has no I/O, no thread and no `unsafe`.
+
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [2.1 The graph](../../docs/reference/src/model/graph.md), [2.7 Draft and plan](../../docs/reference/src/model/plan.md), [2.8 The five checks](../../docs/reference/src/model/checks.md), [4.4 The verifier](../../docs/reference/src/requirements/verifier.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [`tutti-graph-spec`](../../docs/dev-guide/src/crates/spec.md), [Errors](../../docs/dev-guide/src/crates/errors.md).
+

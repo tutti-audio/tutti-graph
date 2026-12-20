@@ -121,6 +121,10 @@ for which ranges are free, and [`thiserror`](https://docs.rs/thiserror) for the 
 `unsafe` is the memory itself, the typed views over it and the borrows of a shared buffer; each block
 states its contract.
 
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [5.2 The memory limit](../../docs/reference/src/graph/memory-limit.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [`tutti-graph-memory`](../../docs/dev-guide/src/crates/memory.md), [How to test](../../docs/dev-guide/src/testing.md).
+
 ## License
 
 Licensed under either of

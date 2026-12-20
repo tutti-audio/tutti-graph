@@ -16,3 +16,8 @@ The weights change only the priorities: the tasks, their edges and the offsets a
 A plan counts audio in planes and events in slots and holds for any block length; the renderer multiplies by its own. The compiler checks no limit beyond what an address can count: memory is the editor's to bound.
 
 The crate has no I/O, no thread and no `unsafe`.
+
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [4.3 The compiler](../../docs/reference/src/requirements/compiler.md), [2.5 Tasks and the task graph](../../docs/reference/src/model/tasks.md), [2.6 Storage](../../docs/reference/src/model/storage.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [`tutti-graph-plan`](../../docs/dev-guide/src/crates/plan.md), [The simplifications](../../docs/dev-guide/src/simplifications.md), [Strategies](../../docs/dev-guide/src/strategies/policy.md).
+

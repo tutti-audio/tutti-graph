@@ -46,3 +46,8 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 [`Instance::free`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Instance.html#method.free
 [`Metrics::running_generation`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.Metrics.html#method.running_generation
 [`NodeMetrics::has_panicked`]: https://docs.rs/tutti-graph-render/latest/tutti_graph_render/struct.NodeMetrics.html#method.has_panicked
+
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [6.1 The link](../../docs/reference/src/renderer/link.md), [6.3 One block](../../docs/reference/src/renderer/block.md), [6.4 Delay lines](../../docs/reference/src/renderer/delay-lines.md), [4.7 The audio thread](../../docs/reference/src/requirements/audio-thread.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [The crates](../../docs/dev-guide/src/crates/overview.md), [How to test](../../docs/dev-guide/src/testing.md).
+

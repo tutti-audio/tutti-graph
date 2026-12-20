@@ -30,6 +30,12 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 
 Every graph crate but the pool and the memory carries `#![forbid(unsafe_code)]`.
 
+## Documentation
+
+- [The tutti-graph Reference](docs/reference/src/README.md): the specification, with its numbered requirements and the tests that show them.
+- [The tutti-graph Contributor Guide](docs/dev-guide/src/README.md): the crates, the general problem the compiler solves, how to test, and the decisions.
+- Each crate's API is in its `//!` rustdoc. Build the books with `mdbook build docs/reference` and `mdbook build docs/dev-guide`.
+
 ## Dependencies
 
 Every dependency is declared once, in the root `[workspace.dependencies]`. The crates of `tutti-units`, `tutti-buffers` and `tutti-rt` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order). Each upstream repository is pinned at exactly one revision. See [RELEASING.md](RELEASING.md).

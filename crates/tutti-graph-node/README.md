@@ -24,6 +24,10 @@ A port index is a position in the declaration of the node that holds it and is r
 
 The `testing` feature adds `testing::NodeRig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check that a node follows the rules of `process`.
 
+## Specification and guide
+
+The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [The node interface](../../docs/reference/src/model/node-interface.md), [4.6 The node contract](../../docs/reference/src/requirements/node-contract.md), [4.8 Event rates](../../docs/reference/src/requirements/event-rates.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [The crates](../../docs/dev-guide/src/crates/overview.md).
+
 ## Licence
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT) at your option.
