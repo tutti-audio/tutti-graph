@@ -20,13 +20,15 @@ board's small instances, and their optima are stored as data.
 
 ## 7.1 Strategies
 
-<a id="d66"></a>**D66 Strategy.** Each subproblem of [2.0](../general-problem.md#s2-0) that admits a choice (G3 order and priority, G4 placement, G5 clustering)
-is a trait in `tutti-graph-plan`. A strategy is a value passed to `compile` and `draft`, with one default. The
-verifier checks the plan of every strategy, so a strategy can only score worse, never render wrong. This mirrors
-LLVM's interchangeable register allocators behind one machine verifier.
+<a id="d66"></a>**D66 One strategy.** The compiler has one strategy for the subproblems of [2.0](../general-problem.md#s2-0) that admit a choice:
+maximal chains (G5), the reduced task edges ranked by b-level (G3) and best-fit placement (G4). Its steps are plain
+functions of `tutti-graph-plan` that `compile` and `draft` call in turn; no trait, value or argument picks them. The
+verifier checks every plan whatever made it, so a different compiler could only score worse, never render wrong. This
+mirrors LLVM's machine verifier, which checks every register allocator's output.
 
-**R122.** The design that a strategy replaces is kept as a strategy (the **baseline**) for as long as the board
-compares against it. The baseline is stage layering with left-edge colouring by exact size class.
+**R122.** The design that the one strategy replaced, stage layering with left-edge colouring by exact size class, is not in
+the compiler. It is the board's **baseline**: its figures are recorded in [7.3](measurements.md#s7-3), and the board
+measures any change of strategy against them.
 
-**R123.** A strategy becomes the default only when the board shows it regresses no family past its threshold and
-improves the family it targets. The decision and the board's figures are recorded in the design log.
+**R123.** A change of the compiler's strategy lands only when the board shows it regresses no family past its threshold
+and improves the family it targets. The decision and the board's figures are recorded in the design log.

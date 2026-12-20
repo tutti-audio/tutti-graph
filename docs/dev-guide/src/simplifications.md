@@ -23,8 +23,8 @@ Each is a restriction of the feasible plans the stage design searches:
 - **S9 Lines outside `X`.** Delay lines persist across blocks, so they are not values. In a general planner they
   would be values with an unbounded lifetime.
 
-**Status in the dataflow strategy.** S1 to S9 describe the stage design, which survives as the board's **baseline** strategy
-(R122). The dataflow strategy lifts five of them, and part of S7:
+**Status in the dataflow strategy.** S1 to S9 describe the stage design, which is the board's **baseline**,
+not compiled (R122). The dataflow strategy lifts five of them, and part of S7:
 
 | | Dataflow | Where |
 |---|---|---|

@@ -87,7 +87,7 @@ only the priorities, which are hints ([D68](../model/boundary-types.md#d68)).
 *Test* (`plan`): `two_plans_of_one_graph_under_different_weights_have_equal_programs`;
 `a_weight_changes_the_priorities_and_no_task_edge_or_offset`. (`tutti-graph`): `a_rebalance_sends_a_new_plan_that_renders_the_same_bits` (renders non-zero audio before and after, with no worker and with two).
 
-<a id="r89"></a>**R89.** `compile` shall be a pure function of `(Topology, Lifetimes, Weights, Strategy)` that returns a `Result`: it takes no largest block
+<a id="r89"></a>**R89.** `compile` shall be a pure function of `(Topology, Lifetimes, Weights)` that returns a `Result`: it takes no largest block
 ([R145](compiler.md#r145)). It returns `CompileError::EventRateSaturated` for a graph with a saturated rate ([R140](event-rates.md#r140)), `TooManyValues` or `TooManyNodes`
 for a graph that lowers to more values of a signal, or more nodes and outputs, than a `u32` counts ([R149](../renderer/failure.md#r149)), and `CompileError::Verify` if the
 verifier refuses the compiler's own draft (a compiler bug, survived and named). It never panics on a graph a legal

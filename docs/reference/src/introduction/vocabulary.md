@@ -29,7 +29,7 @@ verb.
 | **operation** | one vertex of the program: `NodeCall`, `Sum` or `Delay`. "Op" may be used in prose only. |
 | **binding** | what an input port reads: `Input::Value` or `Input::Silence`. |
 | **task** | a chain of operations one thread executes without a break; the unit the pool hands out. |
-| **stage** | in the baseline strategy only: a level of tasks, run in order with a barrier between levels. |
+| **stage** | in the stage design only (the board's baseline, not compiled): a level of tasks, run in order with a barrier between levels. |
 | **schedule** | the pool's executor input (`Schedule`), built by the renderer from a plan's task graph. |
 | **draft**, **plan** | `Draft` is the compiler's unchecked output; `Plan` is a draft that `Plan::verify` accepted. |
 | **storage** | the placement of values in the arenas: an offset per value (`Storage`). The silence width is derived, not stored ([D74](../model/plan.md#d74)). |
