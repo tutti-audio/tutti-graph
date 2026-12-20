@@ -377,6 +377,31 @@ impl EventListState {
         self.kept.as_slice().get(slot).copied()
     }
 
+    /// The ring slot of the `i`th event kept, for `i` below `capacity` and a head below it.
+    fn slot_of(&self, i: usize, capacity: usize) -> usize {
+        let slot = self.head + i;
+        if slot >= capacity {
+            slot - capacity
+        } else {
+            slot
+        }
+    }
+
+    /// The index, oldest first, of the first event kept at frame `frame` or later: `len` when there
+    /// is none.
+    fn first_from(&self, frame: u64, capacity: usize) -> usize {
+        let kept = self.kept.as_slice();
+        let (mut low, mut high) = (0, self.len);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match kept.get(self.slot_of(middle, capacity)) {
+                Some(event) if event.frame < frame => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        low
+    }
+
     /// Keeps an event as the newest; refused when the list is full.
     fn push(&mut self, event: StoredEvent, capacity: usize) -> bool {
         if self.len >= capacity {
@@ -554,15 +579,22 @@ impl EventList {
         let length = length as u64;
         let window = delivery_window(start, frames, length);
         let mut written = 0;
-        for i in 0..state.len {
-            let Some(kept) = state.nth_oldest(i, self.capacity) else {
+        let stored = state.kept.as_slice();
+        // The kept frames never decrease, so the events before the window are skipped by search.
+        let first = state.first_from(window.start, self.capacity);
+        let mut slot = state.slot_of(first, self.capacity);
+        for _ in first..state.len {
+            let Some(&kept) = stored.get(slot) else {
                 break;
             };
+            slot += 1;
+            if slot == self.capacity {
+                slot = 0;
+            }
             if kept.frame >= window.end {
                 break;
             }
-            if kept.frame < window.start || !generations.contains(Generation::new(kept.generation))
-            {
+            if !generations.contains(Generation::new(kept.generation)) {
                 continue;
             }
             let offset = delay_offset(kept.frame, length, start);
