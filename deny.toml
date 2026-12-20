@@ -30,7 +30,7 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The units, the buffers and the runtime crates come from
+# The units, the buffers, the runtime crates and the denormal control come from
 # the tutti-audio organisation's repositories, pinned by revision in Cargo.toml, until they are on
 # crates.io.
 allow-git = [
@@ -38,4 +38,5 @@ allow-git = [
     "https://github.com/tutti-audio/tutti-buffers",
     "https://github.com/tutti-audio/tutti-rt",
     "https://github.com/tutti-audio/tutti-midi-spec",
+    "https://github.com/tutti-audio/flush-denormals",
 ]
