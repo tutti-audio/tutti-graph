@@ -37,7 +37,7 @@ audio side reads is an `ArcSwap`.
 
 <a id="r38"></a>**R38.** Memory safety shall never depend on an exact float result, and no index shall be derived from a sample.
 
-*Test* (`tutti-graph`, `numeric.rs`): `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches` (sums, copies, delay lines, in-place ports and node calls; subnormals as data in the default float mode); `a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_frames_alone`.
+*Test* (`tutti-graph`, `numeric.rs`): `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches` (sums, copies, delay lines, in-place ports and node calls; subnormals as data, in the flush-to-zero mode every participant renders in (R83)); `a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_frames_alone`.
 
 
 <a id="r39"></a>**R39.** `receive` (adopting an instance) shall be infallible by construction and free nothing: it exchanges one pointer ([D73](../model/delay-lines.md#d73)),

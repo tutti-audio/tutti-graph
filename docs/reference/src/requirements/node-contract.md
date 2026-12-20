@@ -72,10 +72,15 @@ it is out of range it panics and the node's fuse turns the panic into silence ([
 
 <a id="r83"></a>**R83.** `mode` shall stay in `RenderConfig`, mirroring the processing setup the plugin formats ask for (VST3
 `ProcessSetup.processMode`, CLAP's activate with its render setting, AU's offline render). One `RenderConfig` is given
-to every node's `prepare` and kept by the `Graph`. Prepared `Realtime`, a render shall run inside an `RtScope` so that
-an allocation or a free aborts a test; prepared `Offline`, it may block and allocate.
+to every node's `prepare` and kept by the `Graph`. Prepared `Realtime`, every participant shall work inside a
+`tutti_rt_scope::RealtimeScope` while it renders, the output callback included, so that a checking allocator or lock
+refuses an allocation, a free or a wait there; prepared `Offline`, it may block and allocate. In either mode every
+participant shall render with denormal floats flushed to zero (`flush_denormals::with_no_denormals`), and the calling
+thread's own mode is back once the render returns.
 
-*Test* (`node`): `prepare_is_called_once_per_processor_with_the_config_the_node_rig_keeps` (equal config).
+*Test* (`node`): `prepare_is_called_once_per_processor_with_the_config_the_node_rig_keeps` (equal config); (`render`,
+`realtime.rs`): `a_realtime_render_calls_every_node_and_the_output_callback_inside_a_realtime_scope_and_an_offline_one_none`;
+`every_node_call_and_the_output_callback_flush_denormals_and_the_calling_thread_gets_its_mode_back` (both at 0 and 2 workers).
 
 <a id="r84"></a>**R84.** There shall be no capability traits: a node implements `Node` and nothing else in the graph's view. Port shape is
 data in the Declaration, because a plugin's ports are known only after loading.

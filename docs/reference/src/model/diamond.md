@@ -3,8 +3,10 @@
 <a id="s2-12"></a>
 
 One graph, worked by hand through every definition of this chapter. The numbers are the ones the compiler and the verifier
-compute; the tests `the_diamond_has_four_tasks_and_the_edges_between_its_layers` and
-`the_diamond_needs_three_places_for_its_audio_values` pin the task graph and the placement.
+compute; the tests `the_diamond_has_four_tasks_and_the_edges_between_its_layers`,
+`the_diamond_needs_three_places_for_its_audio_values` and
+`the_diamond_has_the_timing_lines_and_places_the_reference_works_out` pin the task graph, the placement, the timing and
+the lines.
 
 **The graph.** Keys 1 to 5, so key order is `S < A < B < M < Out`. All audio ports are stereo (width 2); the event output of
 `S` has the absolute rate `κ = 16`. The largest block is `μ = 128` frames. The graph holds structure only.
