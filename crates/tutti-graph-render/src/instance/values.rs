@@ -1,11 +1,9 @@
 //! The memory of an instance's values: the sizes of the arenas and the resolution of a value id.
 
 use super::{BuildError, array_layout, checked_product, expect_verified};
-use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
+use crate::value::{AudioIn, AudioValue, EventIn, EventValue, Flags};
 use core::alloc::Layout;
 use core::ops::Range;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tutti_events::Timed;
 use tutti_graph_memory::{Region, SharedBuffer};
 use tutti_graph_spec::{AudioSignal, EventSignal, Input, Plan, Program, Storage, ValueId};
@@ -51,8 +49,7 @@ pub(super) struct Values<'a> {
     program: &'a Program,
     storage: &'a Storage,
     block: usize,
-    audio_silent: Vec<Arc<AtomicBool>>,
-    event_lens: Vec<Arc<AtomicUsize>>,
+    flags: Flags,
     /// The region of each audio value in the audio arena, once [`place`](Self::place) has found them.
     audio_regions: Vec<Region>,
     /// The region of each event value in the event arena.
@@ -69,15 +66,15 @@ impl<'a> Values<'a> {
             program,
             storage,
             block,
-            audio_silent: (0..program.audio.len())
-                .map(|_| Arc::new(AtomicBool::new(false)))
-                .collect(),
-            event_lens: (0..program.events.len())
-                .map(|_| Arc::new(AtomicUsize::new(0)))
-                .collect(),
+            flags: Flags::new(program.audio.len(), program.events.len()),
             audio_regions: Vec::new(),
             event_regions: Vec::new(),
         }
+    }
+
+    /// The cells of the values, which the instance owns once its operations are built.
+    pub(super) fn into_flags(self) -> Flags {
+        self.flags
     }
 
     /// Resolves the region of every value in the arenas cut at [`audio_boundaries`] and
@@ -116,14 +113,14 @@ impl<'a> Values<'a> {
         AudioValue {
             region: self.audio_regions[id.get() as usize].clone(),
             channels: expect_verified(self.program.audio.get(id)),
-            silent: Arc::clone(&self.audio_silent[id.get() as usize]),
+            id: id.get(),
         }
     }
 
     pub(super) fn events(&self, id: ValueId<EventSignal>) -> EventValue {
         EventValue {
             slots: self.event_regions[id.get() as usize].clone(),
-            len: Arc::clone(&self.event_lens[id.get() as usize]),
+            id: id.get(),
         }
     }
 

@@ -27,6 +27,8 @@ use tutti_units::Samples;
 /// the frames before its first feed from the ring before it, until its delays no longer reach them.
 pub(crate) struct AudioRing<F: Float> {
     capacity: usize,
+    /// The rings in the chain from this one back, this one included, when it was built.
+    depth: usize,
     channels: ChannelCount,
     state: AtomicRefCell<AudioRingState<F>>,
 }
@@ -67,8 +69,10 @@ impl<F: Float> AudioRing<F> {
         capacity: usize,
         older: Option<Arc<Self>>,
     ) -> Arc<Self> {
+        let depth = older.as_ref().map_or(1, |older| older.depth + 1);
         Arc::new(Self {
             capacity,
+            depth,
             channels,
             state: AtomicRefCell::new(AudioRingState {
                 data,
@@ -187,17 +191,51 @@ impl<F: Float> AudioRing<F> {
     /// silence for what it has let go, then the older ring for the frames before its first feed. The
     /// chain holds only rings that were fed, as a first feed links past the rest; each link goes once
     /// no delay of its ring reaches past it. Every ring of a chain has the width of the newest.
+    ///
+    /// The chain is walked by a loop of at most `depth` steps, the length it had when this ring was
+    /// built.
     fn walk(&self, from: u64, to: u64, visit: &mut impl FnMut(Segment<'_, F>)) {
-        if from >= to {
-            return;
-        }
-        let state = self.state.borrow();
-        let Some(switch) = state.switch else {
-            match &state.older {
-                Some(older) => older.walk(from, to, visit),
-                None => visit(Segment::Zero { from, to }),
+        let mut to = to;
+        let mut older: Option<Arc<Self>> = None;
+        for _ in 0..self.depth {
+            if from >= to {
+                return;
             }
-            return;
+            let ring = older.as_deref().unwrap_or(self);
+            let next = {
+                let state = ring.state.borrow();
+                let high = ring.visit_own(&state, from, to, visit);
+                // Frames before this ring's first feed are the older ring's.
+                match (high, &state.older) {
+                    (Some(high), Some(older)) => Some((Arc::clone(older), high)),
+                    (Some(high), None) => {
+                        visit(Segment::Zero { from, to: high });
+                        None
+                    }
+                    (None, _) => None,
+                }
+            };
+            match next {
+                Some((ring, high)) => {
+                    older = Some(ring);
+                    to = high;
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Visits the frames of `from..to` that this ring holds or has let go, and returns the end of the
+    /// frames before its first feed, which an older ring reads, when there are any.
+    fn visit_own(
+        &self,
+        state: &AudioRingState<F>,
+        from: u64,
+        to: u64,
+        visit: &mut impl FnMut(Segment<'_, F>),
+    ) -> Option<u64> {
+        let Some(switch) = state.switch else {
+            return Some(to);
         };
         let kept = switch.max(state.fed_end.saturating_sub(self.capacity as u64));
         // Frames this ring holds. A delay reads no frame past the frames fed, as its feeder comes first.
@@ -206,7 +244,7 @@ impl<F: Float> AudioRing<F> {
             visit(Segment::Copy {
                 from: low,
                 to: high,
-                ring: &state,
+                ring: state,
                 capacity: self.capacity,
             });
         }
@@ -223,14 +261,8 @@ impl<F: Float> AudioRing<F> {
                 to: high,
             });
         }
-        // Frames before this ring's first feed.
         let high = to.min(switch);
-        if from < high {
-            match &state.older {
-                Some(older) => older.walk(from, high, visit),
-                None => visit(Segment::Zero { from, to: high }),
-            }
-        }
+        (from < high).then_some(high)
     }
 }
 
@@ -375,6 +407,31 @@ impl EventListState {
         }
         let slot = (self.head + i) % capacity;
         self.kept.as_slice().get(slot).copied()
+    }
+
+    /// The ring slot of the `i`th event kept, for `i` below `capacity` and a head below it.
+    fn slot_of(&self, i: usize, capacity: usize) -> usize {
+        let slot = self.head + i;
+        if slot >= capacity {
+            slot - capacity
+        } else {
+            slot
+        }
+    }
+
+    /// The index, oldest first, of the first event kept at frame `frame` or later: `len` when there
+    /// is none.
+    fn first_from(&self, frame: u64, capacity: usize) -> usize {
+        let kept = self.kept.as_slice();
+        let (mut low, mut high) = (0, self.len);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match kept.get(self.slot_of(middle, capacity)) {
+                Some(event) if event.frame < frame => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        low
     }
 
     /// Keeps an event as the newest; refused when the list is full.
@@ -554,15 +611,22 @@ impl EventList {
         let length = length as u64;
         let window = delivery_window(start, frames, length);
         let mut written = 0;
-        for i in 0..state.len {
-            let Some(kept) = state.nth_oldest(i, self.capacity) else {
+        let stored = state.kept.as_slice();
+        // The kept frames never decrease, so the events before the window are skipped by search.
+        let first = state.first_from(window.start, self.capacity);
+        let mut slot = state.slot_of(first, self.capacity);
+        for _ in first..state.len {
+            let Some(&kept) = stored.get(slot) else {
                 break;
             };
+            slot += 1;
+            if slot == self.capacity {
+                slot = 0;
+            }
             if kept.frame >= window.end {
                 break;
             }
-            if kept.frame < window.start || !generations.contains(Generation::new(kept.generation))
-            {
+            if !generations.contains(Generation::new(kept.generation)) {
                 continue;
             }
             let offset = delay_offset(kept.frame, length, start);

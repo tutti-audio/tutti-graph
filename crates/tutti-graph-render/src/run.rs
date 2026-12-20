@@ -8,7 +8,7 @@
 use crate::instance::Instance;
 use crate::line::{AudioRing, EventList};
 use crate::node::{NodeHandle, NodeState};
-use crate::value::{AudioIn, AudioValue, EventIn, EventValue};
+use crate::value::{AudioIn, AudioValue, EventIn, EventValue, Flags};
 use arrayvec::ArrayVec;
 use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
@@ -88,14 +88,17 @@ pub(crate) struct ResolvedCall<F: Float> {
 
 impl<F: Float> ResolvedCall<F> {
     /// Whether every input of the call is silent.
-    fn inputs_silent(&self) -> bool {
-        self.audio_inputs.iter().all(AudioIn::is_silent)
+    fn inputs_silent(&self, flags: &Flags) -> bool {
+        self.audio_inputs.iter().all(|input| input.is_silent(flags))
             && self
                 .audio_in_place
                 .iter()
-                .all(|port| port.input.is_silent())
-            && self.event_inputs.iter().all(EventIn::is_silent)
-            && self.event_in_place.iter().all(|port| port.input.len() == 0)
+                .all(|port| port.input.is_silent(flags))
+            && self.event_inputs.iter().all(|input| input.is_silent(flags))
+            && self
+                .event_in_place
+                .iter()
+                .all(|port| port.input.len(flags) == 0)
     }
 }
 
@@ -202,7 +205,7 @@ impl<F: Float> Instance<F> {
     /// Borrows `value` to read: the silence buffer when it is silent, so the memory of a silent
     /// value, unwritten this block, is never read.
     fn borrow_value(&self, value: &AudioValue) -> AudioBorrow<'_, F> {
-        if value.is_silent() {
+        if value.is_silent(&self.flags) {
             AudioBorrow::Silence(value.channels)
         } else {
             AudioBorrow::Memory(self.audio.borrow(&value.region), value.channels)
@@ -234,7 +237,7 @@ impl<F: Float> Instance<F> {
     /// The events `read` holds this block.
     fn borrow_events(&self, read: &EventIn) -> Option<EventsRead<'_>> {
         match read {
-            EventIn::Value(value) if value.len() > 0 => Some(self.read_events(value)),
+            EventIn::Value(value) if value.len(&self.flags) > 0 => Some(self.read_events(value)),
             _ => None,
         }
     }
@@ -243,7 +246,7 @@ impl<F: Float> Instance<F> {
     fn read_events(&self, value: &EventValue) -> EventsRead<'_> {
         EventsRead {
             slots: self.events.borrow(&value.slots),
-            len: value.filled(),
+            len: value.filled(&self.flags),
         }
     }
 
@@ -291,20 +294,20 @@ impl<F: Float> Instance<F> {
     }
 
     /// Marks every output of `call` silent, without touching its memory.
-    fn silence_outputs(call: &ResolvedCall<F>) {
+    fn silence_outputs(call: &ResolvedCall<F>, flags: &Flags) {
         for value in call
             .audio_outputs
             .iter()
             .chain(call.audio_in_place.iter().map(|port| &port.output))
         {
-            value.set_silent(true);
+            value.set_silent(flags, true);
         }
         for value in call
             .event_outputs
             .iter()
             .chain(call.event_in_place.iter().map(|port| &port.output))
         {
-            value.set_len(0);
+            value.set_len(flags, 0);
         }
     }
 
@@ -315,8 +318,8 @@ impl<F: Float> Instance<F> {
     /// publish what the node reported to its output values and metrics, and flush its log records.
     fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
         let mut node = call.node.lock();
-        if node.idle && call.inputs_silent() {
-            Self::silence_outputs(call);
+        if node.idle && call.inputs_silent(&self.flags) {
+            Self::silence_outputs(call, &self.flags);
             block.skipped.add(1);
             return;
         }
@@ -328,7 +331,7 @@ impl<F: Float> Instance<F> {
             .any(|input| matches!(input, AudioBorrow::Silence(_)))
             .then(|| self.audio.borrow(&self.silence));
         let mut state = call.state.lock();
-        reset_event_ports(&mut state.ports, call);
+        reset_event_ports(&mut state.ports, call, &self.flags);
 
         let node = &mut *node;
         let start = web_time::Instant::now();
@@ -341,7 +344,7 @@ impl<F: Float> Instance<F> {
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
-        publish(call, node, &state.ports, processed, elapsed);
+        publish(call, &self.flags, node, &state.ports, processed, elapsed);
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
         participant.sender.flush(call.key.get(), block.start.get());
@@ -365,7 +368,7 @@ impl<F: Float> Instance<F> {
             borrowed.audio_out.push(samples);
         }
         for port in &call.audio_in_place {
-            let silent = port.input.is_silent();
+            let silent = port.input.is_silent(&self.flags);
             let mut samples = self.audio.borrow_mut(&port.output.region);
             if silent {
                 planes_mut(&mut samples, port.output.channels).silence();
@@ -438,8 +441,8 @@ impl<F: Float> Instance<F> {
 
     /// The copy of an audio value: a silent input is a silent copy, and nothing is written.
     fn copy_audio(&self, input: &AudioIn, output: &AudioValue, frames: Samples) {
-        let silent = input.is_silent();
-        output.set_silent(silent);
+        let silent = input.is_silent(&self.flags);
+        output.set_silent(&self.flags, silent);
         if silent {
             return;
         }
@@ -457,7 +460,7 @@ impl<F: Float> Instance<F> {
     /// holds every event.
     fn copy_events(&self, input: &EventIn, output: &EventValue) {
         let Some(events) = self.borrow_events(input) else {
-            output.set_len(0);
+            output.set_len(&self.flags, 0);
             return;
         };
         let events = events.as_slice();
@@ -466,22 +469,22 @@ impl<F: Float> Instance<F> {
         for (slot, event) in slots.iter_mut().zip(events) {
             *slot = *event;
         }
-        output.set_len(len);
+        output.set_len(&self.flags, len);
     }
 
     /// The sum of the sound inputs, folded in the order of `inputs`: the first is copied and each
     /// later one added. A silent input is not added, as adding `+0.0` would turn `-0.0` into `+0.0`;
     /// with no sound input the output is silent and unwritten.
     fn sum_audio(&self, inputs: &[AudioValue], output: &AudioValue, frames: Samples) {
-        let any = inputs.iter().any(|input| !input.is_silent());
-        output.set_silent(!any);
+        let any = inputs.iter().any(|input| !input.is_silent(&self.flags));
+        output.set_silent(&self.flags, !any);
         if !any {
             return;
         }
         let mut samples = self.audio.borrow_mut(&output.region);
         let mut target = planes_mut(&mut samples, output.channels);
         let mut first = true;
-        for input in inputs.iter().filter(|input| !input.is_silent()) {
+        for input in inputs.iter().filter(|input| !input.is_silent(&self.flags)) {
             let source = self.audio.borrow(&input.region);
             let source = planes(&source, input.channels);
             for (dst, src) in target.iter_mut().zip(source.iter()) {
@@ -504,7 +507,7 @@ impl<F: Float> Instance<F> {
     fn sum_events(&self, inputs: &[EventValue], output: &EventValue) {
         let mut slots = self.events.borrow_mut(&output.slots);
         let mut len = 0usize;
-        for input in inputs.iter().filter(|input| input.len() > 0) {
+        for input in inputs.iter().filter(|input| input.len(&self.flags) > 0) {
             let events = self.read_events(input);
             let events = events.as_slice();
             let total = (len + events.len()).min(slots.len());
@@ -534,14 +537,14 @@ impl<F: Float> Instance<F> {
             }
             len = total;
         }
-        output.set_len(len);
+        output.set_len(&self.flags, len);
     }
 
     /// Feeds an audio line the block of `value`, or silence when it is silent: its memory is
     /// unwritten then.
     fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: BlockContext<'_>) {
         let start = block.start.get();
-        if value.is_silent() {
+        if value.is_silent(&self.flags) {
             ring.feed(start, block.frames.get(), None);
         } else {
             let samples = self.audio.borrow(&value.region);
@@ -561,7 +564,7 @@ impl<F: Float> Instance<F> {
     ) {
         let start = block.start.get();
         let lost = block.lost_line_events;
-        if value.len() == 0 {
+        if value.len(&self.flags) == 0 {
             list.feed(start, plan, length, &[], lost);
         } else {
             let events = self.read_events(value);
@@ -579,7 +582,7 @@ impl<F: Float> Instance<F> {
     ) {
         let (start, frames) = (block.start.get(), block.frames.get());
         let sound = ring.has_sound(start, frames, length);
-        output.set_silent(!sound);
+        output.set_silent(&self.flags, !sound);
         if sound {
             let mut samples = self.audio.borrow_mut(&output.region);
             let mut target = planes_mut(&mut samples, output.channels);
@@ -606,7 +609,7 @@ impl<F: Float> Instance<F> {
             &mut slots,
             block.lost_line_events,
         );
-        output.set_len(len);
+        output.set_len(&self.flags, len);
     }
 
     /// Lends each graph output's view of the `frames` frames just rendered, at `offset` in the call.
@@ -631,13 +634,17 @@ impl<F: Float> Instance<F> {
 
 /// The event port states of a call at the start of a block: an output's count is zero and an
 /// in-place port's is the count of its input.
-fn reset_event_ports<F: Float>(ports: &mut [EventPortState], call: &ResolvedCall<F>) {
+fn reset_event_ports<F: Float>(
+    ports: &mut [EventPortState],
+    call: &ResolvedCall<F>,
+    flags: &Flags,
+) {
     let outputs = call.event_outputs.len();
     for port in ports.iter_mut().take(outputs) {
         port.set_len(0);
     }
     for (port, in_place) in ports.iter_mut().skip(outputs).zip(&call.event_in_place) {
-        port.set_len(in_place.input.len());
+        port.set_len(in_place.input.len(flags));
     }
 }
 
@@ -645,6 +652,7 @@ fn reset_event_ports<F: Float>(ports: &mut [EventPortState], call: &ResolvedCall
 /// return; `elapsed` is the time the call took.
 fn publish<F: Float>(
     call: &ResolvedCall<F>,
+    flags: &Flags,
     node: &mut NodeState<F>,
     ports: &[EventPortState],
     processed: Processed,
@@ -655,17 +663,17 @@ fn publish<F: Float>(
             node.writers.last_call_time.set(elapsed);
             node.idle = processed.idle;
             for (value, silent) in call.audio_outputs.iter().zip(processed.audio_silent) {
-                value.set_silent(silent);
+                value.set_silent(flags, silent);
             }
             for port in &call.audio_in_place {
-                port.output.set_silent(false);
+                port.output.set_silent(flags, false);
             }
             let values = call
                 .event_outputs
                 .iter()
                 .chain(call.event_in_place.iter().map(|port| &port.output));
             for (value, port) in values.zip(ports) {
-                value.set_len(port.len());
+                value.set_len(flags, port.len());
             }
         }
         Fused::Panicked(payload) => {
@@ -678,18 +686,18 @@ fn publish<F: Float>(
             node.idle = false;
             // The payload is kept, so the audio thread frees none.
             node.payload = Some(payload);
-            Instance::silence_outputs(call);
+            Instance::silence_outputs(call, flags);
         }
         // A second panic needs a second call of the node at once, which the node's cell
         // refuses: the cell panics by name before the body runs. The payload is kept beside
         // the first, never freed here.
         Fused::AlsoPanicked(payload) => {
             node.later_payload = Some(payload);
-            Instance::silence_outputs(call);
+            Instance::silence_outputs(call, flags);
         }
         Fused::Skipped => {
             node.idle = false;
-            Instance::silence_outputs(call);
+            Instance::silence_outputs(call, flags);
         }
     }
 }

@@ -25,6 +25,15 @@ pub(crate) fn criterion() -> Criterion {
 /// Events a source pushes per block.
 const EVENTS_PER_BLOCK: u32 = 4;
 
+/// Events a source pushes per block in the event-delay graph.
+const DENSE_EVENTS: u32 = 8;
+
+/// The latency, in frames, of the slow gain in the event-delay graph.
+const DELAY_FRAMES: usize = 4096;
+
+/// The latency of the quick gain in the event-taps graph.
+const SHORT_DELAY_FRAMES: usize = 512;
+
 /// The seed of every random graph.
 const SEED: u64 = 0x0005_EED0_F71B;
 
@@ -55,6 +64,49 @@ impl Processor<f32> for ConstantProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
         let (_, mut outputs) = io.audio();
         outputs.get_mut(self.1).plane_mut(0).fill(self.0);
+    }
+}
+
+/// A mono source that is silent every other block, half of the sources starting silent.
+struct Gated {
+    value: f32,
+    silent: bool,
+}
+struct GatedProcessor {
+    value: f32,
+    silent: bool,
+    out: AudioOutput,
+}
+
+impl Node<f32> for Gated {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let declaration = Declaration::builder()
+            .audio_output(ChannelMap::MONO)
+            .build()?;
+        let [out] = declaration.audio_outputs().indices()?;
+        Ok((
+            declaration,
+            Box::new(GatedProcessor {
+                value: self.value,
+                silent: self.silent,
+                out,
+            }),
+        ))
+    }
+}
+
+impl Processor<f32> for GatedProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        self.silent = !self.silent;
+        if self.silent {
+            io.silence_audio_output(self.out);
+        } else {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(self.out).plane_mut(0).fill(self.value);
+        }
     }
 }
 
@@ -98,30 +150,33 @@ impl Processor<f32> for GainProcessor {
 }
 
 /// A source of `EVENTS_PER_BLOCK` events in every block.
-struct EventSource;
-struct EventSourceProcessor(EventOutput);
+type EventSource = EventsPerBlock<EVENTS_PER_BLOCK>;
 
-impl Node<f32> for EventSource {
+/// A source of `N` events in every block.
+struct EventsPerBlock<const N: u32> {}
+struct EventSourceProcessor<const N: u32>(EventOutput);
+
+impl<const N: u32> Node<f32> for EventsPerBlock<N> {
     fn prepare(
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let declaration = Declaration::builder()
-            .event_output(FixedRate::new(EVENTS_PER_BLOCK).unwrap())
+            .event_output(FixedRate::new(N).unwrap())
             .build()?;
         let [out] = declaration.event_outputs().indices()?;
-        Ok((declaration, Box::new(EventSourceProcessor(out))))
+        Ok((declaration, Box::new(EventSourceProcessor::<N>(out))))
     }
 }
 
-impl Processor<f32> for EventSourceProcessor {
+impl<const N: u32> Processor<f32> for EventSourceProcessor<N> {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
         let frames = io.block_frames().get();
         let mut out = io.event_output(self.0);
-        for k in 0..EVENTS_PER_BLOCK as usize {
+        for k in 0..N as usize {
             let value = Ump::masked([0x2090_3c64 + k as u32, 0, 0, 0]);
             let _ = out.push(Timed {
-                offset: Samples::new(k * frames / EVENTS_PER_BLOCK as usize),
+                offset: Samples::new(k * frames / N as usize),
                 value,
             });
         }
@@ -207,6 +262,14 @@ pub(crate) enum Shape {
     Dag,
     /// A random acyclic graph with event wires and nodes of latency, so the graph builds delay lines.
     DagEvents,
+    /// Sources that are silent every other block, each through a gain, summed by one gain.
+    Gated,
+    /// Event sources read by relays beside a gain of a long latency, so each event wire is a long
+    /// delay line holding many events, read by several relays.
+    EventDelay,
+    /// Like `EventDelay`, with a second gain of a shorter latency beside the slow one, so a delay
+    /// of the same list reads far from its oldest event.
+    EventTaps,
 }
 
 impl Shape {
@@ -216,6 +279,9 @@ impl Shape {
             Shape::Mixer => "mixer",
             Shape::Dag => "dag",
             Shape::DagEvents => "dag_events",
+            Shape::Gated => "gated",
+            Shape::EventDelay => "event_delay",
+            Shape::EventTaps => "event_taps",
         }
     }
 }
@@ -284,6 +350,9 @@ impl Rig {
             Shape::Mixer => rig.mixer(nodes),
             Shape::Dag => rig.dag(nodes, false),
             Shape::DagEvents => rig.dag(nodes, true),
+            Shape::Gated => rig.gated(nodes),
+            Shape::EventDelay => rig.event_delay(nodes, false),
+            Shape::EventTaps => rig.event_delay(nodes, true),
         }
         // A wire in the middle of the graph is the one the edits toggle.
         rig.toggled = rig.wires.len() / 2;
@@ -374,6 +443,79 @@ impl Rig {
         self.wire(mix.audio_out.unwrap(), output);
     }
 
+    fn gated(&mut self, nodes: usize) {
+        let output = self.output(OUTPUT_KEY);
+        let mix = self.add(
+            0,
+            Gain {
+                gain: 2.0 / nodes as f32,
+                latency: 0,
+            },
+        );
+        for key in 0..(nodes.saturating_sub(1) / 2) as u64 {
+            let source = self.add(
+                1 + 2 * key,
+                Gated {
+                    value: 0.01 * (1 + key % 7) as f32,
+                    silent: key % 2 == 0,
+                },
+            );
+            let gain = self.add(
+                2 + 2 * key,
+                Gain {
+                    gain: 0.9,
+                    latency: 0,
+                },
+            );
+            self.wire(source.audio_out.unwrap(), gain.audio_in.unwrap());
+            self.wire(gain.audio_out.unwrap(), mix.audio_in.unwrap());
+        }
+        self.wire(mix.audio_out.unwrap(), output);
+    }
+
+    fn event_delay(&mut self, nodes: usize, short_taps: bool) {
+        let output = self.output(OUTPUT_KEY);
+        let mut key = 0;
+        let mut next = || {
+            key += 1;
+            key
+        };
+        for _ in 0..(nodes / 6).max(1) {
+            let events = self.add(next(), EventsPerBlock::<DENSE_EVENTS> {});
+            let constant = self.add(next(), Constant(0.1));
+            let slow = self.add(
+                next(),
+                Gain {
+                    gain: 0.9,
+                    latency: DELAY_FRAMES,
+                },
+            );
+            self.wire(constant.audio_out.unwrap(), slow.audio_in.unwrap());
+            let quick = short_taps.then(|| {
+                let quick = self.add(
+                    next(),
+                    Gain {
+                        gain: 0.9,
+                        latency: SHORT_DELAY_FRAMES,
+                    },
+                );
+                self.wire(constant.audio_out.unwrap(), quick.audio_in.unwrap());
+                quick
+            });
+            for tap in 0..3 {
+                let relay = self.add(next(), Relay { latency: 0 });
+                let gain = match &quick {
+                    Some(quick) if tap > 0 => quick,
+                    _ => &slow,
+                };
+                self.wire(gain.audio_out.unwrap(), relay.audio_in.unwrap());
+                let wire = Wire::event(events.event_out.unwrap(), relay.event_in.unwrap());
+                self.graph.connect(wire).unwrap();
+                self.wire(relay.audio_out.unwrap(), output);
+            }
+        }
+    }
+
     fn dag(&mut self, nodes: usize, events: bool) {
         let mut rng = Rng(SEED);
         let outputs: Vec<_> = (0..OUTPUTS)
@@ -389,7 +531,7 @@ impl Rig {
             let node = if key == 0 || roll < 10 {
                 self.add(key as u64, Constant(0.01 * (1 + key % 7) as f32))
             } else if events && roll < 15 {
-                self.add(key as u64, EventSource)
+                self.add(key as u64, EventSource {})
             } else if events && roll < 40 && !eventful.is_empty() {
                 let latency = if rng.below(2) == 0 {
                     0
