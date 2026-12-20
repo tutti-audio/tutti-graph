@@ -14,13 +14,10 @@ fn relay(
     key: u64,
     latency: usize,
 ) -> (Port<AudioInput>, Port<AudioOutput>) {
-    let declaration = declare(latency)
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [input] = declaration.audio_inputs().indices().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare(latency);
+    let input = d.audio_input(ChannelMap::MONO);
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let key = NodeKey::new(key);
     graph
         .add(

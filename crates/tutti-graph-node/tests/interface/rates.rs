@@ -11,12 +11,11 @@ fn rate(events: u32) -> FixedRate {
 
 /// A node with two event inputs and one in-place event port that adds two events per window.
 fn two_inputs_and_an_in_place() -> Declaration {
-    Declaration::builder()
-        .event_input()
-        .event_input()
-        .event_in_place(rate(2))
-        .build()
-        .unwrap()
+    let mut d = Declaration::builder();
+    d.event_input();
+    d.event_input();
+    d.event_in_place(rate(2));
+    d.build().unwrap()
 }
 
 #[test]
@@ -51,19 +50,17 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
     let [edit] = ports.event_in_place().indices().unwrap();
-    let declaration = Declaration::builder()
-        .event_input()
-        .event_input()
-        .event_in_place(rate(2))
-        .event_output(
-            RelativeRate::new(FixedRate::ZERO)
-                .plus(first, 1)
-                .plus(second, 1),
-        )
-        .event_output(RelativeRate::new(rate(4)).plus(edit, 3))
-        .build()
-        .unwrap();
-    let [merged, chord] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.event_input();
+    d.event_input();
+    d.event_in_place(rate(2));
+    let merged = d.event_output(
+        RelativeRate::new(FixedRate::ZERO)
+            .plus(first, 1)
+            .plus(second, 1),
+    );
+    let chord = d.event_output(RelativeRate::new(rate(4)).plus(edit, 3));
+    let declaration = d.build().unwrap();
     let arriving = |sink: EventSink| match sink {
         EventSink::Input(port) if port == first => Rate::new(5),
         EventSink::Input(_) => Rate::new(7),
@@ -86,20 +83,16 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
 
 #[test]
 fn the_rate_of_a_port_the_node_lacks_is_none() {
-    let wide = Declaration::builder()
-        .event_output(rate(1))
-        .event_output(rate(1))
-        .build()
-        .unwrap();
-    let [_, second] = wide.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.event_output(rate(1));
+    let second = d.event_output(rate(1));
     let [edit] = two_inputs_and_an_in_place()
         .event_in_place()
         .indices()
         .unwrap();
-    let narrow = Declaration::builder()
-        .event_output(rate(1))
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.event_output(rate(1));
+    let narrow = d.build().unwrap();
     assert_eq!(
         narrow.event_rate(EventSource::Output(second), |_| Rate::ZERO),
         None
@@ -117,10 +110,10 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
     let [edit] = wide.event_in_place().indices().unwrap();
     // The node below has one event input and no in-place port.
     let one_input = |rate: RelativeRate| {
-        Declaration::builder()
-            .event_input()
-            .event_output(rate)
-            .build()
+        let mut d = Declaration::builder();
+        d.event_input();
+        d.event_output(rate);
+        d.build()
     };
     let refused = one_input(RelativeRate::new(FixedRate::ZERO).plus(second, 1)).unwrap_err();
     let DeclarationError::UnknownRateInput { output, input } = refused else {
@@ -145,17 +138,16 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_at_build_by_name() {
 fn a_rate_that_names_one_port_twice_is_refused_at_build_by_name() {
     let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let refused = Declaration::builder()
-        .event_input()
-        .event_input()
-        .event_output(
-            RelativeRate::new(FixedRate::ZERO)
-                .plus(first, 1)
-                .plus(second, 1)
-                .plus(first, 2),
-        )
-        .build()
-        .unwrap_err();
+    let mut d = Declaration::builder();
+    d.event_input();
+    d.event_input();
+    d.event_output(
+        RelativeRate::new(FixedRate::ZERO)
+            .plus(first, 1)
+            .plus(second, 1)
+            .plus(first, 2),
+    );
+    let refused = d.build().unwrap_err();
     assert!(matches!(
         refused,
         DeclarationError::RepeatedRateInput { input, .. } if input == EventSink::Input(first)

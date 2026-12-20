@@ -19,10 +19,9 @@ impl Node<f64> for Fixed {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [out] = d.audio_outputs().indices().map_err(PrepareError::from)?;
+        let mut d = Declaration::builder();
+        let out = d.audio_output(ChannelMap::MONO);
+        let d = d.build()?;
         Ok((d, Box::new(FixedP(self.0, out))))
     }
 }
@@ -41,11 +40,10 @@ impl Node<f64> for TwoOutputs {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [first, second] = d.audio_outputs().indices().map_err(PrepareError::from)?;
+        let mut d = Declaration::builder();
+        let first = d.audio_output(ChannelMap::MONO);
+        let second = d.audio_output(ChannelMap::MONO);
+        let d = d.build()?;
         Ok((d, Box::new(TwoOutputsP(self.0, self.1, first, second))))
     }
 }
@@ -83,10 +81,9 @@ impl Node<f64> for Pattern {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let d = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [out] = d.audio_outputs().indices().map_err(PrepareError::from)?;
+        let mut d = Declaration::builder();
+        let out = d.audio_output(ChannelMap::MONO);
+        let d = d.build()?;
         let pattern = Self {
             values: self.values.clone(),
             until: self.until,

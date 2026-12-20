@@ -23,25 +23,19 @@ const N: NodeKey = NodeKey::new(2);
 const OUT: NodeKey = NodeKey::new(3);
 
 fn source() -> (Declaration, AudioOutput, EventOutput) {
-    let declaration = Declaration::builder()
-        .audio_output(ChannelMap::STEREO)
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_outputs().indices().unwrap();
-    let [events] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let audio = d.audio_output(ChannelMap::STEREO);
+    let events = d.event_output(FixedRate::new(4).unwrap());
+    let declaration = d.build().unwrap();
     (declaration, audio, events)
 }
 
 /// A node with one in-place stereo port and one in-place event port that adds 2 events.
 fn changer() -> (Declaration, AudioInPlace, EventInPlace) {
-    let declaration = Declaration::builder()
-        .audio_in_place(ChannelMap::STEREO)
-        .event_in_place(FixedRate::new(2).unwrap())
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_in_place().indices().unwrap();
-    let [events] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let audio = d.audio_in_place(ChannelMap::STEREO);
+    let events = d.event_in_place(FixedRate::new(2).unwrap());
+    let declaration = d.build().unwrap();
     (declaration, audio, events)
 }
 
@@ -185,14 +179,9 @@ fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
     ));
     // A port the node does not have is named by its kind.
     let (_, s_audio, _) = source();
-    let [_, other] = Declaration::builder()
-        .audio_in_place(ChannelMap::STEREO)
-        .audio_in_place(ChannelMap::STEREO)
-        .build()
-        .unwrap()
-        .audio_in_place()
-        .indices()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.audio_in_place(ChannelMap::STEREO);
+    let other = d.audio_in_place(ChannelMap::STEREO);
     assert_eq!(
         topology.connect(Wire::audio(Port::new(S, s_audio), Port::new(N, other))),
         Err(EditError::UnknownPort {
@@ -463,20 +452,15 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     let (l_key, m_key) = (NodeKey::new(4), NodeKey::new(5));
     let (s, s_audio, _) = source();
     let (n, n_audio, _) = changer();
-    let l = Declaration::builder()
-        .latency(Latency::new(Samples::new(64)).unwrap())
-        .audio_input(ChannelMap::STEREO)
-        .audio_output(ChannelMap::STEREO)
-        .build()
-        .unwrap();
-    let [l_in] = l.audio_inputs().indices().unwrap();
-    let [l_out] = l.audio_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(64)).unwrap());
+    let l_in = d.audio_input(ChannelMap::STEREO);
+    let l_out = d.audio_output(ChannelMap::STEREO);
+    let l = d.build().unwrap();
     let (m, m_in) = {
-        let m = Declaration::builder()
-            .audio_input(ChannelMap::STEREO)
-            .build()
-            .unwrap();
-        let [m_in] = m.audio_inputs().indices().unwrap();
+        let mut d = Declaration::builder();
+        let m_in = d.audio_input(ChannelMap::STEREO);
+        let m = d.build().unwrap();
         (m, m_in)
     };
     let mut topology = Topology::new();
@@ -610,10 +594,9 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
 /// that adds `added`: it changes a copy of no event. Both values sit at offset 0.
 fn beside(added: u32) -> (Topology, Draft) {
     let (s, _, _) = source();
-    let z = Declaration::builder()
-        .event_in_place(FixedRate::new(added).unwrap())
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.event_in_place(FixedRate::new(added).unwrap());
+    let z = d.build().unwrap();
     let z_key = NodeKey::new(4);
     let mut topology = Topology::new();
     topology.add_node(S, s).unwrap();

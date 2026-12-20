@@ -21,13 +21,10 @@ fn stage(
     done: &Done,
     violations: &Arc<AtomicUsize>,
 ) -> (Option<Port<AudioInput>>, Port<AudioOutput>) {
-    let mut builder = declare().audio_output(ChannelMap::MONO);
-    if !preds.is_empty() {
-        builder = builder.audio_input(ChannelMap::MONO);
-    }
+    let mut builder = declare();
+    let out = builder.audio_output(ChannelMap::MONO);
+    let input = (!preds.is_empty()).then(|| builder.audio_input(ChannelMap::MONO));
     let declaration = builder.build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
-    let input = declaration.audio_inputs().indices::<1>().ok();
     let mine = Arc::clone(&done[&key]);
     let before: Vec<Arc<AtomicU64>> = preds.iter().map(|p| Arc::clone(&done[p])).collect();
     let violations = Arc::clone(violations);
@@ -53,7 +50,7 @@ fn stage(
         }),
     );
     (
-        input.map(|[input]| Port::new(node, input)),
+        input.map(|input| Port::new(node, input)),
         Port::new(node, out),
     )
 }

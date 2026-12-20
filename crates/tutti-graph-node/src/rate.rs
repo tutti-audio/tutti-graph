@@ -117,8 +117,8 @@ impl FixedRate {
 /// use tutti_graph_node::Declaration;
 ///
 /// // A chord of three notes for every note in, and one more event per window.
-/// let declaration = Declaration::builder().event_input().build()?;
-/// let [notes] = declaration.event_inputs().indices()?;
+/// let mut d = Declaration::builder();
+/// let notes = d.event_input();
 /// let chord = RelativeRate::new(FixedRate::new(1).unwrap()).plus(notes, 3);
 /// assert_eq!(chord.apply(|_| Rate::new(10)), Rate::new(31));
 /// # Ok::<(), Box<dyn std::error::Error>>(())

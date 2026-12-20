@@ -9,8 +9,9 @@ use tutti_graph_render::BuildError;
 use tutti_graph_spec::Port;
 
 fn graph(rig: &mut Rig) {
-    let declaration = declare().audio_output(ChannelMap::STEREO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::STEREO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         1,
         declaration,
@@ -56,8 +57,9 @@ fn an_instance_the_memory_cannot_place_is_refused_and_takes_nothing() {
 #[test]
 fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
     let mut rig = Rig::new(0);
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(4, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
     let output = rig.output(9, ChannelMap::MONO);
     rig.audio(tutti_graph_spec::Port::new(node, out), output);

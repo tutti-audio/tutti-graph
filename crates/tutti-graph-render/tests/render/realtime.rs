@@ -39,8 +39,9 @@ fn render(mode: RenderMode, workers: usize) -> Arc<Seen> {
     let seen = Arc::new(Seen::default());
     let output = rig.output(100, ChannelMap::MONO);
     for key in 1..=16 {
-        let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-        let [out] = declaration.audio_outputs().indices().unwrap();
+        let mut d = declare();
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build().unwrap();
         let seen = Arc::clone(&seen);
         let node = rig.add(
             key,
@@ -130,8 +131,9 @@ fn drop_inside_a_block_panics<T>(value: T) -> bool {
 #[test]
 fn an_instance_or_a_node_state_dropped_inside_a_block_panics_in_a_debug_build() {
     let mut rig = Rig::new(0);
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(1, declaration, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
     let output = rig.output(2, ChannelMap::MONO);
     rig.audio(tutti_graph_spec::Port::new(node, out), output);

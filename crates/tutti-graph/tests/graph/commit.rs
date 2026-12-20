@@ -60,7 +60,9 @@ fn the_latency_is_the_alignment_of_the_plan_last_committed_before_it_is_adopted(
 #[test]
 fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     let (mut graph, _renderer, _log) = graph();
-    let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
+    let mut d = declare(0);
+    d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     graph
         .add(NodeKey::new(1), Prepared::new(declaration.clone(), |_| {}))
         .unwrap();
@@ -109,13 +111,10 @@ fn busy(graph: &mut Graph<f32>) {
         .add_output(NodeKey::new(99), ChannelMap::MONO)
         .unwrap();
     for key in 1..=6u64 {
-        let declaration = declare(0)
-            .audio_input(ChannelMap::MONO)
-            .audio_output(ChannelMap::MONO)
-            .build()
-            .unwrap();
-        let [input] = declaration.audio_inputs().indices().unwrap();
-        let [out] = declaration.audio_outputs().indices().unwrap();
+        let mut d = declare(0);
+        let input = d.audio_input(ChannelMap::MONO);
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build().unwrap();
         graph
             .add(
                 NodeKey::new(key),
@@ -234,25 +233,18 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
-    let declaration = declare(0)
-        .event_output(FixedRate::new(1 << 20).unwrap())
-        .build()
-        .unwrap();
-    let [out] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare(0);
+    let out = d.event_output(FixedRate::new(1 << 20).unwrap());
+    let declaration = d.build().unwrap();
     graph
         .add(NodeKey::new(2), Prepared::new(declaration, |_| {}))
         .unwrap();
     let mut from = Port::new(NodeKey::new(2), out);
     for key in [3, 4] {
-        let input = declare(0).event_input().build().unwrap();
-        let [notes] = input.event_inputs().indices().unwrap();
-        let declaration = declare(0)
-            .event_input()
-            .event_output(RelativeRate::new(FixedRate::ZERO).plus(notes, u32::MAX))
-            .build()
-            .unwrap();
-        let [input] = declaration.event_inputs().indices().unwrap();
-        let [next] = declaration.event_outputs().indices().unwrap();
+        let mut d = declare(0);
+        let input = d.event_input();
+        let next = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, u32::MAX));
+        let declaration = d.build().unwrap();
         graph
             .add(NodeKey::new(key), Prepared::new(declaration, |_| {}))
             .unwrap();

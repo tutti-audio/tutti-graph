@@ -25,35 +25,28 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
         0
     };
     let shape = rng.below(3);
-    let mut builder = Declaration::builder().latency(Latency::new(Samples::new(latency)).unwrap());
+    let mut builder = Declaration::builder();
+    builder.latency(Latency::new(Samples::new(latency)).unwrap());
+    let mut first_input = None;
     if shape != 1 {
-        builder = builder
-            .audio_input(ChannelMap::MONO)
-            .audio_output(ChannelMap::MONO)
-            .event_input();
+        builder.audio_input(ChannelMap::MONO);
+        builder.audio_output(ChannelMap::MONO);
+        first_input = Some(builder.event_input());
     }
     if shape != 0 {
-        builder = builder
-            .audio_in_place(ChannelMap::MONO)
-            .event_in_place(FixedRate::new(rng.below(3) as u32).unwrap());
+        builder.audio_in_place(ChannelMap::MONO);
+        builder.event_in_place(FixedRate::new(rng.below(3) as u32).unwrap());
     }
-    if shape != 1 {
+    if let Some(first_input) = first_input {
         // A plain event output: fixed, or one event for each event in plus a constant.
-        let first_input = builder
-            .clone()
-            .build()
-            .unwrap()
-            .event_inputs()
-            .indices::<1>()
-            .unwrap()[0];
-        builder = if rng.below(2) == 0 {
-            builder.event_output(FixedRate::new(1 + rng.below(4) as u32).unwrap())
+        if rng.below(2) == 0 {
+            builder.event_output(FixedRate::new(1 + rng.below(4) as u32).unwrap());
         } else {
             builder.event_output(
                 RelativeRate::new(FixedRate::new(rng.below(3) as u32).unwrap())
                     .plus(first_input, 1),
-            )
-        };
+            );
+        }
     }
     let declaration = builder.build().unwrap();
     let ends = Ends {
@@ -224,16 +217,12 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
 
 /// `S` (a mono source) wired into the in-place port of `N`, and `extra` more wires from `S`.
 fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> Plan {
-    let source = Declaration::builder()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [out] = source.audio_outputs().indices().unwrap();
-    let changer = Declaration::builder()
-        .audio_in_place(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [both] = changer.audio_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let out = d.audio_output(ChannelMap::MONO);
+    let source = d.build().unwrap();
+    let mut d = Declaration::builder();
+    let both = d.audio_in_place(ChannelMap::MONO);
+    let changer = d.build().unwrap();
     let mut topology = new_graph();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), changer).unwrap();
@@ -261,11 +250,9 @@ fn a_port_that_is_its_inputs_only_reader_changes_it_and_shares_its_place() {
 #[test]
 fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
     let read_elsewhere = source_into_changer(|topology, from| {
-        let reader = Declaration::builder()
-            .audio_input(ChannelMap::MONO)
-            .build()
-            .unwrap();
-        let [input] = reader.audio_inputs().indices().unwrap();
+        let mut d = Declaration::builder();
+        let input = d.audio_input(ChannelMap::MONO);
+        let reader = d.build().unwrap();
         topology.add_node(NodeKey::new(3), reader).unwrap();
         topology
             .connect(Wire::audio(from, Port::new(NodeKey::new(3), input)))
@@ -283,11 +270,10 @@ fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
 
 #[test]
 fn a_port_with_no_wire_changes_a_copy_of_silence() {
-    let changer = Declaration::builder()
-        .audio_in_place(ChannelMap::STEREO)
-        .event_in_place(FixedRate::new(3).unwrap())
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.audio_in_place(ChannelMap::STEREO);
+    d.event_in_place(FixedRate::new(3).unwrap());
+    let changer = d.build().unwrap();
     let mut topology = new_graph();
     topology.add_node(NodeKey::new(1), changer).unwrap();
     let plan = compile(

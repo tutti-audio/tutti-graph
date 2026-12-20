@@ -1,4 +1,4 @@
-//! A node's shape: its [`Declaration`], the chain that builds it and the port lists it holds.
+//! A node's shape: its [`Declaration`], the builder that makes it and the port lists it holds.
 
 use crate::port::{
     AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
@@ -80,7 +80,7 @@ pub struct WrongPortCount {
     pub found: usize,
 }
 
-/// The ports of one kind on one side of a node, in the order the declaration chain added them.
+/// The ports of one kind on one side of a node, in the order the builder added them.
 ///
 /// `P` is the kind's index type and `V` what a port of that kind states: a [`ChannelMap`] for an
 /// audio port, the [`OutputRate`] for an event output, the events per window it may add
@@ -91,11 +91,11 @@ pub struct WrongPortCount {
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
 ///
-/// let declaration = Declaration::builder()
-///     .audio_input(ChannelMap::MONO)
-///     .audio_input(ChannelMap::STEREO)
-///     .build()?;
-/// let [dry, wet] = declaration.audio_inputs().indices()?;
+/// let mut d = Declaration::builder();
+/// let dry = d.audio_input(ChannelMap::MONO);
+/// let wet = d.audio_input(ChannelMap::STEREO);
+/// let declaration = d.build()?;
+/// assert_eq!(declaration.audio_inputs().indices()?, [dry, wet]);
 /// assert_eq!(declaration.audio_inputs().get(dry), Some(&ChannelMap::MONO));
 /// assert_eq!(declaration.audio_inputs().get(wet), Some(&ChannelMap::STEREO));
 /// assert_eq!(declaration.audio_inputs().iter().count(), 2);
@@ -143,15 +143,13 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// use tutti_buffers::ChannelMap;
     /// use tutti_graph_node::Declaration;
     ///
-    /// let declaration = Declaration::builder()
-    ///     .audio_output(ChannelMap::MONO)
-    ///     .audio_output(ChannelMap::STEREO)
-    ///     .build()?;
+    /// let mut d = Declaration::builder();
+    /// let (first, second) = (d.audio_output(ChannelMap::MONO), d.audio_output(ChannelMap::STEREO));
+    /// let declaration = d.build()?;
     /// let mut widths = Vec::new();
     /// for (port, map) in declaration.audio_outputs().iter() {
     ///     widths.push((port, map.channels().count()));
     /// }
-    /// let [first, second] = declaration.audio_outputs().indices()?;
     /// assert_eq!(widths, [(first, 1), (second, 2)]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -187,25 +185,24 @@ impl<P: PortIndex, V> Ports<P, V> {
 ///
 /// It is the only copy of the shape the graph reads: the [`ChannelMap`] of each audio port, the
 /// count of event inputs, the rate of each event output, the events each in-place event port may add,
-/// and the latency. Its fields are private and the chain that builds it ([`Declaration::builder`]) is the
+/// and the latency. Its fields are private and the builder that makes it ([`Declaration::builder`]) is the
 /// only way to make one. It states no tail, cost, param, smoothing, subscription or wake request.
 ///
-/// The port indices come only from a finished declaration, through [`Ports::indices`] and
-/// [`Ports::iter`].
+/// The port indices come from the builder, which returns one as each port is added, and from a
+/// finished declaration, through [`Ports::indices`] and [`Ports::iter`].
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::{Declaration, FixedRate, OutputRate};
 /// use tutti_units::{Latency, Samples};
 ///
-/// let declaration = Declaration::builder().latency(Latency::new(Samples::new(64)).unwrap())
-///     .audio_input(ChannelMap::STEREO)
-///     .audio_output(ChannelMap::STEREO)
-///     .event_input()
-///     .event_output(FixedRate::new(256).unwrap())
-///     .build()?;
-/// let [input] = declaration.audio_inputs().indices()?;
-/// let [events] = declaration.event_outputs().indices()?;
+/// let mut d = Declaration::builder();
+/// d.latency(Latency::new(Samples::new(64)).unwrap());
+/// let input = d.audio_input(ChannelMap::STEREO);
+/// d.audio_output(ChannelMap::STEREO);
+/// d.event_input();
+/// let events = d.event_output(FixedRate::new(256).unwrap());
+/// let declaration = d.build()?;
 /// assert_eq!(declaration.audio_inputs().get(input), Some(&ChannelMap::STEREO));
 /// assert_eq!(
 ///     declaration.event_outputs().get(events),
@@ -282,10 +279,9 @@ impl Declaration {
     /// ```
     /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
     ///
-    /// let declaration = Declaration::builder()
-    ///     .event_in_place(FixedRate::new(2).unwrap())
-    ///     .build()?;
-    /// let [port] = declaration.event_in_place().indices()?;
+    /// let mut d = Declaration::builder();
+    /// let port = d.event_in_place(FixedRate::new(2).unwrap());
+    /// let declaration = d.build()?;
     /// let rate = declaration.event_rate(EventSource::InPlace(port), |sink| {
     ///     assert_eq!(sink, EventSink::InPlace(port));
     ///     Rate::new(10)
@@ -340,7 +336,7 @@ impl Declaration {
 /// [`DeclarationBuilder::build`] refused the declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DeclarationError {
-    /// The chain asked for more than [`MAX_PORTS_PER_KIND`] ports of one kind.
+    /// The builder was given more than [`MAX_PORTS_PER_KIND`] ports of one kind.
     #[error(transparent)]
     TooManyPorts(#[from] TooManyPorts),
     /// A relative rate names an event port the node does not have.
@@ -362,9 +358,27 @@ pub enum DeclarationError {
     },
 }
 
-/// The chain that builds a [`Declaration`]: one call per port, then [`build`](Self::build).
+/// The builder of a [`Declaration`]: one call per port, each returning the index of the port it
+/// added, then [`build`](Self::build).
 ///
-/// The chain keeps every port it is given; `build` refuses a kind past [`MAX_PORTS_PER_KIND`].
+/// The builder keeps every port it is given; `build` refuses a kind past [`MAX_PORTS_PER_KIND`].
+/// The index a call returns is the position of the port among the ports of its kind. An index
+/// past the bound (the 65th port of a kind) is returned too, but then `build` returns
+/// [`DeclarationError::TooManyPorts`] and no declaration, and so no [`Io`](crate::Io), exists for
+/// the index to be used with. A kind's position saturates at 255, so a `u8` index never wraps.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::Declaration;
+///
+/// let mut d = Declaration::builder();
+/// let signal = d.audio_input(ChannelMap::STEREO);
+/// let out = d.audio_output(ChannelMap::STEREO);
+/// let declaration = d.build()?;
+/// assert_eq!(declaration.audio_inputs().get(signal), Some(&ChannelMap::STEREO));
+/// assert_eq!(declaration.audio_outputs().get(out), Some(&ChannelMap::STEREO));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug)]
 #[must_use = "a declaration builder does nothing until `build` is called"]
 pub struct DeclarationBuilder {
@@ -381,6 +395,13 @@ impl Default for DeclarationBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Pushes `value` onto `list` and returns the index of the new port, which saturates at `u8::MAX`.
+fn add<P: PortIndex, V>(list: &mut Vec<V>, value: V) -> P {
+    let position = u8::try_from(list.len()).unwrap_or(u8::MAX);
+    list.push(value);
+    index::<P>(position)
 }
 
 impl DeclarationBuilder {
@@ -401,56 +422,49 @@ impl DeclarationBuilder {
     /// out. The default is none.
     ///
     /// Latency is processing delay only: a musical delay is not latency.
-    pub const fn latency(mut self, latency: Latency) -> Self {
+    pub const fn latency(&mut self, latency: Latency) {
         self.latency = latency;
-        self
     }
 
-    /// Adds an audio input port of `map`.
-    pub fn audio_input(mut self, map: ChannelMap) -> Self {
-        self.audio_inputs.push(map);
-        self
+    /// Adds an audio input port of `map` and returns its index.
+    pub fn audio_input(&mut self, map: ChannelMap) -> AudioInput {
+        add(&mut self.audio_inputs, map)
     }
 
-    /// Adds an audio output port of `map`.
-    pub fn audio_output(mut self, map: ChannelMap) -> Self {
-        self.audio_outputs.push(map);
-        self
+    /// Adds an audio output port of `map` and returns its index.
+    pub fn audio_output(&mut self, map: ChannelMap) -> AudioOutput {
+        add(&mut self.audio_outputs, map)
     }
 
-    /// Adds an in-place audio port of `map`: one buffer that holds the sum of its wires when the
-    /// node is called and the node's output after it.
-    pub fn audio_in_place(mut self, map: ChannelMap) -> Self {
-        self.audio_in_place.push(map);
-        self
+    /// Adds an in-place audio port of `map` and returns its index: one buffer that holds the sum
+    /// of its wires when the node is called and the node's output after it.
+    pub fn audio_in_place(&mut self, map: ChannelMap) -> AudioInPlace {
+        add(&mut self.audio_in_place, map)
     }
 
-    /// Adds an event input port.
-    pub fn event_input(mut self) -> Self {
-        self.event_inputs.push(());
-        self
+    /// Adds an event input port and returns its index.
+    pub fn event_input(&mut self) -> EventInput {
+        add(&mut self.event_inputs, ())
     }
 
-    /// Adds an event output port of rate `rate`: a [`FixedRate`] for a true source, or a
-    /// [`RelativeRate`](crate::RelativeRate) that follows the node's event inputs.
-    pub fn event_output(mut self, rate: impl Into<OutputRate>) -> Self {
-        self.event_outputs.push(rate.into());
-        self
+    /// Adds an event output port of rate `rate` and returns its index: a [`FixedRate`] for a true
+    /// source, or a [`RelativeRate`](crate::RelativeRate) that follows the node's event inputs.
+    pub fn event_output(&mut self, rate: impl Into<OutputRate>) -> EventOutput {
+        add(&mut self.event_outputs, rate.into())
     }
 
-    /// Adds an in-place event port that may add at most `added` events in any window of `max_block`
-    /// frames to the events that arrive at it. A port that only edits or drops events adds
-    /// [`FixedRate::ZERO`].
-    pub fn event_in_place(mut self, added: FixedRate) -> Self {
-        self.event_in_place.push(added);
-        self
+    /// Adds an in-place event port and returns its index. It may add at most `added` events in any
+    /// window of `max_block` frames to the events that arrive at it. A port that only edits or
+    /// drops events adds [`FixedRate::ZERO`].
+    pub fn event_in_place(&mut self, added: FixedRate) -> EventInPlace {
+        add(&mut self.event_in_place, added)
     }
 
     /// Finishes the declaration.
     ///
     /// # Errors
     ///
-    /// - [`DeclarationError::TooManyPorts`] when the chain asked for more than
+    /// - [`DeclarationError::TooManyPorts`] when the builder was given more than
     ///   [`MAX_PORTS_PER_KIND`] ports of one kind; the kind named is the first in the order of
     ///   [`PortKind::ALL`].
     /// - [`DeclarationError::UnknownRateInput`] and [`DeclarationError::RepeatedRateInput`] for the

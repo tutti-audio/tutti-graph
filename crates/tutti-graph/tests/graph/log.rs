@@ -7,8 +7,9 @@ use tutti_graph::{ChannelMap, NodeKey, Port};
 
 /// Adds under `key` a mono source that logs one warning per call.
 fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::AudioOutput> {
-    let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare(0);
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
@@ -113,8 +114,9 @@ fn five_distinct_warnings(
     key: u64,
 ) -> Port<tutti_graph::AudioOutput> {
     assert_eq!(tutti_rt_log::BATCH_CAPACITY, 4);
-    let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare(0);
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
@@ -204,8 +206,9 @@ fn a_render_makes_no_call_into_tracing_and_the_drain_makes_them() {
         let (mut graph, mut renderer, mut log) = graph();
         // One node logs a warning in each call, and another panics in its first call, so its panic is logged too.
         let warns = warning(&mut graph, 1);
-        let declaration = declare(0).audio_output(ChannelMap::MONO).build().unwrap();
-        let [out] = declaration.audio_outputs().indices().unwrap();
+        let mut d = declare(0);
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build().unwrap();
         graph
             .add(
                 NodeKey::new(2),

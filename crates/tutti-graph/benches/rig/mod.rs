@@ -52,10 +52,9 @@ impl Node<f32> for Constant {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [out] = declaration.audio_outputs().indices()?;
+        let mut d = Declaration::builder();
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build()?;
         Ok((declaration, Box::new(ConstantProcessor(self.0, out))))
     }
 }
@@ -83,10 +82,9 @@ impl Node<f32> for Gated {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::builder()
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [out] = declaration.audio_outputs().indices()?;
+        let mut d = Declaration::builder();
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build()?;
         Ok((
             declaration,
             Box::new(GatedProcessor {
@@ -127,13 +125,11 @@ impl Node<f32> for Gain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::builder()
-            .latency(latency(self.latency))
-            .audio_input(ChannelMap::MONO)
-            .audio_output(ChannelMap::MONO)
-            .build()?;
-        let [input] = declaration.audio_inputs().indices()?;
-        let [out] = declaration.audio_outputs().indices()?;
+        let mut d = Declaration::builder();
+        d.latency(latency(self.latency));
+        let input = d.audio_input(ChannelMap::MONO);
+        let out = d.audio_output(ChannelMap::MONO);
+        let declaration = d.build()?;
         let gain = self.gain;
         Ok((declaration, Box::new(GainProcessor { gain, input, out })))
     }
@@ -161,10 +157,9 @@ impl<const N: u32> Node<f32> for EventsPerBlock<N> {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let declaration = Declaration::builder()
-            .event_output(FixedRate::new(N).unwrap())
-            .build()?;
-        let [out] = declaration.event_outputs().indices()?;
+        let mut d = Declaration::builder();
+        let out = d.event_output(FixedRate::new(N).unwrap());
+        let declaration = d.build()?;
         Ok((declaration, Box::new(EventSourceProcessor::<N>(out))))
     }
 }
@@ -199,18 +194,13 @@ impl Node<f32> for Relay {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let first = Declaration::builder()
-            .latency(latency(self.latency))
-            .audio_input(ChannelMap::MONO)
-            .audio_output(ChannelMap::MONO)
-            .event_input();
-        let [events_in] = first.clone().build()?.event_inputs().indices()?;
-        let declaration = first
-            .event_output(RelativeRate::new(FixedRate::ZERO).plus(events_in, 1))
-            .build()?;
-        let [input] = declaration.audio_inputs().indices()?;
-        let [out] = declaration.audio_outputs().indices()?;
-        let [events_out] = declaration.event_outputs().indices()?;
+        let mut d = Declaration::builder();
+        d.latency(latency(self.latency));
+        let input = d.audio_input(ChannelMap::MONO);
+        let out = d.audio_output(ChannelMap::MONO);
+        let events_in = d.event_input();
+        let events_out = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(events_in, 1));
+        let declaration = d.build()?;
         Ok((
             declaration,
             Box::new(RelayProcessor {

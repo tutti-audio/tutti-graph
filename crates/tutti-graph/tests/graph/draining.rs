@@ -10,11 +10,9 @@ use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Renderer, Wire};
 
 /// Adds under `key` a source that pushes `count` events per block, at its last frames.
 fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
-    let declaration = declare(0)
-        .event_output(FixedRate::new(count as u32).unwrap())
-        .build()
-        .unwrap();
-    let [out] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare(0);
+    let out = d.event_output(FixedRate::new(count as u32).unwrap());
+    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(key),
@@ -35,15 +33,10 @@ fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
 
 /// Adds the relay, key 2, whose output's rate is its input's, and which forwards every event.
 fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
-    let input = declare(0).event_input().build().unwrap();
-    let [notes] = input.event_inputs().indices().unwrap();
-    let declaration = declare(0)
-        .event_input()
-        .event_output(RelativeRate::new(FixedRate::ZERO).plus(notes, 1))
-        .build()
-        .unwrap();
-    let [input] = declaration.event_inputs().indices().unwrap();
-    let [out] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare(0);
+    let input = d.event_input();
+    let out = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, 1));
+    let declaration = d.build().unwrap();
     graph
         .add(
             NodeKey::new(2),
@@ -77,11 +70,9 @@ fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
 /// and the late node, key 4, of 32 frames, whose audio the sink also reads, so the relay's wire
 /// into the sink is a line of 32 frames.
 fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
-    let late = declare(2 * BLOCK)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [late_out] = late.audio_outputs().indices().unwrap();
+    let mut d = declare(2 * BLOCK);
+    let late_out = d.audio_output(ChannelMap::MONO);
+    let late = d.build().unwrap();
     graph
         .add(
             NodeKey::new(4),
@@ -91,14 +82,11 @@ fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
             }),
         )
         .unwrap();
-    let declaration = declare(0)
-        .audio_input(ChannelMap::MONO)
-        .event_input()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_inputs().indices().unwrap();
-    let [input] = declaration.event_inputs().indices().unwrap();
+    let mut d = declare(0);
+    let audio = d.audio_input(ChannelMap::MONO);
+    let input = d.event_input();
+    d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let [out]: [AudioOutput; 1] = declaration.audio_outputs().indices().unwrap();
     graph
         .add(

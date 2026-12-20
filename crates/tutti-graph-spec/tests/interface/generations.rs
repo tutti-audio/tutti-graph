@@ -7,13 +7,9 @@ use tutti_units::Samples;
 
 /// A draining wire that entered at `since` and was last in the plan of `until`.
 fn range(since: u32, until: u32) -> GenerationRange {
-    let declaration = tutti_graph_node::Declaration::builder()
-        .event_input()
-        .event_output(tutti_graph_node::FixedRate::new(1).unwrap())
-        .build()
-        .unwrap();
-    let [input] = declaration.event_inputs().indices().unwrap();
-    let [output] = declaration.event_outputs().indices().unwrap();
+    let mut d = tutti_graph_node::Declaration::builder();
+    let input = d.event_input();
+    let output = d.event_output(tutti_graph_node::FixedRate::new(1).unwrap());
     DrainingWire::new(
         Port::new(NodeKey::new(1), output),
         Port::new(NodeKey::new(2), input),

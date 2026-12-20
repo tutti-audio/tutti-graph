@@ -34,18 +34,13 @@ pub(crate) struct Ports {
 }
 
 pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Declaration, Ports) {
-    let declaration = Declaration::builder()
-        .latency(Latency::new(Samples::new(latency)).unwrap())
-        .audio_input(map)
-        .audio_output(map)
-        .event_input()
-        .event_output(FixedRate::new(events).unwrap())
-        .build()
-        .unwrap();
-    let [audio_in] = declaration.audio_inputs().indices().unwrap();
-    let [audio_out] = declaration.audio_outputs().indices().unwrap();
-    let [event_in] = declaration.event_inputs().indices().unwrap();
-    let [event_out] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(latency)).unwrap());
+    let audio_in = d.audio_input(map);
+    let audio_out = d.audio_output(map);
+    let event_in = d.event_input();
+    let event_out = d.event_output(FixedRate::new(events).unwrap());
+    let declaration = d.build().unwrap();
     (
         declaration,
         Ports {
@@ -62,17 +57,17 @@ pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Decl
 pub(crate) fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
     let build = |latency: usize, event_in: bool, event_out: bool| {
-        let mut builder = Declaration::builder()
-            .latency(Latency::new(Samples::new(latency)).unwrap())
-            .audio_output(map);
+        let mut builder = Declaration::builder();
+        builder.latency(Latency::new(Samples::new(latency)).unwrap());
+        builder.audio_output(map);
         if latency > 0 || event_in || !event_out {
-            builder = builder.audio_input(map);
+            builder.audio_input(map);
         }
         if event_in {
-            builder = builder.event_input();
+            builder.event_input();
         }
         if event_out {
-            builder = builder.event_output(FixedRate::new(16).unwrap());
+            builder.event_output(FixedRate::new(16).unwrap());
         }
         builder.build().unwrap()
     };
@@ -172,13 +167,10 @@ pub(crate) fn mixed_graph(seed: u64, pipelines: u64, hops: u64) -> Topology {
     ];
     let width = ChannelMap::STEREO;
     let node = |input: Option<ChannelMap>, output: ChannelMap| {
-        let mut builder = D::builder().audio_output(output);
-        if let Some(input) = input {
-            builder = builder.audio_input(input);
-        }
+        let mut builder = D::builder();
+        let output_index = builder.audio_output(output);
+        let input_index = input.map(|input| builder.audio_input(input));
         let declaration = builder.build().unwrap();
-        let output_index = declaration.audio_outputs().indices::<1>().unwrap()[0];
-        let input_index = input.map(|_| declaration.audio_inputs().indices::<1>().unwrap()[0]);
         (declaration, input_index, output_index)
     };
     let mut topology = new_graph();

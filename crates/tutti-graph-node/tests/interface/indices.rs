@@ -22,28 +22,24 @@ fn at_zero() -> OutputFrame {
 
 /// A node with one port of each kind.
 fn narrow() -> Declaration {
-    Declaration::builder()
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .event_input()
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap()
+    let mut d = Declaration::builder();
+    d.audio_input(ChannelMap::MONO);
+    d.audio_output(ChannelMap::MONO);
+    d.event_input();
+    d.event_output(FixedRate::new(4).unwrap());
+    d.build().unwrap()
 }
 
 /// A node with two ports of each kind, whose second index is out of range for a node of one.
 fn wide() -> Declaration {
-    Declaration::builder()
-        .audio_input(ChannelMap::MONO)
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .event_input()
-        .event_input()
-        .event_output(FixedRate::new(4).unwrap())
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap()
+    let mut d = Declaration::builder();
+    for _ in 0..2 {
+        d.audio_input(ChannelMap::MONO);
+        d.audio_output(ChannelMap::MONO);
+        d.event_input();
+        d.event_output(FixedRate::new(4).unwrap());
+    }
+    d.build().unwrap()
 }
 
 #[derive(Clone, Copy, Debug)]

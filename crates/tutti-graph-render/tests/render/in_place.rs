@@ -11,8 +11,9 @@ use tutti_units::Samples;
 
 /// A node with one mono in-place audio port that adds `1.0` to each sample.
 fn add_one(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
-    let declaration = declare().audio_in_place(ChannelMap::MONO).build().unwrap();
-    let [port] = declaration.audio_in_place().indices().unwrap();
+    let mut d = declare();
+    let port = d.audio_in_place(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         key,
         declaration,
@@ -27,8 +28,9 @@ fn add_one(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
 
 /// A mono source that writes `value`.
 fn constant(rig: &mut Rig, key: u64, value: f32) -> Port<tutti_graph_node::AudioOutput> {
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         key,
         declaration,
@@ -70,11 +72,9 @@ fn an_in_place_port_changes_its_input_and_another_reader_of_the_source_sees_it_u
 #[test]
 fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
     let mut rig = Rig::new(0);
-    let source_declaration = declare()
-        .event_output(FixedRate::new(2).unwrap())
-        .build()
-        .unwrap();
-    let [out] = source_declaration.event_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.event_output(FixedRate::new(2).unwrap());
+    let source_declaration = d.build().unwrap();
     let source = rig.add(
         1,
         source_declaration,
@@ -87,13 +87,10 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
         }),
     );
     // The node adds one event of its own to what it holds, and writes how many it holds as audio.
-    let declaration = declare()
-        .event_in_place(FixedRate::new(1).unwrap())
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [port] = declaration.event_in_place().indices().unwrap();
-    let [audio] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let port = d.event_in_place(FixedRate::new(1).unwrap());
+    let audio = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         2,
         declaration,
@@ -121,8 +118,9 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
 fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called() {
     let mut rig = Rig::new(0);
     // A source silent for its first two blocks, then 2.0.
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let source = rig.add(
         1,
         declaration,
@@ -136,8 +134,9 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
         }),
     );
     // A node that adds 1.0 in place and reports idle after each call.
-    let declaration = declare().audio_in_place(ChannelMap::MONO).build().unwrap();
-    let [port] = declaration.audio_in_place().indices().unwrap();
+    let mut d = declare();
+    let port = d.audio_in_place(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         2,
         declaration,

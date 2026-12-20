@@ -205,15 +205,14 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
 
     let big = FixedRate::MAX.get();
     let mut topology = Topology::new();
-    let sink = Declaration::builder().event_input().build().unwrap();
-    let [input] = sink.event_inputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let input = d.event_input();
+    let sink = d.build().unwrap();
     topology.add_node(NodeKey::new(100), sink).unwrap();
     for n in 0..3u64 {
-        let source = Declaration::builder()
-            .event_output(FixedRate::new(big).unwrap())
-            .build()
-            .unwrap();
-        let [output] = source.event_outputs().indices().unwrap();
+        let mut d = Declaration::builder();
+        let output = d.event_output(FixedRate::new(big).unwrap());
+        let source = d.build().unwrap();
         topology.add_node(NodeKey::new(n), source).unwrap();
         topology
             .connect(Wire::event(
@@ -239,18 +238,13 @@ fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, RelativeRate};
     use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
 
-    let source = Declaration::builder()
-        .event_output(FixedRate::MAX)
-        .build()
-        .unwrap();
-    let [output] = source.event_outputs().indices().unwrap();
-    let probe = Declaration::builder().event_input().build().unwrap();
-    let [input] = probe.event_inputs().indices().unwrap();
-    let multiplier = Declaration::builder()
-        .event_input()
-        .event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor))
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    let output = d.event_output(FixedRate::MAX);
+    let source = d.build().unwrap();
+    let mut d = Declaration::builder();
+    let input = d.event_input();
+    d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor));
+    let multiplier = d.build().unwrap();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), multiplier).unwrap();

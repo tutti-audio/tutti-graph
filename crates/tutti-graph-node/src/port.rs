@@ -16,8 +16,9 @@ mod sealed {
 /// [`EventOutput`] and [`EventInPlace`].
 ///
 /// An index is the position of a port in the [`Declaration`](crate::Declaration) of the node that
-/// holds it, among the ports of its kind, and means nothing else. Its only source is a finished
-/// declaration ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)).
+/// holds it, among the ports of its kind, and means nothing else. Its sources are the
+/// declaration builder, which returns one as it adds each port, and a finished declaration
+/// ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)).
 /// The trait is sealed: only these six types implement it.
 ///
 /// ```compile_fail
@@ -120,12 +121,10 @@ port_index!(
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::{AudioSource, Declaration};
 ///
-/// let declaration = Declaration::builder()
-///     .audio_output(ChannelMap::MONO)
-///     .audio_in_place(ChannelMap::MONO)
-///     .build()?;
-/// let [output] = declaration.audio_outputs().indices()?;
-/// let [both] = declaration.audio_in_place().indices()?;
+/// let mut d = Declaration::builder();
+/// let output = d.audio_output(ChannelMap::MONO);
+/// let both = d.audio_in_place(ChannelMap::MONO);
+/// let declaration = d.build()?;
 /// assert_eq!(AudioSource::from(output), AudioSource::Output(output));
 /// assert_eq!(AudioSource::from(both), AudioSource::InPlace(both));
 /// # Ok::<(), Box<dyn std::error::Error>>(())

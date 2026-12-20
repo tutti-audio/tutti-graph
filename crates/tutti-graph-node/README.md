@@ -2,21 +2,19 @@
 
 The node interface of the tutti audio graph: what a node implements, what it states and what it is given to render one block.
 
-A node is a `Node<F>` on the control side. Its `prepare` builds the node's DSP for a `RenderConfig` (sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the rate of each event output (its own, or relative to its inputs), the events each in-place event port may add and the processing latency. It is built by a chain, and the port indices (`AudioInput`, `AudioOutput`, `AudioInPlace`, `EventInput`, `EventOutput`, `EventInPlace`) come only from the finished declaration. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the output frame. An event output is written through an `EventWriter`, which refuses a push past the port's rate and gives the event back; the port's `RateLimiter` keeps the frames of its last events across blocks. A node may read whether an audio input is silent, mark an audio output silent and leave it unwritten, and report idle at the end of a call, after which the renderer skips it while its inputs stay silent.
+A node is a `Node<F>` on the control side. Its `prepare` builds the node's DSP for a `RenderConfig` (sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the rate of each event output (its own, or relative to its inputs), the events each in-place event port may add and the processing latency. It is made by a builder that returns the port index (`AudioInput`, `AudioOutput`, `AudioInPlace`, `EventInput`, `EventOutput`, `EventInPlace`) of each port as the port is added; `build` refuses a node with more than `MAX_PORTS_PER_KIND` ports of a kind, so an index reaches an `Io` only through a declaration that built. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the output frame. An event output is written through an `EventWriter`, which refuses a push past the port's rate and gives the event back; the port's `RateLimiter` keeps the frames of its last events across blocks. A node may read whether an audio input is silent, mark an audio output silent and leave it unwritten, and report idle at the end of a call, after which the renderer skips it while its inputs stay silent.
 
 ```rust
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, FixedRate};
 use tutti_units::Latency;
 
-let declaration = Declaration::builder()
-    .audio_input(ChannelMap::STEREO)
-    .audio_output(ChannelMap::STEREO)
-    .event_input()
-    .event_output(FixedRate::new(256).unwrap())
-    .build()?;
-let [input] = declaration.audio_inputs().indices()?;
-let [output] = declaration.audio_outputs().indices()?;
+let mut d = Declaration::builder();
+let input = d.audio_input(ChannelMap::STEREO);
+let output = d.audio_output(ChannelMap::STEREO);
+d.event_input();
+d.event_output(FixedRate::new(256).unwrap());
+let declaration = d.build()?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

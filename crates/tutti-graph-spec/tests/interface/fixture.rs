@@ -127,25 +127,22 @@ impl Ports {
 /// The graph of the diamond and its ports.
 pub(crate) fn diamond_graph() -> (Topology, Ports) {
     let map = ChannelMap::STEREO;
-    let source = Declaration::builder()
-        .audio_output(map)
-        .event_output(FixedRate::new(16).unwrap())
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.audio_output(map);
+    d.event_output(FixedRate::new(16).unwrap());
+    let source = d.build().unwrap();
     let path = |latency: usize| {
-        Declaration::builder()
-            .latency(Latency::new(Samples::new(latency)).unwrap())
-            .audio_input(map)
-            .audio_output(map)
-            .build()
-            .unwrap()
+        let mut d = Declaration::builder();
+        d.latency(Latency::new(Samples::new(latency)).unwrap());
+        d.audio_input(map);
+        d.audio_output(map);
+        d.build().unwrap()
     };
-    let mixer = Declaration::builder()
-        .audio_input(map)
-        .event_input()
-        .audio_output(map)
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.audio_input(map);
+    d.event_input();
+    d.audio_output(map);
+    let mixer = d.build().unwrap();
     let [s_audio] = source.audio_outputs().indices().unwrap();
     let [s_events] = source.event_outputs().indices().unwrap();
     let (a, b) = (path(64), path(256));
@@ -343,13 +340,16 @@ pub(crate) struct OutputLines {
 pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
-    let source = || Declaration::builder().audio_output(mono).build().unwrap();
-    let latent = Declaration::builder()
-        .latency(Latency::new(Samples::new(200)).unwrap())
-        .audio_input(mono)
-        .audio_output(mono)
-        .build()
-        .unwrap();
+    let source = || {
+        let mut d = Declaration::builder();
+        d.audio_output(mono);
+        d.build().unwrap()
+    };
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(200)).unwrap());
+    d.audio_input(mono);
+    d.audio_output(mono);
+    let latent = d.build().unwrap();
     let [p_out] = source().audio_outputs().indices().unwrap();
     let [q_out] = source().audio_outputs().indices().unwrap();
     let [l_in] = latent.audio_inputs().indices().unwrap();
@@ -459,17 +459,15 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     );
     let latency = Latency::new(Samples::new(LONG)).unwrap();
     let source = |latency| {
-        Declaration::builder()
-            .latency(latency)
-            .audio_output(mono)
-            .build()
-            .unwrap()
+        let mut d = Declaration::builder();
+        d.latency(latency);
+        d.audio_output(mono);
+        d.build().unwrap()
     };
-    let mixer = Declaration::builder()
-        .audio_input(mono)
-        .audio_output(mono)
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.audio_input(mono);
+    d.audio_output(mono);
+    let mixer = d.build().unwrap();
     let [x_out] = source(latency).audio_outputs().indices().unwrap();
     let [y_out] = source(Latency::ZERO).audio_outputs().indices().unwrap();
     let [m_in] = mixer.audio_inputs().indices().unwrap();
@@ -529,13 +527,10 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
 
 /// A node with one input and one output of `map`.
 pub(crate) fn pass(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
-    let declaration = Declaration::builder()
-        .audio_input(map)
-        .audio_output(map)
-        .build()
-        .unwrap();
-    let [input] = declaration.audio_inputs().indices().unwrap();
-    let [output] = declaration.audio_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let input = d.audio_input(map);
+    let output = d.audio_output(map);
+    let declaration = d.build().unwrap();
     (declaration, input, output)
 }
 
@@ -549,12 +544,15 @@ pub(crate) const TWIN: NodeKey = NodeKey::new(3);
 pub(crate) fn twin_sums() -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
-    let source = || Declaration::builder().audio_output(mono).build().unwrap();
-    let twin = Declaration::builder()
-        .audio_input(mono)
-        .audio_input(mono)
-        .build()
-        .unwrap();
+    let source = || {
+        let mut d = Declaration::builder();
+        d.audio_output(mono);
+        d.build().unwrap()
+    };
+    let mut d = Declaration::builder();
+    d.audio_input(mono);
+    d.audio_input(mono);
+    let twin = d.build().unwrap();
     let [x_out] = source().audio_outputs().indices().unwrap();
     let [y_out] = source().audio_outputs().indices().unwrap();
     let [first, second] = twin.audio_inputs().indices().unwrap();

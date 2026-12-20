@@ -34,11 +34,9 @@ impl<F: Float> Processor<F> for Double {
 
 #[test]
 fn an_in_place_audio_port_holds_the_input_on_entry_and_the_output_after() {
-    let declaration = Declaration::builder()
-        .audio_in_place(ChannelMap::STEREO)
-        .build()
-        .unwrap();
-    let [port] = declaration.audio_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.audio_in_place(ChannelMap::STEREO);
+    let declaration = d.build().unwrap();
     let mut rig = NodeRig::<f32>::new(
         declaration,
         Box::new(Double(port)),
@@ -93,11 +91,9 @@ fn event(offset: usize, word: u32) -> Timed<Ump> {
 
 #[test]
 fn an_in_place_event_port_holds_the_input_events_on_entry_and_the_output_after() {
-    let declaration = Declaration::builder()
-        .event_in_place(FixedRate::new(1).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_in_place(FixedRate::new(1).unwrap());
+    let declaration = d.build().unwrap();
     let mut rig = NodeRig::<f32>::new(
         declaration,
         Box::new(Edit(port)),
@@ -131,13 +127,10 @@ impl<F: Float> Processor<F> for Panics {
 
 #[test]
 fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
-    let declaration = Declaration::builder()
-        .audio_in_place(ChannelMap::MONO)
-        .event_in_place(FixedRate::ZERO)
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_in_place().indices().unwrap();
-    let [events] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let audio = d.audio_in_place(ChannelMap::MONO);
+    let events = d.event_in_place(FixedRate::ZERO);
+    let declaration = d.build().unwrap();
     let mut rig = NodeRig::<f32>::new(declaration, Box::new(Panics), config(RenderMode::Realtime));
     rig.audio_in_place(audio)
         .iter_mut()
@@ -162,21 +155,13 @@ fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
 
 #[test]
 fn each_port_index_converts_into_the_wire_end_that_holds_it_and_prints_as_its_port() {
-    let declaration = Declaration::builder()
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .audio_in_place(ChannelMap::MONO)
-        .event_input()
-        .event_output(FixedRate::ZERO)
-        .event_in_place(FixedRate::ZERO)
-        .build()
-        .unwrap();
-    let [audio_in] = declaration.audio_inputs().indices().unwrap();
-    let [audio_out] = declaration.audio_outputs().indices().unwrap();
-    let [audio_in_place] = declaration.audio_in_place().indices().unwrap();
-    let [event_in] = declaration.event_inputs().indices().unwrap();
-    let [event_out] = declaration.event_outputs().indices().unwrap();
-    let [event_in_place] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let audio_in = d.audio_input(ChannelMap::MONO);
+    let audio_out = d.audio_output(ChannelMap::MONO);
+    let audio_in_place = d.audio_in_place(ChannelMap::MONO);
+    let event_in = d.event_input();
+    let event_out = d.event_output(FixedRate::ZERO);
+    let event_in_place = d.event_in_place(FixedRate::ZERO);
     assert_eq!(AudioSource::from(audio_out), AudioSource::Output(audio_out));
     assert_eq!(
         AudioSource::from(audio_in_place),

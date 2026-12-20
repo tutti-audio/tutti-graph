@@ -41,8 +41,9 @@
 //!     MaxBlock::new(Samples::new(64)).unwrap(),
 //!     RenderMode::Realtime,
 //! );
-//! let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
-//! let [out] = declaration.audio_outputs().indices()?;
+//! let mut d = Declaration::builder();
+//! let out = d.audio_output(ChannelMap::MONO);
+//! let declaration = d.build()?;
 //! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config);
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
 //! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);

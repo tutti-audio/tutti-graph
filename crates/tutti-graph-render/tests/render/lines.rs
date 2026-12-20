@@ -22,8 +22,9 @@ struct Delayed {
 }
 
 fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: bool) -> Delayed {
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -46,14 +47,11 @@ fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: 
             }
         }),
     );
-    let declaration = declare()
-        .audio_input(ChannelMap::MONO)
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [direct, late] = declaration.audio_inputs().indices().unwrap();
-    let [mixed] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let direct = d.audio_input(ChannelMap::MONO);
+    let late = d.audio_input(ChannelMap::MONO);
+    let mixed = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let mix = rig.add(
         3,
         declaration,
@@ -92,14 +90,11 @@ fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
     } else {
         graph.late_key + 1
     };
-    let declaration = Declaration::builder()
-        .latency(Latency::new(Samples::new(length)).unwrap())
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [input] = declaration.audio_inputs().indices().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(length)).unwrap());
+    let input = d.audio_input(ChannelMap::MONO);
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let late = rig.add(
         graph.late_key,
         declaration,
@@ -277,13 +272,10 @@ struct EventDelayed {
 }
 
 fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed {
-    let declaration = declare()
-        .audio_output(ChannelMap::MONO)
-        .event_output(FixedRate::new(2).unwrap())
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_outputs().indices().unwrap();
-    let [events] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare();
+    let audio = d.audio_output(ChannelMap::MONO);
+    let events = d.event_output(FixedRate::new(2).unwrap());
+    let declaration = d.build().unwrap();
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -307,15 +299,11 @@ fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed
             next += block;
         }),
     );
-    let declaration = declare()
-        .audio_input(ChannelMap::MONO)
-        .event_input()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [late] = declaration.audio_inputs().indices().unwrap();
-    let [input] = declaration.event_inputs().indices().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let late = d.audio_input(ChannelMap::MONO);
+    let input = d.event_input();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let sink = rig.add(
         3,
         declaration,
@@ -446,8 +434,9 @@ fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
 /// A graph whose output, of `map`, is its source delayed 24 frames: the source, key 1, writes
 /// `u + 1` at each of its frames `u` counted from its first call, on every channel.
 fn delayed_of(rig: &mut Rig, map: ChannelMap) {
-    let declaration = declare().audio_output(map).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(map);
+    let declaration = d.build().unwrap();
     let mut next = 0u64;
     let source = rig.add(
         1,
@@ -465,14 +454,11 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
             next += frames as u64;
         }),
     );
-    let late = Declaration::builder()
-        .latency(Latency::new(Samples::new(24)).unwrap())
-        .audio_input(map)
-        .audio_output(map)
-        .build()
-        .unwrap();
-    let [late_in] = late.audio_inputs().indices().unwrap();
-    let [late_out] = late.audio_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(24)).unwrap());
+    let late_in = d.audio_input(map);
+    let late_out = d.audio_output(map);
+    let late = d.build().unwrap();
     let late = rig.add(
         2,
         late,
@@ -484,14 +470,11 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
                 .for_each(|plane| plane.fill(0.0));
         }),
     );
-    let mix = declare()
-        .audio_input(map)
-        .audio_input(map)
-        .audio_output(map)
-        .build()
-        .unwrap();
-    let [direct, delayed] = mix.audio_inputs().indices().unwrap();
-    let [mixed] = mix.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let direct = d.audio_input(map);
+    let delayed = d.audio_input(map);
+    let mixed = d.audio_output(map);
+    let mix = d.build().unwrap();
     let mix = rig.add(
         3,
         mix,
@@ -537,13 +520,10 @@ fn an_audio_line_of_a_new_width_starts_silent() {
 /// latency: a delay of `length` frames on the event wire. With a `length` of 0 the wire waits nothing and has no line.
 fn event_line_rig(rate: u32, length: usize) -> Rig {
     let mut rig = Rig::new(0);
-    let declaration = declare()
-        .audio_output(ChannelMap::MONO)
-        .event_output(FixedRate::new(rate).unwrap())
-        .build()
-        .unwrap();
-    let [audio] = declaration.audio_outputs().indices().unwrap();
-    let [events] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare();
+    let audio = d.audio_output(ChannelMap::MONO);
+    let events = d.event_output(FixedRate::new(rate).unwrap());
+    let declaration = d.build().unwrap();
     let source = rig.add(
         1,
         declaration,
@@ -552,14 +532,11 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
             outputs.get_mut(audio).plane_mut(0).fill(0.0);
         }),
     );
-    let declaration = Declaration::builder()
-        .latency(Latency::new(Samples::new(length)).unwrap())
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [late_in] = declaration.audio_inputs().indices().unwrap();
-    let [late_out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(Latency::new(Samples::new(length)).unwrap());
+    let late_in = d.audio_input(ChannelMap::MONO);
+    let late_out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let late = rig.add(
         2,
         declaration,
@@ -568,15 +545,11 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
             outputs.get_mut(late_out).plane_mut(0).fill(0.0);
         }),
     );
-    let declaration = declare()
-        .audio_input(ChannelMap::MONO)
-        .event_input()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [sink_audio] = declaration.audio_inputs().indices().unwrap();
-    let [sink_events] = declaration.event_inputs().indices().unwrap();
-    let [sink_out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let sink_audio = d.audio_input(ChannelMap::MONO);
+    let sink_events = d.event_input();
+    let sink_out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let sink = rig.add(
         3,
         declaration,

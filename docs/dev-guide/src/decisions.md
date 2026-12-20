@@ -14,6 +14,17 @@ the reference states it. A retired entry stays so that its id is never reused. D
 
 ## Decided
 
+<a id="o35"></a>
+- **O35. The builder returns each index as the port is added.** (owner, 2026-12-21) `Declaration::builder()` returns a
+  `DeclarationBuilder`, and each port call (`audio_input`, `audio_output`, `audio_in_place`, `event_input`, `event_output`,
+  `event_in_place`) takes `&mut self` and returns the index of the port it added; `build(self)` finishes it. This supersedes the
+  2026-12-17 ruling that port indices come only from the finished declaration. That ruling protected a processor from an index
+  the declaration never built: a port past `MAX_PORTS_PER_KIND`, or a position of another node. The guarantee that matters is
+  kept: `build` refuses a kind past the bound and returns no declaration, so an index reaches a processor, and so an `Io`, only
+  after a successful build, and an index type still has no public constructor. A node built with the new rule needs no second
+  pass over its declaration to read its indices, and a relative rate names the index of an input as the input is added. A node
+  with run-time port counts still uses `Ports::indices` and `iter`. See [D3](../../reference/src/model/node-interface.md#d3),
+  [D49](../../reference/src/model/node-interface.md#d49) and [R8](../../reference/src/requirements/nodes-wires.md#r8).
 <a id="o34"></a>
 - **O34. One strategy, called directly.** (2026-12-20; the owner asked for no ceremony) The compiler's three steps
   (maximal chains, reduced task edges ranked by b-level, best-fit placement) are plain functions with no trait, `Strategy`

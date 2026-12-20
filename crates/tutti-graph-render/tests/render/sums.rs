@@ -12,8 +12,9 @@ fn source(
     silent: bool,
     value: impl Fn(u64) -> f32 + Send + 'static,
 ) -> Port<AudioOutput> {
-    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         key,
         declaration,
@@ -36,13 +37,10 @@ fn wires_into_one_input_sum_and_the_node_reads_the_sum() {
     let mut rig = Rig::new(0);
     let a = source(&mut rig, 1, false, |frame| ramp(frame, 0));
     let b = source(&mut rig, 2, false, |_| 0.5);
-    let declaration = declare()
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [input] = declaration.audio_inputs().indices().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let input = d.audio_input(ChannelMap::MONO);
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         3,
         declaration,

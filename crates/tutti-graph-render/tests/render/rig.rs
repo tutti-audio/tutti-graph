@@ -179,7 +179,9 @@ impl Rig {
 
 /// A declaration of no latency with these ports.
 pub(crate) fn declare() -> tutti_graph_node::DeclarationBuilder {
-    Declaration::builder().latency(tutti_units::Latency::new(Samples::ZERO).unwrap())
+    let mut d = Declaration::builder();
+    d.latency(tutti_units::Latency::new(Samples::ZERO).unwrap());
+    d
 }
 
 /// The value a ramp source writes at frame `frame` of channel `channel`.

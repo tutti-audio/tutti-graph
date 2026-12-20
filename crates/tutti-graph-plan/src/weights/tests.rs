@@ -22,17 +22,17 @@ const M: NodeKey = NodeKey::new(4);
 fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
     let build = |latency: usize, event_in: bool, event_out: bool| {
-        let mut builder = Declaration::builder()
-            .latency(Latency::new(Samples::new(latency)).unwrap())
-            .audio_output(map);
+        let mut builder = Declaration::builder();
+        builder.latency(Latency::new(Samples::new(latency)).unwrap());
+        builder.audio_output(map);
         if latency > 0 || event_in || !event_out {
-            builder = builder.audio_input(map);
+            builder.audio_input(map);
         }
         if event_in {
-            builder = builder.event_input();
+            builder.event_input();
         }
         if event_out {
-            builder = builder.event_output(FixedRate::new(16).unwrap());
+            builder.event_output(FixedRate::new(16).unwrap());
         }
         builder.build().unwrap()
     };

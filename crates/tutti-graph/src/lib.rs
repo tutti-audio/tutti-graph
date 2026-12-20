@@ -52,8 +52,9 @@
 //!         &mut self,
 //!         config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
-//!         let [out] = declaration.audio_outputs().indices()?;
+//!         let mut d = Declaration::builder();
+//!         let out = d.audio_output(ChannelMap::MONO);
+//!         let declaration = d.build()?;
 //!         let step = self.0 / config.sample_rate().get() as f32;
 //!         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //!     }
@@ -82,8 +83,9 @@
 //! # struct SineProcessor { out: AudioOutput, phase: f32, step: f32 }
 //! # impl Node<f32> for Sine {
 //! #     fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//! #         let declaration = Declaration::builder().audio_output(ChannelMap::MONO).build()?;
-//! #         let [out] = declaration.audio_outputs().indices()?;
+//! #         let mut d = Declaration::builder();
+//! #         let out = d.audio_output(ChannelMap::MONO);
+//! #         let declaration = d.build()?;
 //! #         let step = self.0 / config.sample_rate().get() as f32;
 //! #         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //! #     }
@@ -150,8 +152,9 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let declaration = Declaration::builder().event_output(FixedRate::new(1).unwrap()).build()?;
-//!         let [out] = declaration.event_outputs().indices()?;
+//!         let mut d = Declaration::builder();
+//!         let out = d.event_output(FixedRate::new(1).unwrap());
+//!         let declaration = d.build()?;
 //!         Ok((declaration, Box::new(NotesProcessor(out))))
 //!     }
 //! }
@@ -173,12 +176,10 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let declaration = Declaration::builder()
-//!             .event_input()
-//!             .audio_output(ChannelMap::MONO)
-//!             .build()?;
-//!         let [input] = declaration.event_inputs().indices()?;
-//!         let [out] = declaration.audio_outputs().indices()?;
+//!         let mut d = Declaration::builder();
+//!         let input = d.event_input();
+//!         let out = d.audio_output(ChannelMap::MONO);
+//!         let declaration = d.build()?;
 //!         Ok((declaration, Box::new(ClicksProcessor(input, out))))
 //!     }
 //! }

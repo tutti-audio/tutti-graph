@@ -67,11 +67,9 @@ impl<F: Float> Processor<F> for Pusher {
 
 #[test]
 fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
-    let declaration = Declaration::builder()
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_output(FixedRate::new(4).unwrap());
+    let declaration = d.build().unwrap();
     let answers = Answers::default();
     let remaining = Arc::new(Mutex::new(usize::MAX));
     let entry_len = Arc::new(Mutex::new(usize::MAX));
@@ -99,11 +97,9 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
 
 #[test]
 fn an_event_that_is_past_the_block_and_out_of_order_is_past_the_block() {
-    let declaration = Declaration::builder()
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_output(FixedRate::new(4).unwrap());
+    let declaration = d.build().unwrap();
     let answers = Answers::default();
     let node = Pusher {
         port,
@@ -144,13 +140,10 @@ impl<F: Float> Processor<F> for Relay {
 
 #[test]
 fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
-    let declaration = Declaration::builder()
-        .event_input()
-        .event_output(FixedRate::new(8).unwrap())
-        .build()
-        .unwrap();
-    let [from] = declaration.event_inputs().indices().unwrap();
-    let [to] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let from = d.event_input();
+    let to = d.event_output(FixedRate::new(8).unwrap());
+    let declaration = d.build().unwrap();
     let read = Arc::new(Mutex::new(Vec::new()));
     let mut rig = NodeRig::<f32>::new(
         declaration,
@@ -193,11 +186,9 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
             }
         }
     }
-    let declaration = Declaration::builder()
-        .event_output(FixedRate::new(2).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_output(FixedRate::new(2).unwrap());
+    let declaration = d.build().unwrap();
     let lost = Arc::new(Mutex::new(0));
     let mut rig = NodeRig::<f32>::new(
         declaration,

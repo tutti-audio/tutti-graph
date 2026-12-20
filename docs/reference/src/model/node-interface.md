@@ -1,8 +1,9 @@
 # The node interface
 
-<a id="d3"></a>**D3 Declaration.** The record `prepare` returns beside the processor, built by one chain:
-`Declaration::builder()`, then `latency(latency)` (default none), `audio_input(map)`, `audio_output(map)`, `event_input()`, `event_output(rate)`,
-`audio_in_place(map)` and `event_in_place(added)` once per port, then `build()`. `rate` is a `FixedRate` or a `RelativeRate` ([D72](delay-lines.md#d72)) and
+<a id="d3"></a>**D3 Declaration.** The record `prepare` returns beside the processor, made by one builder:
+`let mut d = Declaration::builder()`, then `d.latency(latency)` (default none), `d.audio_input(map)`, `d.audio_output(map)`, `d.event_input()`,
+`d.event_output(rate)`, `d.audio_in_place(map)` and `d.event_in_place(added)` once per port, then `d.build()`. Each port call
+returns the index of the port it added, of the type of its kind. `rate` is a `FixedRate` or a `RelativeRate` ([D72](delay-lines.md#d72)) and
 `added` is the `b` of an in-place event port ([D71](boundary-types.md#d71)). `build` refuses, by `DeclarationError`, a node with more than
 `MAX_PORTS_PER_KIND` ports of one kind on one side (`TooManyPorts`), a relative rate that names an event input the node does not
 have (`UnknownRateInput`) and a relative rate that names one input twice (`RepeatedRateInput`). It states the audio ports, the
@@ -10,8 +11,10 @@ count of event inputs, the rate of each event output and the latency, and is the
 param, smoothing, subscription or wake request.
 
 <a id="d49"></a>**D49 Port index.** One of `AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`, each a `u8` that is a position
-in its Declaration's list for its kind. It has no public constructor: `indices` and `iter` of a finished Declaration
-are its only source. It means only a position in the Declaration of the node that holds it ([R82](../requirements/node-contract.md#r82)).
+in its Declaration's list for its kind. It has no public constructor: the builder's port calls, which return the index of the port they add, and `indices` and `iter` of
+a finished Declaration are its only sources. `build` refuses a kind past `MAX_PORTS_PER_KIND`, so an index reaches a processor, and
+so an `Io`, only through a Declaration that built; the index of a port past the bound is returned by the call that adds it
+and has no Declaration to be used with. It means only a position in the Declaration of the node that holds it ([R82](../requirements/node-contract.md#r82)).
 
 <a id="d50"></a>**D50 RenderConfig.** The one record every node's `prepare` and the renderer read ([R83](../requirements/node-contract.md#r83)): `sample_rate`, `max_block`
 and `mode`, read through getters of the same names. The `Graph` carries it; the `Topology` does not. Its fields are private;

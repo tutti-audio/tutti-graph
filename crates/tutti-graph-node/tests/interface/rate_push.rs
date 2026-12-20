@@ -55,11 +55,9 @@ impl<F: Float> Processor<F> for Pusher {
 }
 
 fn pusher(rate: u32, offsets: Vec<usize>) -> (NodeRig<f32>, Answers) {
-    let declaration = Declaration::builder()
-        .event_output(FixedRate::new(rate).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_outputs().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_output(FixedRate::new(rate).unwrap());
+    let declaration = d.build().unwrap();
     let taken = Answers::default();
     let node = Pusher {
         port,
@@ -134,11 +132,9 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     // The rig's in-place input runs at one event per frame of the largest block, 64, and the node
     // adds 1: a rate of 65. Holding 64 input events, the node's first push is taken and its second
     // is refused by the rate, which counts it; uncounted, the input would leave the rate room.
-    let declaration = Declaration::builder()
-        .event_in_place(FixedRate::new(1).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_in_place(FixedRate::new(1).unwrap());
+    let declaration = d.build().unwrap();
     let taken = Answers::default();
     let node = Adder {
         port,
@@ -163,11 +159,8 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
 
 #[test]
 fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
-    let declaration = Declaration::builder()
-        .event_in_place(FixedRate::new(1).unwrap())
-        .build()
-        .unwrap();
-    let [port] = declaration.event_in_place().indices().unwrap();
+    let mut d = Declaration::builder();
+    let port = d.event_in_place(FixedRate::new(1).unwrap());
     // A rate of 2 with one event stored: after the first `Io` counts it, one push is left, and a second
     // `Io` over the same table leaves it so.
     let mut state = tutti_graph_node::EventPortState::new(

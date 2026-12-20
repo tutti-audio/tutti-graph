@@ -87,12 +87,9 @@ impl<P> Port<P> {
 /// use tutti_graph_node::Declaration;
 /// use tutti_graph_spec::{NodeKey, Port, Wire};
 ///
-/// let declaration = Declaration::builder()
-///     .audio_output(ChannelMap::MONO)
-///     .audio_in_place(ChannelMap::MONO)
-///     .build()?;
-/// let [out] = declaration.audio_outputs().indices()?;
-/// let [both] = declaration.audio_in_place().indices()?;
+/// let mut d = Declaration::builder();
+/// let out = d.audio_output(ChannelMap::MONO);
+/// let both = d.audio_in_place(ChannelMap::MONO);
 /// let wire = Wire::audio(Port::new(NodeKey::new(1), out), Port::new(NodeKey::new(2), both));
 /// assert_eq!(wire.to_string(), "audio output 0 of node 1 -> in-place audio 0 of node 2");
 /// # Ok::<(), Box<dyn std::error::Error>>(())

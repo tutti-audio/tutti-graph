@@ -14,11 +14,9 @@ use tutti_units::Samples;
 /// first frame of every later block: frames 15 and 16 are one frame apart, so the second pair is
 /// past the rate in any window that holds the first.
 fn source(rig: &mut Rig) -> NodeKey {
-    let declaration = declare()
-        .event_output(FixedRate::new(2).unwrap())
-        .build()
-        .unwrap();
-    let [out] = declaration.event_outputs().indices().unwrap();
+    let mut d = declare();
+    let out = d.event_output(FixedRate::new(2).unwrap());
+    let declaration = d.build().unwrap();
     // A key above the sink's, so the order of tasks is not the order of keys.
     rig.add(
         7,
@@ -42,13 +40,10 @@ fn source(rig: &mut Rig) -> NodeKey {
 
 /// A sink for the source's events, so the plan has a value to place them in.
 fn sink(rig: &mut Rig, from: NodeKey) {
-    let declaration = declare()
-        .event_input()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
-    let [input] = declaration.event_inputs().indices().unwrap();
-    let [out] = declaration.audio_outputs().indices().unwrap();
+    let mut d = declare();
+    let input = d.event_input();
+    let out = d.audio_output(ChannelMap::MONO);
+    let declaration = d.build().unwrap();
     let node = rig.add(
         2,
         declaration,

@@ -17,12 +17,11 @@ fn latency(frames: usize) -> Latency {
 
 /// A node with one mono input and one mono output that states `frames` of latency.
 pub(crate) fn pass(frames: usize) -> Declaration {
-    Declaration::builder()
-        .latency(latency(frames))
-        .audio_input(ChannelMap::MONO)
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap()
+    let mut d = Declaration::builder();
+    d.latency(latency(frames));
+    d.audio_input(ChannelMap::MONO);
+    d.audio_output(ChannelMap::MONO);
+    d.build().unwrap()
 }
 
 /// The wire from the one output port of `from` to the one input port of `to`.
@@ -118,17 +117,15 @@ fn removing_a_wire_or_a_node_shortens_the_arrivals() {
 
 #[test]
 fn an_event_wire_counts_in_the_arrival() {
-    let events = Declaration::builder()
-        .latency(latency(LONG))
-        .event_output(FixedRate::new(4).unwrap())
-        .build()
-        .unwrap();
-    let sink = Declaration::builder()
-        .latency(latency(1))
-        .event_input()
-        .audio_output(ChannelMap::MONO)
-        .build()
-        .unwrap();
+    let mut d = Declaration::builder();
+    d.latency(latency(LONG));
+    d.event_output(FixedRate::new(4).unwrap());
+    let events = d.build().unwrap();
+    let mut d = Declaration::builder();
+    d.latency(latency(1));
+    d.event_input();
+    d.audio_output(ChannelMap::MONO);
+    let sink = d.build().unwrap();
     let [events_out] = events.event_outputs().indices().unwrap();
     let [events_in] = sink.event_inputs().indices().unwrap();
     let mut topology = crate::fixture::new_graph();
