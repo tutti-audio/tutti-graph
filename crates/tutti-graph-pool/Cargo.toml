@@ -18,6 +18,11 @@ std-only = true
 [lints]
 workspace = true
 
+[features]
+# `testing`: a clock that steps a fixed time at each read and a schedule of stages, for the tests of
+# the pool and of the crates above. Not for a shipped build.
+testing = []
+
 [dependencies]
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
@@ -28,3 +33,10 @@ web-time.workspace = true
 # The loom models run the shipped code: under `--cfg loom` its atomics, mutex and threads are loom's.
 loom.workspace = true
 
+[dev-dependencies]
+# The `testing` module, for the crate's own tests.
+tutti-graph-pool = { path = ".", features = ["testing"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

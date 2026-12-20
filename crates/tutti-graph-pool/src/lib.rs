@@ -54,7 +54,7 @@
 //! unless set otherwise. A push of ready tasks unparks at most as many sleeping workers as it
 //! pushed. The default budget reads a [`MonotonicClock`] (`web_time::Instant`, so it also runs on
 //! the web); [`ThreadPoolBuilder::spin_budget`] sets another, built from the driver's buffer
-//! period or on a clock of the session's own. The [`testing`] module holds a clock that steps a
+//! period or on a clock of the session's own. With the `testing` feature, the `testing` module holds a clock that steps a
 //! fixed time at each read, which the loom models and the tests use, and a schedule of stages.
 //!
 //! # Unsafe code
@@ -68,6 +68,7 @@
 //! payload that loses the claim is forgotten, never freed on a pool thread.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 // The render path has no panic of its own: a node or a plugin may panic and its guard catches that, tutti's code does
 // not. A test (a unit test or a test binary, which is another crate) may use all four.
 #![cfg_attr(
@@ -89,6 +90,8 @@ mod queue;
 mod schedule;
 mod state;
 mod sync;
+#[cfg(feature = "testing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 #[expect(
     clippy::expect_used,
     reason = "helpers for the tests of code that builds a pool: their panics are documented and fail the test that calls them"
