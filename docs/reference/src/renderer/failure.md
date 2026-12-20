@@ -35,10 +35,13 @@ full ring ([R131](panics-logs.md#r131)).
 `a_node_that_pushes_past_its_computed_rate_is_refused_at_the_push_and_counted_for_that_node`.
 
 <a id="r69"></a>**R69.** The renderer shall measure the process time of a `NodeCall` on every block, with no sampling decision, and publish it
-in the node's `NodeMetrics`; a block in which the node was skipped adds no sample. The measurement allocates nothing and
-waits for nothing.
+in the node's `NodeMetrics`; a block in which the node was skipped adds no sample. The measurement is the wall time of the
+call, read from `web_time::Instant` before and after it: no clock is given to the renderer, since a measured time is the
+real clock's by definition. The measurement allocates nothing and waits for nothing.
 
-*Test* (`render`): `a_block_that_skips_a_node_adds_no_sample_to_its_call_time`. Not testable: a measured value (no clock is given to the renderer).
+*Test* (`render`): `every_block_publishes_a_call_time_of_at_least_the_time_the_call_lasted` (each call lasts at least a
+known time, longer in each block, and each block's reading is at least that: a lower bound only, never a speed);
+`a_block_that_skips_a_node_adds_no_sample_to_its_call_time`.
 
 
 <a id="r98"></a>**R98.** The app shall drop the device stream, and with it the `Renderer`, first, and then the `Graph`. Dropping the

@@ -3,7 +3,7 @@
 
 use crate::rig::{BLOCK, FnProcessor, Rig, declare, ramp};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::Io;
 use tutti_graph_spec::{NodeKey, Port};
@@ -522,4 +522,43 @@ fn a_block_that_skips_a_node_adds_no_sample_to_its_call_time() {
         rig.node(node).last_call_time().get().to_bits(),
         measured.to_bits()
     );
+}
+
+#[test]
+fn every_block_publishes_a_call_time_of_at_least_the_time_the_call_lasted() {
+    // The call in block `k` (from 1) lasts at least `2k` milliseconds, so the reading after it is at
+    // least that: a measurement that skipped a block would still read the shorter call before it,
+    // and one that missed the call would read less.
+    let blocks = Arc::new(AtomicU64::new(0));
+    let mut rig = Rig::new(0);
+    let declaration = declare().audio_output(ChannelMap::MONO).build().unwrap();
+    let [out] = declaration.audio_outputs().indices().unwrap();
+    let calls = Arc::clone(&blocks);
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let k = calls.fetch_add(1, Ordering::Relaxed) + 1;
+            let lasts = std::time::Duration::from_millis(2 * k);
+            let start = web_time::Instant::now();
+            while start.elapsed() < lasts {
+                std::hint::spin_loop();
+            }
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(out).plane_mut(0).fill(1.0);
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    for k in 1..=4u32 {
+        rig.render(BLOCK);
+        let reading = rig.node(node).last_call_time().get();
+        let floor = f64::from(2 * k) / 1000.0;
+        assert!(
+            reading >= floor,
+            "block {k}: {reading} s, less than {floor} s"
+        );
+    }
+    assert_eq!(blocks.load(Ordering::Relaxed), 4);
 }
