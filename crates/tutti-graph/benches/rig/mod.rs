@@ -31,6 +31,9 @@ const DENSE_EVENTS: u32 = 8;
 /// The latency, in frames, of the slow gain in the event-delay graph.
 const DELAY_FRAMES: usize = 4096;
 
+/// The latency of the quick gain in the event-taps graph.
+const SHORT_DELAY_FRAMES: usize = 512;
+
 /// The seed of every random graph.
 const SEED: u64 = 0x0005_EED0_F71B;
 
@@ -264,6 +267,9 @@ pub(crate) enum Shape {
     /// Event sources read by relays beside a gain of a long latency, so each event wire is a long
     /// delay line holding many events, read by several relays.
     EventDelay,
+    /// Like `EventDelay`, with a second gain of a shorter latency beside the slow one, so a delay
+    /// of the same list reads far from its oldest event.
+    EventTaps,
 }
 
 impl Shape {
@@ -275,6 +281,7 @@ impl Shape {
             Shape::DagEvents => "dag_events",
             Shape::Gated => "gated",
             Shape::EventDelay => "event_delay",
+            Shape::EventTaps => "event_taps",
         }
     }
 }
@@ -344,7 +351,8 @@ impl Rig {
             Shape::Dag => rig.dag(nodes, false),
             Shape::DagEvents => rig.dag(nodes, true),
             Shape::Gated => rig.gated(nodes),
-            Shape::EventDelay => rig.event_delay(nodes),
+            Shape::EventDelay => rig.event_delay(nodes, false),
+            Shape::EventTaps => rig.event_delay(nodes, true),
         }
         // A wire in the middle of the graph is the one the edits toggle.
         rig.toggled = rig.wires.len() / 2;
@@ -465,7 +473,7 @@ impl Rig {
         self.wire(mix.audio_out.unwrap(), output);
     }
 
-    fn event_delay(&mut self, nodes: usize) {
+    fn event_delay(&mut self, nodes: usize, short_taps: bool) {
         let output = self.output(OUTPUT_KEY);
         let mut key = 0;
         let mut next = || {
@@ -483,9 +491,24 @@ impl Rig {
                 },
             );
             self.wire(constant.audio_out.unwrap(), slow.audio_in.unwrap());
-            for _ in 0..3 {
+            let quick = short_taps.then(|| {
+                let quick = self.add(
+                    next(),
+                    Gain {
+                        gain: 0.9,
+                        latency: SHORT_DELAY_FRAMES,
+                    },
+                );
+                self.wire(constant.audio_out.unwrap(), quick.audio_in.unwrap());
+                quick
+            });
+            for tap in 0..3 {
                 let relay = self.add(next(), Relay { latency: 0 });
-                self.wire(slow.audio_out.unwrap(), relay.audio_in.unwrap());
+                let gain = match &quick {
+                    Some(quick) if tap > 0 => quick,
+                    _ => &slow,
+                };
+                self.wire(gain.audio_out.unwrap(), relay.audio_in.unwrap());
                 let wire = Wire::event(events.event_out.unwrap(), relay.event_in.unwrap());
                 self.graph.connect(wire).unwrap();
                 self.wire(relay.audio_out.unwrap(), output);

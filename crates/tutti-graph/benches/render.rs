@@ -15,6 +15,7 @@ fn render(c: &mut Criterion) {
         (Shape::DagEvents, &[100, 1000][..]),
         (Shape::Gated, &[100, 1000][..]),
         (Shape::EventDelay, &[60, 600][..]),
+        (Shape::EventTaps, &[60, 600][..]),
     ];
     for (shape, sizes) in cases {
         let mut group = c.benchmark_group(format!("render/{}", shape.name()));
