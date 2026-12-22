@@ -106,7 +106,7 @@ jobs:
             exit 0
           fi
           cfg='build.rustflags=["--cfg=loom", "-Dwarnings"]'
-          cargo --config "$cfg" clippy $crates --all-targets --locked
+          cargo clippy --config "$cfg" $crates --all-targets --locked
           # `cargo test`, not nextest: nextest builds through its own cargo and a `--config`
           # placed before the subcommand never reaches that build, so the models would not run.
           # `--tests` skips the doctests, which use the pool outside a model.
