@@ -26,7 +26,7 @@ loop: it exchanges one pointer ([D73](../model/delay-lines.md#d73)).
 <a id="r36"></a>**R36.** The audio side shall never call `tracing`, `log` or a print macro; what it reports is a count or a gauge, and
 what a node logs goes through `tutti-rt-log`'s macros into the participant's ring ([R127](../renderer/panics-logs.md#r127) to [R129](../renderer/panics-logs.md#r129)).
 
-*Test* (`node`): `io_has_no_loss_counter_and_no_log`; (`tutti-graph`): `the_drain_hands_over_each_record_a_node_logged_once`; `deny.toml` bans the `tracing` crate from the build. A print macro is not observable (no test).
+*Test* (`node`): `io_has_no_loss_counter_and_no_log`; (`tutti-graph`): `the_drain_hands_over_each_record_a_node_logged_once`; `deny.toml` bans the `tracing` crate from the dependency tree. A print macro is not observable (no test).
 
 
 <a id="r37"></a>**R37.** Non-scalar state shall reach the audio side through `arc_lend` ([R17](nodes-wires.md#r17)). Scalars are `Param<U>` cells. Nothing the

@@ -14,9 +14,9 @@ subscriber may allocate, lock or write a file. A node logs with `tutti-rt-log`'s
 *Test* (`render`): `rendering_allocates_and_frees_nothing` (its nodes log nothing); (`tutti-rt-log`):
 `the_audio_side_allocates_and_frees_nothing`.
 
-<a id="r128"></a>**R128.** A line shall be a fixed-size `Copy` record, `tutti_rt_log::Record`: level, target, message (`&'static str`s), its
+<a id="r128"></a>**R128.** A line shall be a fixed-size `Copy` record, `tutti_rt_log::Record`: severity (a `Level` for a node's record), target, message (`&'static str`s), its
 `Location`, up to `MAX_FIELDS` (3) named values, up to `TEXT_CAPACITY` bytes of copied text, a source, a time and a repeat count.
-Each thread holds up to `BATCH_CAPACITY` distinct records between two flushes: a record that repeats one already in the batch (same level,
+Each thread holds up to `BATCH_CAPACITY` distinct records between two flushes: a record that repeats one already in the batch (same severity,
 target, message, location and values, no text) adds to its repeat count, and a distinct record past the capacity is counted
 lost.
 
@@ -25,7 +25,7 @@ lost.
 `text_is_cut_at_a_char_boundary_within_the_capacity`; (`render`): `a_record_a_node_logs_names_the_node_and_the_block_it_was_logged_in`.
 
 <a id="r129"></a>**R129.** After each node call the participant shall move its thread's records into its own ring with `Sender::flush(node, block
-start)`: an `rtrb` ring of the builder's `log_capacity` records (default 1024), one for the calling thread and one for each
+start)`: a bounded ring (`crossbeam_queue::ArrayQueue`) of the builder's `log_capacity` records (default 1024), one for the calling thread and one for each
 worker, made with the renderer. A full ring refuses the newest record and counts it. Nothing on the audio thread waits for room.
 The renderer sets each participant's level from the shared `MaxLevel` once per block.
 
@@ -41,8 +41,8 @@ thread logs at `WARN` until the app sets another level (`set_max_level`); a reco
 `a_record_above_the_threads_level_is_dropped_and_not_counted`.
 
 <a id="r131"></a>**R131.** Every loss of the log shall be a count the app can read, cumulative and never cleared on read: `LogDrain::lost()`, a
-`Lost` of the records a thread logged past its batch (`batch_full`) and the records a full ring refused (`ring_full`), summed
-over the participants. The log is diagnostics; the counts are the interface.
+`Lost` of the records a thread logged past its batch (`batch_full`), the records a full ring refused (`ring_full`) and the
+texts refused as too long (`too_long`, which the macros a node logs with never add to), summed over the participants. The log is diagnostics; the counts are the interface.
 
 *Test* (`tutti-graph`): `a_ring_past_its_capacity_counts_what_it_refused`; (`tutti-rt-log`):
 `a_loss_past_the_capacity_is_counted_at_the_flush`.

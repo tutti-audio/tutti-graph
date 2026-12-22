@@ -175,7 +175,7 @@ fn a_node_that_panics_is_not_called_again_its_output_reads_silence_and_its_panic
         .filter(|record| record.target() == "tutti_graph")
         .collect();
     assert_eq!(panics.len(), 1, "{records:?}");
-    assert_eq!(panics[0].level(), Level::ERROR);
+    assert_eq!(panics[0].severity(), Level::ERROR);
     assert_eq!(panics[0].source(), node.get());
     assert_eq!(panics[0].time(), BLOCK as u64);
 }

@@ -25,6 +25,10 @@ multiple-versions = "warn"
 wildcards = "deny"
 # A path dependency of the same repository has no version to pin.
 allow-wildcard-paths = true
+# A library reports by value and never logs: the app reads what a node logged from the `LogDrain`.
+# `tracing-core` stays, for the `Level` and `LevelFilter` of a record. The wrappers are the loom
+# models' own tracing, built only under `cfg(loom)`.
+deny = [{ crate = "tracing", wrappers = ["loom", "tracing-subscriber"] }]
 
 [sources]
 unknown-registry = "deny"

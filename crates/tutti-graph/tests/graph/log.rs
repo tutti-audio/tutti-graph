@@ -24,7 +24,7 @@ fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::A
 
 #[test]
 fn the_drain_hands_over_each_record_a_node_logged_once() {
-    let (mut graph, mut renderer, mut log) = graph();
+    let (mut graph, mut renderer, log) = graph();
     let source = warning(&mut graph, 1);
     speaker(&mut graph, 9, source);
     graph.commit().unwrap();
@@ -41,7 +41,7 @@ fn the_drain_hands_over_each_record_a_node_logged_once() {
 
 /// The levels of the records of one block of a node that logs at three levels.
 fn levels_heard(set: Option<LevelFilter>) -> Vec<Level> {
-    let (mut graph, mut renderer, mut log) = graph();
+    let (mut graph, mut renderer, log) = graph();
     if let Some(level) = set {
         log.set_max_level(level);
     }
@@ -62,7 +62,7 @@ fn levels_heard(set: Option<LevelFilter>) -> Vec<Level> {
     speaker(&mut graph, 9, Port::new(NodeKey::new(1), out));
     graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
-    log.try_iter().map(|record| record.level()).collect()
+    log.try_iter().map(|record| record.severity()).collect()
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn a_ring_past_its_capacity_counts_what_it_refused() {
     let GraphParts {
         mut graph,
         mut renderer,
-        mut log,
+        log,
         ..
     } = tutti_graph::Graph::<f32>::builder()
         .workers(0)
@@ -125,7 +125,7 @@ fn five_distinct_warnings(
 
 #[test]
 fn a_fifth_distinct_record_in_one_node_call_is_counted_lost() {
-    let (mut graph, mut renderer, mut log) = graph();
+    let (mut graph, mut renderer, log) = graph();
     log.set_max_level(LevelFilter::WARN);
     let source = five_distinct_warnings(&mut graph, 1);
     speaker(&mut graph, 9, source);

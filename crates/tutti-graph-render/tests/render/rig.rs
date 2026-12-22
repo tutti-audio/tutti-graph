@@ -67,7 +67,7 @@ impl Rig {
             })
             .build()
             .unwrap();
-        let (renderer, control, mut log) = Renderer::new(pool, config, 64);
+        let (renderer, control, log) = Renderer::new(pool, config, 64);
         log.set_max_level(LevelFilter::TRACE);
         Self {
             topology: Topology::new(),

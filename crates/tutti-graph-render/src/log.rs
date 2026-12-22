@@ -1,7 +1,6 @@
 //! [`LogDrain`], the control side's end of the records nodes log.
 
 use std::sync::Arc;
-use tutti_graph_pool::ExclusiveCell;
 use tutti_rt_log::{LevelFilter, Lost, MaxLevel, Receiver, Record};
 
 /// The records the renderer's nodes logged, waiting to be read on a control thread.
@@ -24,15 +23,15 @@ use tutti_rt_log::{LevelFilter, Lost, MaxLevel, Receiver, Record};
 #[derive(Debug)]
 #[must_use = "records nobody reads are lost once their ring is full"]
 pub struct LogDrain {
-    /// Each ring's reader, in a cell that makes the drain `Sync`: only `&mut self` reaches it.
-    receivers: Box<[ExclusiveCell<Receiver>]>,
+    /// Each ring's reader.
+    receivers: Box<[Receiver]>,
     max_level: Arc<MaxLevel>,
 }
 
 impl LogDrain {
     pub(crate) fn new(receivers: Vec<Receiver>, max_level: Arc<MaxLevel>) -> Self {
         Self {
-            receivers: receivers.into_iter().map(ExclusiveCell::new).collect(),
+            receivers: receivers.into_boxed_slice(),
             max_level,
         }
     }
@@ -43,26 +42,25 @@ impl LogDrain {
     /// Records of one participant come in the order it logged them; records of two participants
     /// come one participant after the other, so their order is the order of their times only
     /// within a participant.
-    pub fn try_iter(&mut self) -> impl Iterator<Item = Record> + '_ {
-        self.receivers
-            .iter_mut()
-            .flat_map(|receiver| receiver.get_mut().try_iter())
+    pub fn try_iter(&self) -> impl Iterator<Item = Record> + '_ {
+        self.receivers.iter().flat_map(Receiver::try_iter)
     }
 
     /// Sets the most verbose level the audio thread logs at. It reads the level at its next block.
-    pub fn set_max_level(&mut self, level: LevelFilter) {
+    pub fn set_max_level(&self, level: LevelFilter) {
         self.max_level.set(level);
     }
 
     /// The records lost so far, summed over the participants: cumulative, never reset on read.
     #[must_use]
-    pub fn lost(&mut self) -> Lost {
+    pub fn lost(&self) -> Lost {
         self.receivers
-            .iter_mut()
-            .map(|receiver| receiver.get_mut().lost())
+            .iter()
+            .map(Receiver::lost)
             .fold(Lost::default(), |sum, lost| Lost {
                 batch_full: sum.batch_full.saturating_add(lost.batch_full),
                 ring_full: sum.ring_full.saturating_add(lost.ring_full),
+                too_long: sum.too_long.saturating_add(lost.too_long),
             })
     }
 }
