@@ -81,15 +81,26 @@ plan and the verifier are unchanged, and the executor still takes every task.
     which everything written has been silent. While that stretch is shorter than the ring, a silent block writes zeros;
     once it reaches the ring's length, writes stop. A ring that takes over from a smaller one ([2.10](editing.md#s2-10)) keeps the delay
     shortcut off while it still reads the older ring.
-  - **`NodeCall`.** Skipped, with every output silent, when the node is idle, every audio input is silent and every
-    event input is empty. A running node may mark an audio output silent and leave it unwritten; it then counts as
+  - **`NodeCall`.** Skipped, with every output silent, when the node is idle, every audio input is silent, every
+    event input is empty and the node does not wake. A running node may mark an audio output silent and leave it unwritten; it then counts as
     written. A node whose fuse has blown has its outputs marked silent.
-- **Idle is the node's report.** At the end of a call, a node may report idle (`Io::report_idle`): while its inputs stay silent and no
-  event arrives, its outputs stay silent (as `+0.0`) and its state does not change. The default is not idle, so a
+- **Idle is the node's report.** At the end of a call, a node may report idle (`Io::report_idle`): while its inputs stay silent, no
+  event arrives and nothing it reads outside its ports changes, its outputs stay silent (as `+0.0`) and its state does
+  not change. The default is not idle, so a
   node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
   `Io::output_frame` on its next call.
+- **Wake is the node's answer.** A node may read cells of its own, which the graph does not see ([R17](../requirements/nodes-wires.md#r17)). So before
+  the renderer skips a node it calls `Processor::wakes`, under the node's fuse, exactly once for that node in that
+  block, and never in a block the node would be called in anyway. On `true` the node is called in that block. The
+  default is `false`. A node that reports idle and reads cells compares, in `wakes`, every cell it aims at against the
+  value it last read; it allocates nothing, locks nothing, waits for nothing and loops only up to a bound fixed when
+  the node is built. A write that completes between two blocks is heard exactly: the node reads it in the block a node
+  called all along reads it in. A write that races a running block has no guarantee.
+
+  *Test* (`render`): `a_skipped_node_that_wakes_is_called_in_that_block`; `a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block`; `wakes_is_not_asked_of_a_node_that_would_be_called`; `asking_a_node_whether_it_wakes_allocates_nothing`; `a_panic_in_wakes_fuses_the_node_as_one_in_process_does`; (`node`): `the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not`; `a_panic_in_wakes_fuses_the_node_in_the_rig`.
 - **Node API.** `Io` has four methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)` and
-  `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). There is no new trait and no declaration field.
+  `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). `Processor` has
+  the defaulted method `wakes`. There is no new trait and no declaration field.
 - **Contract.** Rendering a node through sound, silence and sound again gives the same bits and events whether its idle
   reports are honoured or dropped. A node that reports idle but would write `-0.0`, or that changes its state while silent,
   breaks it.

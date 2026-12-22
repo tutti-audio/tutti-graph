@@ -14,7 +14,7 @@ proof. A `testing` helper may panic on a caller's input when its doc says so.
 
 *Test:* the traceability row of [R149](failure.md#r149).
 
-<a id="r52"></a>**R52. Panic.** Each `process` call shall run inside the node's `Fuse` (`Fused::{Ran, Panicked, AlsoPanicked, Skipped}` of
+<a id="r52"></a>**R52. Panic.** Each `process` and `wakes` call shall run inside the node's `Fuse` (`Fused::{Ran, Panicked, AlsoPanicked, Skipped}` of
 `tutti_rt_panic`). The first panic blows the fuse: that block's outputs are silence, the node's `has_panicked` reading is set, and
 the node is skipped, with silent outputs, until the control side replaces it. The panic is counted and logged ([R132](panics-logs.md#r132), [R134](panics-logs.md#r134)). The
 payload is moved into the node's state, a handle the control side drops ([D73](../model/delay-lines.md#d73)), so it is never freed on the audio side.

@@ -46,6 +46,32 @@ pub trait Processor<F: Float>: Send {
     /// It is never called with no frames. It does not allocate, lock, wait, log, or keep a reference
     /// from `io` past the call.
     fn process(&mut self, io: &mut Io<'_, '_, F>);
+
+    /// Whether something the node reads outside its ports is no longer what it last read, so it has
+    /// to be called although it reported idle and every input is silent. It returns `false` unless
+    /// the node overrides it, which is right for a node that reads nothing outside its ports.
+    ///
+    /// The renderer asks it in a block it would otherwise skip the node in, exactly once for that
+    /// node in that block, and in no other block: not of a node whose last call did not
+    /// [report idle](Io::report_idle), and not of one with sound at an audio input or an event at an
+    /// event input. On `true` the node is called in that same block; on `false` it is skipped.
+    ///
+    /// A node that reports idle and reads cells of its own (a parameter the app writes) keeps the
+    /// value it last read of each, and here compares every cell it aims at against that value. A
+    /// cell left out of the comparison is one whose writes a skipped node does not hear.
+    ///
+    /// For a write that completes between two blocks the answer is exact: the next block asks,
+    /// and a node that answers `true` reads the value in the block a node called all along reads it
+    /// in. A write that races a running block has no guarantee: that block or the next one sees
+    /// it, and a skipped node and a called one may differ. A value written and written back between
+    /// two asks is no change.
+    ///
+    /// It runs on the audio thread, under the node's fuse as [`process`](Self::process) does. It does
+    /// not allocate, lock, wait or log, and every loop in it has a bound fixed when the node is
+    /// built.
+    fn wakes(&mut self) -> bool {
+        false
+    }
 }
 
 /// What every node and the renderer read when they are built: the sample rate, the largest block

@@ -3,7 +3,7 @@
 
 use crate::rig::{BLOCK, FnProcessor, Rig, declare, ramp};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::Io;
 use tutti_graph_spec::{NodeKey, Port};
@@ -546,4 +546,152 @@ fn every_block_publishes_a_call_time_of_at_least_the_time_the_call_lasted() {
         );
     }
     assert_eq!(blocks.load(Ordering::Relaxed), 4);
+}
+
+/// What a [`Waking`] node is told and what it saw.
+#[derive(Default)]
+struct Waker {
+    wakes: AtomicBool,
+    idles: AtomicBool,
+    asks: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+impl Waker {
+    fn seen(&self) -> (usize, usize) {
+        (
+            self.asks.load(Ordering::Relaxed),
+            self.calls.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A node that writes 3, reports idle where `idles` is set and answers `wakes` with its flag.
+struct Waking {
+    waker: Arc<Waker>,
+    out: tutti_graph_node::AudioOutput,
+}
+
+impl tutti_graph_node::Processor<f32> for Waking {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        self.waker.calls.fetch_add(1, Ordering::Relaxed);
+        io.audio_output(self.out).plane_mut(0).fill(3.0);
+        if self.waker.idles.load(Ordering::Relaxed) {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self) -> bool {
+        self.waker.asks.fetch_add(1, Ordering::Relaxed);
+        self.waker.wakes.load(Ordering::Relaxed)
+    }
+}
+
+/// A rig of one [`Waking`] node, keyed 2, whose input is wired from `source` where there is one,
+/// into the output keyed 9.
+fn waking(source: bool) -> (Rig, Arc<Waker>) {
+    let mut rig = Rig::new(0);
+    let waker = Arc::new(Waker::default());
+    waker.idles.store(true, Ordering::Relaxed);
+    let mut d = declare();
+    let input = d.audio_input(ChannelMap::STEREO);
+    let out = d.audio_output(ChannelMap::MONO);
+    let node = rig.add(
+        2,
+        d,
+        Waking {
+            waker: Arc::clone(&waker),
+            out,
+        },
+    );
+    if source {
+        let from = ramp_source(&mut rig, 1);
+        rig.audio(from, Port::new(node, input));
+    }
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    (rig, waker)
+}
+
+#[test]
+fn a_skipped_node_that_wakes_is_called_in_that_block() {
+    let (mut rig, waker) = waking(false);
+    rig.render(BLOCK * 3);
+    // The first call is made without an ask; each of the two blocks after it asks once and skips.
+    assert_eq!(waker.seen(), (2, 1));
+    waker.wakes.store(true, Ordering::Relaxed);
+    let seen = rig.render(BLOCK);
+    assert_eq!(waker.seen(), (3, 2));
+    assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x == 3.0));
+    assert_eq!(rig.control.metrics().skipped_calls(), 2);
+}
+
+#[test]
+fn a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block() {
+    let (mut rig, waker) = waking(false);
+    rig.render(BLOCK);
+    for block in 1..=4 {
+        let seen = rig.render(BLOCK);
+        assert_eq!(waker.seen(), (block, 1));
+        assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
+    }
+    assert_eq!(rig.control.metrics().skipped_calls(), 4);
+}
+
+#[test]
+fn wakes_is_not_asked_of_a_node_that_would_be_called() {
+    // A node that does not report idle.
+    let (mut rig, waker) = waking(false);
+    waker.idles.store(false, Ordering::Relaxed);
+    rig.render(BLOCK * 4);
+    assert_eq!(waker.seen(), (0, 4));
+    // A node that reports idle, on an input with sound in every block.
+    let (mut rig, waker) = waking(true);
+    rig.render(BLOCK * 4);
+    assert_eq!(waker.seen(), (0, 4));
+}
+
+#[test]
+fn asking_a_node_whether_it_wakes_allocates_nothing() {
+    let (mut rig, waker) = waking(false);
+    rig.render(BLOCK);
+    rig.render_without_allocating(BLOCK);
+    assert_eq!(waker.seen(), (1, 1));
+    waker.wakes.store(true, Ordering::Relaxed);
+    rig.render_without_allocating(BLOCK);
+    assert_eq!(waker.seen(), (2, 2));
+}
+
+/// A node that writes 3, reports idle and panics when it is asked whether it wakes.
+struct PanicsAwake(tutti_graph_node::AudioOutput);
+
+impl tutti_graph_node::Processor<f32> for PanicsAwake {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        io.audio_output(self.0).plane_mut(0).fill(3.0);
+        io.report_idle();
+    }
+
+    fn wakes(&mut self) -> bool {
+        panic!("wakes");
+    }
+}
+
+#[test]
+fn a_panic_in_wakes_fuses_the_node_as_one_in_process_does() {
+    let mut rig = Rig::new(0);
+    let mut d = declare();
+    let out = d.audio_output(ChannelMap::MONO);
+    let node = rig.add(1, d, PanicsAwake(out));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.audio(Port::new(node, out), output);
+    rig.commit();
+    rig.render(BLOCK);
+    assert!(!rig.node(node).has_panicked());
+    for _ in 0..2 {
+        let seen = rig.render(BLOCK);
+        assert!(rig.node(node).has_panicked());
+        assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
+    }
+    assert_eq!(rig.records().len(), 1);
 }

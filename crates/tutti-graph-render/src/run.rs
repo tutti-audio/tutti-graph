@@ -19,7 +19,7 @@ use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
 use tutti_rt_log::{Level, Record, Sender};
 use tutti_rt_metrics::SharedCounter;
-use tutti_rt_panic::Fused;
+use tutti_rt_panic::{Fused, Payload};
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples, Seconds};
@@ -311,17 +311,35 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// Calls a node over its ports. An idle node whose inputs are all silent is not called: its
-    /// outputs are silent, and its processor and the memory of its outputs are untouched.
+    /// Calls a node over its ports. An idle node whose inputs are all silent is asked whether it
+    /// [wakes](tutti_graph_node::Processor::wakes), and unless it does it is not called: its
+    /// outputs are silent, and `process` and the memory of its outputs are untouched.
     ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
     fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
         let mut node = call.node.lock();
         if node.idle && call.inputs_silent(&self.flags) {
-            Self::silence_outputs(call, &self.flags);
-            block.skipped.add(1);
-            return;
+            let state = &mut *node;
+            match state.fuse.run(|| state.processor.wakes()) {
+                Fused::Ran(true) => {}
+                Fused::Ran(false) | Fused::Skipped => {
+                    Self::silence_outputs(call, &self.flags);
+                    block.skipped.add(1);
+                    return;
+                }
+                Fused::Panicked(payload) => {
+                    record_panic(state, payload);
+                    Self::silence_outputs(call, &self.flags);
+                    participant.sender.flush(call.key.get(), block.start.get());
+                    return;
+                }
+                Fused::AlsoPanicked(payload) => {
+                    state.later_payload = Some(payload);
+                    Self::silence_outputs(call, &self.flags);
+                    return;
+                }
+            }
         }
         let mut borrowed = self.borrow_ports(call);
         // The silence buffer is claimed only for a call that reads it.
@@ -677,15 +695,7 @@ fn publish<F: Float>(
             }
         }
         Fused::Panicked(payload) => {
-            let record = match payload.site() {
-                Some(site) => Record::from_panic("tutti_graph", &site),
-                None => Record::new(Level::ERROR, "tutti_graph", "a node panicked"),
-            };
-            tutti_rt_log::log(record);
-            node.writers.panicked.set(true);
-            node.idle = false;
-            // The payload is kept, so the audio thread frees none.
-            node.payload = Some(payload);
+            record_panic(node, payload);
             Instance::silence_outputs(call, flags);
         }
         // A second panic needs a second call of the node at once, which the node's cell
@@ -700,6 +710,20 @@ fn publish<F: Float>(
             Instance::silence_outputs(call, flags);
         }
     }
+}
+
+/// Takes the first panic of a node, from `process` or `wakes`: logs it, marks the node's reading
+/// and keeps the payload.
+fn record_panic<F: Float>(node: &mut NodeState<F>, payload: Payload) {
+    let record = match payload.site() {
+        Some(site) => Record::from_panic("tutti_graph", &site),
+        None => Record::new(Level::ERROR, "tutti_graph", "a node panicked"),
+    };
+    tutti_rt_log::log(record);
+    node.writers.panicked.set(true);
+    node.idle = false;
+    // The payload is kept, so the audio thread frees none.
+    node.payload = Some(payload);
 }
 
 /// Adds to the node's metrics the events a push refused since the last call, whether or not the

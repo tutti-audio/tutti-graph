@@ -14,9 +14,10 @@ processor.
 *Test* (`tutti-graph`): `a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged`.
 
 <a id="r42"></a>**R42.** A processor shall not allocate, lock, wait, call `tracing`, `log` or a print macro, or keep a reference from `io`
-past the call. What it has to say it logs with `tutti-rt-log`'s macros ([R128](../renderer/panics-logs.md#r128)). `process` is never called with no frames.
+past the call. What it has to say it logs with `tutti-rt-log`'s macros ([R128](../renderer/panics-logs.md#r128)). `process` is never called with no frames. `wakes`, the one
+other method, has a default and allocates, locks and waits for nothing either ([D70](../model/boundary-types.md#d70)).
 
-*Test* (`node`): `the_processor_trait_has_the_one_method_process`; `io_has_no_loss_counter_and_no_log`; `a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was`;
+*Test* (`node`): `the_processor_trait_has_process_and_a_defaulted_wakes`; `io_has_no_loss_counter_and_no_log`; `a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was`;
 (realtime) `every_entry_point_of_io_runs_without_allocating_at_f64`.
 
 <a id="r43"></a>**R43.** A processor shall never latch a NaN or an infinity from its input: a block that wrote one is passed on and its

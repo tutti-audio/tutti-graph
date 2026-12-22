@@ -115,7 +115,7 @@ fn io_has_no_loss_counter_and_no_log() {
 }
 
 #[test]
-fn the_processor_trait_has_the_one_method_process() {
+fn the_processor_trait_has_process_and_a_defaulted_wakes() {
     let start = NODE.find("pub trait Processor<F: Float>: Send {").unwrap();
     let body = &NODE[start..];
     let body = &body[..body.find("\n}\n").unwrap()];
@@ -123,8 +123,10 @@ fn the_processor_trait_has_the_one_method_process() {
         .lines()
         .filter(|l| l.trim_start().starts_with("fn "))
         .collect();
-    assert_eq!(methods.len(), 1, "{methods:?}");
+    // `process` is the one method a node must write; `wakes` has a body, so it is optional.
+    assert_eq!(methods.len(), 2, "{methods:?}");
     assert!(methods[0].contains("fn process(&mut self, io: &mut Io<'_, '_, F>);"));
+    assert!(methods[1].contains("fn wakes(&mut self) -> bool {"));
 }
 
 #[test]

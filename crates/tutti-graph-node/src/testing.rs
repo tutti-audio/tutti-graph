@@ -9,9 +9,10 @@
 //! ([`silence_audio_input`](NodeRig::silence_audio_input), [`silence_audio_in_place`](NodeRig::silence_audio_in_place)):
 //! the rig zeroes its buffer and the node reads it as silent through [`Io`]. With
 //! [`honour_idle`](NodeRig::honour_idle) on, a run is skipped as the renderer skips a call: the node
-//! reported idle in its last call, every audio input and in-place port is marked silent and no event
-//! arrives. A skipped run does not call the node, leaves its outputs silent and is reported by
-//! [`skipped`](NodeRig::skipped). With it off the node is called every block.
+//! reported idle in its last call, every audio input and in-place port is marked silent, no event
+//! arrives and the node's [`wakes`](Processor::wakes) answers `false`. A skipped run does not call
+//! `process`, leaves its outputs silent and is reported by [`skipped`](NodeRig::skipped). With it
+//! off the node is called every block.
 //!
 //! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
 //! with finite inputs, [`outputs_finite`](NodeRig::outputs_finite) is false after a call that skipped one.
@@ -343,8 +344,10 @@ impl<F: Float> NodeRig<F> {
     }
 
     /// Whether [`run`](Self::run) skips the node as the renderer does, when the node's last call
-    /// reported idle, every audio input and in-place port is marked silent and no event input or
-    /// in-place event port holds an event. Off when the rig is made: the node is called every block.
+    /// reported idle, every audio input and in-place port is marked silent, no event input or
+    /// in-place event port holds an event and the node's [`wakes`](Processor::wakes), asked only
+    /// then, answers `false`. Off when the rig is made: the node is called every block and never
+    /// asked.
     pub const fn honour_idle(&mut self, honour: bool) {
         self.honour_idle = honour;
     }
@@ -486,7 +489,8 @@ impl<F: Float> NodeRig<F> {
                 .event_inputs
                 .iter()
                 .chain(&self.event_in_place)
-                .all(EventSlots::is_empty);
+                .all(EventSlots::is_empty)
+            && !self.ask_wakes();
         if self.skipped {
             self.silence();
             self.marked_silent = self.audio_outputs.iter().map(|_| true).collect();
@@ -577,6 +581,20 @@ impl<F: Float> NodeRig<F> {
             Fused::Skipped => self.silence(),
         }
         Ok(())
+    }
+
+    /// Asks the node whether it wakes, under its fuse. A panic fuses the node and counts as a
+    /// wake, so the run is not skipped and, the fuse being blown, the node is not called.
+    fn ask_wakes(&mut self) -> bool {
+        let processor = &mut self.processor;
+        match self.fuse.run(|| processor.wakes()) {
+            Fused::Ran(wakes) => wakes,
+            Fused::Skipped => false,
+            Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
+                self.payload = Some(payload);
+                true
+            }
+        }
     }
 
     /// Writes silence to every audio output and in-place audio port and empties every event output

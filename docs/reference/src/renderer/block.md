@@ -36,8 +36,9 @@ frame within the call and `view` a shared borrow of the output's buffer for that
   in `F`: the first is copied, then `+= x_i` for each later one, so NaN stays NaN and a sign of zero survives.
 - `Sum` (events) is a stable merge of the sources' events, the accumulator first on equal offsets.
 - `Copy` copies its source and carries its state.
-- `NodeCall` is skipped, its outputs silent, when the node reported idle, every audio input is silent and every event
-  input is empty. Otherwise it locks the node's `ExclusiveCell` and claims its port ranges in the arenas, reading a
+- `NodeCall` is skipped, its outputs silent, when the node reported idle, every audio input is silent, every event
+  input is empty and `wakes`, asked then under the node's lock and fuse, answers `false`
+  ([D70](../model/boundary-types.md#d70)). Otherwise it locks the node's `ExclusiveCell` and claims its port ranges in the arenas, reading a
   silent value through the silence buffer. It fills each audio output with NaN in a debug build ([R116](nan-fill.md#r116)), sets each
   event output's count to 0, and fills a tied audio input with zeros if it is silent. It then builds `Io`, with the node's rate
   rings ([R139](../requirements/event-rates.md#r139)) and its participant's log slots ([R128](panics-logs.md#r128)), and calls `process` under the node's fuse between two reads of the

@@ -42,6 +42,7 @@ pub trait Node<F: Float>: Send {
 }
 pub trait Processor<F: Float>: Send {
     fn process(&mut self, io: &mut Io<'_, '_, F>);       // writes every sample of every audio output (R79)
+    fn wakes(&mut self) -> bool { false }                 // asked only before a skip (D70)
 }
 // Io: block_frames() -> Samples; output_frame() -> Frame; audio() -> (AudioInputs, AudioOutputs);
 //     audio_input(AudioInput) -> Planes; audio_output(AudioOutput) -> PlanesMut;

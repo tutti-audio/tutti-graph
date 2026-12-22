@@ -474,3 +474,67 @@ fn an_output_the_node_marked_silent_and_left_unwritten_reads_as_zeros_and_is_fin
     assert_eq!(rig.audio_output(out).plane(0), &[0.0; 8]);
     assert!(rig.outputs_finite());
 }
+
+/// Reports idle in every call and answers `wakes` with its flag, or panics where `panics` is set.
+struct Waking {
+    wakes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    panics: bool,
+    out: AudioOutput,
+}
+
+impl Processor<f32> for Waking {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        io.audio_output(self.out).plane_mut(0).fill(1.0);
+        io.report_idle();
+    }
+
+    fn wakes(&mut self) -> bool {
+        assert!(!self.panics, "wakes");
+        self.wakes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn waking(
+    panics: bool,
+) -> (
+    NodeRig<f32>,
+    AudioOutput,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let mut d = Declaration::new();
+    d.audio_output(ChannelMap::MONO);
+    let [out]: [AudioOutput; 1] = d.audio_outputs().indices().unwrap();
+    let wakes = std::sync::Arc::default();
+    let node = Waking {
+        wakes: std::sync::Arc::clone(&wakes),
+        panics,
+        out,
+    };
+    let mut rig = NodeRig::new(d, Box::new(node), config(RenderMode::Realtime)).unwrap();
+    rig.honour_idle(true);
+    (rig, out, wakes)
+}
+
+#[test]
+fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
+    let (mut rig, out, wakes) = waking(false);
+    let run = |rig: &mut NodeRig<f32>| {
+        rig.run(Samples::new(4), at_zero()).unwrap();
+        (rig.skipped(), rig.audio_output(out).plane(0)[0])
+    };
+    assert_eq!(run(&mut rig), (false, 1.0));
+    assert_eq!(run(&mut rig), (true, 0.0));
+    wakes.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(run(&mut rig), (false, 1.0));
+}
+
+#[test]
+fn a_panic_in_wakes_fuses_the_node_in_the_rig() {
+    let (mut rig, out, _) = waking(true);
+    rig.run(Samples::new(4), at_zero()).unwrap();
+    for _ in 0..2 {
+        rig.run(Samples::new(4), at_zero()).unwrap();
+        assert_eq!(rig.panic_message(), Some("wakes"));
+        assert_eq!(rig.audio_output(out).plane(0)[0], 0.0);
+    }
+}

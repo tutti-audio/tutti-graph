@@ -639,13 +639,22 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     }
 
     /// Reports, at the end of a call, that the node is idle: while every audio input stays
-    /// silent and no event arrives at any event input, its outputs stay silent and its state does
-    /// not change.
+    /// silent, no event arrives at any event input and nothing the node reads outside its ports
+    /// changes, its outputs stay silent and its state does not change.
     ///
     /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
     /// The renderer then skips the node, with silent outputs, until a block in which an audio input
-    /// has sound or an event input has an event. A skipped node is not called, so a node that keeps
-    /// time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
+    /// has sound, an event input has an event or the node's
+    /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
+    /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
+    ///
+    /// Something that moves by itself (a ramp, a ring-out) is a change of state: a node reports idle
+    /// only once it has ended, or where it can move it on in its next call by the frames it was
+    /// skipped for. What the node reads outside its ports is compared in
+    /// [`wakes`](crate::Processor::wakes), every cell it aims at against the value it last read; a
+    /// node that reports idle and leaves `wakes` at its default hears no write while it is skipped.
+    /// The wake is exact for a write that completes between two blocks, and a write that races a
+    /// running block has no guarantee.
     pub fn report_idle(&mut self) {
         self.views.idle = true;
     }
