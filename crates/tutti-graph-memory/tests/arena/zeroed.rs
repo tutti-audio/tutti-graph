@@ -40,7 +40,7 @@ fn a_range_that_overlaps_a_freed_one_in_part_reads_as_zeros() {
 }
 
 #[test]
-fn an_allocation_that_held_a_buffer_reads_as_zeros_as_another_type() {
+fn an_allocation_that_stored_a_buffer_reads_as_zeros_as_another_type() {
     let mut arena = crate::arena(1);
     let mut floats = crate::take(&mut arena, 1).into_buffer::<f32>(16).unwrap();
     floats.as_mut_slice().fill(1.5);

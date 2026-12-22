@@ -248,7 +248,7 @@ mod models {
     /// Two threads claim ranges that meet: a claim that meets the other's is refused and the one
     /// that claimed first goes on, so the two are never granted together, and loom fails the
     /// model if their accesses to the overlap race. Where one claim follows the other's end it
-    /// sees all of the other's writes. Both outcomes, a refusal and one claim after the other,
+    /// sees all of the other's writes. Both results, a refusal and one claim after the other,
     /// are reached.
     fn meeting(first_reads: bool) {
         let reached = std::sync::Arc::new([StdBool::new(false), StdBool::new(false)]);

@@ -73,7 +73,7 @@ fn a_free_range_in_an_arena_is_used_before_the_memory_grows() {
 fn a_limit_refuses_growth_past_it_by_name_and_changes_nothing() {
     let mut memory = Memory::new();
     memory.set_limit(Some(16 * UNIT));
-    let _held = memory.allocate(units(16)).unwrap();
+    let _filled = memory.allocate(units(16)).unwrap();
     let capacity = memory.capacity();
     assert!(matches!(
         memory.allocate(units(1)),
@@ -92,7 +92,7 @@ fn a_limit_gives_its_last_bytes_to_a_range_that_fits_them() {
     // arena of 18, with a unit spare; a limit of 17 holds no arena that gives 17.
     let mut memory = Memory::new();
     memory.set_limit(Some(18 * UNIT));
-    let _held = memory.allocate(units(17)).unwrap();
+    let _filled = memory.allocate(units(17)).unwrap();
     assert!(
         memory.allocate(units(1)).is_ok(),
         "the arena of 18 has a unit spare"
@@ -231,7 +231,7 @@ fn a_size_past_what_an_arena_holds_is_refused_without_a_panic() {
 #[test]
 fn a_reserve_counts_an_arena_full_of_allocations_as_giving_nothing() {
     let mut memory = Memory::with_capacity(MAX_ALLOCATIONS as usize * 2 * UNIT).unwrap();
-    let _held: Vec<_> = (0..MAX_ALLOCATIONS)
+    let _filled: Vec<_> = (0..MAX_ALLOCATIONS)
         .map(|_| memory.allocate(units(1)).unwrap())
         .collect();
     memory.try_reserve_range(UNIT).unwrap();
@@ -245,7 +245,7 @@ fn arenas_full_of_allocations_under_a_limit_are_refused_as_too_many() {
     let capacity = MAX_ALLOCATIONS as usize * 2 * UNIT;
     let mut memory = Memory::with_capacity(capacity).unwrap();
     memory.set_limit(Some(capacity));
-    let _held: Vec<_> = (0..MAX_ALLOCATIONS)
+    let _filled: Vec<_> = (0..MAX_ALLOCATIONS)
         .map(|_| memory.allocate(units(1)).unwrap())
         .collect();
     assert_eq!(
