@@ -11,7 +11,7 @@ use tutti_graph_node::{
 };
 use tutti_units::{Frame, Samples};
 
-fn at_zero() -> OutputFrame {
+fn output_frame_zero() -> OutputFrame {
     OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),
@@ -19,7 +19,7 @@ fn at_zero() -> OutputFrame {
     )
 }
 
-fn six() -> ChannelMap {
+fn six_channel_map() -> ChannelMap {
     ChannelMap::Discrete(ChannelCount::from(6))
 }
 
@@ -54,7 +54,7 @@ fn port_number(port: tutti_graph_node::AudioOutput) -> f64 {
 fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block() {
     let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
-    d.audio_input(six());
+    d.audio_input(six_channel_map());
     d.audio_output(ChannelMap::STEREO);
     d.audio_output(ChannelMap::MONO);
     let seen = Seen::default();
@@ -65,7 +65,7 @@ fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block()
     )
     .unwrap();
     for frames in [64, 17, 1] {
-        rig.run(Samples::new(frames), at_zero()).unwrap();
+        rig.run(Samples::new(frames), output_frame_zero()).unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             [(1, frames), (6, frames), (2, frames), (1, frames)],
@@ -86,7 +86,7 @@ fn a_port_with_no_channels_is_an_empty_view() {
         config(RenderMode::Realtime),
     )
     .unwrap();
-    rig.run(Samples::new(9), at_zero()).unwrap();
+    rig.run(Samples::new(9), output_frame_zero()).unwrap();
     assert_eq!(seen.lock().unwrap()[1], (1, 9));
     assert_eq!(seen.lock().unwrap()[0].0, 0);
 }
@@ -102,7 +102,7 @@ fn each_output_is_as_long_as_the_block_and_carries_its_ports_number() {
         config(RenderMode::Realtime),
     )
     .unwrap();
-    rig.run(Samples::new(5), at_zero()).unwrap();
+    rig.run(Samples::new(5), output_frame_zero()).unwrap();
     // Each output is the block's five frames long and carries its port's number.
     assert_eq!(rig.audio_output(first).plane(0), &[1.0; 5]);
     assert_eq!(rig.audio_output(second).plane(0), &[2.0; 5]);
@@ -150,7 +150,7 @@ fn the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first
     // Every output is finite after a node that writes every sample, on a full block and on one frame.
     for frames in [64, 1] {
         let mut rig = fill_node_rig(Mode::Writes);
-        rig.run(Samples::new(frames), at_zero()).unwrap();
+        rig.run(Samples::new(frames), output_frame_zero()).unwrap();
         // The buffer is as long as the block only up to `frames`: scan the block's frames.
         let [out] = rig.declaration().audio_outputs().indices().unwrap();
         let block = rig.audio_output(out).slice(..frames);
@@ -161,26 +161,26 @@ fn the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first
     }
     // A full block that skips its last sample leaves the poison behind.
     let mut rig = fill_node_rig(Mode::SkipsLast);
-    rig.run(Samples::new(64), at_zero()).unwrap();
+    rig.run(Samples::new(64), output_frame_zero()).unwrap();
     assert!(!rig.has_finite_outputs());
     // A node that reads an output before it writes it propagates the poison.
     let mut rig = fill_node_rig(Mode::ReadsFirst);
-    rig.run(Samples::new(64), at_zero()).unwrap();
+    rig.run(Samples::new(64), output_frame_zero()).unwrap();
     assert!(!rig.has_finite_outputs());
     // A node that writes every sample of a full block leaves nothing behind.
     let mut rig = fill_node_rig(Mode::Writes);
-    rig.run(Samples::new(64), at_zero()).unwrap();
+    rig.run(Samples::new(64), output_frame_zero()).unwrap();
     assert!(rig.has_finite_outputs());
 }
 
 #[test]
 fn a_block_longer_than_the_largest_is_refused_and_leaves_the_node_rig_as_it_was() {
     let mut rig = fill_node_rig(Mode::Writes);
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     let [out] = rig.declaration().audio_outputs().indices().unwrap();
     let written: Vec<f32> = rig.audio_output(out).plane(0)[..8].to_vec();
     assert_eq!(
-        rig.run(Samples::new(65), at_zero()),
+        rig.run(Samples::new(65), output_frame_zero()),
         Err(RunError::BlockTooLong {
             frames: 65,
             max: 64
@@ -194,27 +194,27 @@ fn a_block_longer_than_the_largest_is_refused_and_leaves_the_node_rig_as_it_was(
 fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
     let mut rig = fill_node_rig(Mode::Writes);
     assert_eq!(
-        rig.run(Samples::ZERO, at_zero()),
+        rig.run(Samples::ZERO, output_frame_zero()),
         Err(RunError::Io(IoError::EmptyBlock))
     );
     // Nothing ran, so nothing was poisoned: a rig that has not run is as finite as it began.
     assert!(rig.has_finite_outputs());
     // After a block the outputs hold what the node wrote; a refused call does not poison them.
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     let [out] = rig.declaration().audio_outputs().indices().unwrap();
     let written: Vec<f32> = rig.audio_output(out).plane(0)[..8].to_vec();
     assert!(written.iter().all(|x| x.is_finite()));
     assert_eq!(
-        rig.run(Samples::ZERO, at_zero()),
+        rig.run(Samples::ZERO, output_frame_zero()),
         Err(RunError::Io(IoError::EmptyBlock))
     );
     assert!(rig.has_finite_outputs());
     assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
 }
 
-/// Panics on its `n`th call.
+/// Panics on call `panicking_call`.
 struct PanicsOn {
-    n: u32,
+    panicking_call: u32,
     calls: u32,
 }
 
@@ -225,8 +225,8 @@ impl<F: Float> Processor<F> for PanicsOn {
         for (_, mut output) in outputs.iter_mut() {
             output.iter_mut().for_each(|p| p.fill(F::from_design(0.75)));
         }
-        if self.calls == self.n {
-            panic!("blown on call {}", self.n);
+        if self.calls == self.panicking_call {
+            panic!("blown on call {}", self.panicking_call);
         }
     }
 }
@@ -237,12 +237,15 @@ fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
     let out = d.audio_output(ChannelMap::MONO);
     let mut rig = NodeRig::<f32>::new(
         d,
-        Box::new(PanicsOn { n: 3, calls: 0 }),
+        Box::new(PanicsOn {
+            panicking_call: 3,
+            calls: 0,
+        }),
         config(RenderMode::Realtime),
     )
     .unwrap();
     for call in 1..=6 {
-        rig.run(Samples::new(8), at_zero()).unwrap();
+        rig.run(Samples::new(8), output_frame_zero()).unwrap();
         let block = rig.audio_output(out);
         let expected = if call < 3 { 0.75 } else { 0.0 };
         assert_eq!(block.plane(0), &[expected; 8], "call {call}");
@@ -332,19 +335,11 @@ fn the_audio_inputs_and_outputs_loop_by_reference_in_port_order() {
         config(RenderMode::Offline),
     )
     .unwrap();
-    rig.run(Samples::new(5), at_zero()).unwrap();
+    rig.run(Samples::new(5), output_frame_zero()).unwrap();
     assert_eq!(*seen.lock().unwrap(), [(0, 5), (1, 5)]);
     let [first, second] = rig.declaration().audio_outputs().indices().unwrap();
     assert_eq!(rig.audio_output(first).plane(0), &[1.0; 5]);
     assert_eq!(rig.audio_output(second).plane(0), &[2.0; 5]);
-}
-
-fn origin() -> OutputFrame {
-    OutputFrame::new(
-        tutti_units::Frame::ZERO,
-        Alignment::new(Samples::ZERO),
-        Arrival::new(Samples::ZERO),
-    )
 }
 
 #[test]
@@ -360,7 +355,7 @@ fn an_audio_view_shorter_than_the_block_is_refused_by_name() {
     let mut views = tutti_graph_node::PortViews::new();
     views.push_audio_input(full.as_planes(), false).unwrap();
     views.push_audio_output(short.as_planes_mut()).unwrap();
-    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    let refused = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap_err();
     assert_eq!(
         refused,
         IoError::ShortBuffer {
@@ -374,14 +369,14 @@ fn an_audio_view_shorter_than_the_block_is_refused_by_name() {
 
 #[test]
 fn events_past_the_block_or_out_of_order_are_refused_by_name() {
-    let at = |offset: usize| tutti_events::Timed {
+    let event_at = |offset: usize| tutti_events::Timed {
         offset: Samples::new(offset),
         value: tutti_ump::Ump::default(),
     };
-    let late = [at(2), at(9)];
+    let late = [event_at(2), event_at(9)];
     let mut views = tutti_graph_node::PortViews::<f32>::new();
     views.push_event_input(&late).unwrap();
-    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    let refused = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap_err();
     assert_eq!(
         refused,
         IoError::Events {
@@ -390,10 +385,10 @@ fn events_past_the_block_or_out_of_order_are_refused_by_name() {
             error: tutti_events::EventsError::OutOfBlock { index: 1 },
         }
     );
-    let unsorted = [at(1), at(5), at(3)];
+    let unsorted = [event_at(1), event_at(5), event_at(3)];
     let mut views = tutti_graph_node::PortViews::<f32>::new();
     views.push_event_input(&unsorted).unwrap();
-    let refused = Io::new(&mut views, Samples::new(8), origin()).unwrap_err();
+    let refused = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap_err();
     assert!(matches!(
         refused,
         IoError::Events {
@@ -454,7 +449,7 @@ fn one_audio_port_at_a_time_reads_and_writes_that_port_and_push_at_places_an_eve
     let mut planes = rig.audio_input_mut(input);
     planes.plane_mut(0)[..4].copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
     planes.plane_mut(1)[..4].copy_from_slice(&[-1.0, -2.0, -3.0, -4.0]);
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     let heard = rig.audio_output(output);
     assert_eq!(heard.plane(0), &[1.0, 2.0, 3.0, 4.0]);
     assert_eq!(heard.plane(1), &[-1.0, -2.0, -3.0, -4.0]);

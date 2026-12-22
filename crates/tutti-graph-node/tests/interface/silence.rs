@@ -11,7 +11,7 @@ use tutti_graph_node::{
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-fn at_zero() -> OutputFrame {
+fn output_frame_zero() -> OutputFrame {
     OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),
@@ -36,7 +36,7 @@ fn io_reads_the_silence_of_each_input_as_the_renderer_gave_it() {
     d.audio_in_place(ChannelMap::MONO);
     let [first, second]: [AudioInput; 2] = d.audio_inputs().indices().unwrap();
     let [port]: [AudioInPlace; 1] = d.audio_in_places().indices().unwrap();
-    let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
+    let mut io = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap();
     assert!(io.audio_input_is_silent(first));
     assert!(!io.audio_input_is_silent(second));
     assert!(io.audio_in_place_is_silent(port));
@@ -90,14 +90,14 @@ fn the_inputs_view_of_audio_reads_the_flag_the_rig_marked_and_the_one_io_reads()
         let out = rig.audio_output(output);
         [out.plane(0)[0], out.plane(1)[0]]
     };
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert_eq!(flags(&rig), [0.0, 0.0], "no input is marked");
     rig.silence_audio_input(second);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert_eq!(flags(&rig), [0.0, 1.0], "the mark names the second input");
     rig.silence_audio_input(first);
-    rig.run(frames, at_zero()).unwrap();
-    assert_eq!(flags(&rig), [1.0, 0.0], "the mark ended with the run");
+    rig.run(frames, output_frame_zero()).unwrap();
+    assert_eq!(flags(&rig), [1.0, 0.0], "the mark ended with the call");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn the_inputs_view_refuses_a_port_the_node_lacks() {
     let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
     let other = d.audio_input(ChannelMap::MONO);
-    let mut io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
+    let mut io = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap();
     let (inputs, _) = io.audio();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inputs.is_silent(other)))
         .unwrap_err();
@@ -153,7 +153,7 @@ fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
             config(RenderMode::Realtime),
         )
         .unwrap();
-        rig.run(Samples::new(8), at_zero()).unwrap();
+        rig.run(Samples::new(8), output_frame_zero()).unwrap();
         assert!(rig.audio_output_is_silent(marked));
         assert!(!rig.audio_output_is_silent(written));
         assert_eq!(rig.has_reported_idle(), idle);
@@ -176,7 +176,7 @@ fn a_port_index_out_of_range_for_silence_panics_by_name() {
     views.push_event_output(&mut slots, &mut state).unwrap();
     let mut d = Declaration::new();
     let port = d.audio_input(ChannelMap::MONO);
-    let io = Io::new(&mut views, Samples::new(8), at_zero()).unwrap();
+    let io = Io::new(&mut views, Samples::new(8), output_frame_zero()).unwrap();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         io.audio_input_is_silent(port)
     }))
@@ -262,7 +262,7 @@ fn the_rig_marks_an_input_and_an_in_place_port_silent_for_one_run_and_zeroes_the
     let (mut rig, input, in_place, output, _) = probe_rig(false);
     let frames = Samples::new(4);
     fill(&mut rig, input, in_place);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     let out = rig.audio_output(output);
     assert_eq!(
         [
@@ -276,7 +276,7 @@ fn the_rig_marks_an_input_and_an_in_place_port_silent_for_one_run_and_zeroes_the
     fill(&mut rig, input, in_place);
     rig.silence_audio_input(input);
     rig.silence_audio_in_place(in_place);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     let out = rig.audio_output(output);
     assert_eq!(
         [
@@ -287,9 +287,9 @@ fn the_rig_marks_an_input_and_an_in_place_port_silent_for_one_run_and_zeroes_the
         ],
         [1.0, 0.0, 1.0, 0.0]
     );
-    // The mark ended with the run.
+    // The mark ended with the call.
     fill(&mut rig, input, in_place);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     let out = rig.audio_output(output);
     assert_eq!([out.plane(0)[0], out.plane(2)[0]], [0.0, 0.0]);
 }
@@ -299,7 +299,7 @@ fn the_rig_marks_one_port_without_marking_the_other() {
     let (mut rig, input, in_place, output, _) = probe_rig(false);
     fill(&mut rig, input, in_place);
     rig.silence_audio_input(input);
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     let out = rig.audio_output(output);
     assert_eq!(
         [
@@ -321,7 +321,7 @@ fn an_idle_node_with_every_input_marked_silent_is_skipped_only_when_the_rig_hono
         let run = |rig: &mut NodeRig<f32>| {
             rig.silence_audio_input(input);
             rig.silence_audio_in_place(in_place);
-            rig.run(frames, at_zero()).unwrap();
+            rig.run(frames, output_frame_zero()).unwrap();
         };
         // The first call is made: the node has not reported idle yet.
         run(&mut rig);
@@ -348,18 +348,18 @@ fn a_skipped_node_is_called_again_when_an_input_or_an_in_place_port_has_sound() 
     for _ in 0..2 {
         rig.silence_audio_input(input);
         rig.silence_audio_in_place(in_place);
-        rig.run(frames, at_zero()).unwrap();
+        rig.run(frames, output_frame_zero()).unwrap();
     }
     assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 1);
     // The input has sound.
     rig.silence_audio_in_place(in_place);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 2);
     // The in-place port has sound.
     rig.silence_audio_input(input);
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
@@ -398,15 +398,15 @@ fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
     rig.honour_idle(true);
     for _ in 0..2 {
         rig.silence_audio_input(input);
-        rig.run(Samples::new(4), at_zero()).unwrap();
+        rig.run(Samples::new(4), output_frame_zero()).unwrap();
         assert!(!rig.is_skipped());
     }
     assert_eq!(calls(&counter), 2);
     quiet.store(true, std::sync::atomic::Ordering::Relaxed);
     rig.silence_audio_input(input);
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     rig.silence_audio_input(input);
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
@@ -433,15 +433,15 @@ fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
         offset: Samples::ZERO,
         value: Ump::default(),
     };
-    rig.run(frames, at_zero()).unwrap();
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 1);
     rig.event_input_mut(inbox)
         .events_mut(frames)
         .push(event())
         .unwrap();
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 2);
     rig.event_input_mut(inbox).clear();
@@ -449,7 +449,7 @@ fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
         .events_mut(frames)
         .push(event())
         .unwrap();
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
@@ -469,7 +469,7 @@ fn an_output_the_node_marked_silent_and_left_unwritten_reads_as_zeros_and_is_fin
     let out = d.audio_output(ChannelMap::MONO);
     let mut rig =
         NodeRig::<f32>::new(d, Box::new(MarksOnly(out)), config(RenderMode::Realtime)).unwrap();
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     assert!(rig.audio_output_is_silent(out));
     assert_eq!(rig.audio_output(out).plane(0), &[0.0; 8]);
     assert!(rig.has_finite_outputs());
@@ -519,7 +519,7 @@ fn waking(
 fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
     let (mut rig, out, wakes) = waking(false);
     let run = |rig: &mut NodeRig<f32>| {
-        rig.run(Samples::new(4), at_zero()).unwrap();
+        rig.run(Samples::new(4), output_frame_zero()).unwrap();
         (rig.is_skipped(), rig.audio_output(out).plane(0)[0])
     };
     assert_eq!(run(&mut rig), (false, 1.0));
@@ -531,9 +531,9 @@ fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
 #[test]
 fn a_panic_in_wakes_fuses_the_node_in_the_rig() {
     let (mut rig, out, _) = waking(true);
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     for _ in 0..2 {
-        rig.run(Samples::new(4), at_zero()).unwrap();
+        rig.run(Samples::new(4), output_frame_zero()).unwrap();
         assert_eq!(rig.panic_message(), Some("wakes"));
         assert_eq!(rig.audio_output(out).plane(0)[0], 0.0);
     }

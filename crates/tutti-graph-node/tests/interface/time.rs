@@ -36,16 +36,16 @@ fn recorder(with_output: bool, latency: usize) -> (NodeRig<f32>, Arc<AtomicU64>)
     (rig, cell)
 }
 
-/// The frame a node of arrival `arrival` records for block start `f` and alignment `alignment`.
+/// The frame a node of arrival `arrival` records for block start `block_start` and alignment `alignment`.
 fn recorded(
     rig: &mut NodeRig<f32>,
     cell: &AtomicU64,
-    f: u64,
+    block_start: u64,
     alignment: usize,
     arrival: usize,
 ) -> u64 {
     let output = OutputFrame::new(
-        Frame::new(f),
+        Frame::new(block_start),
         Alignment::new(Samples::new(alignment)),
         Arrival::new(Samples::new(arrival)),
     );

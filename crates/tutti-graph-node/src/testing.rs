@@ -5,12 +5,12 @@
 //! a [`Fuse`]; a panic silences the outputs and counts one fault, and the node
 //! is skipped from then on. It is built on the public API of this crate only.
 //!
-//! A test marks an audio input or an in-place port silent for the next run
+//! A test marks an audio input or an in-place port silent for the next call
 //! ([`silence_audio_input`](NodeRig::silence_audio_input), [`silence_audio_in_place`](NodeRig::silence_audio_in_place)):
 //! the rig zeroes its buffer and the node reads it as silent through [`Io`]. With
-//! [`honour_idle`](NodeRig::honour_idle) on, a run is skipped as the renderer skips a call: the node
+//! [`honour_idle`](NodeRig::honour_idle) on, a call is skipped as the renderer skips a call: the node
 //! reported idle in its last call, every audio input and in-place port is marked silent, no event
-//! arrives and the node's [`wakes`](Processor::wakes) answers `false`. A skipped run does not call
+//! arrives and the node's [`wakes`](Processor::wakes) answers `false`. A skipped node gets no call to
 //! `process`, leaves its outputs silent and is reported by [`is_skipped`](NodeRig::is_skipped). With it
 //! off the node is called every block.
 //!
@@ -147,7 +147,7 @@ pub struct NodeRig<F: Float> {
     /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     idle: bool,
-    /// Whether the next run sees each audio input and in-place audio port as silent.
+    /// Whether the next call sees each audio input and in-place audio port as silent.
     silent_inputs: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     silent_in_place: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     honour_idle: bool,
@@ -179,7 +179,7 @@ fn ring(rate: Rate, window: tutti_buffers::MaxBlock) -> RateLimiter {
 }
 
 /// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
-fn buffer_of<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
+fn silent_buffer<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
         PlanesBuf::new(channels)
     } else {
@@ -212,17 +212,17 @@ impl<F: Float> NodeRig<F> {
         let audio_inputs = declaration
             .audio_inputs()
             .iter()
-            .map(|(_, map)| buffer_of(map.channels(), longest))
+            .map(|(_, map)| silent_buffer(map.channels(), longest))
             .collect();
         let audio_outputs = declaration
             .audio_outputs()
             .iter()
-            .map(|(_, map)| buffer_of(map.channels(), longest))
+            .map(|(_, map)| silent_buffer(map.channels(), longest))
             .collect();
         let audio_in_place = declaration
             .audio_in_places()
             .iter()
-            .map(|(_, map)| buffer_of(map.channels(), longest))
+            .map(|(_, map)| silent_buffer(map.channels(), longest))
             .collect();
         let input_rate = Rate::new(longest.get() as u64);
         let event_inputs = declaration
@@ -321,9 +321,9 @@ impl<F: Float> NodeRig<F> {
         self.audio_inputs[port.position()].as_planes_mut()
     }
 
-    /// Marks audio input `port` silent for the next [`run`](Self::run), which zeroes its buffer: the
+    /// Marks audio input `port` silent for the next [`run`](Self::run) call, which zeroes its buffer: the
     /// node reads zeros and [`Io::audio_input_is_silent`] is true, as for a silent value in the
-    /// renderer. The mark ends with the run.
+    /// renderer. The mark ends with that call.
     ///
     /// # Panics
     ///
@@ -332,9 +332,9 @@ impl<F: Float> NodeRig<F> {
         self.silent_inputs[port.position()] = true;
     }
 
-    /// Marks in-place audio port `port` silent for the next [`run`](Self::run), which zeroes its
+    /// Marks in-place audio port `port` silent for the next [`run`](Self::run) call, which zeroes its
     /// buffer: [`Io::audio_in_place_is_silent`] is true and the node finds zeros in it. The mark ends
-    /// with the run.
+    /// with that call.
     ///
     /// # Panics
     ///
@@ -473,14 +473,14 @@ impl<F: Float> NodeRig<F> {
         let silent_in_place = self.silent_in_place.clone();
         self.silent_inputs.iter_mut().for_each(|s| *s = false);
         self.silent_in_place.iter_mut().for_each(|s| *s = false);
-        for (buf, _) in self
+        for (buffer, _) in self
             .audio_inputs
             .iter_mut()
             .zip(&silent_inputs)
             .chain(self.audio_in_place.iter_mut().zip(&silent_in_place))
-            .filter(|(buf, silent)| **silent && buf.channels() != ChannelCount::EMPTY)
+            .filter(|(buffer, silent)| **silent && buffer.channels() != ChannelCount::EMPTY)
         {
-            buf.as_planes_mut().silence();
+            buffer.as_planes_mut().silence();
         }
         self.skipped = self.honour_idle
             && self.idle
@@ -517,36 +517,36 @@ impl<F: Float> NodeRig<F> {
             ..
         } = self;
         let mut views = PortViews::new();
-        for (buf, &silent) in audio_inputs.iter().zip(&silent_inputs) {
+        for (buffer, &silent) in audio_inputs.iter().zip(&silent_inputs) {
             views
-                .push_audio_input(buf.as_planes(), silent)
+                .push_audio_input(buffer.as_planes(), silent)
                 .expect("the declaration bounds the ports");
         }
-        for buf in audio_outputs.iter_mut() {
+        for buffer in audio_outputs.iter_mut() {
             views
-                .push_audio_output(buf.as_planes_mut())
+                .push_audio_output(buffer.as_planes_mut())
                 .expect("the declaration bounds the ports");
         }
-        for buf in event_inputs.iter() {
+        for buffer in event_inputs.iter() {
             views
-                .push_event_input(buf.stored())
+                .push_event_input(buffer.stored())
                 .expect("the declaration bounds the ports");
         }
-        for (buf, state) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
-            state.set_len(buf.len);
+        for (buffer, state) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
+            state.set_len(buffer.len);
             views
-                .push_event_output(&mut buf.slots, state)
+                .push_event_output(&mut buffer.slots, state)
                 .expect("the declaration bounds the ports");
         }
-        for (buf, &silent) in audio_in_place.iter_mut().zip(&silent_in_place) {
+        for (buffer, &silent) in audio_in_place.iter_mut().zip(&silent_in_place) {
             views
-                .push_audio_in_place(buf.as_planes_mut(), silent)
+                .push_audio_in_place(buffer.as_planes_mut(), silent)
                 .expect("the declaration bounds the ports");
         }
-        for (buf, state) in event_in_place.iter_mut().zip(in_place_rates.iter_mut()) {
-            state.set_len(buf.len);
+        for (buffer, state) in event_in_place.iter_mut().zip(in_place_rates.iter_mut()) {
+            state.set_len(buffer.len);
             views
-                .push_event_in_place(&mut buf.slots, state)
+                .push_event_in_place(&mut buffer.slots, state)
                 .expect("the declaration bounds the ports");
         }
         let mut io = Io::new(&mut views, frames, output)?;
@@ -556,11 +556,11 @@ impl<F: Float> NodeRig<F> {
             views.audio_output_silent_flags().collect();
         let idle = views.has_reported_idle();
         drop(views);
-        for (buf, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
-            buf.len = state.len();
+        for (buffer, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
+            buffer.len = state.len();
         }
-        for (buf, state) in self.event_in_place.iter_mut().zip(&self.in_place_rates) {
-            buf.len = state.len();
+        for (buffer, state) in self.event_in_place.iter_mut().zip(&self.in_place_rates) {
+            buffer.len = state.len();
         }
         for (out, _) in self
             .audio_outputs

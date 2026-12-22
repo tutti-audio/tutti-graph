@@ -12,7 +12,7 @@ use tutti_graph_node::{
 };
 use tutti_units::{Frame, Samples};
 
-fn at_zero() -> OutputFrame {
+fn output_frame_zero() -> OutputFrame {
     OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),
@@ -131,8 +131,8 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
         .unwrap();
         let [out] = rig.declaration().audio_outputs().indices().unwrap();
         for block in 1..=3 {
-            rig.run(Samples::new(8), at_zero()).unwrap();
-            bystander.run(Samples::new(8), at_zero()).unwrap();
+            rig.run(Samples::new(8), output_frame_zero()).unwrap();
+            bystander.run(Samples::new(8), output_frame_zero()).unwrap();
             assert!(rig.panic_message().is_some(), "{call:?} block {block}");
             assert_eq!(
                 rig.audio_output(out).plane(0),
@@ -176,8 +176,8 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
         config(RenderMode::Realtime),
     )
     .unwrap();
-    b.run(Samples::new(8), at_zero()).unwrap();
-    a.run(Samples::new(8), at_zero()).unwrap();
+    b.run(Samples::new(8), output_frame_zero()).unwrap();
+    a.run(Samples::new(8), output_frame_zero()).unwrap();
     let [a0, a1] = a.declaration().audio_outputs().indices().unwrap();
     assert!(a.panic_message().is_none());
     assert_eq!(a.audio_output(a0).plane(0), &[0.0; 8]);

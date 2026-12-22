@@ -12,14 +12,14 @@ use tutti_graph_node::{
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-fn at(offset: usize) -> Timed<Ump> {
+fn event_at(offset: usize) -> Timed<Ump> {
     Timed {
         offset: Samples::new(offset),
         value: Ump::default(),
     }
 }
 
-fn at_zero() -> OutputFrame {
+fn output_frame_zero() -> OutputFrame {
     OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),
@@ -44,18 +44,18 @@ impl<F: Float> Processor<F> for Pusher {
         let mut out = io.event_output(self.port);
         *self.entry_len.lock().unwrap() = out.len();
         for &offset in &self.offsets {
-            let answer = match out.push(at(offset)) {
+            let answer = match out.push(event_at(offset)) {
                 Ok(()) => "ok",
                 Err(PushError::PastBlock(back)) => {
-                    assert_eq!(back, at(offset));
+                    assert_eq!(back, event_at(offset));
                     "past block"
                 }
                 Err(PushError::OutOfOrder(back)) => {
-                    assert_eq!(back, at(offset));
+                    assert_eq!(back, event_at(offset));
                     "out of order"
                 }
                 Err(PushError::Full(back)) => {
-                    assert_eq!(back, at(offset));
+                    assert_eq!(back, event_at(offset));
                     "full"
                 }
             };
@@ -81,7 +81,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
         entry_len: entry_len.clone(),
     };
     let mut rig = NodeRig::<f32>::new(d, Box::new(node), config(RenderMode::Realtime)).unwrap();
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     assert_eq!(
         *answers.lock().unwrap(),
         ["ok", "ok", "ok", "ok", "past block", "out of order", "full"]
@@ -90,7 +90,7 @@ fn pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity() {
     assert_eq!(rig.event_output(port).len(), 4);
     // The port is empty on entry to each call.
     assert_eq!(*entry_len.lock().unwrap(), 0);
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     assert_eq!(*entry_len.lock().unwrap(), 0);
 }
 
@@ -107,7 +107,7 @@ fn an_event_that_is_past_the_block_and_out_of_order_is_past_the_block() {
         entry_len: Arc::default(),
     };
     let mut rig = NodeRig::<f32>::new(d, Box::new(node), config(RenderMode::Realtime)).unwrap();
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     assert_eq!(*answers.lock().unwrap(), ["ok", "past block"]);
 }
 
@@ -156,10 +156,10 @@ fn the_events_a_node_reads_are_the_sorted_ones_inside_the_block() {
     {
         let mut inbox = rig.event_input_mut(from).events_mut(frames);
         for offset in [0, 3, 3, 15] {
-            inbox.push(at(offset)).unwrap();
+            inbox.push(event_at(offset)).unwrap();
         }
     }
-    rig.run(frames, at_zero()).unwrap();
+    rig.run(frames, output_frame_zero()).unwrap();
     assert_eq!(*read.lock().unwrap(), [0, 3, 3, 15]);
     let relayed: Vec<usize> = rig
         .event_output(to)
@@ -178,7 +178,7 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
         fn process(&mut self, io: &mut Io<'_, '_, F>) {
             let mut out = io.event_output(self.1);
             for _ in 0..5 {
-                if matches!(out.push(at(0)), Err(PushError::Full(_))) {
+                if matches!(out.push(event_at(0)), Err(PushError::Full(_))) {
                     *self.0.lock().unwrap() += 1;
                 }
             }
@@ -193,6 +193,6 @@ fn a_node_that_counts_its_refusals_owns_the_count() {
         config(RenderMode::Realtime),
     )
     .unwrap();
-    rig.run(Samples::new(4), at_zero()).unwrap();
+    rig.run(Samples::new(4), output_frame_zero()).unwrap();
     assert_eq!(*lost.lock().unwrap(), 3);
 }

@@ -13,7 +13,7 @@ use tutti_graph_node::{
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-fn at(offset: usize) -> Timed<Ump> {
+fn event_at(offset: usize) -> Timed<Ump> {
     Timed {
         offset: Samples::new(offset),
         value: Ump::default(),
@@ -41,10 +41,10 @@ impl<F: Float> Processor<F> for Pusher {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
         let mut out = io.event_output(self.port);
         for &offset in &self.offsets {
-            let answer = match out.push(at(offset)) {
+            let answer = match out.push(event_at(offset)) {
                 Ok(()) => true,
                 Err(PushError::Full(back)) => {
-                    assert_eq!(back, at(offset), "the refused event comes back");
+                    assert_eq!(back, event_at(offset), "the refused event comes back");
                     false
                 }
                 Err(other) => panic!("{other:?}"),
@@ -120,7 +120,7 @@ impl<F: Float> Processor<F> for Adder {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
         let mut events = io.event_in_place(self.port);
         for &offset in &self.offsets {
-            let taken = events.push(at(offset)).is_ok();
+            let taken = events.push(event_at(offset)).is_ok();
             self.taken.lock().unwrap().push(taken);
         }
     }
@@ -143,7 +143,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     {
         let mut events = rig.event_in_place(port).events_mut(Samples::new(64));
         for offset in 0..64 {
-            events.push(at(offset)).unwrap();
+            events.push(event_at(offset)).unwrap();
         }
     }
     rig.run(Samples::new(64), block_at(0)).unwrap();
@@ -169,13 +169,13 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
         .unwrap(),
     );
     state.set_len(1);
-    let mut slots = vec![at(0); 3];
+    let mut slots = vec![event_at(0); 3];
     let mut views = tutti_graph_node::PortViews::<f32>::new();
     views.push_event_in_place(&mut slots, &mut state).unwrap();
     let first = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
     let _ = first.block_frames();
     let mut io = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
     let mut events = io.event_in_place(port);
-    assert!(events.push(at(1)).is_ok());
-    assert!(matches!(events.push(at(2)), Err(PushError::Full(_))));
+    assert!(events.push(event_at(1)).is_ok());
+    assert!(matches!(events.push(event_at(2)), Err(PushError::Full(_))));
 }

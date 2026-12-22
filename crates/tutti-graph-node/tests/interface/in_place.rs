@@ -12,7 +12,7 @@ use tutti_graph_node::{
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-fn at_zero() -> OutputFrame {
+fn output_frame_zero() -> OutputFrame {
     OutputFrame::new(
         Frame::ZERO,
         Alignment::new(Samples::ZERO),
@@ -46,13 +46,17 @@ fn an_in_place_audio_port_holds_the_input_on_entry_and_the_output_after() {
             }
         }
     }
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     let buffer = rig.audio_in_place(port);
     for (channel, plane) in buffer.iter().enumerate() {
         // The call doubled the block's eight frames and left the rest of the buffer as it was.
         for (frame, x) in plane.iter().enumerate() {
-            let held_in = (channel * 100 + frame) as f32;
-            let expected = if frame < 8 { 2.0 * held_in } else { held_in };
+            let input_value = (channel * 100 + frame) as f32;
+            let expected = if frame < 8 {
+                2.0 * input_value
+            } else {
+                input_value
+            };
             assert_eq!(*x, expected, "channel {channel} frame {frame}");
         }
     }
@@ -97,7 +101,7 @@ fn an_in_place_event_port_holds_the_input_events_on_entry_and_the_output_after()
             events.push(event(offset, word)).unwrap();
         }
     }
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     let left: Vec<(usize, u32)> = rig
         .event_in_place(port)
         .events(Samples::new(8))
@@ -130,7 +134,7 @@ fn a_node_that_panics_leaves_its_in_place_ports_silent_and_empty() {
         .events_mut(Samples::new(8))
         .push(event(3, 1))
         .unwrap();
-    rig.run(Samples::new(8), at_zero()).unwrap();
+    rig.run(Samples::new(8), output_frame_zero()).unwrap();
     assert_eq!(rig.panic_message(), Some("a bug in the node"));
     assert!(
         rig.audio_in_place(audio)

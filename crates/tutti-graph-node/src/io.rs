@@ -233,12 +233,12 @@ impl<F: Float> PortViews<'_, F> {
     /// Checks that every view holds a call of `frames` frames (see [`Io::new`]).
     fn check(&self, frames: Samples) -> Result<(), IoError> {
         // A view with no channels holds no frames, whatever the block.
-        let held = |frames_held: Samples, channels: ChannelCount| {
-            (channels != ChannelCount::EMPTY).then_some(frames_held)
+        let counted_frames = |view_frames: Samples, channels: ChannelCount| {
+            (channels != ChannelCount::EMPTY).then_some(view_frames)
         };
         // The first port of a kind whose view holds fewer than `frames`, as the error.
         let short = |kind: PortKind, port: usize, view: (Samples, ChannelCount)| {
-            held(view.0, view.1)
+            counted_frames(view.0, view.1)
                 .filter(|&len| len < frames)
                 .map(|len| IoError::ShortBuffer {
                     kind,

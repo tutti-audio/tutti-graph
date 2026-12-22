@@ -87,7 +87,7 @@ impl RateLimiter {
         let skip = other.len.saturating_sub(self.frames.len());
         self.head = 0;
         self.len = 0;
-        for frame in other.kept().skip(skip) {
+        for frame in other.kept_frames().skip(skip) {
             self.record(frame);
         }
     }
@@ -99,7 +99,7 @@ impl RateLimiter {
     }
 
     /// The frames kept, oldest first.
-    fn kept(&self) -> impl Iterator<Item = u64> + '_ {
+    fn kept_frames(&self) -> impl Iterator<Item = u64> + '_ {
         let slots = self.frames.len().max(1);
         (0..self.len).filter_map(move |i| self.frames.get((self.head + i) % slots).copied())
     }
