@@ -3,7 +3,7 @@
 
 use crate::nodes::{
     Chord, Counter, EventList, Gain, InPlaceGain, KeepFrom, LatencyDelay, Log, Recorder, Transpose,
-    log, note,
+    log, note_on_word,
 };
 use crate::rig::{Rng, audio_sink, audio_source, event_sink, event_source, graph_f64};
 use std::collections::BTreeMap;
@@ -206,7 +206,7 @@ fn random_event_spec(seed: u64) -> EventSpec {
                 .map(|_| {
                     (
                         rng.below(64) as usize,
-                        note(20 + rng.below(80) as u32, 1 + rng.below(100) as u32),
+                        note_on_word(20 + rng.below(80) as u32, 1 + rng.below(100) as u32),
                     )
                 })
                 .collect();
@@ -280,7 +280,7 @@ fn event_model(spec: &EventSpec, n: u64) -> Vec<(usize, u32)> {
 }
 
 /// A committed event graph of `spec` with `workers` workers, its renderer and the log of each recorder.
-fn build_events(
+fn event_graph(
     spec: &EventSpec,
     workers: usize,
 ) -> (Graph<f64>, Renderer<f64>, BTreeMap<u64, Log>) {
@@ -361,7 +361,7 @@ fn random_event_graphs_with_in_place_ports_give_the_modelled_events_on_any_threa
         unshared += usize::from(has_unshared_edit(&spec));
         let mut results: Vec<BTreeMap<u64, Vec<(u64, u32)>>> = Vec::new();
         for workers in WORKERS {
-            let (_graph, mut renderer, logs) = build_events(&spec, workers);
+            let (_graph, mut renderer, logs) = event_graph(&spec, workers);
             for _ in 0..3 {
                 renderer.render(Samples::new(64), |_, _, _| {});
             }

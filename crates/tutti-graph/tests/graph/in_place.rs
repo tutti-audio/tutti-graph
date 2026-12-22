@@ -3,9 +3,9 @@
 
 use crate::nodes::EventSource as EventSourceNode;
 use crate::nodes::{
-    Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated, IdleDelayFx,
+    Calls, Counter, EventAt, EventLatency, EventList, EventToAudio, Gain, Gated, IdleDelayEffect,
     IdleGain, IdleInPlaceGain, IdlePole, IdleSynth, InPlaceGain, KeepFrom, LatencyDelay, Narrow,
-    Recorder, Transpose, log, note,
+    Recorder, Transpose, log, note_on_word,
 };
 use crate::rig::{Bits, audio_wire, event_wire, graph_f64, key, render_bits};
 use assert_no_alloc::assert_no_alloc;
@@ -107,7 +107,11 @@ fn an_audio_in_place_gain_gives_the_same_bits_with_its_input_consumed_and_with_a
 
 /// An event list of three notes.
 fn three_notes() -> Vec<(usize, u32)> {
-    vec![(0, note(60, 100)), (5, note(40, 90)), (9, note(72, 80))]
+    vec![
+        (0, note_on_word(60, 100)),
+        (5, note_on_word(40, 90)),
+        (9, note_on_word(72, 80)),
+    ]
 }
 
 #[test]
@@ -141,7 +145,7 @@ fn an_event_in_place_transposer_gives_the_same_events_with_its_input_consumed_an
     let want: Vec<(u64, u32)> = (0..3u64)
         .flat_map(|block| {
             [(0, 72u32, 100u32), (5, 52, 90), (9, 84, 80)]
-                .map(|(offset, n, v)| (32 * block + offset, note(n, v)))
+                .map(|(offset, n, v)| (32 * block + offset, note_on_word(n, v)))
         })
         .collect();
     assert_eq!(a, want);
@@ -149,7 +153,7 @@ fn an_event_in_place_transposer_gives_the_same_events_with_its_input_consumed_an
     let original: Vec<(u64, u32)> = (0..3u64)
         .flat_map(|block| {
             [(0, 60u32, 100u32), (5, 40, 90), (9, 72, 80)]
-                .map(|(offset, n, v)| (32 * block + offset, note(n, v)))
+                .map(|(offset, n, v)| (32 * block + offset, note_on_word(n, v)))
         })
         .collect();
     assert_eq!(other, original);
@@ -170,10 +174,10 @@ fn a_filter_keeps_the_exact_events_and_a_filter_then_a_transposer_chain_in_one_o
     rig.render(32);
     rig.render(32);
     let want = vec![
-        (0, note(72, 100)),
-        (9, note(84, 80)),
-        (32, note(72, 100)),
-        (41, note(84, 80)),
+        (0, note_on_word(72, 100)),
+        (9, note_on_word(84, 80)),
+        (32, note_on_word(72, 100)),
+        (41, note_on_word(84, 80)),
     ];
     assert_eq!(*seen.lock().unwrap(), want);
 }
@@ -236,7 +240,7 @@ fn an_unwired_audio_in_place_input_reads_silence_and_the_node_that_idles_is_skip
     rig.add(
         1,
         IdleInPlaceGain {
-            g: 2.0,
+            gain: 2.0,
             calls: calls.clone(),
         },
     );
@@ -386,8 +390,11 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delays_and_skipping
     rig.wire(3, 101);
     rig.wire(4, 101);
     // Two event sources merge into a transposer, then a filter, then the recorder, which also hears an event delay.
-    rig.add(5, EventList(vec![(1, note(60, 90)), (30, note(70, 80))]));
-    rig.add(6, EventList(vec![(30, note(50, 70))]));
+    rig.add(
+        5,
+        EventList(vec![(1, note_on_word(60, 90)), (30, note_on_word(70, 80))]),
+    );
+    rig.add(6, EventList(vec![(30, note_on_word(50, 70))]));
     rig.add(7, Transpose(12));
     rig.add(8, KeepFrom(60));
     rig.add(9, Recorder(seen.clone()));
@@ -427,7 +434,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delays_and_skipping
     rig.add(
         302,
         IdleGain {
-            g: 2.0,
+            gain: 2.0,
             work: 0,
             calls: Calls::new(),
             early_out: true,
@@ -445,7 +452,7 @@ fn a_render_allocates_nothing_with_in_place_ports_event_sums_delays_and_skipping
     );
     rig.add(
         304,
-        IdleDelayFx {
+        IdleDelayEffect {
             len: 90,
             calls: Calls::new(),
             reports_idle: true,

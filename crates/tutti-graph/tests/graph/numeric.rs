@@ -13,7 +13,7 @@ const BLOCK: usize = 32;
 
 /// A source that writes `value` on every frame.
 struct Fixed(f64);
-struct FixedP(f64, AudioOutput);
+struct FixedProcessor(f64, AudioOutput);
 impl Node<f64> for Fixed {
     fn prepare(
         &mut self,
@@ -21,10 +21,10 @@ impl Node<f64> for Fixed {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(FixedP(self.0, out))))
+        Ok((d, Box::new(FixedProcessor(self.0, out))))
     }
 }
-impl Processor<f64> for FixedP {
+impl Processor<f64> for FixedProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         outputs.get_mut(self.1).plane_mut(0).fill(self.0);
@@ -33,7 +33,7 @@ impl Processor<f64> for FixedP {
 
 /// A node with two mono outputs, which write `first` and `second` on every frame.
 struct TwoOutputs(f64, f64);
-struct TwoOutputsP(f64, f64, AudioOutput, AudioOutput);
+struct TwoOutputsProcessor(f64, f64, AudioOutput, AudioOutput);
 impl Node<f64> for TwoOutputs {
     fn prepare(
         &mut self,
@@ -42,10 +42,13 @@ impl Node<f64> for TwoOutputs {
         let mut d = Declaration::new();
         let first = d.audio_output(ChannelMap::MONO);
         let second = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(TwoOutputsP(self.0, self.1, first, second))))
+        Ok((
+            d,
+            Box::new(TwoOutputsProcessor(self.0, self.1, first, second)),
+        ))
     }
 }
-impl Processor<f64> for TwoOutputsP {
+impl Processor<f64> for TwoOutputsProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         outputs.get_mut(self.2).plane_mut(0).fill(self.0);
@@ -60,13 +63,13 @@ struct Pattern {
     until: u64,
     after: f64,
 }
-struct PatternP {
+struct PatternProcessor {
     pattern: Pattern,
     n: u64,
     out: AudioOutput,
 }
 impl Pattern {
-    fn at(&self, n: u64) -> f64 {
+    fn value_at(&self, n: u64) -> f64 {
         if n < self.until {
             self.values[(n % self.values.len() as u64) as usize]
         } else {
@@ -86,14 +89,14 @@ impl Node<f64> for Pattern {
             until: self.until,
             after: self.after,
         };
-        Ok((d, Box::new(PatternP { pattern, n: 0, out })))
+        Ok((d, Box::new(PatternProcessor { pattern, n: 0, out })))
     }
 }
-impl Processor<f64> for PatternP {
+impl Processor<f64> for PatternProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         for sample in outputs.get_mut(self.out).plane_mut(0) {
-            *sample = self.pattern.at(self.n);
+            *sample = self.pattern.value_at(self.n);
             self.n += 1;
         }
     }
@@ -121,7 +124,7 @@ fn output(graph: &mut Graph<f64>, n: u64) -> Port<tutti_graph::AudioInput> {
 }
 
 /// Whether `got` is the bits of `want`, or a NaN where `want` is one: a NaN's payload is not a figure.
-fn same(want: f64, got: u64) -> bool {
+fn is_same_bits(want: f64, got: u64) -> bool {
     if want.is_nan() {
         f64::from_bits(got).is_nan()
     } else {
@@ -133,7 +136,7 @@ fn assert_figure(want: impl Fn(u64) -> f64, got: &[u64], context: &str) {
     for (t, &bits) in got.iter().enumerate() {
         let want = want(t as u64);
         assert!(
-            same(want, bits),
+            is_same_bits(want, bits),
             "{context}: frame {t} wants {want:e} ({:#x}), gives {:e} ({bits:#x})",
             want.to_bits(),
             f64::from_bits(bits)
@@ -328,7 +331,7 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         // The patterns end at frame `until + delay` of the output; the rest of the render reads the finite values.
         let frames = (until + delay) as usize + BLOCK * 6;
         let got = render_bits(&mut renderer, frames);
-        let sample = |t: u64| (t >= delay).then(|| (a.at(t - delay), b.at(t - delay)));
+        let sample = |t: u64| (t >= delay).then(|| (a.value_at(t - delay), b.value_at(t - delay)));
         // The figures are the arithmetic of the render's mode: a subnormal operand reads as a zero of
         // its sign and a subnormal result is a zero, so the oracle computes with denormals flushed.
         let flushed = |figure: fn(f64, f64) -> f64| {
@@ -397,7 +400,7 @@ fn a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_fra
                 .map(|k| if k == nan_at { 1.0 } else { k as f64 })
                 .sum();
             let want = if t % 3 == 0 { f64::NAN } else { sum };
-            assert!(same(want, bits), "NaN source {nan_at}, frame {t}");
+            assert!(is_same_bits(want, bits), "NaN source {nan_at}, frame {t}");
         }
     }
 }
@@ -422,7 +425,7 @@ fn a_sum_of_opposite_infinities_is_nan_and_of_one_infinity_and_a_finite_value_is
         graph.commit().unwrap();
         let got = render_bits(&mut renderer, BLOCK);
         assert!(
-            got[&9].iter().all(|&bits| same(want, bits)),
+            got[&9].iter().all(|&bits| is_same_bits(want, bits)),
             "{a:e} + {b:e}"
         );
     }

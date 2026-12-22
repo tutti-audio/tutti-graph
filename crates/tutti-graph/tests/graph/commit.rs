@@ -158,7 +158,7 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
 }
 
 /// A chain of sources and gains whose samples are not round numbers, into the output 99.
-fn busy(graph: &mut Graph<f32>) {
+fn add_busy_nodes(graph: &mut Graph<f32>) {
     let output = graph
         .add_output(NodeKey::new(99), ChannelMap::MONO)
         .unwrap();
@@ -207,7 +207,7 @@ fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
             .max_block(crate::rig::max_block(crate::rig::BLOCK))
             .build()
             .unwrap();
-        busy(&mut graph);
+        add_busy_nodes(&mut graph);
         let first = graph.commit().unwrap();
         let mut heard = render(&mut renderer, BLOCK * 3, 99);
         if rebalance {

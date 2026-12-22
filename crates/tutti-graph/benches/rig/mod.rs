@@ -331,13 +331,13 @@ impl Rig {
             connected: true,
         };
         match shape {
-            Shape::Chain => rig.chain(nodes),
-            Shape::Mixer => rig.mixer(nodes),
-            Shape::Dag => rig.dag(nodes, false),
-            Shape::DagEvents => rig.dag(nodes, true),
-            Shape::Gated => rig.gated(nodes),
-            Shape::EventDelay => rig.event_delay(nodes, false),
-            Shape::EventTaps => rig.event_delay(nodes, true),
+            Shape::Chain => rig.add_chain(nodes),
+            Shape::Mixer => rig.add_mixer(nodes),
+            Shape::Dag => rig.add_dag(nodes, false),
+            Shape::DagEvents => rig.add_dag(nodes, true),
+            Shape::Gated => rig.add_gated(nodes),
+            Shape::EventDelay => rig.add_event_delay(nodes, false),
+            Shape::EventTaps => rig.add_event_delay(nodes, true),
         }
         // A wire in the middle of the graph is the one the edits toggle.
         rig.toggled = rig.wires.len() / 2;
@@ -395,7 +395,7 @@ impl Rig {
         self.wires.push(wire);
     }
 
-    fn chain(&mut self, nodes: usize) {
+    fn add_chain(&mut self, nodes: usize) {
         let output = self.output(OUTPUT_KEY);
         let mut last = self.add(0, Constant(0.5)).audio_out.unwrap();
         for key in 1..nodes as u64 {
@@ -412,7 +412,7 @@ impl Rig {
         self.wire(last, output);
     }
 
-    fn mixer(&mut self, nodes: usize) {
+    fn add_mixer(&mut self, nodes: usize) {
         let output = self.output(OUTPUT_KEY);
         let mix = self.add(
             0,
@@ -428,7 +428,7 @@ impl Rig {
         self.wire(mix.audio_out.unwrap(), output);
     }
 
-    fn gated(&mut self, nodes: usize) {
+    fn add_gated(&mut self, nodes: usize) {
         let output = self.output(OUTPUT_KEY);
         let mix = self.add(
             0,
@@ -458,7 +458,7 @@ impl Rig {
         self.wire(mix.audio_out.unwrap(), output);
     }
 
-    fn event_delay(&mut self, nodes: usize, short_taps: bool) {
+    fn add_event_delay(&mut self, nodes: usize, short_taps: bool) {
         let output = self.output(OUTPUT_KEY);
         let mut key = 0;
         let mut next = || {
@@ -501,7 +501,7 @@ impl Rig {
         }
     }
 
-    fn dag(&mut self, nodes: usize, events: bool) {
+    fn add_dag(&mut self, nodes: usize, events: bool) {
         let mut rng = Rng(SEED);
         let outputs: Vec<_> = (0..OUTPUTS)
             .map(|o| self.output(OUTPUT_KEY + o as u64))

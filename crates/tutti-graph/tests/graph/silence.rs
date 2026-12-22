@@ -4,7 +4,7 @@
 #[cfg(debug_assertions)]
 use crate::nodes::Sloppy;
 use crate::nodes::{
-    AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, IdleDelayFx, IdleGain, IdlePole,
+    AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, IdleDelayEffect, IdleGain, IdlePole,
     IdleSynth, LatencyDelay, NegativeZero, RAMP,
 };
 use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
@@ -357,7 +357,7 @@ mod payoff {
             h.add(
                 200 + i,
                 IdleGain {
-                    g: 0.5,
+                    gain: 0.5,
                     work: 0,
                     calls: effects.clone(),
                     early_out: false,
@@ -542,7 +542,7 @@ mod random {
                 Kind::IdleGain(g) => h.add(
                     at,
                     IdleGain {
-                        g: *g,
+                        gain: *g,
                         work: 0,
                         calls: Calls::new(),
                         early_out: true,
@@ -560,7 +560,7 @@ mod random {
                 ),
                 Kind::IdleDelay(l) => h.add(
                     at,
-                    IdleDelayFx {
+                    IdleDelayEffect {
                         len: *l,
                         calls: Calls::new(),
                         reports_idle,

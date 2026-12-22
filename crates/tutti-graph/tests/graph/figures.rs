@@ -68,7 +68,7 @@ fn a_chain_renders_the_analytic_figure() {
 }
 
 /// 1 -> {2 gain 2, 3 latency 100} -> output 4 (sum); 2 -> output 5.
-fn diamond(graph: &mut Graph<f64>) {
+fn add_diamond(graph: &mut Graph<f64>) {
     add(graph, 1, Counter(1.0));
     add(graph, 2, Gain(2.0));
     add(graph, 3, LatencyDelay(100));
@@ -89,7 +89,7 @@ fn x(t: i64) -> f64 {
 #[test]
 fn latency_is_compensated_across_a_diamond_with_unequal_paths() {
     let (mut graph, mut renderer, _log) = graph_f64(0, 128);
-    diamond(&mut graph);
+    add_diamond(&mut graph);
     graph.commit().unwrap();
     assert_eq!(graph.output_latency().get(), Samples::new(100));
     let (mut sum, mut short) = (Vec::new(), Vec::new());
@@ -160,7 +160,7 @@ fn events_are_compensated_and_carried_across_blocks() {
 #[test]
 fn an_edit_keeps_node_state_and_delay_contents_across_the_swap() {
     let (mut graph, mut renderer, _log) = graph_f64(0, 128);
-    diamond(&mut graph);
+    add_diamond(&mut graph);
     graph.commit().unwrap();
     let before = render_many(&mut renderer, &[100, 37], 4);
     // An unrelated edit: a new output fed by a new gain from the counter.
@@ -182,7 +182,7 @@ fn an_edit_keeps_node_state_and_delay_contents_across_the_swap() {
 #[test]
 fn a_delay_line_of_a_new_length_keeps_every_frame_and_a_new_node_starts_new() {
     let (mut graph, mut renderer, _log) = graph_f64(0, 128);
-    diamond(&mut graph);
+    add_diamond(&mut graph);
     graph.commit().unwrap();
     let t0: usize = 100 + 37;
     let before = render_many(&mut renderer, &[100, 37], 4);
@@ -252,7 +252,7 @@ fn a_panicking_node_goes_silent_and_the_others_keep_rendering() {
 
 /// A wide graph: 8 counters, each through a gain and a latency node of its own length, into two
 /// sums.
-fn wide(graph: &mut Graph<f64>) {
+fn add_wide_graph(graph: &mut Graph<f64>) {
     add_output(graph, 900);
     add_output(graph, 901);
     for i in 0..8u64 {
@@ -273,7 +273,7 @@ fn wide(graph: &mut Graph<f64>) {
 fn single_thread_and_pool_renders_are_bit_identical() {
     let render_with = |workers| {
         let (mut graph, mut renderer, _log) = graph_f64(workers, 128);
-        wide(&mut graph);
+        add_wide_graph(&mut graph);
         graph.commit().unwrap();
         let sizes: Vec<usize> = SIZES.iter().cycle().take(40).copied().collect();
         (

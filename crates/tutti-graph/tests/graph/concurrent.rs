@@ -90,7 +90,7 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
     for (frame, value) in seen.iter().enumerate() {
         assert_eq!(*value, 2.0 * (frame as f64 + 1.0), "frame {frame}");
     }
-    // Each counter the churn output heard starts at 3 and steps by 3: one run for each round, each at least one block long
+    // Each counter the churn output heard starts at 3 and steps by 3: one span for each round, each at least one block long
     // because a commit waits for a block to be rendered since the last, with zeros only before the first and after the
     // last.
     let first = churn.iter().position(|v| *v != 0.0).unwrap();
@@ -101,15 +101,15 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
         .filter(|&i| sounding[i] == 3.0)
         .collect();
     starts.push(sounding.len());
-    let runs: Vec<&[f64]> = starts.windows(2).map(|w| &sounding[w[0]..w[1]]).collect();
-    assert_eq!(runs.len(), ROUNDS);
-    for (round, run) in runs.iter().enumerate() {
+    let spans: Vec<&[f64]> = starts.windows(2).map(|w| &sounding[w[0]..w[1]]).collect();
+    assert_eq!(spans.len(), ROUNDS);
+    for (round, span) in spans.iter().enumerate() {
         assert!(
-            run.len() >= 64,
+            span.len() >= 64,
             "round {round} sounded {} frames",
-            run.len()
+            span.len()
         );
-        for (frame, value) in run.iter().enumerate() {
+        for (frame, value) in span.iter().enumerate() {
             assert_eq!(
                 *value,
                 3.0 * (frame as f64 + 1.0),

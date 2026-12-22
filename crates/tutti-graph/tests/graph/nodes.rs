@@ -7,7 +7,7 @@ use tutti_graph::{
 
 /// Source: `scale * (n + 1)` where `n` counts frames rendered by this processor (state).
 pub(crate) struct Counter(pub(crate) f64);
-struct CounterP {
+struct CounterProcessor {
     scale: f64,
     n: u64,
     out: AudioOutput,
@@ -21,7 +21,7 @@ impl Node<f64> for Counter {
         let out = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(CounterP {
+            Box::new(CounterProcessor {
                 scale: self.0,
                 n: 0,
                 out,
@@ -29,11 +29,11 @@ impl Node<f64> for Counter {
         ))
     }
 }
-impl Processor<f64> for CounterP {
+impl Processor<f64> for CounterProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
-        let mut o = outputs.get_mut(self.out);
-        for x in o.plane_mut(0) {
+        let mut output = outputs.get_mut(self.out);
+        for x in output.plane_mut(0) {
             self.n += 1;
             *x = self.scale * self.n as f64;
         }
@@ -42,7 +42,7 @@ impl Processor<f64> for CounterP {
 
 /// Source: writes `output_frame() + i` into every sample.
 pub(crate) struct FrameStamp;
-struct FrameStampP(AudioOutput);
+struct FrameStampProcessor(AudioOutput);
 impl Node<f64> for FrameStamp {
     fn prepare(
         &mut self,
@@ -50,15 +50,15 @@ impl Node<f64> for FrameStamp {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(FrameStampP(out))))
+        Ok((d, Box::new(FrameStampProcessor(out))))
     }
 }
-impl Processor<f64> for FrameStampP {
+impl Processor<f64> for FrameStampProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let f = io.output_frame().get() as f64;
         let (_, mut outputs) = io.audio();
-        let mut o = outputs.get_mut(self.0);
-        for (i, x) in o.plane_mut(0).iter_mut().enumerate() {
+        let mut output = outputs.get_mut(self.0);
+        for (i, x) in output.plane_mut(0).iter_mut().enumerate() {
             *x = f + i as f64;
         }
     }
@@ -66,10 +66,10 @@ impl Processor<f64> for FrameStampP {
 
 /// `y = g * x`, no latency.
 pub(crate) struct Gain(pub(crate) f64);
-struct GainP {
-    g: f64,
-    i: AudioInput,
-    o: AudioOutput,
+struct GainProcessor {
+    gain: f64,
+    input: AudioInput,
+    output: AudioOutput,
 }
 impl Node<f64> for Gain {
     fn prepare(
@@ -77,28 +77,35 @@ impl Node<f64> for Gain {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(GainP { g: self.0, i, o })))
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
+        Ok((
+            d,
+            Box::new(GainProcessor {
+                gain: self.0,
+                input,
+                output,
+            }),
+        ))
     }
 }
-impl Processor<f64> for GainP {
+impl Processor<f64> for GainProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
-            *y = self.g * *x;
+            *y = self.gain * *x;
         }
     }
 }
 
 /// Delays by exactly `l` frames and states latency `l`.
 pub(crate) struct LatencyDelay(pub(crate) usize);
-struct LatencyP {
+struct LatencyProcessor {
     ring: Vec<f64>,
-    pos: usize,
-    i: AudioInput,
-    o: AudioOutput,
+    position: usize,
+    input: AudioInput,
+    output: AudioOutput,
 }
 impl Node<f64> for LatencyDelay {
     fn prepare(
@@ -107,39 +114,39 @@ impl Node<f64> for LatencyDelay {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         d.set_latency(Latency::new(Samples::new(self.0)).unwrap());
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(LatencyP {
+            Box::new(LatencyProcessor {
                 ring: vec![0.0; self.0],
-                pos: 0,
-                i,
-                o,
+                position: 0,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for LatencyP {
+impl Processor<f64> for LatencyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         let len = self.ring.len();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
-            *y = self.ring[self.pos];
-            self.ring[self.pos] = *x;
-            self.pos = (self.pos + 1) % len;
+            *y = self.ring[self.position];
+            self.ring[self.position] = *x;
+            self.position = (self.position + 1) % len;
         }
     }
 }
 
 /// A node that panics on its `n`th call (0-based) and passes its input before that.
 pub(crate) struct PanicAt(pub(crate) u32);
-struct PanicP {
+struct PanicProcessor {
     at: u32,
     calls: u32,
-    i: AudioInput,
-    o: AudioOutput,
+    input: AudioInput,
+    output: AudioOutput,
 }
 impl Node<f64> for PanicAt {
     fn prepare(
@@ -147,22 +154,22 @@ impl Node<f64> for PanicAt {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(PanicP {
+            Box::new(PanicProcessor {
                 at: self.0,
                 calls: 0,
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for PanicP {
+impl Processor<f64> for PanicProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
             *y = *x;
@@ -174,16 +181,16 @@ impl Processor<f64> for PanicP {
     }
 }
 
-pub(crate) fn tagged(tag: u32) -> Ump {
+pub(crate) fn tagged_note_on(tag: u32) -> Ump {
     Ump::from_words(&[0x2090_0000 | (tag & 0xffff)]).unwrap()
 }
 
 /// Emits one event at `offset` in every block that has the frame.
 pub(crate) struct EventSource(pub(crate) usize);
-struct EventSourceP {
+struct EventSourceProcessor {
     offset: usize,
     block: u32,
-    o: EventOutput,
+    output: EventOutput,
 }
 impl Node<f64> for EventSource {
     fn prepare(
@@ -191,25 +198,25 @@ impl Node<f64> for EventSource {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.event_output(FixedRate::new(8).unwrap());
+        let output = d.event_output(FixedRate::new(8).unwrap());
         Ok((
             d,
-            Box::new(EventSourceP {
+            Box::new(EventSourceProcessor {
                 offset: self.0,
                 block: 0,
-                o,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for EventSourceP {
+impl Processor<f64> for EventSourceProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let frames = io.block_frames().get();
         self.block += 1;
         if self.offset < frames {
-            let _ = io.event_output(self.o).push(Timed {
+            let _ = io.event_output(self.output).push(Timed {
                 offset: Samples::new(self.offset),
-                value: tagged(self.block),
+                value: tagged_note_on(self.block),
             });
         }
     }
@@ -217,11 +224,11 @@ impl Processor<f64> for EventSourceP {
 
 /// Passes events through, `l` frames later; states latency `l`. Its output's rate is its input's.
 pub(crate) struct EventLatency(pub(crate) usize);
-struct EventLatencyP {
-    l: usize,
+struct EventLatencyProcessor {
+    latency: usize,
     pending: Vec<Timed<Ump>>,
-    i: EventInput,
-    o: EventOutput,
+    input: EventInput,
+    output: EventOutput,
 }
 impl Node<f64> for EventLatency {
     fn prepare(
@@ -230,32 +237,32 @@ impl Node<f64> for EventLatency {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         d.set_latency(Latency::new(Samples::new(self.0)).unwrap());
-        let i = d.event_input();
+        let input = d.event_input();
         // It passes every event on, so its rate is its input's.
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, 1));
+        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
         Ok((
             d,
-            Box::new(EventLatencyP {
-                l: self.0,
+            Box::new(EventLatencyProcessor {
+                latency: self.0,
                 pending: Vec::with_capacity(64),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for EventLatencyP {
+impl Processor<f64> for EventLatencyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let n = io.block_frames().get();
         let arriving: Vec<Timed<Ump>> = Vec::new();
         let _ = arriving;
-        for e in io.event_input(self.i).iter() {
+        for e in io.event_input(self.input).iter() {
             self.pending.push(Timed {
-                offset: Samples::new(e.offset.get() + self.l),
+                offset: Samples::new(e.offset.get() + self.latency),
                 value: *e.value,
             });
         }
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         let ready = self
             .pending
             .iter()
@@ -273,9 +280,9 @@ impl Processor<f64> for EventLatencyP {
 
 /// Event input to audio output: a 1.0 impulse at each event's offset (summed), else 0.
 pub(crate) struct EventToAudio;
-struct EventToAudioP {
-    i: EventInput,
-    o: AudioOutput,
+struct EventToAudioProcessor {
+    input: EventInput,
+    output: AudioOutput,
 }
 impl Node<f64> for EventToAudio {
     fn prepare(
@@ -283,29 +290,29 @@ impl Node<f64> for EventToAudio {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
-        let o = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(EventToAudioP { i, o })))
+        let input = d.event_input();
+        let output = d.audio_output(ChannelMap::MONO);
+        Ok((d, Box::new(EventToAudioProcessor { input, output })))
     }
 }
-impl Processor<f64> for EventToAudioP {
+impl Processor<f64> for EventToAudioProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         {
             let (_, mut outputs) = io.audio();
-            outputs.get_mut(self.o).plane_mut(0).fill(0.0);
+            outputs.get_mut(self.output).plane_mut(0).fill(0.0);
         }
         let offsets: [usize; 16] = {
             let mut a = [usize::MAX; 16];
-            for (k, e) in io.event_input(self.i).iter().take(16).enumerate() {
+            for (k, e) in io.event_input(self.input).iter().take(16).enumerate() {
                 a[k] = e.offset.get();
             }
             a
         };
         let (_, mut outputs) = io.audio();
-        let mut o = outputs.get_mut(self.o);
+        let mut output = outputs.get_mut(self.output);
         for off in offsets {
             if off != usize::MAX {
-                o.plane_mut(0)[off] += 1.0;
+                output.plane_mut(0)[off] += 1.0;
             }
         }
     }
@@ -321,18 +328,18 @@ const MEETING_TURNS: usize = 10_000_000;
 /// A source that records the thread that runs it, then yields until two distinct threads have run tasks of the same
 /// shared set, so a block finishes only if another thread joins it.
 pub(crate) struct Meeting(pub(crate) Threads);
-struct MeetingP(Threads, AudioOutput);
+struct MeetingProcessor(Threads, AudioOutput);
 impl Node<f64> for Meeting {
     fn prepare(
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(MeetingP(self.0.clone(), o))))
+        let output = d.audio_output(ChannelMap::MONO);
+        Ok((d, Box::new(MeetingProcessor(self.0.clone(), output))))
     }
 }
-impl Processor<f64> for MeetingP {
+impl Processor<f64> for MeetingProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.0.lock().unwrap().insert(std::thread::current().id());
         for _ in 0..MEETING_TURNS {
@@ -341,8 +348,8 @@ impl Processor<f64> for MeetingP {
             }
             std::thread::yield_now();
         }
-        let (_, mut o) = io.audio();
-        o.get_mut(self.1).plane_mut(0).fill(1.0);
+        let (_, mut output) = io.audio();
+        output.get_mut(self.1).plane_mut(0).fill(1.0);
     }
 }
 
@@ -351,7 +358,7 @@ impl Processor<f64> for MeetingP {
 #[cfg(debug_assertions)]
 pub(crate) struct Sloppy;
 #[cfg(debug_assertions)]
-struct SloppyP {
+struct SloppyProcessor {
     out: AudioOutput,
 }
 #[cfg(debug_assertions)]
@@ -362,11 +369,11 @@ impl Node<f64> for Sloppy {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(SloppyP { out })))
+        Ok((d, Box::new(SloppyProcessor { out })))
     }
 }
 #[cfg(debug_assertions)]
-impl Processor<f64> for SloppyP {
+impl Processor<f64> for SloppyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         let mut out = outputs.get_mut(self.out);
@@ -403,7 +410,7 @@ pub(crate) struct Gated {
     pub(crate) pattern: u64,
     pub(crate) calls: Calls,
 }
-struct GatedP {
+struct GatedProcessor {
     scale: f64,
     pattern: u64,
     block: u64,
@@ -419,7 +426,7 @@ impl Node<f64> for Gated {
         let out = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(GatedP {
+            Box::new(GatedProcessor {
                 scale: self.scale,
                 pattern: self.pattern,
                 block: 0,
@@ -429,7 +436,7 @@ impl Node<f64> for Gated {
         ))
     }
 }
-impl Processor<f64> for GatedP {
+impl Processor<f64> for GatedProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         let on = (self.pattern >> (self.block % 64)) & 1 == 1;
@@ -453,7 +460,7 @@ impl Processor<f64> for GatedP {
 
 /// Source that writes `-0.0` in every sample.
 pub(crate) struct NegativeZero;
-struct NegativeZeroP(AudioOutput);
+struct NegativeZeroProcessor(AudioOutput);
 impl Node<f64> for NegativeZero {
     fn prepare(
         &mut self,
@@ -461,10 +468,10 @@ impl Node<f64> for NegativeZero {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(NegativeZeroP(out))))
+        Ok((d, Box::new(NegativeZeroProcessor(out))))
     }
 }
-impl Processor<f64> for NegativeZeroP {
+impl Processor<f64> for NegativeZeroProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         outputs.get_mut(self.0).plane_mut(0).fill(-0.0);
@@ -473,7 +480,7 @@ impl Processor<f64> for NegativeZeroP {
 
 /// Source that marks its output silent in every block and writes nothing.
 pub(crate) struct AlwaysSilent(pub(crate) Calls);
-struct AlwaysSilentP(AudioOutput, Calls);
+struct AlwaysSilentProcessor(AudioOutput, Calls);
 impl Node<f64> for AlwaysSilent {
     fn prepare(
         &mut self,
@@ -481,10 +488,10 @@ impl Node<f64> for AlwaysSilent {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(AlwaysSilentP(out, self.0.clone()))))
+        Ok((d, Box::new(AlwaysSilentProcessor(out, self.0.clone()))))
     }
 }
-impl Processor<f64> for AlwaysSilentP {
+impl Processor<f64> for AlwaysSilentProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.1.bump();
         io.silence_audio_output(self.0);
@@ -496,7 +503,7 @@ pub(crate) struct CountedSource {
     pub(crate) scale: f64,
     pub(crate) calls: Calls,
 }
-struct CountedSourceP(f64, Calls, AudioOutput);
+struct CountedSourceProcessor(f64, Calls, AudioOutput);
 impl Node<f64> for CountedSource {
     fn prepare(
         &mut self,
@@ -506,11 +513,11 @@ impl Node<f64> for CountedSource {
         let out = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(CountedSourceP(self.scale, self.calls.clone(), out)),
+            Box::new(CountedSourceProcessor(self.scale, self.calls.clone(), out)),
         ))
     }
 }
-impl Processor<f64> for CountedSourceP {
+impl Processor<f64> for CountedSourceProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.1.bump();
         let f = io.output_frame().get() as f64;
@@ -524,7 +531,7 @@ impl Processor<f64> for CountedSourceP {
 /// `y = g * x`, silent in and silent out: with a silent input it marks its output silent, writes nothing and reports idle.
 /// `work` extra multiply-adds a sample stand for a heavy effect.
 pub(crate) struct IdleGain {
-    pub(crate) g: f64,
+    pub(crate) gain: f64,
     pub(crate) work: usize,
     pub(crate) calls: Calls,
     /// Whether a silent input is answered at once (marked output, no work). A node that is not told, or ignores what it is
@@ -533,14 +540,14 @@ pub(crate) struct IdleGain {
     /// Whether the node tells the graph it idles. A node that never does is called in every block, and renders the same bits.
     pub(crate) reports_idle: bool,
 }
-struct IdleGainP {
-    g: f64,
+struct IdleGainProcessor {
+    gain: f64,
     work: usize,
     early_out: bool,
     reports_idle: bool,
     calls: Calls,
-    i: AudioInput,
-    o: AudioOutput,
+    input: AudioInput,
+    output: AudioOutput,
 }
 impl Node<f64> for IdleGain {
     fn prepare(
@@ -548,43 +555,43 @@ impl Node<f64> for IdleGain {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(IdleGainP {
-                g: self.g,
+            Box::new(IdleGainProcessor {
+                gain: self.gain,
                 work: self.work,
                 early_out: self.early_out,
                 reports_idle: self.reports_idle,
                 calls: self.calls.clone(),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for IdleGainP {
+impl Processor<f64> for IdleGainProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
-        let silent = io.audio_input_is_silent(self.i);
+        let silent = io.audio_input_is_silent(self.input);
         if silent && self.early_out {
-            io.silence_audio_output(self.o);
+            io.silence_audio_output(self.output);
             if self.reports_idle {
                 io.report_idle();
             }
             return;
         }
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
-            let mut acc = *x;
+            let mut accumulator = *x;
             for _ in 0..self.work {
-                acc = std::hint::black_box(acc * 0.999_999 + 1e-9);
+                accumulator = std::hint::black_box(accumulator * 0.999_999 + 1e-9);
             }
             // `work` only costs time: the result is `g * x` exactly
-            let _ = acc;
-            *y = self.g * *x;
+            let _ = accumulator;
+            *y = self.gain * *x;
         }
         if silent && self.reports_idle {
             io.report_idle();
@@ -600,14 +607,14 @@ pub(crate) struct IdlePole {
     /// Whether the node tells the graph it idles.
     pub(crate) reports_idle: bool,
 }
-struct IdlePoleP {
+struct IdlePoleProcessor {
     a: f64,
     b: f64,
     z: f64,
     reports_idle: bool,
     calls: Calls,
-    i: AudioInput,
-    o: AudioOutput,
+    input: AudioInput,
+    output: AudioOutput,
 }
 impl Node<f64> for IdlePole {
     fn prepare(
@@ -615,34 +622,34 @@ impl Node<f64> for IdlePole {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(IdlePoleP {
+            Box::new(IdlePoleProcessor {
                 a: self.a,
                 b: self.b,
                 z: 0.0,
                 reports_idle: self.reports_idle,
                 calls: self.calls.clone(),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for IdlePoleP {
+impl Processor<f64> for IdlePoleProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
-        let silent = io.audio_input_is_silent(self.i);
+        let silent = io.audio_input_is_silent(self.input);
         if silent && self.z.to_bits() == 0 {
-            io.silence_audio_output(self.o);
+            io.silence_audio_output(self.output);
             if self.reports_idle {
                 io.report_idle();
             }
             return;
         }
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
             self.z = self.b * *x + self.a * self.z;
@@ -656,62 +663,62 @@ impl Processor<f64> for IdlePoleP {
 
 /// A fixed delay of `len` frames with no declared latency (a delay effect): `y[t] = x[t - len]`, zero before. It idles once
 /// its last `len` input frames were all zero, because its ring then holds only zeros.
-pub(crate) struct IdleDelayFx {
+pub(crate) struct IdleDelayEffect {
     pub(crate) len: usize,
     pub(crate) calls: Calls,
     /// Whether the node tells the graph it idles.
     pub(crate) reports_idle: bool,
 }
-struct IdleDelayFxP {
+struct IdleDelayEffectProcessor {
     reports_idle: bool,
     ring: Vec<f64>,
-    pos: usize,
+    position: usize,
     /// How many of the latest input frames, up to `len`, were zero in a row.
     zeros: usize,
     calls: Calls,
-    i: AudioInput,
-    o: AudioOutput,
+    input: AudioInput,
+    output: AudioOutput,
 }
-impl Node<f64> for IdleDelayFx {
+impl Node<f64> for IdleDelayEffect {
     fn prepare(
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.audio_input(ChannelMap::MONO);
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.audio_input(ChannelMap::MONO);
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(IdleDelayFxP {
+            Box::new(IdleDelayEffectProcessor {
                 reports_idle: self.reports_idle,
                 ring: vec![0.0; self.len],
-                pos: 0,
+                position: 0,
                 zeros: self.len,
                 calls: self.calls.clone(),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for IdleDelayFxP {
+impl Processor<f64> for IdleDelayEffectProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         let len = self.ring.len();
-        let silent = io.audio_input_is_silent(self.i);
+        let silent = io.audio_input_is_silent(self.input);
         if silent && self.zeros >= len {
-            io.silence_audio_output(self.o);
+            io.silence_audio_output(self.output);
             if self.reports_idle {
                 io.report_idle();
             }
             return;
         }
-        let mut block = io.audio_block(self.i, self.o);
+        let mut block = io.audio_block(self.input, self.output);
         let (input, mut out) = block.split();
         for (y, x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
-            *y = self.ring[self.pos];
-            self.ring[self.pos] = *x;
-            self.pos = (self.pos + 1) % len;
+            *y = self.ring[self.position];
+            self.ring[self.position] = *x;
+            self.position = (self.position + 1) % len;
             self.zeros = if x.to_bits() == 0 {
                 (self.zeros + 1).min(len)
             } else {
@@ -732,12 +739,12 @@ pub(crate) struct IdleSynth {
     /// Whether the node tells the graph it idles.
     pub(crate) reports_idle: bool,
 }
-struct IdleSynthP {
+struct IdleSynthProcessor {
     calls: Calls,
     reports_idle: bool,
     start: Option<u64>,
-    i: EventInput,
-    o: AudioOutput,
+    input: EventInput,
+    output: AudioOutput,
 }
 pub(crate) const RAMP: u64 = 64;
 impl Node<f64> for IdleSynth {
@@ -746,33 +753,33 @@ impl Node<f64> for IdleSynth {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
-        let o = d.audio_output(ChannelMap::MONO);
+        let input = d.event_input();
+        let output = d.audio_output(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(IdleSynthP {
+            Box::new(IdleSynthProcessor {
                 calls: self.calls.clone(),
                 reports_idle: self.reports_idle,
                 start: None,
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for IdleSynthP {
+impl Processor<f64> for IdleSynthProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         let f = io.output_frame().get();
         let n = io.block_frames().get() as u64;
         let mut offsets = [usize::MAX; 16];
-        for (k, e) in io.event_input(self.i).iter().take(16).enumerate() {
+        for (k, e) in io.event_input(self.input).iter().take(16).enumerate() {
             offsets[k] = e.offset.get();
         }
         let active = self.start.is_some_and(|s| s + RAMP > f);
         if !active && offsets[0] == usize::MAX {
             self.start = None;
-            io.silence_audio_output(self.o);
+            io.silence_audio_output(self.output);
             if self.reports_idle {
                 io.report_idle();
             }
@@ -780,7 +787,12 @@ impl Processor<f64> for IdleSynthP {
         }
         let mut next = 0;
         let (_, mut outputs) = io.audio();
-        for (i, y) in outputs.get_mut(self.o).plane_mut(0).iter_mut().enumerate() {
+        for (i, y) in outputs
+            .get_mut(self.output)
+            .plane_mut(0)
+            .iter_mut()
+            .enumerate()
+        {
             while next < offsets.len() && offsets[next] == i {
                 self.start = Some(f + i as u64);
                 next += 1;
@@ -806,12 +818,12 @@ pub(crate) struct EventAt {
     pub(crate) offset: usize,
     pub(crate) calls: Calls,
 }
-struct EventAtP {
+struct EventAtProcessor {
     pattern: u64,
     offset: usize,
     block: u64,
     calls: Calls,
-    o: EventOutput,
+    output: EventOutput,
 }
 impl Node<f64> for EventAt {
     fn prepare(
@@ -819,28 +831,28 @@ impl Node<f64> for EventAt {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.event_output(FixedRate::new(8).unwrap());
+        let output = d.event_output(FixedRate::new(8).unwrap());
         Ok((
             d,
-            Box::new(EventAtP {
+            Box::new(EventAtProcessor {
                 pattern: self.pattern,
                 offset: self.offset,
                 block: 0,
                 calls: self.calls.clone(),
-                o,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for EventAtP {
+impl Processor<f64> for EventAtProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         let on = (self.pattern >> (self.block % 64)) & 1 == 1;
         self.block += 1;
         if on && self.offset < io.block_frames().get() {
-            let _ = io.event_output(self.o).push(Timed {
+            let _ = io.event_output(self.output).push(Timed {
                 offset: Samples::new(self.offset),
-                value: tagged(self.block as u32),
+                value: tagged_note_on(self.block as u32),
             });
         }
     }
@@ -850,8 +862,8 @@ impl Processor<f64> for EventAtP {
 
 /// `x := g * x` in place, over an in-place audio port.
 pub(crate) struct InPlaceGain(pub(crate) f64);
-struct InPlaceGainP {
-    g: f64,
+struct InPlaceGainProcessor {
+    gain: f64,
     port: tutti_graph::AudioInPlace,
 }
 impl Node<f64> for InPlaceGain {
@@ -861,25 +873,25 @@ impl Node<f64> for InPlaceGain {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let port = d.audio_in_place(ChannelMap::MONO);
-        Ok((d, Box::new(InPlaceGainP { g: self.0, port })))
+        Ok((d, Box::new(InPlaceGainProcessor { gain: self.0, port })))
     }
 }
-impl Processor<f64> for InPlaceGainP {
+impl Processor<f64> for InPlaceGainProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let mut buffer = io.audio_in_place(self.port);
         for x in buffer.plane_mut(0) {
-            *x *= self.g;
+            *x *= self.gain;
         }
     }
 }
 
 /// `x := g * x` in place that, with a silent input, does no work and reports idle.
 pub(crate) struct IdleInPlaceGain {
-    pub(crate) g: f64,
+    pub(crate) gain: f64,
     pub(crate) calls: Calls,
 }
-struct IdleInPlaceGainP {
-    g: f64,
+struct IdleInPlaceGainProcessor {
+    gain: f64,
     calls: Calls,
     port: tutti_graph::AudioInPlace,
 }
@@ -892,15 +904,15 @@ impl Node<f64> for IdleInPlaceGain {
         let port = d.audio_in_place(ChannelMap::MONO);
         Ok((
             d,
-            Box::new(IdleInPlaceGainP {
-                g: self.g,
+            Box::new(IdleInPlaceGainProcessor {
+                gain: self.gain,
                 calls: self.calls.clone(),
                 port,
             }),
         ))
     }
 }
-impl Processor<f64> for IdleInPlaceGainP {
+impl Processor<f64> for IdleInPlaceGainProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.calls.bump();
         if io.audio_in_place_is_silent(self.port) {
@@ -909,14 +921,14 @@ impl Processor<f64> for IdleInPlaceGainP {
         }
         let mut buffer = io.audio_in_place(self.port);
         for x in buffer.plane_mut(0) {
-            *x *= self.g;
+            *x *= self.gain;
         }
     }
 }
 
 /// Adds `semitones` to the note of every event that passes, in place, at the same offsets.
 pub(crate) struct Transpose(pub(crate) i32);
-struct TransposeP {
+struct TransposeProcessor {
     semitones: i32,
     port: tutti_graph::EventInPlace,
 }
@@ -929,14 +941,14 @@ impl Node<f64> for Transpose {
         let port = d.event_in_place(FixedRate::new(0).unwrap());
         Ok((
             d,
-            Box::new(TransposeP {
+            Box::new(TransposeProcessor {
                 semitones: self.0,
                 port,
             }),
         ))
     }
 }
-impl Processor<f64> for TransposeP {
+impl Processor<f64> for TransposeProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let shift = i64::from(self.semitones) << 8;
         io.event_in_place(self.port).values_mut().for_each(|value| {
@@ -948,7 +960,7 @@ impl Processor<f64> for TransposeP {
 
 /// Keeps the events whose note is at least `min`, in place.
 pub(crate) struct KeepFrom(pub(crate) u32);
-struct KeepFromP {
+struct KeepFromProcessor {
     min: u32,
     port: tutti_graph::EventInPlace,
 }
@@ -959,10 +971,10 @@ impl Node<f64> for KeepFrom {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let port = d.event_in_place(FixedRate::new(0).unwrap());
-        Ok((d, Box::new(KeepFromP { min: self.0, port })))
+        Ok((d, Box::new(KeepFromProcessor { min: self.0, port })))
     }
 }
-impl Processor<f64> for KeepFromP {
+impl Processor<f64> for KeepFromProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let min = self.min;
         io.event_in_place(self.port)
@@ -971,15 +983,15 @@ impl Processor<f64> for KeepFromP {
 }
 
 /// The word of a note-on of `note` with velocity `velocity`.
-pub(crate) fn note(note: u32, velocity: u32) -> u32 {
+pub(crate) fn note_on_word(note: u32, velocity: u32) -> u32 {
     0x2090_0000 | (note << 8) | velocity
 }
 
 /// Emits the events of its list whose offset is inside the block, in every block. Capacity 8.
 pub(crate) struct EventList(pub(crate) Vec<(usize, u32)>);
-struct EventListP {
+struct EventListProcessor {
     list: Vec<(usize, u32)>,
-    o: EventOutput,
+    output: EventOutput,
 }
 impl Node<f64> for EventList {
     fn prepare(
@@ -987,20 +999,20 @@ impl Node<f64> for EventList {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.event_output(FixedRate::new(8).unwrap());
+        let output = d.event_output(FixedRate::new(8).unwrap());
         Ok((
             d,
-            Box::new(EventListP {
+            Box::new(EventListProcessor {
                 list: self.0.clone(),
-                o,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for EventListP {
+impl Processor<f64> for EventListProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let frames = io.block_frames().get();
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         for &(offset, word) in &self.list {
             if offset < frames {
                 let _ = out.push(Timed {
@@ -1015,9 +1027,9 @@ impl Processor<f64> for EventListP {
 /// A true source: emits `count` events in every block, spread over its frames in order, tagged by their place. Its rate is the
 /// absolute `count` in any window of the largest block, so it is honest when the blocks are the largest.
 pub(crate) struct Burst(pub(crate) usize);
-struct BurstP {
+struct BurstProcessor {
     count: usize,
-    o: EventOutput,
+    output: EventOutput,
 }
 impl Node<f64> for Burst {
     fn prepare(
@@ -1025,19 +1037,28 @@ impl Node<f64> for Burst {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.event_output(FixedRate::new(self.0 as u32).unwrap());
-        Ok((d, Box::new(BurstP { count: self.0, o })))
+        let output = d.event_output(FixedRate::new(self.0 as u32).unwrap());
+        Ok((
+            d,
+            Box::new(BurstProcessor {
+                count: self.0,
+                output,
+            }),
+        ))
     }
 }
-impl Processor<f64> for BurstP {
+impl Processor<f64> for BurstProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let frames = io.block_frames().get();
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         for i in 0..self.count {
             let _ = out.push(Timed {
                 offset: Samples::new(i * frames / self.count),
-                value: Ump::from_words(&[note(30 + (i % 90) as u32, 1 + (i / 90) as u32 % 100)])
-                    .unwrap(),
+                value: Ump::from_words(&[note_on_word(
+                    30 + (i % 90) as u32,
+                    1 + (i / 90) as u32 % 100,
+                )])
+                .unwrap(),
             });
         }
     }
@@ -1046,12 +1067,12 @@ impl Processor<f64> for BurstP {
 /// An ordinary node, not an in-place port: for each event in, `copies` events out at its offset, the `i`th a note `i` velocity
 /// steps above the one in. Its output's rate is `copies` times its input's: the relative rate `a = copies`, `b = 0`.
 pub(crate) struct Chord(pub(crate) u32);
-struct ChordP {
+struct ChordProcessor {
     copies: u32,
     /// The events of the block, made with room for 4096 so the audio thread allocates nothing.
     scratch: Vec<Timed<Ump>>,
-    i: EventInput,
-    o: EventOutput,
+    input: EventInput,
+    output: EventOutput,
 }
 impl Node<f64> for Chord {
     fn prepare(
@@ -1059,24 +1080,24 @@ impl Node<f64> for Chord {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, self.0));
+        let input = d.event_input();
+        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, self.0));
         Ok((
             d,
-            Box::new(ChordP {
+            Box::new(ChordProcessor {
                 copies: self.0,
                 scratch: Vec::with_capacity(4096),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for ChordP {
+impl Processor<f64> for ChordProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         // The input's events are copied out first, so the input and output views are not alive together.
         self.scratch.clear();
-        for event in io.event_input(self.i).iter() {
+        for event in io.event_input(self.input).iter() {
             if self.scratch.len() < self.scratch.capacity() {
                 self.scratch.push(Timed {
                     offset: event.offset,
@@ -1084,7 +1105,7 @@ impl Processor<f64> for ChordP {
                 });
             }
         }
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         for event in &self.scratch {
             for step in 0..self.copies {
                 let word = event.value.words()[0].wrapping_add(step);
@@ -1100,10 +1121,10 @@ impl Processor<f64> for ChordP {
 /// Two event inputs merged into one output, in offset order: the output's rate is the sum of its two inputs' rates, the
 /// relative rate `b = 0` with a term `1 ×` for each input.
 pub(crate) struct Merge;
-struct MergeP {
+struct MergeProcessor {
     scratch: Vec<Timed<Ump>>,
     inputs: [EventInput; 2],
-    o: EventOutput,
+    output: EventOutput,
 }
 impl Node<f64> for Merge {
     fn prepare(
@@ -1114,22 +1135,22 @@ impl Node<f64> for Merge {
         let first = d.event_input();
         let second = d.event_input();
         let inputs = [first, second];
-        let o = d.event_output(
+        let output = d.event_output(
             RelativeRate::new(FixedRate::ZERO)
                 .with_term(first, 1)
                 .with_term(second, 1),
         );
         Ok((
             d,
-            Box::new(MergeP {
+            Box::new(MergeProcessor {
                 scratch: Vec::with_capacity(4096),
                 inputs,
-                o,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for MergeP {
+impl Processor<f64> for MergeProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.scratch.clear();
         for input in self.inputs {
@@ -1143,7 +1164,7 @@ impl Processor<f64> for MergeP {
             }
         }
         self.scratch.sort_by_key(|event| event.offset);
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         for event in &self.scratch {
             let _ = out.push(*event);
         }
@@ -1152,7 +1173,7 @@ impl Processor<f64> for MergeP {
 
 /// An in-place event port that adds up to `added` events in any window and edits nothing: only its declared rate matters.
 pub(crate) struct Adder(pub(crate) u32);
-struct AdderP;
+struct AdderProcessor;
 impl Node<f64> for Adder {
     fn prepare(
         &mut self,
@@ -1160,19 +1181,19 @@ impl Node<f64> for Adder {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         d.event_in_place(FixedRate::new(self.0).unwrap());
-        Ok((d, Box::new(AdderP)))
+        Ok((d, Box::new(AdderProcessor)))
     }
 }
-impl Processor<f64> for AdderP {
+impl Processor<f64> for AdderProcessor {
     fn process(&mut self, _: &mut Io<'_, '_, f64>) {}
 }
 
 /// A node that breaks its declared rate: its output is relative (`a = 1`, `b = 0`) and it pushes two events for each event in.
 pub(crate) struct Greedy;
-struct GreedyP {
+struct GreedyProcessor {
     scratch: Vec<Timed<Ump>>,
-    i: EventInput,
-    o: EventOutput,
+    input: EventInput,
+    output: EventOutput,
 }
 impl Node<f64> for Greedy {
     fn prepare(
@@ -1180,22 +1201,22 @@ impl Node<f64> for Greedy {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, 1));
+        let input = d.event_input();
+        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
         Ok((
             d,
-            Box::new(GreedyP {
+            Box::new(GreedyProcessor {
                 scratch: Vec::with_capacity(4096),
-                i,
-                o,
+                input,
+                output,
             }),
         ))
     }
 }
-impl Processor<f64> for GreedyP {
+impl Processor<f64> for GreedyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         self.scratch.clear();
-        for event in io.event_input(self.i).iter() {
+        for event in io.event_input(self.input).iter() {
             if self.scratch.len() < self.scratch.capacity() {
                 self.scratch.push(Timed {
                     offset: event.offset,
@@ -1203,7 +1224,7 @@ impl Processor<f64> for GreedyP {
                 });
             }
         }
-        let mut out = io.event_output(self.o);
+        let mut out = io.event_output(self.output);
         for event in &self.scratch {
             // Twice each: the second of a pair is past the rate when the block is full.
             let _ = out.push(*event);
@@ -1214,7 +1235,7 @@ impl Processor<f64> for GreedyP {
 
 /// An in-place event port that adds one event in any window and pushes three extra events at the end of each block.
 pub(crate) struct Overadd;
-struct OveraddP(tutti_graph::EventInPlace);
+struct OveraddProcessor(tutti_graph::EventInPlace);
 impl Node<f64> for Overadd {
     fn prepare(
         &mut self,
@@ -1222,17 +1243,17 @@ impl Node<f64> for Overadd {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let port = d.event_in_place(FixedRate::new(1).unwrap());
-        Ok((d, Box::new(OveraddP(port))))
+        Ok((d, Box::new(OveraddProcessor(port))))
     }
 }
-impl Processor<f64> for OveraddP {
+impl Processor<f64> for OveraddProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let last = Samples::new(io.block_frames().get() - 1);
         let mut port = io.event_in_place(self.0);
         for step in 0..3 {
             let _ = port.push(Timed {
                 offset: last,
-                value: tagged(0x7000 + step),
+                value: tagged_note_on(0x7000 + step),
             });
         }
     }
@@ -1248,9 +1269,9 @@ pub(crate) fn log() -> Log {
 
 /// Records every event at its event input.
 pub(crate) struct Recorder(pub(crate) Log);
-struct RecorderP {
+struct RecorderProcessor {
     log: Log,
-    i: EventInput,
+    input: EventInput,
 }
 impl Node<f64> for Recorder {
     fn prepare(
@@ -1258,21 +1279,21 @@ impl Node<f64> for Recorder {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
+        let input = d.event_input();
         Ok((
             d,
-            Box::new(RecorderP {
+            Box::new(RecorderProcessor {
                 log: self.0.clone(),
-                i,
+                input,
             }),
         ))
     }
 }
-impl Processor<f64> for RecorderP {
+impl Processor<f64> for RecorderProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let base = io.output_frame().get();
         let mut log = self.log.lock().unwrap();
-        for e in io.event_input(self.i).iter() {
+        for e in io.event_input(self.input).iter() {
             if log.len() < log.capacity() {
                 log.push((base + e.offset.get() as u64, e.value.words()[0]));
             }
@@ -1283,10 +1304,10 @@ impl Processor<f64> for RecorderP {
 /// Records every event at its event input with the frame rendered when it came: the node counts
 /// the frames of its blocks from `first`, the frame of its first block.
 pub(crate) struct RenderedRecorder(pub(crate) Log, pub(crate) u64);
-struct RenderedRecorderP {
+struct RenderedRecorderProcessor {
     log: Log,
     frame: u64,
-    i: EventInput,
+    input: EventInput,
 }
 impl Node<f64> for RenderedRecorder {
     fn prepare(
@@ -1294,21 +1315,21 @@ impl Node<f64> for RenderedRecorder {
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let i = d.event_input();
+        let input = d.event_input();
         Ok((
             d,
-            Box::new(RenderedRecorderP {
+            Box::new(RenderedRecorderProcessor {
                 log: self.0.clone(),
                 frame: self.1,
-                i,
+                input,
             }),
         ))
     }
 }
-impl Processor<f64> for RenderedRecorderP {
+impl Processor<f64> for RenderedRecorderProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let mut log = self.log.lock().unwrap();
-        for e in io.event_input(self.i).iter() {
+        for e in io.event_input(self.input).iter() {
             if log.len() < log.capacity() {
                 log.push((self.frame + e.offset.get() as u64, e.value.words()[0]));
             }
@@ -1319,7 +1340,7 @@ impl Processor<f64> for RenderedRecorderP {
 
 /// An in-place event port that adds none and edits nothing.
 pub(crate) struct Narrow;
-struct NarrowP;
+struct NarrowProcessor;
 impl Node<f64> for Narrow {
     fn prepare(
         &mut self,
@@ -1327,16 +1348,16 @@ impl Node<f64> for Narrow {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         d.event_in_place(FixedRate::new(0).unwrap());
-        Ok((d, Box::new(NarrowP)))
+        Ok((d, Box::new(NarrowProcessor)))
     }
 }
-impl Processor<f64> for NarrowP {
+impl Processor<f64> for NarrowProcessor {
     fn process(&mut self, _: &mut Io<'_, '_, f64>) {}
 }
 
 /// A stereo source: channel 0 is the frame number, channel 1 its negative.
 pub(crate) struct Pair;
-struct PairP(AudioOutput);
+struct PairProcessor(AudioOutput);
 impl Node<f64> for Pair {
     fn prepare(
         &mut self,
@@ -1344,18 +1365,18 @@ impl Node<f64> for Pair {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::STEREO);
-        Ok((d, Box::new(PairP(out))))
+        Ok((d, Box::new(PairProcessor(out))))
     }
 }
-impl Processor<f64> for PairP {
+impl Processor<f64> for PairProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let f = io.output_frame().get() as f64;
         let (_, mut outputs) = io.audio();
-        let mut o = outputs.get_mut(self.0);
-        for (i, x) in o.plane_mut(0).iter_mut().enumerate() {
+        let mut output = outputs.get_mut(self.0);
+        for (i, x) in output.plane_mut(0).iter_mut().enumerate() {
             *x = f + i as f64;
         }
-        for (i, x) in o.plane_mut(1).iter_mut().enumerate() {
+        for (i, x) in output.plane_mut(1).iter_mut().enumerate() {
             *x = -(f + i as f64);
         }
     }
@@ -1364,18 +1385,18 @@ impl Processor<f64> for PairP {
 /// An event on every frame that is a multiple of 20, tagged by the frame number, so the events do not depend on how the
 /// frames are cut into blocks.
 pub(crate) struct EveryTwentieth;
-struct EveryTwentiethP(EventOutput);
+struct EveryTwentiethProcessor(EventOutput);
 impl Node<f64> for EveryTwentieth {
     fn prepare(
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
-        let o = d.event_output(FixedRate::new(8).unwrap());
-        Ok((d, Box::new(EveryTwentiethP(o))))
+        let output = d.event_output(FixedRate::new(8).unwrap());
+        Ok((d, Box::new(EveryTwentiethProcessor(output))))
     }
 }
-impl Processor<f64> for EveryTwentiethP {
+impl Processor<f64> for EveryTwentiethProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let f = io.output_frame().get();
         let frames = io.block_frames().get();
@@ -1384,7 +1405,7 @@ impl Processor<f64> for EveryTwentiethP {
             if (f + i as u64).is_multiple_of(20) {
                 let _ = out.push(Timed {
                     offset: Samples::new(i),
-                    value: tagged(((f + i as u64) % 1000) as u32),
+                    value: tagged_note_on(((f + i as u64) % 1000) as u32),
                 });
             }
         }
@@ -1402,7 +1423,7 @@ pub(crate) enum Pattern {
 
 impl Pattern {
     /// The events at absolute frame `t`.
-    pub(crate) fn at(self, t: u64, kappa: usize, mu: usize) -> usize {
+    pub(crate) fn events_at(self, t: u64, kappa: usize, mu: usize) -> usize {
         match self {
             Self::Spread => usize::from(t.is_multiple_of((mu / kappa) as u64)),
             Self::Bunched(phase) => {
@@ -1422,7 +1443,7 @@ pub(crate) struct RateSource {
     pub(crate) kappa: usize,
     pub(crate) pattern: Pattern,
 }
-struct RateSourceP {
+struct RateSourceProcessor {
     kappa: usize,
     mu: usize,
     pattern: Pattern,
@@ -1438,7 +1459,7 @@ impl Node<f64> for RateSource {
         let out = d.event_output(FixedRate::new(self.kappa as u32).unwrap());
         Ok((
             d,
-            Box::new(RateSourceP {
+            Box::new(RateSourceProcessor {
                 kappa: self.kappa,
                 mu: config.max_block().get(),
                 pattern: self.pattern,
@@ -1448,16 +1469,16 @@ impl Node<f64> for RateSource {
         ))
     }
 }
-impl Processor<f64> for RateSourceP {
+impl Processor<f64> for RateSourceProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let n = io.block_frames().get();
         let mut out = io.event_output(self.out);
         for offset in 0..n {
             let t = self.frame + offset as u64;
-            for _ in 0..self.pattern.at(t, self.kappa, self.mu) {
+            for _ in 0..self.pattern.events_at(t, self.kappa, self.mu) {
                 let _ = out.push(Timed {
                     offset: Samples::new(offset),
-                    value: tagged(t as u32),
+                    value: tagged_note_on(t as u32),
                 });
             }
         }
@@ -1471,7 +1492,7 @@ pub(crate) struct Bursts {
     pub(crate) kappa: usize,
     pub(crate) bursts: Option<u32>,
 }
-struct BurstsP {
+struct BurstsProcessor {
     kappa: usize,
     bursts: Option<u32>,
     block: u32,
@@ -1486,7 +1507,7 @@ impl Node<f64> for Bursts {
         let out = d.event_output(FixedRate::new(self.kappa as u32).unwrap());
         Ok((
             d,
-            Box::new(BurstsP {
+            Box::new(BurstsProcessor {
                 kappa: self.kappa,
                 bursts: self.bursts,
                 block: 0,
@@ -1495,14 +1516,14 @@ impl Node<f64> for Bursts {
         ))
     }
 }
-impl Processor<f64> for BurstsP {
+impl Processor<f64> for BurstsProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let mut out = io.event_output(self.out);
         if self.bursts.is_none_or(|bursts| self.block < bursts) {
             for i in 0..self.kappa {
                 let _ = out.push(Timed {
                     offset: Samples::ZERO,
-                    value: tagged(self.block * 100 + i as u32),
+                    value: tagged_note_on(self.block * 100 + i as u32),
                 });
             }
         }

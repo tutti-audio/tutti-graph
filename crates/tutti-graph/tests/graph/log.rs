@@ -40,7 +40,7 @@ fn the_drain_hands_over_each_record_a_node_logged_once() {
 }
 
 /// The levels of the records of one block of a node that logs at three levels.
-fn levels_heard(set: Option<LevelFilter>) -> Vec<Level> {
+fn recorded_levels(set: Option<LevelFilter>) -> Vec<Level> {
     let (mut graph, mut renderer, log) = graph();
     if let Some(level) = set {
         log.set_max_level(level);
@@ -67,13 +67,13 @@ fn levels_heard(set: Option<LevelFilter>) -> Vec<Level> {
 
 #[test]
 fn the_audio_thread_logs_at_the_level_the_app_set_and_at_warn_before_that() {
-    assert_eq!(levels_heard(None), [Level::ERROR, Level::WARN]);
+    assert_eq!(recorded_levels(None), [Level::ERROR, Level::WARN]);
     assert_eq!(
-        levels_heard(Some(LevelFilter::INFO)),
+        recorded_levels(Some(LevelFilter::INFO)),
         [Level::ERROR, Level::WARN, Level::INFO]
     );
-    assert_eq!(levels_heard(Some(LevelFilter::ERROR)), [Level::ERROR]);
-    assert!(levels_heard(Some(LevelFilter::OFF)).is_empty());
+    assert_eq!(recorded_levels(Some(LevelFilter::ERROR)), [Level::ERROR]);
+    assert!(recorded_levels(Some(LevelFilter::OFF)).is_empty());
 }
 
 #[test]
