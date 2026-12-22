@@ -59,8 +59,6 @@ thread-priority.workspace = true
 [dev-dependencies]
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
-# A subscriber the tests install, to read the level the drain follows.
-tracing.workspace = true
 # The benches in `benches/`.
 criterion.workspace = true
 # The arithmetic a test's oracle computes in: the mode every participant renders in.

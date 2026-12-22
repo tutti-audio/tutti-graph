@@ -33,7 +33,7 @@ The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by bl
 - **Nodes log with `tutti-rt-log`.** Each participant sets its thread's level once per block and,
   after each call, moves the records the node logged into its ring, stamped with the node's key and
   the block's first frame. [`LogDrain`], made with the renderer, empties the rings on a control
-  thread into `tracing`, and sets the level to the one `tracing` wants.
+  thread as values, and sets the level the audio thread logs at.
 - **A render is the same at any participant count:** the plan's order and the sums' order fix
   every result, bit for bit.
 

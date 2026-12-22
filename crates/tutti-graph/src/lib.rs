@@ -282,7 +282,7 @@ pub mod topology {
     };
 }
 
-/// The records nodes log, which a [`LogDrain`] emits.
+/// The records nodes log, which a [`LogDrain`] hands to the app.
 pub mod log {
     pub use tutti_rt_log::{Level, LevelFilter, Lost, Record};
 }

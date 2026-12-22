@@ -102,8 +102,8 @@ impl<F: Float> Renderer<F> {
     /// the records its nodes log.
     ///
     /// Each participant of the pool logs into a ring of `log_capacity` records, at the level the
-    /// drain sets, read when a block starts; until the first drain it is
-    /// [`LevelFilter::current`]. The renderer has no instance until the control end sends one; a
+    /// [`LogDrain`] sets, read when a block starts; until the app sets one it is
+    /// [`WARN`](LevelFilter::WARN). The renderer has no instance until the control end sends one; a
     /// block it renders before that has no output.
     #[must_use = "the renderer renders nothing and the control end sends nothing unless both are kept"]
     pub fn new(
@@ -111,7 +111,7 @@ impl<F: Float> Renderer<F> {
         config: RenderConfig,
         log_capacity: usize,
     ) -> (Self, Control<F>, LogDrain) {
-        let max_level = Arc::new(MaxLevel::new(LevelFilter::current()));
+        let max_level = Arc::new(MaxLevel::new(LevelFilter::WARN));
         let (sender, receiver) = slot();
         let mut logs = Vec::with_capacity(pool.participants());
         let participants = pool.per_thread(|| {

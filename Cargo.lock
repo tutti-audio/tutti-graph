@@ -731,7 +731,6 @@ dependencies = [
  "flush-denormals",
  "thiserror",
  "thread-priority",
- "tracing",
  "tutti-buffers",
  "tutti-events",
  "tutti-graph-memory",

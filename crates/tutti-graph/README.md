@@ -24,9 +24,9 @@ audio thread and adopts it at the start of a block, without stopping the audio.
 - **The order of the tasks follows the time each node takes,** and [`Graph::rebalance`] sorts
   them again as those times change. The order shares the work among the threads and never changes
   a sample.
-- **The log drains apart.** The builder returns a [`LogDrain`]: an app drains it on a timer or a
-  thread of its own, and each record reaches its `tracing` subscriber as an event, at the level
-  `tracing` wants.
+- **The log is read apart.** The builder returns a [`LogDrain`]: an app reads the records nodes
+  logged from it, as values, on a timer or a thread of its own, at the level it sets (warnings and
+  errors unless it does). The library logs nothing itself.
 - **The builder starts the workers,** each asking for real-time priority, unless given a spawn
   handler.
 

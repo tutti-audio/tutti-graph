@@ -68,7 +68,7 @@ impl Rig {
             .build()
             .unwrap();
         let (renderer, control, mut log) = Renderer::new(pool, config, 64);
-        log.set_max_level(Some(LevelFilter::TRACE));
+        log.set_max_level(LevelFilter::TRACE);
         Self {
             topology: Topology::new(),
             nodes: BTreeMap::new(),
@@ -168,7 +168,7 @@ impl Rig {
     /// Every record waiting in the drain.
     pub(crate) fn records(&mut self) -> Vec<Record> {
         let mut records = Vec::new();
-        self.log.drain_with(|record| records.push(*record));
+        records.extend(self.log.try_iter());
         records
     }
 

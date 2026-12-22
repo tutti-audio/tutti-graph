@@ -3,9 +3,9 @@
 <a id="s6-9"></a>
 
 The policy of `tutti-rt` (`panic-and-log-policy.md`) is in force. A fault or a message on the audio thread reaches the app in
-full, on the control side, and costs the audio thread no I/O, no formatting and no wait. One path carries every line the audio
+full, on the control side, as values the app reads, and costs the audio thread no I/O, no formatting and no wait. One path carries every line the audio
 thread logs, a caught panic included. The crates are `tutti-rt-panic` (the guards, `PanicSite`, `install_hook`), `tutti-rt-log`
-(the macros, `Record`, the per-thread batch, the rings and `emit`), `tutti-graph-render` (the flush after each call, the
+(the macros, `Record`, the per-thread batch and the rings), `tutti-graph-render` (the flush after each call, the
 `LogDrain`) and `tutti-graph`, which re-exports the drain. The node crate has no log type and no log dependency ([D79](panics-logs.md#d79)).
 
 <a id="r127"></a>**R127.** The audio thread shall never log directly: it calls no `tracing`, `log` or print macro and formats nothing, because a
@@ -32,16 +32,12 @@ The renderer sets each participant's level from the shared `MaxLevel` once per b
 *Test* (`tutti-graph`): `a_ring_past_its_capacity_counts_what_it_refused`; `the_drain_hands_over_each_record_a_node_logged_once`;
 (`tutti-rt-log`): `a_full_ring_refuses_the_newest_and_counts_it`; `records_cross_to_another_thread_in_order`.
 
-<a id="r130"></a>**R130.** The control side shall drain the rings through the `LogDrain` the renderer is made with, when the app calls `drain`, and
-emit each record with `tutti_rt_log::emit` as the `tracing` event its level's macro would have sent where it was made: the
-record's level, target, file and line, its message, its named values as fields, and `source`, `time`, `text` and `repeats`
-beside them. The app chooses the subscriber; the library installs none. Each drain sets the audio thread's level to
-`LevelFilter::current()`, the most verbose level a subscriber wants, unless the app fixed it (`set_max_level`); a record above
-the level is never made.
+<a id="r130"></a>**R130.** The app shall receive the records as values: the `LogDrain` the renderer is made with yields them from
+`try_iter`, and the library emits none to a logger or a subscriber. What becomes of a record is the app's choice. The audio
+thread logs at `WARN` until the app sets another level (`set_max_level`); a record above the level is never made.
 
-*Test* (`tutti-graph`): `with_no_level_fixed_the_audio_thread_logs_at_the_level_tracing_wants`; (`tutti-rt-log`):
-`a_record_is_one_event_of_its_own_target_level_and_place_with_its_values_as_fields`;
-`a_subscriber_filters_a_record_by_its_own_target`; `a_record_no_subscriber_wants_is_not_sent`;
+*Test* (`tutti-graph`): `the_drain_hands_over_each_record_a_node_logged_once`;
+`the_audio_thread_logs_at_the_level_the_app_set_and_at_warn_before_that`; (`tutti-rt-log`):
 `a_record_above_the_threads_level_is_dropped_and_not_counted`.
 
 <a id="r131"></a>**R131.** Every loss of the log shall be a count the app can read, cumulative and never cleared on read: `LogDrain::lost()`, a
@@ -113,7 +109,5 @@ holds its records in a thread local. The renderer sets each participant's level 
 (`tutti_rt_log::set_max_level`) and, after each node call, moves the thread's records into the participant's ring with
 `Sender::flush(node.get(), block_start_frame)`; a caught panic is logged as `Record::from_panic("tutti_graph", &site)` before
 that flush. `Renderer::new` returns the `LogDrain` of the participants' rings with the renderer: `Send` and `Sync`, apart from the
-graph, so it can live on any control thread. `drain()` emits each waiting record with `emit`, as a `tracing` event at the
-record's level, and `drain_with(f)` hands each to the app instead; nothing drains on its own, and a full ring counts what it
-refuses (`lost()`). Each drain sets the shared `MaxLevel` to `tracing`'s `LevelFilter::current()`, the most verbose level a
-subscriber wants, unless `set_max_level(Some(level))` fixed it.
+graph, so it can live on any control thread. `try_iter()` takes the waiting records as values; nothing reads them on its own, and
+a full ring counts what it refuses (`lost()`). The shared `MaxLevel` starts at `WARN`, and `set_max_level(level)` sets it.

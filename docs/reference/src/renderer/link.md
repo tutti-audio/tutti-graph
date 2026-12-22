@@ -12,7 +12,7 @@ meter, inlet or wake request.
 | audio to control | the replaced `Instance` | the same slot: `take_back` |
 | audio to control | process time and the panicked flag of each node | `NodeMetrics::last_call_time`, `NodeMetrics::has_panicked` (gauges) |
 | audio to control | events refused past a rate | `NodeMetrics::refused_events` ([R139](../requirements/event-rates.md#r139)) |
-| audio to control | log records | one `rtrb` ring for each participant, drained by the `LogDrain` ([R129](panics-logs.md#r129), [R130](panics-logs.md#r130)) |
+| audio to control | log records | one `rtrb` ring for each participant, read through the `LogDrain` ([R129](panics-logs.md#r129), [R130](panics-logs.md#r130)) |
 | control to audio | the log level gate | one atomic word the renderer loads once per block ([R130](panics-logs.md#r130)) |
 | audio to control | frames rendered | `Metrics::frames_rendered` |
 
