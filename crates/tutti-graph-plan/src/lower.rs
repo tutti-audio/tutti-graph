@@ -165,12 +165,12 @@ impl Lowerer<'_> {
         });
     }
 
-    fn new_audio(&mut self, width: ChannelCount) -> ValueId<AudioSignal> {
+    fn add_audio_value(&mut self, width: ChannelCount) -> ValueId<AudioSignal> {
         self.audio.push(width);
         ValueId::from_position(self.audio.len() - 1)
     }
 
-    fn new_event(&mut self, rate: Rate) -> ValueId<EventSignal> {
+    fn add_event_value(&mut self, rate: Rate) -> ValueId<EventSignal> {
         self.events.push(rate);
         ValueId::from_position(self.events.len() - 1)
     }
@@ -239,7 +239,7 @@ impl Lowerer<'_> {
             .audio_outputs()
             .iter()
             .map(|(port, map)| {
-                let value = self.new_audio(map.channels());
+                let value = self.add_audio_value(map.channels());
                 let source = Port::new(node, AudioSource::Output(port));
                 self.audio_source.insert(source, value);
                 value
@@ -259,7 +259,7 @@ impl Lowerer<'_> {
     ) -> InPlace<AudioSignal> {
         let reading = self.audio_input(group, Port::new(node, AudioSink::InPlace(port)), width);
         let input = self.audio_writable_value(group, reading, width);
-        let output = self.new_audio(width);
+        let output = self.add_audio_value(width);
         self.audio_source
             .insert(Port::new(node, AudioSource::InPlace(port)), output);
         InPlace { input, output }
@@ -288,7 +288,7 @@ impl Lowerer<'_> {
             .iter()
             .map(|(port, _)| {
                 let source = Port::new(node, EventSource::Output(port));
-                let value = self.new_event(self.source_rate(source));
+                let value = self.add_event_value(self.source_rate(source));
                 self.event_source.insert(source, value);
                 value
             })
@@ -307,7 +307,7 @@ impl Lowerer<'_> {
         let reading = self.event_input(group, Port::new(node, EventSink::InPlace(port)));
         let input = self.event_writable_value(group, reading);
         let source = Port::new(node, EventSource::InPlace(port));
-        let output = self.new_event(self.source_rate(source));
+        let output = self.add_event_value(self.source_rate(source));
         self.event_source.insert(source, output);
         InPlace { input, output }
     }
@@ -326,7 +326,7 @@ impl Lowerer<'_> {
         match reading {
             Input::Value(value) => value,
             Input::Silence(_) => {
-                let copy = self.new_audio(width);
+                let copy = self.add_audio_value(width);
                 let operation = Operation::CopyAudio(ValueCopy {
                     input: reading,
                     output: copy,
@@ -346,7 +346,7 @@ impl Lowerer<'_> {
         match reading {
             Input::Value(value) => value,
             Input::Silence(()) => {
-                let copy = self.new_event(Rate::ZERO);
+                let copy = self.add_event_value(Rate::ZERO);
                 let operation = Operation::CopyEvents(ValueCopy {
                     input: reading,
                     output: copy,
@@ -377,7 +377,7 @@ impl Lowerer<'_> {
             [] => Input::Silence(width),
             [value] => Input::Value(value),
             _ => {
-                let output = self.new_audio(width);
+                let output = self.add_audio_value(width);
                 let operation = Operation::SumAudio(Sum {
                     port,
                     inputs: values.into(),
@@ -449,7 +449,7 @@ impl Lowerer<'_> {
         let rate = values.iter().fold(Rate::ZERO, |total, value| {
             total.saturating_add(self.events[value.get() as usize])
         });
-        let output = self.new_event(rate);
+        let output = self.add_event_value(rate);
         let operation = Operation::SumEvents(Sum {
             port,
             inputs: values.into(),
@@ -501,7 +501,7 @@ impl Lowerer<'_> {
         if let Some(&delay) = self.event_delays.get(&line) {
             return delay;
         }
-        let output = self.new_event(rate);
+        let output = self.add_event_value(rate);
         self.event_delays.insert(line, output);
         let after = self.event_delay_dependencies(group, line.from);
         let operation = Operation::DelayEvents(Delay {
@@ -547,7 +547,7 @@ impl Lowerer<'_> {
         if let Some(&delay) = self.audio_delays.get(&key) {
             return delay;
         }
-        let output = self.new_audio(self.audio[fed.get() as usize]);
+        let output = self.add_audio_value(self.audio[fed.get() as usize]);
         self.audio_delays.insert(key, output);
         self.audio_line_feeds.insert(fed);
         let operation = Operation::DelayAudio(Delay {
@@ -596,7 +596,7 @@ impl Lowerer<'_> {
             let mut kept = Vec::with_capacity(operations.len());
             for call in operations {
                 match call.waits_for[..] {
-                    [feeder] if readers.of_delay(&call.operation) > 1 => {
+                    [feeder] if readers.delay_reader_count(&call.operation) > 1 => {
                         self.groups[feeder.index()].operations.push(GroupOperation {
                             operation: call.operation,
                             waits_for: Vec::new(),
@@ -684,7 +684,7 @@ impl Lowerer<'_> {
         for port in process.audio.in_place.iter_mut() {
             let value = port.input;
             if reads.audio[value.get() as usize] > 1 || self.audio_line_feeds.contains(&value) {
-                let copy = self.new_audio(self.audio[value.get() as usize]);
+                let copy = self.add_audio_value(self.audio[value.get() as usize]);
                 copies.push(Operation::CopyAudio(ValueCopy {
                     input: Input::Value(value),
                     output: copy,
@@ -695,7 +695,7 @@ impl Lowerer<'_> {
         for port in process.events.in_place.iter_mut() {
             let value = port.input;
             if reads.events[value.get() as usize] > 1 || self.event_line_feeds.contains(&value) {
-                let copy = self.new_event(self.events[value.get() as usize]);
+                let copy = self.add_event_value(self.events[value.get() as usize]);
                 copies.push(Operation::CopyEvents(ValueCopy {
                     input: Input::Value(value),
                     output: copy,
@@ -724,7 +724,7 @@ struct Readers {
 
 impl Readers {
     /// The number of groups that read the value `operation` makes, when it is a delay; else 0.
-    fn of_delay(&self, operation: &Operation) -> usize {
+    fn delay_reader_count(&self, operation: &Operation) -> usize {
         match operation {
             Operation::DelayAudio(delay) => self.audio[delay.output.get() as usize].len(),
             Operation::DelayEvents(delay) => self.events[delay.output.get() as usize].len(),

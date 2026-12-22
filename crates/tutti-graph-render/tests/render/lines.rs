@@ -104,7 +104,7 @@ fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
     rig.audio(Port::new(late, out), graph.late_input);
 }
 
-fn always(_: u64) -> bool {
+fn always_sounds(_: u64) -> bool {
     true
 }
 
@@ -130,7 +130,7 @@ fn expected(from: u64, to: u64, length: u64, kept: core::ops::Range<u64>) -> Vec
 #[test]
 fn a_delay_reads_its_source_its_length_back_and_silence_before_frame_0() {
     let mut rig = Rig::new(0);
-    delayed(&mut rig, 24, always, false);
+    delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     assert_eq!(output(&mut rig, 96), expected(0, 96, 24, 0..u64::MAX));
     assert_eq!(rig.lines().len(), 1);
@@ -139,7 +139,7 @@ fn a_delay_reads_its_source_its_length_back_and_silence_before_frame_0() {
 #[test]
 fn a_shorter_line_keeps_its_ring_and_reads_the_frames_before_the_swap() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     relengthen(&mut rig, &mut graph, 10);
@@ -151,7 +151,7 @@ fn a_shorter_line_keeps_its_ring_and_reads_the_frames_before_the_swap() {
 #[test]
 fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     // The old ring holds 24 + 16 frames, 8..48; a line of 30 needs 46.
@@ -164,7 +164,7 @@ fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
 #[test]
 fn a_ring_kept_by_a_shorter_line_still_reads_the_old_ring_when_the_line_grows_back() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     // The first ring holds 24 + 16 frames: 8..48 by the swap.
     output(&mut rig, 48);
@@ -185,7 +185,7 @@ fn a_ring_kept_by_a_shorter_line_still_reads_the_old_ring_when_the_line_grows_ba
 #[test]
 fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     // At the swap the old ring holds frames 8..48: a delay of 50 finds 8 on, and silence before.
@@ -197,7 +197,7 @@ fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
 #[test]
 fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     relengthen(&mut rig, &mut graph, 30);
@@ -224,7 +224,7 @@ fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() 
 #[test]
 fn a_swap_of_lines_allocates_and_frees_nothing_on_the_audio_thread() {
     let mut rig = Rig::new(2);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     rig.render_without_allocating(48);
     relengthen(&mut rig, &mut graph, 30);
@@ -235,9 +235,9 @@ fn a_swap_of_lines_allocates_and_frees_nothing_on_the_audio_thread() {
 
 #[test]
 fn lines_render_the_same_bits_at_any_participant_count() {
-    let run = |workers| {
+    let render = |workers| {
         let mut rig = Rig::new(workers);
-        let mut graph = delayed(&mut rig, 24, always, false);
+        let mut graph = delayed(&mut rig, 24, always_sounds, false);
         rig.commit();
         let mut frames = output(&mut rig, 48);
         relengthen(&mut rig, &mut graph, 50);
@@ -245,7 +245,7 @@ fn lines_render_the_same_bits_at_any_participant_count() {
         frames.extend(output(&mut rig, 64));
         frames.into_iter().map(f32::to_bits).collect::<Vec<_>>()
     };
-    assert_eq!(run(0), run(3));
+    assert_eq!(render(0), render(3));
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn events_in_flight_survive_two_larger_lists_with_no_feed_between() {
 #[test]
 fn frames_survive_two_larger_rings_with_no_feed_between() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     relengthen(&mut rig, &mut graph, 30);
@@ -413,7 +413,7 @@ fn frames_survive_two_larger_rings_with_no_feed_between() {
 #[test]
 fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always, false);
+    let mut graph = delayed(&mut rig, 24, always_sounds, false);
     rig.commit();
     output(&mut rig, 48);
     relengthen(&mut rig, &mut graph, 30);

@@ -38,7 +38,7 @@ fn source(rig: &mut Rig) -> NodeKey {
 }
 
 /// A sink for the source's events, so the plan has a value to place them in.
-fn sink(rig: &mut Rig, from: NodeKey) {
+fn add_sink(rig: &mut Rig, from: NodeKey) {
     let mut d = declare();
     let input = d.event_input();
     let out = d.audio_output(ChannelMap::MONO);
@@ -61,7 +61,7 @@ fn sink(rig: &mut Rig, from: NodeKey) {
 fn a_source_cannot_emit_its_rate_again_on_each_side_of_a_swap() {
     let mut rig = Rig::new(0);
     let from = source(&mut rig);
-    sink(&mut rig, from);
+    add_sink(&mut rig, from);
     rig.commit();
     rig.render(BLOCK);
     assert_eq!(rig.node(from).refused_events(), 0);
@@ -75,7 +75,7 @@ fn a_source_cannot_emit_its_rate_again_on_each_side_of_a_swap() {
 fn a_node_new_to_the_plan_starts_with_an_empty_ring() {
     let mut rig = Rig::new(0);
     let from = source(&mut rig);
-    sink(&mut rig, from);
+    add_sink(&mut rig, from);
     rig.commit();
     rig.render(BLOCK);
     // The source is removed and added again under its key: a new node, whose window is its own.
@@ -83,7 +83,7 @@ fn a_node_new_to_the_plan_starts_with_an_empty_ring() {
     rig.remove(NodeKey::new(2));
     rig.topology.remove(NodeKey::new(9)).unwrap();
     let again = source(&mut rig);
-    sink(&mut rig, again);
+    add_sink(&mut rig, again);
     rig.commit();
     rig.render(BLOCK);
     assert_eq!(rig.node(again).refused_events(), 0);

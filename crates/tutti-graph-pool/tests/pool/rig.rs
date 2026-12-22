@@ -68,7 +68,7 @@ pub(crate) fn schedule_of(widths: &[u32]) -> Schedule {
 }
 
 /// Work that takes a task-dependent number of steps, so tasks overlap in different orders.
-pub(crate) fn busy(seed: u32) {
+pub(crate) fn do_busy_work(seed: u32) {
     let steps = 50 + (seed.wrapping_mul(2_654_435_761) >> 24) * 8;
     for _ in 0..steps {
         std::hint::black_box(seed);

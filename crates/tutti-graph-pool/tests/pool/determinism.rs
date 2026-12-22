@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
 
 const WIDTH: u32 = 8;
 const STAGES: u32 = 6;
@@ -18,18 +18,18 @@ fn render(rig: &mut Rig, input: f64) -> Vec<u64> {
     rig.pool().for_each(&schedule(), |task| {
         let stage = task.get() / WIDTH;
         let column = task.get() % WIDTH;
-        busy(task.get());
+        do_busy_work(task.get());
         let value = if stage == 0 {
             input * f64::from(column + 1) + 1.0 / f64::from(column + 3)
         } else {
-            let mut acc = 0.1 * f64::from(column + 1);
+            let mut accumulator = 0.1 * f64::from(column + 1);
             for from in 0..WIDTH {
                 let previous = f64::from_bits(
                     cells[((stage - 1) * WIDTH + from) as usize].load(Ordering::Relaxed),
                 );
-                acc = acc * 0.999_999_7 + previous * (1.0 + 1e-7 * f64::from(from));
+                accumulator = accumulator * 0.999_999_7 + previous * (1.0 + 1e-7 * f64::from(from));
             }
-            acc
+            accumulator
         };
         cells[task.get() as usize].store(value.to_bits(), Ordering::Relaxed);
     });

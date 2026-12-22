@@ -6,20 +6,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_graph_pool::Schedule;
 use tutti_graph_pool::testing::step_budget;
 
-use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
 
 #[test]
 fn every_task_runs_exactly_once_per_call() {
     let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
-        let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
+        let times_run: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
         for call in 0..300 {
             rig.pool().for_each(&schedule, |task| {
-                busy(task.get() ^ call);
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                do_busy_work(task.get() ^ call);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
-            for (task, count) in runs.iter().enumerate() {
+            for (task, count) in times_run.iter().enumerate() {
                 assert_eq!(
                     count.swap(0, Ordering::Relaxed),
                     1,
@@ -79,11 +79,15 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
         .build()
         .unwrap();
     let schedule = schedule_of(&[4, 4, 1]);
-    let runs: Vec<AtomicU32> = (0..9).map(|_| AtomicU32::new(0)).collect();
+    let times_run: Vec<AtomicU32> = (0..9).map(|_| AtomicU32::new(0)).collect();
     pool.for_each(&schedule, |task| {
-        runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
     });
-    assert!(runs.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+    assert!(
+        times_run
+            .iter()
+            .all(|count| count.load(Ordering::Relaxed) == 1)
+    );
 }
 
 #[test]
@@ -100,9 +104,9 @@ fn workers_started_between_calls_join_later_calls() {
         })
         .build()
         .unwrap();
-    let runs: Vec<AtomicU32> = (0..18).map(|_| AtomicU32::new(0)).collect();
+    let times_run: Vec<AtomicU32> = (0..18).map(|_| AtomicU32::new(0)).collect();
     pool.for_each(&schedule, |task| {
-        runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+        times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
     });
     let threads: Vec<_> = kept
         .lock()
@@ -112,11 +116,15 @@ fn workers_started_between_calls_join_later_calls() {
         .collect();
     for _ in 0..50 {
         pool.for_each(&schedule, |task| {
-            busy(task.get());
-            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            do_busy_work(task.get());
+            times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
         });
     }
-    assert!(runs.iter().all(|count| count.load(Ordering::Relaxed) == 51));
+    assert!(
+        times_run
+            .iter()
+            .all(|count| count.load(Ordering::Relaxed) == 51)
+    );
     drop(pool);
     for thread in threads {
         thread.join().unwrap();
@@ -136,7 +144,7 @@ fn a_task_gets_the_local_of_the_thread_that_runs_it() {
         for call in 0..100 {
             rig.pool()
                 .for_each_with_thread(&schedule, &mut per_thread, |local, task| {
-                    busy(task.get() ^ call);
+                    do_busy_work(task.get() ^ call);
                     local.push((std::thread::current().id(), task.get()));
                 });
         }

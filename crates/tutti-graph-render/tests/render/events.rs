@@ -286,7 +286,7 @@ fn an_in_place_event_port_whose_input_another_node_reads_changes_a_copy() {
 
 #[test]
 fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count() {
-    let run = |workers| {
+    let render = |workers| {
         let mut rig = Rig::new(workers);
         let first = every_block(&mut rig, 1, 4, vec![1, 6], 11, false);
         let second = every_block(&mut rig, 2, 4, vec![1, 9], 21, false);
@@ -320,7 +320,7 @@ fn events_in_place_ports_and_rest_render_the_same_bits_at_any_participant_count(
             .map(|x| x.to_bits())
             .collect::<Vec<_>>()
     };
-    let serial = run(0);
+    let serial = render(0);
     assert!(serial.iter().any(|&bits| bits != 0));
-    assert_eq!(serial, run(3));
+    assert_eq!(serial, render(3));
 }

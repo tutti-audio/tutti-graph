@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
 
 fn message(payload: &Box<dyn std::any::Any + Send>) -> String {
     payload
@@ -23,7 +23,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_the_pool_runs_on() {
         for failing in [0u32, 5, 11] {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 rig.pool().for_each(&schedule, |task| {
-                    busy(task.get());
+                    do_busy_work(task.get());
                     assert!(task.get() != failing, "task {} failed", task.get());
                 });
             }));
@@ -31,11 +31,15 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_the_pool_runs_on() {
             assert_eq!(message(&payload), format!("task {failing} failed"));
 
             // The next call is clean: every task once.
-            let runs: Vec<AtomicU32> = (0..12).map(|_| AtomicU32::new(0)).collect();
+            let times_run: Vec<AtomicU32> = (0..12).map(|_| AtomicU32::new(0)).collect();
             rig.pool().for_each(&schedule, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
-            assert!(runs.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+            assert!(
+                times_run
+                    .iter()
+                    .all(|count| count.load(Ordering::Relaxed) == 1)
+            );
         }
     }
 }

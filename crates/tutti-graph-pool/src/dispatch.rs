@@ -251,30 +251,30 @@ mod loom_tests {
     /// own.
     struct Cells {
         written: Vec<AtomicU32>,
-        runs: Vec<AtomicU32>,
-        preds: Vec<Vec<usize>>,
+        times_run: Vec<AtomicU32>,
+        predecessors: Vec<Vec<usize>>,
     }
 
     impl Cells {
-        fn new(preds: Vec<Vec<usize>>) -> Self {
-            let tasks = preds.len();
+        fn new(predecessors: Vec<Vec<usize>>) -> Self {
+            let tasks = predecessors.len();
             Self {
                 written: (0..tasks).map(|_| AtomicU32::new(0)).collect(),
-                runs: (0..tasks).map(|_| AtomicU32::new(0)).collect(),
-                preds,
+                times_run: (0..tasks).map(|_| AtomicU32::new(0)).collect(),
+                predecessors,
             }
         }
 
         fn run(&self, task: TaskIndex) {
             let me = task.get() as usize;
-            for &pred in &self.preds[me] {
+            for &predecessor in &self.predecessors[me] {
                 assert_eq!(
-                    self.written[pred].load(Ordering::Relaxed),
+                    self.written[predecessor].load(Ordering::Relaxed),
                     1,
-                    "task {me} saw no write of its predecessor {pred}"
+                    "task {me} saw no write of its predecessor {predecessor}"
                 );
             }
-            self.runs[me].fetch_add(1, Ordering::Relaxed);
+            self.times_run[me].fetch_add(1, Ordering::Relaxed);
             self.written[me].store(1, Ordering::Relaxed);
         }
     }
@@ -286,10 +286,10 @@ mod loom_tests {
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(3);
         builder.check(|| {
-            let mut preds = vec![Vec::new(); successors.len()];
+            let mut predecessors = vec![Vec::new(); successors.len()];
             for (task, targets) in successors.iter().enumerate() {
                 for &target in *targets {
-                    preds[target as usize].push(task);
+                    predecessors[target as usize].push(task);
                 }
             }
             let schedule = Arc::new(
@@ -304,7 +304,7 @@ mod loom_tests {
                 }))
                 .unwrap(),
             );
-            let cells = Arc::new(Cells::new(preds));
+            let cells = Arc::new(Cells::new(predecessors));
             let dispatch = Arc::new(Dispatch::default());
             let budget = Arc::new(SpinBudget::new(StepClock::new(Duration::from_micros(1))));
             let panics = Arc::new(PanicSlot::default());
@@ -351,8 +351,8 @@ mod loom_tests {
                 |_| |task| cells.run(task),
             );
             other.join().unwrap();
-            for runs in &cells.runs {
-                assert_eq!(runs.load(Ordering::Relaxed), 1);
+            for count in &cells.times_run {
+                assert_eq!(count.load(Ordering::Relaxed), 1);
             }
             let live = schedule.live();
             assert_eq!(live.unfinished_tasks().load(Ordering::Relaxed), 0);

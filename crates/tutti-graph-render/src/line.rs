@@ -525,7 +525,7 @@ impl EventList {
         newer.horizon = newer.horizon.max(state.horizon);
         for i in 0..state.len {
             if let Some(kept) = state.nth_oldest(i, self.capacity)
-                && delivered(wire_generations, Generation::new(kept.generation))
+                && is_delivered(wire_generations, Generation::new(kept.generation))
             {
                 newer.push_or_expire(kept, limits);
             }
@@ -780,7 +780,7 @@ fn release_replaced<K: Ord, T>(
 }
 
 /// Whether a delay of `wire_generations` delivers an event the plan of `generation` fed.
-fn delivered(wire_generations: &[GenerationRange], generation: Generation) -> bool {
+fn is_delivered(wire_generations: &[GenerationRange], generation: Generation) -> bool {
     wire_generations
         .iter()
         .any(|generations| generations.contains(generation))

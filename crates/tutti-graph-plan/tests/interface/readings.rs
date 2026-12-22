@@ -327,7 +327,7 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     let mut g = new_graph();
     let k = NodeKey::new;
     let m = ChannelMap::MONO;
-    let decl = |latency: usize, audio_in: bool, event_in: bool, event_out: Option<u32>| {
+    let declare_node = |latency: usize, audio_in: bool, event_in: bool, event_out: Option<u32>| {
         let mut b = Declaration::new();
         b.set_latency(Latency::new(Samples::new(latency)).unwrap());
         b.audio_output(m);
@@ -342,19 +342,19 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         }
         b
     };
-    let q = decl(100, false, false, None);
-    let x = decl(0, true, false, Some(1024));
-    let y = decl(0, true, false, Some(1024));
-    let r = decl(100, false, false, None);
-    let mixer = decl(0, true, true, None);
+    let q = declare_node(100, false, false, None);
+    let x = declare_node(0, true, false, Some(1024));
+    let y = declare_node(0, true, false, Some(1024));
+    let r = declare_node(100, false, false, None);
+    let mixer = declare_node(0, true, true, None);
     let [q_out] = q.audio_outputs().indices().unwrap();
     let [x_in] = x.audio_inputs().indices().unwrap();
-    let [x_ev] = x.event_outputs().indices().unwrap();
-    let [y_ev] = y.event_outputs().indices().unwrap();
+    let [x_output] = x.event_outputs().indices().unwrap();
+    let [y_output] = y.event_outputs().indices().unwrap();
     let [y_in] = y.audio_inputs().indices().unwrap();
     let [r_out] = r.audio_outputs().indices().unwrap();
     let [m_in] = mixer.audio_inputs().indices().unwrap();
-    let [m_ev] = mixer.event_inputs().indices().unwrap();
+    let [mixer_input] = mixer.event_inputs().indices().unwrap();
     for (n, d) in [(1u64, q), (2, x), (3, y), (4, r), (5, mixer)] {
         g.add_node(k(n), d).unwrap();
     }
@@ -364,10 +364,16 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
         .unwrap();
     g.connect(Wire::audio(Port::new(k(4), r_out), Port::new(k(5), m_in)))
         .unwrap();
-    g.connect(Wire::event(Port::new(k(2), x_ev), Port::new(k(5), m_ev)))
-        .unwrap();
-    g.connect(Wire::event(Port::new(k(3), y_ev), Port::new(k(5), m_ev)))
-        .unwrap();
+    g.connect(Wire::event(
+        Port::new(k(2), x_output),
+        Port::new(k(5), mixer_input),
+    ))
+    .unwrap();
+    g.connect(Wire::event(
+        Port::new(k(3), y_output),
+        Port::new(k(5), mixer_input),
+    ))
+    .unwrap();
     assert!(compile(&g, &tutti_graph_spec::Lifetimes::new(), &Weights::default(),).is_ok());
     assert_eq!(g.disconnect(q_to_x), Ok(true), "removal is not refused");
     let plan = compile(&g, &tutti_graph_spec::Lifetimes::new(), &Weights::default()).unwrap();

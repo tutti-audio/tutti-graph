@@ -8,7 +8,7 @@ use tutti_graph_node::Io;
 use tutti_graph_render::BuildError;
 use tutti_graph_spec::Port;
 
-fn graph(rig: &mut Rig) {
+fn add_test_graph(rig: &mut Rig) {
     let mut d = declare();
     let out = d.audio_output(ChannelMap::STEREO);
     let node = rig.add(
@@ -28,7 +28,7 @@ fn graph(rig: &mut Rig) {
 #[test]
 fn an_instance_the_renderer_replaced_gives_its_ranges_back_when_freed() {
     let mut rig = Rig::new(0);
-    graph(&mut rig);
+    add_test_graph(&mut rig);
     rig.commit();
     rig.render(BLOCK);
     let one = rig.memory().allocated();
@@ -43,7 +43,7 @@ fn an_instance_the_renderer_replaced_gives_its_ranges_back_when_freed() {
 #[test]
 fn an_instance_the_memory_cannot_place_is_refused_and_takes_nothing() {
     let mut rig = Rig::new(0);
-    graph(&mut rig);
+    add_test_graph(&mut rig);
     rig.memory().set_limit(Some(64));
     let refused = rig.build();
     assert!(
@@ -71,7 +71,7 @@ fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
 #[test]
 fn an_instance_freed_into_another_memory_comes_back_whole_and_frees_in_its_own() {
     let mut rig = Rig::new(0);
-    graph(&mut rig);
+    add_test_graph(&mut rig);
     let before = rig.memory().allocated();
     let instance = rig.build().unwrap();
     let mut other = tutti_graph_memory::Memory::new();

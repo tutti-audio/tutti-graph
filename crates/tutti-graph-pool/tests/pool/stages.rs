@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::rig::{Rig, WORKER_COUNTS, busy, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
 
 #[test]
 fn no_task_starts_before_every_task_of_an_earlier_stage_has_ended() {
@@ -27,7 +27,7 @@ fn no_task_starts_before_every_task_of_an_earlier_stage_has_ended() {
                          at {workers} workers, call {call}"
                     );
                 }
-                busy(task.get().wrapping_add(call));
+                do_busy_work(task.get().wrapping_add(call));
                 ended[stage].fetch_add(1, Ordering::Release);
             });
             for count in &ended {
@@ -49,7 +49,7 @@ fn a_task_sees_every_write_of_the_earlier_stages() {
             rig.pool().for_each(&schedule, |task| {
                 let index = task.get() as usize;
                 if index < 6 {
-                    busy(task.get());
+                    do_busy_work(task.get());
                     cells[index].store(call * 10 + index as u64, Ordering::Relaxed);
                 } else {
                     for (cell, written) in cells.iter().enumerate() {

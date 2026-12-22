@@ -91,8 +91,8 @@ impl<F: Float> Feeds<F> {
             match operation {
                 Operation::Call(process) => {
                     let node = &process.node;
-                    feeds.add_audio_of(process, audio_of.get(node).map_or(&[], Vec::as_slice));
-                    feeds.add_events_of(process, events_of.get(node).map_or(&[], Vec::as_slice));
+                    feeds.add_audio_feeds(process, audio_of.get(node).map_or(&[], Vec::as_slice));
+                    feeds.add_event_feeds(process, events_of.get(node).map_or(&[], Vec::as_slice));
                 }
                 Operation::SumAudio(sum) => {
                     if let Some(line) = lines.audio.get(&AudioLineSource::Output(sum.port.node)) {
@@ -106,7 +106,7 @@ impl<F: Float> Feeds<F> {
     }
 
     /// Feeds each audio line whose source is a port of `process` from the value the port writes.
-    pub(super) fn add_audio_of(
+    pub(super) fn add_audio_feeds(
         &mut self,
         process: &NodeCall,
         lines: &[(Port<AudioSource>, &LineRef<AudioRing<F>>)],
@@ -129,7 +129,7 @@ impl<F: Float> Feeds<F> {
     /// Feeds each event line whose source is a port of `process` from the value the port writes. A
     /// node added under the key of a removed one may lack the port: the line is then fed by
     /// nothing, and its draining wires empty it.
-    pub(super) fn add_events_of(
+    pub(super) fn add_event_feeds(
         &mut self,
         process: &NodeCall,
         lines: &[(Port<EventSource>, &LineRef<EventList>)],
@@ -153,14 +153,14 @@ impl<F: Float> Feeds<F> {
 }
 
 /// The operations of every task and where each node's call is.
-pub(super) struct BuiltOps<F: Float> {
+pub(super) struct BuiltOperations<F: Float> {
     pub(super) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
     /// Sorted by key.
     pub(super) calls: Box<[CallSite]>,
 }
 
 /// Builds the operations of the tasks, with every value, line and node state they touch resolved.
-pub(super) struct OpBuilder<'a, F: Float> {
+pub(super) struct OperationBuilder<'a, F: Float> {
     pub(super) plan: &'a Plan,
     pub(super) nodes: &'a BTreeMap<NodeKey, NodeHandle<F>>,
     pub(super) values: &'a Values<'a>,
@@ -171,16 +171,16 @@ pub(super) struct OpBuilder<'a, F: Float> {
     pub(super) generation: Generation,
 }
 
-impl<F: Float> OpBuilder<'_, F> {
-    pub(super) fn build(mut self, draft: &Draft) -> BuiltOps<F> {
+impl<F: Float> OperationBuilder<'_, F> {
+    pub(super) fn build(mut self, draft: &Draft) -> BuiltOperations<F> {
         let mut tasks = Vec::with_capacity(draft.tasks.len());
         let mut calls = Vec::new();
         for task in draft.tasks.task_list() {
-            let ops = self.task(tasks.len(), task, &mut calls);
-            tasks.push(ops);
+            let operations = self.task(tasks.len(), task, &mut calls);
+            tasks.push(operations);
         }
         calls.sort_unstable();
-        BuiltOps {
+        BuiltOperations {
             tasks: tasks.into_boxed_slice(),
             calls: calls.into_boxed_slice(),
         }
@@ -194,19 +194,19 @@ impl<F: Float> OpBuilder<'_, F> {
         task: &Task,
         calls: &mut Vec<CallSite>,
     ) -> Box<[ResolvedOperation<F>]> {
-        let mut ops = Vec::new();
+        let mut operations = Vec::new();
         for operation in task.operations.iter() {
             if let Operation::Call(process) = operation {
                 calls.push(CallSite {
                     key: process.node,
                     task: position,
-                    operation: ops.len(),
+                    operation: operations.len(),
                 });
             }
-            ops.push(self.operation(operation));
-            self.push_feeds(operation, &mut ops);
+            operations.push(self.operation(operation));
+            self.push_feeds(operation, &mut operations);
         }
-        ops.into_boxed_slice()
+        operations.into_boxed_slice()
     }
 
     pub(super) fn operation(&mut self, operation: &Operation) -> ResolvedOperation<F> {
@@ -285,10 +285,14 @@ impl<F: Float> OpBuilder<'_, F> {
     /// Pushes the feed of each line fed by a value `operation` writes. A line is fed right after the
     /// operation that writes its value, so every delay that reads the line this block finds what the
     /// operation wrote.
-    pub(super) fn push_feeds(&self, operation: &Operation, ops: &mut Vec<ResolvedOperation<F>>) {
+    pub(super) fn push_feeds(
+        &self,
+        operation: &Operation,
+        operations: &mut Vec<ResolvedOperation<F>>,
+    ) {
         for value in operation.writes::<AudioSignal>() {
             if let Some(line) = self.feeds.audio.get(&value) {
-                ops.push(ResolvedOperation::FeedAudio {
+                operations.push(ResolvedOperation::FeedAudio {
                     value: self.values.audio(value),
                     ring: Arc::clone(&line.shared),
                 });
@@ -296,7 +300,7 @@ impl<F: Float> OpBuilder<'_, F> {
         }
         for value in operation.writes::<EventSignal>() {
             if let Some(line) = self.feeds.events.get(&value) {
-                ops.push(ResolvedOperation::FeedEvents {
+                operations.push(ResolvedOperation::FeedEvents {
                     value: self.values.events(value),
                     list: Arc::clone(&line.shared),
                     length: line.length,

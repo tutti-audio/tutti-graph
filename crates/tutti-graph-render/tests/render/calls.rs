@@ -206,7 +206,7 @@ fn a_record_a_node_logs_names_the_node_and_the_block_it_was_logged_in() {
 }
 
 /// A graph of several sources, a chain and a sum, whose samples are not round numbers.
-fn busy(rig: &mut Rig) {
+fn add_busy_nodes(rig: &mut Rig) {
     let output = rig.output(99, ChannelMap::STEREO);
     for key in 1..=6u64 {
         let mut d = declare();
@@ -244,7 +244,7 @@ fn a_render_is_bit_identical_at_any_participant_count() {
     let mut renders = Vec::new();
     for workers in [0, 1, 3] {
         let mut rig = Rig::new(workers);
-        busy(&mut rig);
+        add_busy_nodes(&mut rig);
         rig.commit();
         let seen = rig.render(BLOCK * 7 + 5);
         let bits: Vec<Vec<u32>> = seen[&NodeKey::new(99)]
@@ -261,7 +261,7 @@ fn a_render_is_bit_identical_at_any_participant_count() {
 fn rendering_allocates_and_frees_nothing() {
     for workers in [0, 2] {
         let mut rig = Rig::new(workers);
-        busy(&mut rig);
+        add_busy_nodes(&mut rig);
         rig.commit();
         // The block that adopts an instance allocates nothing either.
         rig.render_without_allocating(BLOCK * 4 + 3);
@@ -558,7 +558,7 @@ struct Waker {
 }
 
 impl Waker {
-    fn seen(&self) -> (usize, usize) {
+    fn asks_and_calls(&self) -> (usize, usize) {
         (
             self.asks.load(Ordering::Relaxed),
             self.calls.load(Ordering::Relaxed),
@@ -619,10 +619,10 @@ fn a_skipped_node_that_wakes_is_called_in_that_block() {
     let (mut rig, waker) = waking(false);
     rig.render(BLOCK * 3);
     // The first call is made without an ask; each of the two blocks after it asks once and skips.
-    assert_eq!(waker.seen(), (2, 1));
+    assert_eq!(waker.asks_and_calls(), (2, 1));
     waker.wakes.store(true, Ordering::Relaxed);
     let seen = rig.render(BLOCK);
-    assert_eq!(waker.seen(), (3, 2));
+    assert_eq!(waker.asks_and_calls(), (3, 2));
     assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x == 3.0));
     assert_eq!(rig.control.metrics().skipped_calls(), 2);
 }
@@ -633,7 +633,7 @@ fn a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block() {
     rig.render(BLOCK);
     for block in 1..=4 {
         let seen = rig.render(BLOCK);
-        assert_eq!(waker.seen(), (block, 1));
+        assert_eq!(waker.asks_and_calls(), (block, 1));
         assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
     }
     assert_eq!(rig.control.metrics().skipped_calls(), 4);
@@ -645,11 +645,11 @@ fn wakes_is_not_asked_of_a_node_that_would_be_called() {
     let (mut rig, waker) = waking(false);
     waker.idles.store(false, Ordering::Relaxed);
     rig.render(BLOCK * 4);
-    assert_eq!(waker.seen(), (0, 4));
+    assert_eq!(waker.asks_and_calls(), (0, 4));
     // A node that reports idle, on an input with sound in every block.
     let (mut rig, waker) = waking(true);
     rig.render(BLOCK * 4);
-    assert_eq!(waker.seen(), (0, 4));
+    assert_eq!(waker.asks_and_calls(), (0, 4));
 }
 
 #[test]
@@ -657,10 +657,10 @@ fn asking_a_node_whether_it_wakes_allocates_nothing() {
     let (mut rig, waker) = waking(false);
     rig.render(BLOCK);
     rig.render_without_allocating(BLOCK);
-    assert_eq!(waker.seen(), (1, 1));
+    assert_eq!(waker.asks_and_calls(), (1, 1));
     waker.wakes.store(true, Ordering::Relaxed);
     rig.render_without_allocating(BLOCK);
-    assert_eq!(waker.seen(), (2, 2));
+    assert_eq!(waker.asks_and_calls(), (2, 2));
 }
 
 /// A node that writes 3, reports idle and panics when it is asked whether it wakes.

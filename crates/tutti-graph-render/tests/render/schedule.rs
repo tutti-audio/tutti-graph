@@ -11,21 +11,21 @@ use tutti_graph_spec::Port;
 /// The block each node has last finished, by key.
 type Done = BTreeMap<u64, Arc<AtomicU64>>;
 
-/// Adds a mono node under `key` that, in the block `n` it is called for, counts a violation for each of `preds`
+/// Adds a mono node under `key` that, in the block `n` it is called for, counts a violation for each of `predecessors`
 /// that has not finished block `n`, then works for a while so that a node wrongly run beside it would see it
-/// unfinished, then marks block `n` finished. A node with no `preds` is a source.
+/// unfinished, then marks block `n` finished. A node with no `predecessors` is a source.
 fn stage(
     rig: &mut Rig,
     key: u64,
-    preds: &[u64],
+    predecessors: &[u64],
     done: &Done,
     violations: &Arc<AtomicUsize>,
 ) -> (Option<Port<AudioInput>>, Port<AudioOutput>) {
     let mut builder = declare();
     let out = builder.audio_output(ChannelMap::MONO);
-    let input = (!preds.is_empty()).then(|| builder.audio_input(ChannelMap::MONO));
+    let input = (!predecessors.is_empty()).then(|| builder.audio_input(ChannelMap::MONO));
     let mine = Arc::clone(&done[&key]);
-    let before: Vec<Arc<AtomicU64>> = preds.iter().map(|p| Arc::clone(&done[p])).collect();
+    let before: Vec<Arc<AtomicU64>> = predecessors.iter().map(|p| Arc::clone(&done[p])).collect();
     let violations = Arc::clone(violations);
     let mut block = 0u64;
     let node = rig.add(
@@ -33,8 +33,8 @@ fn stage(
         builder,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             block += 1;
-            for pred in &before {
-                if pred.load(Ordering::Acquire) != block {
+            for predecessor in &before {
+                if predecessor.load(Ordering::Acquire) != block {
                     violations.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -76,12 +76,12 @@ fn a_node_runs_after_every_node_wired_into_it_has_finished_the_block_at_any_part
         let violations = Arc::new(AtomicUsize::new(0));
         let mut ports = BTreeMap::new();
         for key in 1..=10u64 {
-            let preds: Vec<u64> = edges
+            let predecessors: Vec<u64> = edges
                 .iter()
                 .filter(|&&(_, to)| to == key)
                 .map(|&(from, _)| from)
                 .collect();
-            ports.insert(key, stage(&mut rig, key, &preds, &done, &violations));
+            ports.insert(key, stage(&mut rig, key, &predecessors, &done, &violations));
         }
         for &(from, to) in &edges {
             rig.audio(ports[&from].1, ports[&to].0.unwrap());

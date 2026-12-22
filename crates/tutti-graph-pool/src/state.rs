@@ -109,7 +109,7 @@ mod tests {
         let state = BroadcastState::new(Phase::Running, 9, 3);
         let next = BroadcastState::unpack(state.pack() + ONE_INSIDE);
         assert_eq!(next, BroadcastState::new(Phase::Running, 9, 4));
-        let prev = BroadcastState::unpack(state.pack() - ONE_INSIDE);
-        assert_eq!(prev, BroadcastState::new(Phase::Running, 9, 2));
+        let previous = BroadcastState::unpack(state.pack() - ONE_INSIDE);
+        assert_eq!(previous, BroadcastState::new(Phase::Running, 9, 2));
     }
 }

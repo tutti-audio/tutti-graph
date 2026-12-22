@@ -31,7 +31,7 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
             .build()
             .unwrap();
         let schedule = schedule();
-        let runs: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
+        let times_run: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
 
         // A call before the window lets every worker publish itself and park once.
         pool.for_each(&schedule, |_| {});
@@ -40,7 +40,7 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
         WINDOW.store(true, Ordering::Relaxed);
         for _ in 0..500 {
             pool.for_each(&schedule, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
         }
         WINDOW.store(false, Ordering::Relaxed);
@@ -51,7 +51,8 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
             "allocations or frees on the caller or a worker at {workers} workers"
         );
         assert!(
-            runs.iter()
+            times_run
+                .iter()
                 .all(|count| count.load(Ordering::Relaxed) == 500)
         );
         drop(pool);

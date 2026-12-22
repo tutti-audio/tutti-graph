@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use tutti_graph_pool::{Schedule, ScheduleError, ScheduledTask, TaskIndex};
 
-use crate::rig::{Rig, WORKER_COUNTS, busy};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work};
 
 /// splitmix64: a fixed seed gives the same graphs on every machine.
 struct Rng(u64);
@@ -53,13 +53,13 @@ impl Graph {
     }
 
     fn predecessors(&self) -> Vec<Vec<u32>> {
-        let mut preds = vec![Vec::new(); self.successors.len()];
+        let mut predecessors = vec![Vec::new(); self.successors.len()];
         for (task, successors) in self.successors.iter().enumerate() {
             for &target in successors {
-                preds[target as usize].push(task as u32);
+                predecessors[target as usize].push(task as u32);
             }
         }
-        preds
+        predecessors
     }
 
     /// A random DAG of `tasks` tasks: an edge from an earlier to a later task of a hidden order
@@ -88,27 +88,27 @@ impl Graph {
 /// writes its own; after each block every task has run once.
 fn check(graph: &Graph, workers: usize, blocks: u32, what: &str) {
     let schedule = graph.schedule();
-    let preds = graph.predecessors();
+    let predecessors = graph.predecessors();
     let tasks = graph.successors.len();
     let stamps: Vec<AtomicU64> = (0..tasks).map(|_| AtomicU64::new(0)).collect();
-    let runs: Vec<AtomicU32> = (0..tasks).map(|_| AtomicU32::new(0)).collect();
+    let times_run: Vec<AtomicU32> = (0..tasks).map(|_| AtomicU32::new(0)).collect();
     let mut rig = Rig::new(workers);
     for block in 1..=u64::from(blocks) {
         rig.pool().for_each(&schedule, |task| {
             let me = task.get() as usize;
-            for &pred in &preds[me] {
+            for &predecessor in &predecessors[me] {
                 assert_eq!(
-                    stamps[pred as usize].load(Ordering::Relaxed),
+                    stamps[predecessor as usize].load(Ordering::Relaxed),
                     block,
-                    "{what}: task {me} started before its predecessor {pred} finished, \
+                    "{what}: task {me} started before its predecessor {predecessor} finished, \
                      block {block}, {workers} workers"
                 );
             }
-            busy(task.get() ^ block as u32);
-            runs[me].fetch_add(1, Ordering::Relaxed);
+            do_busy_work(task.get() ^ block as u32);
+            times_run[me].fetch_add(1, Ordering::Relaxed);
             stamps[me].store(block, Ordering::Relaxed);
         });
-        for (task, count) in runs.iter().enumerate() {
+        for (task, count) in times_run.iter().enumerate() {
             assert_eq!(
                 count.swap(0, Ordering::Relaxed),
                 1,
@@ -190,11 +190,15 @@ fn a_schedule_serves_a_block_after_a_block_that_panicked() {
                 });
             }));
             assert!(result.is_err());
-            let runs: Vec<AtomicU32> = (0..5).map(|_| AtomicU32::new(0)).collect();
+            let times_run: Vec<AtomicU32> = (0..5).map(|_| AtomicU32::new(0)).collect();
             rig.pool().for_each(&schedule, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
-            assert!(runs.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+            assert!(
+                times_run
+                    .iter()
+                    .all(|count| count.load(Ordering::Relaxed) == 1)
+            );
         }
     }
 }

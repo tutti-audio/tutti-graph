@@ -191,11 +191,11 @@ impl Dependencies {
             list.sort_unstable();
             list.dedup();
         }
-        Self::numbered(tasks, successors)
+        Self::from_unordered(tasks, successors)
     }
 
     /// `tasks` and `successors` renumbered in a topological order.
-    fn numbered(tasks: Vec<Task>, successors: Vec<Vec<usize>>) -> Self {
+    fn from_unordered(tasks: Vec<Task>, successors: Vec<Vec<usize>>) -> Self {
         let count = tasks.len();
         let listed = topological_order(&successors);
         let mut new_id = vec![0usize; count];

@@ -88,8 +88,8 @@ fn silence_panics() {
 }
 
 /// Each task of the schedule ran once.
-fn assert_each_ran_once(runs: &[AtomicU32], calls: u32) {
-    for (task, count) in runs.iter().enumerate() {
+fn assert_each_ran_once(times_run: &[AtomicU32], calls: u32) {
+    for (task, count) in times_run.iter().enumerate() {
         assert_eq!(count.load(Ordering::Relaxed), calls, "task {task}");
     }
 }
@@ -101,7 +101,7 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
     bounded(1, || {
         let (mut pool, handles) = pool(2);
         let schedule = schedule(&[2]);
-        let runs = counters(2);
+        let times_run = counters(2);
         let returned = Arc::new(AtomicBool::new(false));
         let caller = loom::thread::current().id();
         let workers_ran = Arc::new(AtomicU32::new(0));
@@ -113,10 +113,10 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
             if loom::thread::current().id() != caller {
                 workers_ran.fetch_add(1, Ordering::Relaxed);
             }
-            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
         });
         returned.store(true, Ordering::Release);
-        assert_each_ran_once(&runs, 1);
+        assert_each_ran_once(&times_run, 1);
         if workers_ran.load(Ordering::Relaxed) > 0 {
             RAN_ON_WORKER.store(true, StdOrdering::Relaxed);
         } else {
@@ -189,7 +189,7 @@ fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
     bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 1]);
-        let runs = counters(3);
+        let times_run = counters(3);
         let returned = Arc::new(AtomicBool::new(false));
         let caller = loom::thread::current().id();
         let on_worker = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -199,9 +199,9 @@ fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
                 if loom::thread::current().id() != caller {
                     on_worker[call as usize - 1].store(true, Ordering::Relaxed);
                 }
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
             });
-            assert_each_ran_once(&runs, call);
+            assert_each_ran_once(&times_run, call);
         }
         returned.store(true, Ordering::Release);
         let (first, second) = (
@@ -282,7 +282,7 @@ fn two_stages_of_two_tasks_run_once_and_a_task_sees_every_write_of_the_earlier_s
     bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
-        let runs = counters(4);
+        let times_run = counters(4);
         let written = counters(2);
         let started = counters(4);
         pool.for_each(&schedule, |task| {
@@ -299,9 +299,9 @@ fn two_stages_of_two_tasks_run_once_and_a_task_sees_every_write_of_the_earlier_s
                     );
                 }
             }
-            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
         });
-        assert_each_ran_once(&runs, 1);
+        assert_each_ran_once(&times_run, 1);
         assert_each_ran_once(&started, 1);
         shut_down(pool, &handles);
     });
@@ -315,12 +315,12 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
     bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
-        let runs = counters(4);
+        let times_run = counters(4);
         let caller: ThreadId = loom::thread::current().id();
         let panicked_on_caller = Arc::new(AtomicBool::new(false));
         let result = catch_unwind(AssertUnwindSafe(|| {
             pool.for_each(&schedule, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
                 if task.get() == 0 {
                     panicked_on_caller
                         .store(loom::thread::current().id() == caller, Ordering::Relaxed);
@@ -331,8 +331,8 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
         let payload = result.expect_err("the panic resumes on the caller");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"task zero"));
         // Stage 1 never opens: task 0 never finished.
-        assert_eq!(runs[2].load(Ordering::Relaxed), 0);
-        assert_eq!(runs[3].load(Ordering::Relaxed), 0);
+        assert_eq!(times_run[2].load(Ordering::Relaxed), 0);
+        assert_eq!(times_run[3].load(Ordering::Relaxed), 0);
         if panicked_on_caller.load(Ordering::Relaxed) {
             ON_CALLER.store(true, StdOrdering::Relaxed);
         } else {
@@ -386,23 +386,23 @@ fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
     bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[1, 2]);
-        let runs = counters(3);
+        let times_run = counters(3);
         let result = catch_unwind(AssertUnwindSafe(|| {
             pool.for_each(&schedule, |task| {
-                runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+                times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
                 assert!(task.get() != 1, "task one");
             });
         }));
         assert!(result.is_err());
-        assert_eq!(runs[0].load(Ordering::Relaxed), 1);
-        assert_eq!(runs[1].load(Ordering::Relaxed), 1);
-        assert!(runs[2].load(Ordering::Relaxed) <= 1);
+        assert_eq!(times_run[0].load(Ordering::Relaxed), 1);
+        assert_eq!(times_run[1].load(Ordering::Relaxed), 1);
+        assert!(times_run[2].load(Ordering::Relaxed) <= 1);
         shut_down(pool, &handles);
     });
 }
 
 #[test]
-fn dropping_the_pool_returns_every_workers_run_whether_or_not_it_started() {
+fn dropping_the_pool_returns_every_worker_from_run_whether_or_not_it_started() {
     bounded(1, || {
         let (pool, handles) = pool(2);
         shut_down(pool, &handles);
@@ -410,14 +410,14 @@ fn dropping_the_pool_returns_every_workers_run_whether_or_not_it_started() {
 }
 
 #[test]
-fn dropping_the_pool_after_a_block_returns_every_workers_run() {
+fn dropping_the_pool_after_a_block_returns_every_worker_from_run() {
     bounded(1, || {
         let (mut pool, handles) = pool(2);
-        let runs = counters(2);
+        let times_run = counters(2);
         pool.for_each(&schedule(&[2]), |task| {
-            runs[task.get() as usize].fetch_add(1, Ordering::Relaxed);
+            times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
         });
-        assert_each_ran_once(&runs, 1);
+        assert_each_ran_once(&times_run, 1);
         shut_down(pool, &handles);
     });
 }

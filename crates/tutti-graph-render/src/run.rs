@@ -88,7 +88,7 @@ pub(crate) struct ResolvedCall<F: Float> {
 
 impl<F: Float> ResolvedCall<F> {
     /// Whether every input of the call is silent.
-    fn inputs_silent(&self, flags: &Flags) -> bool {
+    fn has_silent_inputs(&self, flags: &Flags) -> bool {
         self.audio_inputs.iter().all(|input| input.is_silent(flags))
             && self
                 .audio_in_place
@@ -257,11 +257,11 @@ impl<F: Float> Instance<F> {
         task: TaskIndex,
         block: BlockContext<'_>,
     ) {
-        let Some(ops) = self.tasks.get(task.get() as usize) else {
+        let Some(operations) = self.tasks.get(task.get() as usize) else {
             return;
         };
-        for op in ops {
-            match op {
+        for operation in operations {
+            match operation {
                 ResolvedOperation::Call(call) => self.call(call, participant, block),
                 ResolvedOperation::SumAudio { inputs, output } => {
                     self.sum_audio(inputs, output, block.frames)
@@ -319,7 +319,7 @@ impl<F: Float> Instance<F> {
     /// publish what the node reported to its output values and metrics, and flush its log records.
     fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
         let mut node = call.node.lock();
-        if node.idle && call.inputs_silent(&self.flags) {
+        if node.idle && call.has_silent_inputs(&self.flags) {
             let state = &mut *node;
             match state.fuse.run(|| state.processor.wakes()) {
                 Fused::Ran(true) => {}

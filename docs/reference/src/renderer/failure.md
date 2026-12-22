@@ -48,4 +48,4 @@ known time, longer in each block, and each block's reading is at least that: a l
 `ThreadPool` sets a stopped phase and unparks every worker, whose `run` then returns; the pool joins no thread it did not
 start. The last instance shall be dropped on the control side.
 
-*Test* (`pool`): `dropping_the_pool_returns_every_workers_run`; `workers_that_never_ran_a_block_return_at_once_when_the_pool_is_dropped`; (`render`) `the_last_instance_goes_back_to_the_control_side_when_the_renderer_is_dropped`.
+*Test* (`pool`): `dropping_the_pool_returns_every_worker_from_run`; `workers_that_never_ran_a_block_return_at_once_when_the_pool_is_dropped`; (`render`) `the_last_instance_goes_back_to_the_control_side_when_the_renderer_is_dropped`.

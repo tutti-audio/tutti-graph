@@ -1,7 +1,7 @@
 //! [`Instance`], a verified plan with its memory and every record its operations need, built on the
 //! control side.
 //!
-//! [`Instance::new`] is a pipeline of steps, each one function or type of a submodule: `ops`,
+//! [`Instance::new`] is a pipeline of steps, each one function or type of a submodule: `operations`,
 //! `lines` and `values`.
 //!
 //! 1. [`event_port_states`] checks every node has a state and makes the rate of each event port.
@@ -10,14 +10,14 @@
 //!    to grow a new one, and builds the lines from the memory taken for them.
 //! 4. [`Values`] resolves a value id to its region of memory and its cell.
 //! 5. [`Feeds`] finds the value each line is fed from.
-//! 6. [`OpBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
+//! 6. [`OperationBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
 
 mod lines;
-mod ops;
+mod operations;
 mod values;
 
 use self::lines::LinePlans;
-use self::ops::{Feeds, OpBuilder, event_port_states, schedule};
+use self::operations::{Feeds, OperationBuilder, event_port_states, schedule};
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
@@ -158,7 +158,7 @@ impl<F: Float> Instance<F> {
         let silence = audio.region(sizes.silence);
 
         let feeds = Feeds::new(draft, &built_lines);
-        let ops = OpBuilder {
+        let operations = OperationBuilder {
             plan: &plan,
             nodes,
             values: &values,
@@ -183,13 +183,13 @@ impl<F: Float> Instance<F> {
         let event_lists = built_lines.event_lists();
         built_lines.store_in(lines);
         Ok(Self {
-            calls: ops.calls,
+            calls: operations.calls,
             event_lists,
             _control: ControlDrop::new(),
             plan,
             generation,
             schedule,
-            tasks: ops.tasks,
+            tasks: operations.tasks,
             audio,
             events,
             silence,
