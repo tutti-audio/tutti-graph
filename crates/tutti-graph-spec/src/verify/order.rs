@@ -40,7 +40,7 @@ impl TaskReach {
 
     /// Whether `first` ends before `second` starts, on any number of threads: earlier in one task, or
     /// in a task that leads to the other's.
-    pub(super) fn before(&self, first: OperationId, second: OperationId) -> bool {
+    pub(super) fn is_before(&self, first: OperationId, second: OperationId) -> bool {
         if first.task == second.task {
             first.index() < second.index()
         } else {
@@ -106,7 +106,7 @@ fn check_event_delays(
             let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
             check_delay(AnyLineSource::Event(line), delay.at, feeder, reach)?;
         } else if let Some(feeder) = feeder
-            && !(reach.before(feeder, delay.at) || reach.before(delay.at, feeder))
+            && !(reach.is_before(feeder, delay.at) || reach.is_before(delay.at, feeder))
         {
             return Err(VerifyError::DrainingDelayUnordered {
                 line: AnyLineSource::Event(line),
@@ -123,7 +123,7 @@ fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &TaskReach) -> Result<(
     let access = K::access(dataflow);
     for (value, &writer) in access.writer.iter().enumerate() {
         for &reader in &access.readers[value] {
-            if !reach.before(writer, reader) {
+            if !reach.is_before(writer, reader) {
                 return Err(VerifyError::ReadBeforeWrite {
                     value: AnyValueId::from(ValueId::<K>::from_position(value)),
                     writer,
@@ -141,7 +141,7 @@ fn check_delay(
     feeder: OperationId,
     reach: &TaskReach,
 ) -> Result<(), VerifyError> {
-    if reach.before(feeder, delay) {
+    if reach.is_before(feeder, delay) {
         Ok(())
     } else {
         Err(VerifyError::DelayBeforeFeeder {
@@ -309,7 +309,7 @@ fn check_not_read_after<K: PerSignal>(
         let still_read = if reader == at {
             reads_by_call > 1
         } else {
-            !reach.before(reader, at)
+            !reach.is_before(reader, at)
         };
         if still_read {
             return Err(VerifyError::InPlaceInputStillRead {

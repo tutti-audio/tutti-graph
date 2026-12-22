@@ -15,7 +15,7 @@ use tutti_units::Samples;
 
 /// The id of the operation at `(stage, task, index)` of the stages of `draft`: the tasks are numbered stage by
 /// stage, as a layered task graph lists them.
-fn at(draft: &Draft, stage: u32, task: u32, index: usize) -> OperationId {
+fn operation_id_in_stage(draft: &Draft, stage: u32, task: u32, index: usize) -> OperationId {
     let layers = operations_of(draft);
     let first: usize = layers[..stage as usize].iter().map(Vec::len).sum();
     let wanted = TaskId::new((first + task as usize) as u32);
@@ -28,7 +28,7 @@ fn at(draft: &Draft, stage: u32, task: u32, index: usize) -> OperationId {
 }
 
 /// The id of the operation at `index` of task `task`.
-fn op_at(draft: &Draft, task: u32, index: usize) -> OperationId {
+fn operation_id(draft: &Draft, task: u32, index: usize) -> OperationId {
     draft
         .tasks
         .operations()
@@ -55,8 +55,8 @@ fn add_audio_value(draft: &mut Draft) {
     isolate(draft, draft.storage.audio.offsets.len() - 1);
 }
 
-fn diamond_at(stage: u32, task: u32, index: usize) -> OperationId {
-    at(&diamond().1, stage, task, index)
+fn diamond_operation_id(stage: u32, task: u32, index: usize) -> OperationId {
+    operation_id_in_stage(&diamond().1, stage, task, index)
 }
 
 fn audio_line_a() -> AudioLineSource {
@@ -151,8 +151,8 @@ fn a_read_in_the_same_stage_as_its_write_is_refused() {
         error,
         VerifyError::ReadBeforeWrite {
             value: any_audio(0),
-            writer: at(&draft, 0, 0, 0),
-            reader: at(&draft, 0, 1, 0),
+            writer: operation_id_in_stage(&draft, 0, 0, 0),
+            reader: operation_id_in_stage(&draft, 0, 1, 0),
         }
     );
 }
@@ -189,7 +189,7 @@ fn an_operation_that_reads_its_own_output_is_refused() {
             sum.inputs = [audio_value(4), audio_value(2)].into();
         });
     });
-    let operation = diamond_at(2, 0, 2);
+    let operation = diamond_operation_id(2, 0, 2);
     assert_eq!(
         error,
         VerifyError::ReadBeforeWrite {
@@ -218,8 +218,8 @@ fn a_delay_before_the_process_that_feeds_its_line_is_refused() {
         error,
         VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(audio_line_a()),
-            delay: at(&draft, 0, 0, 1),
-            feeder: at(&draft, 1, 0, 0),
+            delay: operation_id_in_stage(&draft, 0, 0, 1),
+            feeder: operation_id_in_stage(&draft, 1, 0, 0),
         }
     );
 }
@@ -288,8 +288,8 @@ fn a_data_edge_between_tasks_that_no_path_orders_is_refused() {
         error,
         VerifyError::ReadBeforeWrite {
             value: any_audio(0),
-            writer: op_at(&draft, 0, 0),
-            reader: op_at(&draft, 2, 0),
+            writer: operation_id(&draft, 0, 0),
+            reader: operation_id(&draft, 2, 0),
         }
     );
 }
@@ -349,8 +349,8 @@ fn a_delay_in_a_task_that_the_feeders_task_does_not_lead_to_is_refused() {
         error,
         VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(audio_line_a()),
-            delay: op_at(&draft, 2, 1),
-            feeder: op_at(&draft, 1, 0),
+            delay: operation_id(&draft, 2, 1),
+            feeder: operation_id(&draft, 1, 0),
         }
     );
     // In a task that A leads to by a path of two edges, the delay is after its feeder.
@@ -415,19 +415,19 @@ const USES: [Use; 6] = [
 ];
 
 /// Whether the place `a` is before the place `b`: in an earlier stage, or earlier in one task.
-fn place_before(a: (u32, u32, usize), b: (u32, u32, usize)) -> bool {
+fn is_placed_before(a: (u32, u32, usize), b: (u32, u32, usize)) -> bool {
     a.0 < b.0 || (a.0 == b.0 && a.1 == b.1 && a.2 < b.2)
 }
 
 /// Whether `x` is freed before `y` is written, by the definition: `x` is not read after the render, and its writer and its readers are before the
 /// writer of `y`.
-fn freed_before(x: usize, y: usize) -> bool {
+fn is_freed_before(x: usize, y: usize) -> bool {
     !USES[x].output
-        && place_before(USES[x].writer, USES[y].writer)
+        && is_placed_before(USES[x].writer, USES[y].writer)
         && USES[x]
             .readers
             .iter()
-            .all(|&r| place_before(r, USES[y].writer))
+            .all(|&r| is_placed_before(r, USES[y].writer))
 }
 
 #[test]
@@ -525,8 +525,8 @@ fn every_single_move_is_accepted_exactly_when_the_values_it_meets_are_ordered() 
             let safe = (0..6).all(|other| {
                 other == value
                     || others[other] != place * 2
-                    || freed_before(value, other)
-                    || freed_before(other, value)
+                    || is_freed_before(value, other)
+                    || is_freed_before(other, value)
             });
             assert_eq!(
                 Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), moved).is_ok(),
@@ -689,7 +689,7 @@ fn a_second_process_of_a_node_is_refused() {
             stages[1][1].1.push(again);
         });
     });
-    let first = diamond_at(1, 1, 0);
+    let first = diamond_operation_id(1, 1, 0);
     assert!(
         matches!(error, VerifyError::DuplicateNodeCall { node, first: f, .. } if node == B && f == first),
         "{error}"
@@ -746,7 +746,7 @@ fn an_id_out_of_range_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownValue {
-            at: diamond_at(2, 0, 2),
+            at: diamond_operation_id(2, 0, 2),
             value: any_audio(9)
         }
     );
@@ -1019,7 +1019,7 @@ fn a_sum_of_events_holds_the_sum_of_its_inputs() {
     let (topology, draft) = event_sum_draft(12);
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     let (topology, draft) = event_sum_draft(8);
-    let operation = at(&draft, 1, 0, 0);
+    let operation = operation_id_in_stage(&draft, 1, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::OperationSize {
@@ -1059,7 +1059,7 @@ fn a_delay_on_a_line_the_graph_does_not_need_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownLine {
-            at: diamond_at(2, 0, 0),
+            at: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(AudioLineSource::Source(
                 Port::new(S, ports.s_audio).to_end()
             ))
@@ -1081,7 +1081,7 @@ fn a_delay_longer_than_its_line_is_refused() {
     assert_eq!(
         error,
         VerifyError::DelayPastLine {
-            at: diamond_at(2, 0, 0),
+            at: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(200),
             line_length: Samples::new(192),
@@ -1113,8 +1113,8 @@ fn two_delays_of_one_line_and_length_are_refused() {
         VerifyError::DuplicateDelay {
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(192),
-            first: at(&draft, 2, 0, 0),
-            second: at(&draft, 2, 0, 1),
+            first: operation_id_in_stage(&draft, 2, 0, 0),
+            second: operation_id_in_stage(&draft, 2, 0, 1),
         }
     );
 }
@@ -1182,7 +1182,7 @@ fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     assert_eq!(
         error,
         VerifyError::DelayPastLine {
-            at: diamond_at(2, 0, 0),
+            at: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(256),
             line_length: Samples::new(192),
@@ -1205,7 +1205,7 @@ fn a_delay_nobody_needs_is_refused() {
         );
     });
     add_audio_value(&mut draft);
-    let operation = at(&draft, 2, 0, 0);
+    let operation = operation_id_in_stage(&draft, 2, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::ExtraDelay {
@@ -1305,7 +1305,7 @@ fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_at(2, 0, 3),
+            at: diamond_operation_id(2, 0, 3),
             node: M,
             port_kind: PortKind::EventInput,
             position: 0,
@@ -1330,7 +1330,7 @@ fn a_wire_that_waits_reads_the_delay_and_not_the_value_of_its_source() {
     assert_eq!(
         error,
         VerifyError::WrongSumInputs {
-            at: diamond_at(2, 0, 2),
+            at: diamond_operation_id(2, 0, 2),
             expected: [3, 2].map(any_audio).into(),
             found: [1, 2].map(any_audio).into(),
         }
@@ -1388,7 +1388,7 @@ fn a_port_with_several_wires_that_reads_no_sum_is_refused() {
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_at(2, 0, 3),
+            at: diamond_operation_id(2, 0, 3),
             node: M,
             port_kind: PortKind::AudioInput,
             position: 0,
@@ -1412,7 +1412,7 @@ fn a_port_with_no_wire_reads_silence_and_a_port_with_one_wire_reads_its_value() 
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_at(1, 0, 0),
+            at: diamond_operation_id(1, 0, 0),
             node: A,
             port_kind: PortKind::AudioInput,
             position: 0,
@@ -1480,7 +1480,7 @@ fn a_sum_that_no_port_has_is_refused() {
     });
     add_audio_value(&mut draft);
     isolate(&mut draft, 0);
-    let operation = at(&draft, 2, 0, 0);
+    let operation = operation_id_in_stage(&draft, 2, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
@@ -1492,7 +1492,7 @@ fn the_sum_of_an_output_feeds_its_line_and_each_delay_comes_after_it() {
     // The delay on the line of O1's sum runs before the sum in their task.
     let (topology, mut draft, lines) = outputs();
     edit_stages(&mut draft, |stages| stages[1][1].1.reverse());
-    let sum = at(&draft, 1, 1, 1);
+    let sum = operation_id_in_stage(&draft, 1, 1, 1);
     let error = Plan::verify(
         &topology,
         &tutti_graph_spec::Lifetimes::new(),
@@ -1503,7 +1503,7 @@ fn the_sum_of_an_output_feeds_its_line_and_each_delay_comes_after_it() {
         error,
         VerifyError::DelayBeforeFeeder {
             line: AnyLineSource::Audio(lines.after_sum),
-            delay: at(&draft, 1, 1, 0),
+            delay: operation_id_in_stage(&draft, 1, 1, 0),
             feeder: sum,
         }
     );
@@ -1519,7 +1519,7 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
         };
         sum.inputs = [audio_value(1), audio_value(1)].into();
     });
-    let operation = at(&draft, 1, 1, 0);
+    let operation = operation_id_in_stage(&draft, 1, 1, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::WrongSumInputs {
@@ -1707,7 +1707,7 @@ fn a_wide_sum_of_events_passes_the_form_check() {
     // 65 536 inputs of capacity 16 sum to 1 048 576 slots. The form check takes the sum, and the lowering check refuses
     // the draft for another reason: no port of the graph has it.
     let (topology, draft) = with_wide_event_sum(65_536, 65_536 * 16);
-    let operation = at(&draft, 2, 0, 0);
+    let operation = operation_id_in_stage(&draft, 2, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::UnclaimedSum { at: operation }
@@ -1732,8 +1732,8 @@ fn a_node_with_no_outputs_has_exactly_one_process() {
         error,
         VerifyError::DuplicateNodeCall {
             node: crate::fixture::TWIN,
-            first: at(&draft, 1, 0, 2),
-            second: at(&draft, 1, 0, 3)
+            first: operation_id_in_stage(&draft, 1, 0, 2),
+            second: operation_id_in_stage(&draft, 1, 0, 3)
         }
     );
 }
@@ -1749,7 +1749,7 @@ fn a_delay_writes_a_value_of_the_size_of_its_line() {
     assert_eq!(
         error,
         VerifyError::OperationSize {
-            at: diamond_at(2, 0, 1),
+            at: diamond_operation_id(2, 0, 1),
             signal: Signal::Event,
             expected: 16,
             found: 8

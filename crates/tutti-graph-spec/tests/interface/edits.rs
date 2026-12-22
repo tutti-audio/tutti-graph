@@ -1,6 +1,6 @@
 //! The edits of a `Topology` and their errors: a refused edit leaves the `Topology` equal.
 
-use crate::fixture::pass;
+use crate::fixture::pass_through;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioInput, AudioOutput, AudioSource, Declaration, EventInput, EventOutput, FixedRate, PortKind,
@@ -14,10 +14,10 @@ fn key(n: u64) -> NodeKey {
 /// A graph of `count` pass-through stereo nodes keyed `0..count`, unwired.
 fn nodes(count: u64) -> (Topology, AudioInput, AudioOutput) {
     let mut topology = crate::fixture::new_graph();
-    let (_, input, output) = pass(ChannelMap::STEREO);
+    let (_, input, output) = pass_through(ChannelMap::STEREO);
     for n in 0..count {
         topology
-            .add_node(key(n), pass(ChannelMap::STEREO).0)
+            .add_node(key(n), pass_through(ChannelMap::STEREO).0)
             .unwrap();
     }
     (topology, input, output)
@@ -42,7 +42,7 @@ fn refused<T: std::fmt::Debug>(
 fn a_duplicate_node_is_refused_across_nodes_and_outputs() {
     let (mut topology, ..) = nodes(1);
     topology.add_output(key(10), ChannelMap::MONO).unwrap();
-    let node = pass(ChannelMap::STEREO).0;
+    let node = pass_through(ChannelMap::STEREO).0;
     assert_eq!(
         refused(&mut topology, |s| s.add_node(key(0), node.clone())),
         EditError::DuplicateNode(key(0))
@@ -171,8 +171,8 @@ fn only_equal_channel_maps_join() {
     for (i, from) in maps.iter().enumerate() {
         for (j, to) in maps.iter().enumerate() {
             let mut topology = crate::fixture::new_graph();
-            let (a, _, a_out) = pass(*from);
-            let (b, b_in, _) = pass(*to);
+            let (a, _, a_out) = pass_through(*from);
+            let (b, b_in, _) = pass_through(*to);
             topology.add_node(key(1), a).unwrap();
             topology.add_node(key(2), b).unwrap();
             let w = wire(1, a_out, 2, b_in);
@@ -386,7 +386,9 @@ fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
     for order in [[10, 9, 100], [100, 10, 9], [9, 100, 10]] {
         let mut topology = crate::fixture::new_graph();
         for n in order {
-            topology.add_node(key(n), pass(ChannelMap::MONO).0).unwrap();
+            topology
+                .add_node(key(n), pass_through(ChannelMap::MONO).0)
+                .unwrap();
         }
         assert_eq!(
             topology.nodes().map(|(k, _)| k.get()).collect::<Vec<_>>(),
@@ -402,7 +404,7 @@ fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
         let mut topology = crate::fixture::new_graph();
         for n in 0..3 {
             topology
-                .add_node(key(n), pass(ChannelMap::STEREO).0)
+                .add_node(key(n), pass_through(ChannelMap::STEREO).0)
                 .unwrap();
         }
         let wires = [
@@ -648,7 +650,9 @@ fn node_keys_merge_the_nodes_and_the_outputs_in_key_order() {
         if is_output {
             topology.add_output(key(n), ChannelMap::MONO).unwrap();
         } else {
-            topology.add_node(key(n), pass(ChannelMap::MONO).0).unwrap();
+            topology
+                .add_node(key(n), pass_through(ChannelMap::MONO).0)
+                .unwrap();
         }
     }
     assert_eq!(

@@ -324,7 +324,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
 }
 
 #[test]
-fn what_verify_accepts_simulates_like_the_serial_run() {
+fn what_verify_accepts_simulates_like_the_serial_order() {
     let (topology, base) = diamond();
     let lines = lines_of(&topology, &base);
     let mut rng = Rng(0x7_7357);

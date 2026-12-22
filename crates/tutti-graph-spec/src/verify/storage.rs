@@ -37,12 +37,12 @@ struct Occupant<K> {
 ///
 /// The compiler places memory by the same rule with a faster test of its own; this one states the rule
 /// plainly and shares no code with it, so a fault in the compiler's test cannot pass the check.
-fn freed_before<K>(reach: &TaskReach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
+fn is_freed_before<K>(reach: &TaskReach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
     !earlier.pinned
         && earlier
             .uses
             .iter()
-            .all(|&used| reach.before(used, later.writer))
+            .all(|&used| reach.is_before(used, later.writer))
 }
 
 /// The values of one signal joined by the in-place ports: each joined pair is at one offset.
@@ -147,7 +147,8 @@ fn check_signal<K: PerSignal>(
         open.retain(|&other| occupants[other].end > occupant.start);
         for &other in &open {
             let other = &occupants[other];
-            if !freed_before(reach, other, occupant) && !freed_before(reach, occupant, other) {
+            if !is_freed_before(reach, other, occupant) && !is_freed_before(reach, occupant, other)
+            {
                 let (first, second) = if other.head < occupant.head {
                     (other.head, occupant.head)
                 } else {

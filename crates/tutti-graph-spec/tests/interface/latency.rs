@@ -16,7 +16,7 @@ fn latency(frames: usize) -> Latency {
 }
 
 /// A node with one mono input and one mono output that states `frames` of latency.
-pub(crate) fn pass(frames: usize) -> Declaration {
+pub(crate) fn pass_through(frames: usize) -> Declaration {
     let mut d = Declaration::new();
     d.set_latency(latency(frames));
     d.audio_input(ChannelMap::MONO);
@@ -50,7 +50,9 @@ fn link(topology: &mut Topology, from: u64, to: u64) -> Result<(), EditError> {
 fn nodes(latencies: &[usize]) -> Topology {
     let mut topology = crate::fixture::new_graph();
     for (i, &frames) in latencies.iter().enumerate() {
-        topology.add_node(key(i as u64 + 1), pass(frames)).unwrap();
+        topology
+            .add_node(key(i as u64 + 1), pass_through(frames))
+            .unwrap();
     }
     topology.add_output(key(100), ChannelMap::MONO).unwrap();
     topology

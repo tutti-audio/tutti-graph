@@ -53,6 +53,6 @@ alignment equal what the graph gives, and the program is the graph's lowering. *
 over the draft and the graph: V3 is [D20](../model/storage.md#d20), V2 is [D14](../model/tasks.md#d14), V4 is 2.2 and [2.3](../model/delay-lines.md#s2-3), V5 is 2.4, V1 the rest; the checks compute `≺`,
 the intervals, the arrivals and the lowering from the draft and the graph alone. ∎ [T5](../renderer/determinism.md#t5) combines [T7](verifier.md#t7) with X1 to X5.
 
-*Test* (`spec`): `what_verify_accepts_simulates_like_the_serial_run` (a mutation property against a schedule
+*Test* (`spec`): `what_verify_accepts_simulates_like_the_serial_order` (a mutation property against a schedule
 simulator); `the_simulator_sees_a_clobber`; `the_simulator_sees_a_delay_that_runs_before_its_line_is_fed`; the checks'
 own tests ([3.3](../../../dev-guide/src/crates/errors.md#s3-3)).

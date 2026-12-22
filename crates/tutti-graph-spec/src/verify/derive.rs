@@ -38,7 +38,7 @@ struct Walk {
 impl Walk {
     /// Walks the nodes of `topology` first-in first-out, each after every node it has a wire from:
     /// a node arrives when its latest wire does, and its sources' rates follow those of its sinks.
-    fn over(topology: &Topology, lifetimes: &Lifetimes) -> Self {
+    fn new(topology: &Topology, lifetimes: &Lifetimes) -> Self {
         let latency: BTreeMap<NodeKey, Latency> = topology
             .nodes()
             .chain(topology.outputs())
@@ -85,7 +85,7 @@ impl GraphFacts {
             latency,
             arrival,
             source_rates,
-        } = Walk::over(topology, lifetimes);
+        } = Walk::new(topology, lifetimes);
         let alignment = topology
             .outputs()
             .map(|(output, _)| arrival[&output])

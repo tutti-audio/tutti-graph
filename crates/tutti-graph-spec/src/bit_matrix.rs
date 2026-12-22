@@ -6,7 +6,7 @@ const WORD_BITS: usize = u64::BITS as usize;
 /// A table of `rows` by `columns` bits: one relation over small integers, such as "task `row` leads to task
 /// `column`".
 ///
-/// A row is a run of `u64` words, so combining two rows costs one pass over the words. The table is built on the
+/// A row is consecutive `u64` words, so combining two rows costs one pass over the words. The table is built on the
 /// control side and never grows.
 ///
 /// A method that takes a `row` or a `column` panics when it is out of range.

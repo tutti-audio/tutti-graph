@@ -522,7 +522,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
 }
 
 /// A node with one input and one output of `map`.
-pub(crate) fn pass(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
+pub(crate) fn pass_through(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
     let mut d = Declaration::new();
     let input = d.audio_input(map);
     let output = d.audio_output(map);

@@ -98,7 +98,7 @@ fn chain() -> (Topology, Draft) {
 }
 
 /// The operation `index` of the task headed by `node`.
-fn op(draft: &Draft, node: NodeKey, index: usize) -> OperationId {
+fn operation_id_of(draft: &Draft, node: NodeKey, index: usize) -> OperationId {
     let (task, _) = draft
         .tasks
         .tasks()
@@ -210,7 +210,7 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
         )
         .unwrap_err(),
         VerifyError::ProcessPortSize {
-            at: op(&draft, N, 0),
+            at: operation_id_of(&draft, N, 0),
             node: N,
             port_kind: PortKind::EventInPlace,
             position: 0,
@@ -236,7 +236,7 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
         )
         .unwrap_err(),
         VerifyError::InPlaceOnOutput {
-            at: op(&draft, N, 0),
+            at: operation_id_of(&draft, N, 0),
             value: tutti_graph_spec::ValueId::new(0),
         }
     );
@@ -259,7 +259,7 @@ fn an_in_place_input_and_output_at_different_offsets_are_refused() {
 fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first() {
     // T reads S's audio too. With T in a task no edge orders before N, N may change a0 under it.
     let (mut topology, draft) = chain();
-    let (t, t_in, _) = crate::fixture::pass(ChannelMap::STEREO);
+    let (t, t_in, _) = crate::fixture::pass_through(ChannelMap::STEREO);
     let t_key = NodeKey::new(4);
     topology.add_node(t_key, t).unwrap();
     let (_, s_audio, _) = source();
@@ -294,9 +294,9 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         )
         .unwrap_err(),
         VerifyError::InPlaceInputStillRead {
-            at: op(&unordered, N, 0),
+            at: operation_id_of(&unordered, N, 0),
             value: any_audio(0),
-            reader: op(&unordered, t_key, 0),
+            reader: operation_id_of(&unordered, t_key, 0),
         }
     );
     Plan::verify(
@@ -376,7 +376,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         )
         .unwrap_err(),
         VerifyError::InPlaceSize {
-            at: op(&narrow, N, 2),
+            at: operation_id_of(&narrow, N, 2),
             node: N,
             port_kind: PortKind::AudioInPlace,
             position: 0,
@@ -409,7 +409,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         )
         .unwrap_err(),
         VerifyError::WrongInput {
-            at: op(&wrong, N, 3),
+            at: operation_id_of(&wrong, N, 3),
             node: N,
             port_kind: PortKind::AudioInPlace,
             position: 0,
@@ -438,7 +438,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
         )
         .unwrap_err(),
         VerifyError::UnclaimedCopy {
-            at: op(&draft, N, 1)
+            at: operation_id_of(&draft, N, 1)
         }
     );
 }
@@ -579,7 +579,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         )
         .unwrap_err(),
         VerifyError::InPlaceOnLine {
-            at: op(&direct, N, 2),
+            at: operation_id_of(&direct, N, 2),
             value: any_audio(0),
             line: AnyLineSource::Audio(s_line),
         }
@@ -588,7 +588,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
 
 /// `S` writes 4 events and `Z`, in a task no edge orders with `S`'s, has an unwired in-place event port
 /// that adds `added`: it changes a copy of no event. Both values sit at offset 0.
-fn beside(added: u32) -> (Topology, Draft) {
+fn in_place_beside_a_source(added: u32) -> (Topology, Draft) {
     let (s, _, _) = source();
     let mut d = Declaration::new();
     d.event_in_place(FixedRate::new(added).unwrap());
@@ -626,10 +626,10 @@ fn beside(added: u32) -> (Topology, Draft) {
 
 #[test]
 fn a_value_of_no_units_overlaps_nothing() {
-    let (topology, draft) = beside(0);
+    let (topology, draft) = in_place_beside_a_source(0);
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
     // The same place for a value of one slot is an overlap.
-    let (topology, draft) = beside(1);
+    let (topology, draft) = in_place_beside_a_source(1);
     assert!(matches!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::UnorderedOverlap { .. }

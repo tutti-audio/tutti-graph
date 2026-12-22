@@ -31,7 +31,7 @@ cover floating-point behaviour inside an operation, processors that are not dete
 block executes.
 
 *Test* (`tutti-graph`): `random_graphs_render_the_analytic_figure_on_any_thread_count`; (`spec`):
-`what_verify_accepts_simulates_like_the_serial_run`.
+`what_verify_accepts_simulates_like_the_serial_order`.
 
 <a id="r33"></a>**R33.** A render shall be bit-identical at any thread count. One test compares 1 against `P` participants bit for bit.
 

@@ -25,7 +25,7 @@ fn relative(a: u32, b: u32) -> Declaration {
 }
 
 /// The first event source of node `n`: its first output, else its first in-place port.
-fn out(topology: &Topology, n: u64) -> Port<EventSource> {
+fn event_source(topology: &Topology, n: u64) -> Port<EventSource> {
     let declaration = topology.declaration(key(n)).unwrap();
     let outputs = declaration
         .event_outputs()
@@ -39,7 +39,7 @@ fn out(topology: &Topology, n: u64) -> Port<EventSource> {
 }
 
 /// The first event sink of node `n`: its first input, else its first in-place port.
-fn input(topology: &Topology, n: u64) -> Port<EventSink> {
+fn event_sink(topology: &Topology, n: u64) -> Port<EventSink> {
     let declaration = topology.declaration(key(n)).unwrap();
     let inputs = declaration
         .event_inputs()
@@ -53,7 +53,7 @@ fn input(topology: &Topology, n: u64) -> Port<EventSink> {
 }
 
 fn wire(topology: &mut Topology, from: u64, to: u64) {
-    let wire = Wire::event(out(topology, from), input(topology, to));
+    let wire = Wire::event(event_source(topology, from), event_sink(topology, to));
     topology.connect(wire).unwrap();
 }
 
@@ -78,13 +78,13 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
         wire(&mut topology, from, to);
     }
     let rates = topology.event_rates(&Lifetimes::new());
-    let at = |n| rates.source(out(&topology, n)).unwrap();
+    let at = |n| rates.source(event_source(&topology, n)).unwrap();
     assert_eq!(at(1), Rate::new(5));
     assert_eq!(at(2), Rate::new(7));
-    assert_eq!(rates.sink(input(&topology, 3)), Some(Rate::new(12)));
+    assert_eq!(rates.sink(event_sink(&topology, 3)), Some(Rate::new(12)));
     assert_eq!(at(3), Rate::new(25));
     assert_eq!(at(4), Rate::new(75));
-    assert_eq!(rates.sink(input(&topology, 5)), Some(Rate::new(25)));
+    assert_eq!(rates.sink(event_sink(&topology, 5)), Some(Rate::new(25)));
     assert_eq!(at(5), Rate::new(29));
     assert_eq!(at(6), Rate::new(6));
     assert_eq!(rates.first_saturated(), None);
@@ -92,13 +92,25 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
     let before = rates.clone();
     assert!(
         topology
-            .disconnect(Wire::event(out(&topology, 2), input(&topology, 3)))
+            .disconnect(Wire::event(
+                event_source(&topology, 2),
+                event_sink(&topology, 3)
+            ))
             .unwrap()
     );
     let after = topology.event_rates(&Lifetimes::new());
-    assert_eq!(after.source(out(&topology, 3)), Some(Rate::new(11)));
-    assert_eq!(after.source(out(&topology, 5)), Some(Rate::new(15)));
-    assert_eq!(before.source(out(&topology, 3)), Some(Rate::new(25)));
+    assert_eq!(
+        after.source(event_source(&topology, 3)),
+        Some(Rate::new(11))
+    );
+    assert_eq!(
+        after.source(event_source(&topology, 5)),
+        Some(Rate::new(15))
+    );
+    assert_eq!(
+        before.source(event_source(&topology, 3)),
+        Some(Rate::new(25))
+    );
 }
 
 /// A product past `usize` stays at the top and is named; a sum of two such rates does too.
@@ -113,9 +125,24 @@ fn a_rate_that_passes_usize_saturates_and_is_named() {
         wire(&mut topology, from, to);
     }
     let rates = topology.event_rates(&Lifetimes::new());
-    assert!(!rates.source(out(&topology, 2)).unwrap().is_saturated());
-    assert!(rates.source(out(&topology, 3)).unwrap().is_saturated());
-    assert!(rates.source(out(&topology, 4)).unwrap().is_saturated());
+    assert!(
+        !rates
+            .source(event_source(&topology, 2))
+            .unwrap()
+            .is_saturated()
+    );
+    assert!(
+        rates
+            .source(event_source(&topology, 3))
+            .unwrap()
+            .is_saturated()
+    );
+    assert!(
+        rates
+            .source(event_source(&topology, 4))
+            .unwrap()
+            .is_saturated()
+    );
     assert_eq!(rates.first_saturated(), Some(key(3)));
 }
 
@@ -138,7 +165,10 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
     topology.add_node(key(4), relative(2, 0)).unwrap();
     for (from, to) in [(1, first), (2, second)] {
         topology
-            .connect(Wire::event(out(&topology, from), Port::new(key(3), to)))
+            .connect(Wire::event(
+                event_source(&topology, from),
+                Port::new(key(3), to),
+            ))
             .unwrap();
     }
     wire(&mut topology, 3, 4);
@@ -146,18 +176,24 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
     assert_eq!(rates.sink(Port::new(key(3), first)), Some(Rate::new(10)));
     assert_eq!(rates.sink(Port::new(key(3), second)), Some(Rate::new(100)));
     assert_eq!(
-        rates.source(out(&topology, 3)),
+        rates.source(event_source(&topology, 3)),
         Some(Rate::new(2 * 10 + 3 * 100 + 1))
     );
-    assert_eq!(rates.source(out(&topology, 4)), Some(Rate::new(2 * 321)));
+    assert_eq!(
+        rates.source(event_source(&topology, 4)),
+        Some(Rate::new(2 * 321))
+    );
     // An input with no wire is rate 0: only `b` and the wired term remain.
     topology
-        .disconnect(Wire::event(out(&topology, 2), Port::new(key(3), second)))
+        .disconnect(Wire::event(
+            event_source(&topology, 2),
+            Port::new(key(3), second),
+        ))
         .unwrap();
     assert_eq!(
         topology
             .event_rates(&Lifetimes::new())
-            .source(out(&topology, 3)),
+            .source(event_source(&topology, 3)),
         Some(Rate::new(2 * 10 + 1))
     );
 }
@@ -168,10 +204,10 @@ fn a_draining_wire_adds_its_rate_at_its_sink_and_after_but_not_at_its_source() {
     topology.add_node(key(1), source(2)).unwrap();
     topology.add_node(key(2), relative(1, 1)).unwrap();
     topology.add_node(key(3), source(5)).unwrap();
-    let (from, to) = (out(&topology, 1), input(&topology, 2));
+    let (from, to) = (event_source(&topology, 1), event_sink(&topology, 2));
     topology.connect(Wire::event(from, to)).unwrap();
-    let relayed = out(&topology, 2);
-    let gone = out(&topology, 3);
+    let relayed = event_source(&topology, 2);
+    let gone = event_source(&topology, 3);
 
     let plain = topology.event_rates(&Lifetimes::new());
     assert_eq!(plain.sink(to), Some(Rate::new(2)));
@@ -201,7 +237,7 @@ fn a_draining_wire_into_another_sink_changes_nothing_here() {
     let mut topology = Topology::new();
     topology.add_node(key(1), source(2)).unwrap();
     topology.add_node(key(2), relative(1, 1)).unwrap();
-    let (from, to) = (out(&topology, 1), input(&topology, 2));
+    let (from, to) = (event_source(&topology, 1), event_sink(&topology, 2));
     topology.connect(Wire::event(from, to)).unwrap();
     let mut lifetimes = Lifetimes::new();
     lifetimes.add_draining(DrainingWire::new(
@@ -214,5 +250,5 @@ fn a_draining_wire_into_another_sink_changes_nothing_here() {
     ));
     let rates = topology.event_rates(&lifetimes);
     assert_eq!(rates.sink(to), Some(Rate::new(2)));
-    assert_eq!(rates.source(out(&topology, 2)), Some(Rate::new(3)));
+    assert_eq!(rates.source(event_source(&topology, 2)), Some(Rate::new(3)));
 }
