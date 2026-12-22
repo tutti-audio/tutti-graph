@@ -61,12 +61,12 @@ fn diamond_at(stage: u32, task: u32, index: usize) -> OperationId {
 
 fn audio_line_a() -> AudioLineSource {
     let (_, ports) = diamond_graph();
-    AudioLineSource::Source(Port::new(A, ports.a_out).end())
+    AudioLineSource::Source(Port::new(A, ports.a_out).to_end())
 }
 
 fn event_line_s() -> Port<tutti_graph_node::EventSource> {
     let (_, ports) = diamond_graph();
-    Port::new(S, ports.s_events).end()
+    Port::new(S, ports.s_events).to_end()
 }
 
 // Accepted.
@@ -993,7 +993,7 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
             NodeKey::new(3),
             [
                 Operation::SumEvents(Sum {
-                    port: Port::new(NodeKey::new(3), event_sum_graph().1).end(),
+                    port: Port::new(NodeKey::new(3), event_sum_graph().1).to_end(),
                     inputs: [event_value(0), event_value(1)].into(),
                     output: event_value(2),
                 }),
@@ -1053,14 +1053,16 @@ fn a_delay_on_a_line_the_graph_does_not_need_is_refused() {
             let Operation::DelayAudio(delay) = &mut stages[2][0].1[0] else {
                 panic!("the delay")
             };
-            delay.line = AudioLineSource::Source(Port::new(S, ports.s_audio).end());
+            delay.line = AudioLineSource::Source(Port::new(S, ports.s_audio).to_end());
         });
     });
     assert_eq!(
         error,
         VerifyError::UnknownLine {
             at: diamond_at(2, 0, 0),
-            line: AnyLineSource::Audio(AudioLineSource::Source(Port::new(S, ports.s_audio).end()))
+            line: AnyLineSource::Audio(AudioLineSource::Source(
+                Port::new(S, ports.s_audio).to_end()
+            ))
         }
     );
 }
@@ -1470,7 +1472,7 @@ fn a_sum_that_no_port_has_is_refused() {
         stages[2][0].1.insert(
             0,
             Operation::SumAudio(Sum {
-                port: Port::new(A, diamond_graph().1.a_in).end(),
+                port: Port::new(A, diamond_graph().1.a_in).to_end(),
                 inputs: [audio_value(0), audio_value(0)].into(),
                 output: audio_value(6),
             }),
@@ -1691,7 +1693,7 @@ fn with_wide_event_sum(sources: usize, out: u64) -> (Topology, Draft) {
         stages[2][0].1.insert(
             0,
             Operation::SumEvents(Sum {
-                port: Port::new(M, diamond_graph().1.m_events).end(),
+                port: Port::new(M, diamond_graph().1.m_events).to_end(),
                 inputs: vec![event_value(0); sources].into(),
                 output: event_value(2),
             }),

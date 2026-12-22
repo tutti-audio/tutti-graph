@@ -452,8 +452,8 @@ impl<F: Float> Instance<F> {
         };
         Processed {
             result,
-            idle: views.idle_reported(),
-            audio_silent: views.audio_outputs_silent().collect(),
+            idle: views.has_reported_idle(),
+            audio_silent: views.audio_output_silent_flags().collect(),
         }
     }
 

@@ -20,7 +20,7 @@ fn source(kappa: u32) -> Declaration {
 fn relative(a: u32, b: u32) -> Declaration {
     let mut d = Declaration::new();
     let input = d.event_input();
-    d.event_output(RelativeRate::new(FixedRate::new(b).unwrap()).plus(input, a));
+    d.event_output(RelativeRate::new(FixedRate::new(b).unwrap()).with_term(input, a));
     d
 }
 
@@ -128,8 +128,8 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
     let second = d.event_input();
     d.event_output(
         RelativeRate::new(FixedRate::new(1).unwrap())
-            .plus(first, 2)
-            .plus(second, 3),
+            .with_term(first, 2)
+            .with_term(second, 3),
     );
     let mut topology = Topology::new();
     topology.add_node(key(1), source(10)).unwrap();

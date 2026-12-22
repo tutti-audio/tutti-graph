@@ -46,7 +46,7 @@ fn delayed_events() -> (Topology, Port<EventSource>, Port<EventSink>) {
     topology
         .connect(Wire::audio(Port::new(m, sink_out), output))
         .unwrap();
-    (topology, from.end(), Port::new(m, sink_events).end())
+    (topology, from.to_end(), Port::new(m, sink_events).to_end())
 }
 
 /// The size and the plans of every event delay in `plan`, in task order.
@@ -149,8 +149,8 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
         .unwrap();
     let mut lifetimes = Lifetimes::new();
     lifetimes.add_draining(draining(
-        from.end(),
-        Port::new(NodeKey::new(4), other_events).end(),
+        from.to_end(),
+        Port::new(NodeKey::new(4), other_events).to_end(),
         64,
         10,
     ));
@@ -162,8 +162,8 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
         (
             Rate::new(10),
             draining(
-                from.end(),
-                Port::new(NodeKey::new(4), other_events).end(),
+                from.to_end(),
+                Port::new(NodeKey::new(4), other_events).to_end(),
                 64,
                 10,
             )
@@ -173,7 +173,7 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
     expected.sort();
     assert_eq!(found, expected);
     assert_eq!(
-        plan.event_lines().get(from.end()).unwrap().size,
+        plan.event_lines().get(from.to_end()).unwrap().size,
         Rate::new(10)
     );
 }
@@ -226,8 +226,8 @@ fn later_feeder() -> (Topology, Lifetimes) {
     let [output] = declaration.event_outputs().indices().unwrap();
     let mut lifetimes = Lifetimes::new();
     lifetimes.add_draining(draining(
-        Port::new(NodeKey::new(2), output).end(),
-        Port::new(NodeKey::new(1), input).end(),
+        Port::new(NodeKey::new(2), output).to_end(),
+        Port::new(NodeKey::new(1), input).to_end(),
         16,
         2,
     ));

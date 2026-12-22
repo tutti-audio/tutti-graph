@@ -217,7 +217,7 @@ fn audio_feed(
             Ok(Feed { at, value })
         }
         AudioLineSource::Output(output) => {
-            let sink: Port<tutti_graph_node::AudioSink> = output_port(topology, output).end();
+            let sink: Port<tutti_graph_node::AudioSink> = output_port(topology, output).to_end();
             let at = *dataflow
                 .audio_sums
                 .get(&sink)

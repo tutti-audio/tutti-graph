@@ -8,7 +8,7 @@ mod sealed {
     pub trait Sealed {
         /// The index at `position` in a list of ports of its kind, which holds at most
         /// [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND).
-        fn at(position: u8) -> Self;
+        fn from_position(position: u8) -> Self;
     }
 }
 
@@ -82,7 +82,7 @@ pub struct EventInPlace(u8);
 macro_rules! port_index {
     ($($index:ident),+ $(,)?) => {$(
         impl sealed::Sealed for $index {
-            fn at(position: u8) -> Self {
+            fn from_position(position: u8) -> Self {
                 Self(position)
             }
         }
@@ -157,7 +157,7 @@ pub enum EventSource {
 
 /// The port an event wire ends at: an event input, or an in-place event port.
 ///
-/// It is also what a relative rate is relative to ([`RelativeRate::plus`](crate::RelativeRate::plus)):
+/// It is also what a relative rate is relative to ([`RelativeRate::with_term`](crate::RelativeRate::with_term)):
 /// the events that arrive at a sink are the events of its wires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EventSink {
@@ -197,5 +197,5 @@ wire_end!(EventSink { Input(EventInput), InPlace(EventInPlace) });
 /// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) because the lists it
 /// numbers hold no more.
 pub(crate) fn index<P: PortIndex>(position: u8) -> P {
-    P::at(position)
+    P::from_position(position)
 }

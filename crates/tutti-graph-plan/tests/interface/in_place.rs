@@ -44,7 +44,7 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
         } else {
             builder.event_output(
                 RelativeRate::new(FixedRate::new(rng.below(3) as u32).unwrap())
-                    .plus(first_input, 1),
+                    .with_term(first_input, 1),
             );
         }
     }

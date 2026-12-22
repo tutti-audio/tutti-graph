@@ -207,19 +207,19 @@ pub(crate) fn diamond() -> (Topology, Draft) {
             M,
             [
                 Operation::DelayAudio(Delay {
-                    line: AudioLineSource::Source(Port::new(A, ports.a_out).end()),
+                    line: AudioLineSource::Source(Port::new(A, ports.a_out).to_end()),
                     length: Samples::new(192),
                     generations: (),
                     output: audio_value(3),
                 }),
                 Operation::DelayEvents(Delay {
-                    line: Port::new(S, ports.s_events).end(),
+                    line: Port::new(S, ports.s_events).to_end(),
                     length: Samples::new(256),
                     generations: tutti_graph_spec::GenerationRange::ALL,
                     output: event_value(1),
                 }),
                 Operation::SumAudio(Sum {
-                    port: Port::new(M, ports.m_in).end(),
+                    port: Port::new(M, ports.m_in).to_end(),
                     inputs: [audio_value(3), audio_value(2)].into(),
                     output: audio_value(4),
                 }),
@@ -371,7 +371,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
         topology.connect(wire).unwrap();
     }
     let lines = OutputLines {
-        after_p: AudioLineSource::Source(p.end()),
+        after_p: AudioLineSource::Source(p.to_end()),
         after_sum: AudioLineSource::Output(o1.node),
     };
     let v = |id| Input::Value(audio_value(id));
@@ -391,7 +391,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
                 O1,
                 [
                     Operation::SumAudio(Sum {
-                        port: o1.end(),
+                        port: o1.to_end(),
                         inputs: [audio_value(0), audio_value(1)].into(),
                         output: audio_value(3),
                     }),
@@ -481,7 +481,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
         .connect(audio(Port::new(y, y_out), Port::new(m, m_in)))
         .unwrap();
     topology.connect(audio(Port::new(m, m_out), o_in)).unwrap();
-    let line = AudioLineSource::Source(Port::new(y, y_out).end());
+    let line = AudioLineSource::Source(Port::new(y, y_out).to_end());
     let v = |id| Input::Value(audio_value(id));
     let process = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
         process(node, inputs, outputs, vec![], vec![])
@@ -501,7 +501,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
                     output: audio_value(2),
                 }),
                 Operation::SumAudio(Sum {
-                    port: Port::new(m, m_in).end(),
+                    port: Port::new(m, m_in).to_end(),
                     inputs: [audio_value(0), audio_value(2)].into(),
                     output: audio_value(3),
                 }),
@@ -577,8 +577,8 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
         vec![Task::new(
             TWIN,
             [
-                sum(Port::new(TWIN, first).end(), 2),
-                sum(Port::new(TWIN, second).end(), 3),
+                sum(Port::new(TWIN, first).to_end(), 2),
+                sum(Port::new(TWIN, second).to_end(), 3),
                 process(TWIN, vec![v(2), v(3)], vec![], vec![], vec![]),
             ],
         )],

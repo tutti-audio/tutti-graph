@@ -156,7 +156,7 @@ fn the_views_report_the_outputs_a_call_marked_and_whether_it_rested() {
         rig.run(Samples::new(8), at_zero()).unwrap();
         assert!(rig.audio_output_is_silent(marked));
         assert!(!rig.audio_output_is_silent(written));
-        assert_eq!(rig.idle_reported(), idle);
+        assert_eq!(rig.has_reported_idle(), idle);
     }
 }
 
@@ -325,18 +325,18 @@ fn an_idle_node_with_every_input_marked_silent_is_skipped_only_when_the_rig_hono
         };
         // The first call is made: the node has not reported idle yet.
         run(&mut rig);
-        assert!(!rig.skipped());
-        assert!(rig.idle_reported());
+        assert!(!rig.is_skipped());
+        assert!(rig.has_reported_idle());
         run(&mut rig);
-        assert_eq!(rig.skipped(), honour);
+        assert_eq!(rig.is_skipped(), honour);
         assert_eq!(calls(&counter), if honour { 1 } else { 2 });
         // A skipped call leaves silence; a call the node answers writes its flags.
         let out = rig.audio_output(output);
         let zeros = out.iter().all(|plane| plane.iter().all(|x| *x == 0.0));
         assert_eq!(zeros, honour);
         assert_eq!(rig.audio_output_is_silent(output), honour);
-        assert!(rig.outputs_finite());
-        assert!(rig.idle_reported());
+        assert!(rig.has_finite_outputs());
+        assert!(rig.has_reported_idle());
     }
 }
 
@@ -350,17 +350,17 @@ fn a_skipped_node_is_called_again_when_an_input_or_an_in_place_port_has_sound() 
         rig.silence_audio_in_place(in_place);
         rig.run(frames, at_zero()).unwrap();
     }
-    assert!(rig.skipped());
+    assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 1);
     // The input has sound.
     rig.silence_audio_in_place(in_place);
     rig.run(frames, at_zero()).unwrap();
-    assert!(!rig.skipped());
+    assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 2);
     // The in-place port has sound.
     rig.silence_audio_input(input);
     rig.run(frames, at_zero()).unwrap();
-    assert!(!rig.skipped());
+    assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
 
@@ -399,7 +399,7 @@ fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
     for _ in 0..2 {
         rig.silence_audio_input(input);
         rig.run(Samples::new(4), at_zero()).unwrap();
-        assert!(!rig.skipped());
+        assert!(!rig.is_skipped());
     }
     assert_eq!(calls(&counter), 2);
     quiet.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -407,7 +407,7 @@ fn a_node_whose_last_call_did_not_report_idle_is_called_with_silent_inputs() {
     rig.run(Samples::new(4), at_zero()).unwrap();
     rig.silence_audio_input(input);
     rig.run(Samples::new(4), at_zero()).unwrap();
-    assert!(rig.skipped());
+    assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
 
@@ -435,14 +435,14 @@ fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
     };
     rig.run(frames, at_zero()).unwrap();
     rig.run(frames, at_zero()).unwrap();
-    assert!(rig.skipped());
+    assert!(rig.is_skipped());
     assert_eq!(calls(&counter), 1);
     rig.event_input_mut(inbox)
         .events_mut(frames)
         .push(event())
         .unwrap();
     rig.run(frames, at_zero()).unwrap();
-    assert!(!rig.skipped());
+    assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 2);
     rig.event_input_mut(inbox).clear();
     rig.event_in_place(port)
@@ -450,7 +450,7 @@ fn an_event_at_an_input_or_an_in_place_event_port_ends_the_skip() {
         .push(event())
         .unwrap();
     rig.run(frames, at_zero()).unwrap();
-    assert!(!rig.skipped());
+    assert!(!rig.is_skipped());
     assert_eq!(calls(&counter), 3);
 }
 
@@ -472,7 +472,7 @@ fn an_output_the_node_marked_silent_and_left_unwritten_reads_as_zeros_and_is_fin
     rig.run(Samples::new(8), at_zero()).unwrap();
     assert!(rig.audio_output_is_silent(out));
     assert_eq!(rig.audio_output(out).plane(0), &[0.0; 8]);
-    assert!(rig.outputs_finite());
+    assert!(rig.has_finite_outputs());
 }
 
 /// Reports idle in every call and answers `wakes` with its flag, or panics where `panics` is set.
@@ -520,7 +520,7 @@ fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
     let (mut rig, out, wakes) = waking(false);
     let run = |rig: &mut NodeRig<f32>| {
         rig.run(Samples::new(4), at_zero()).unwrap();
-        (rig.skipped(), rig.audio_output(out).plane(0)[0])
+        (rig.is_skipped(), rig.audio_output(out).plane(0)[0])
     };
     assert_eq!(run(&mut rig), (false, 1.0));
     assert_eq!(run(&mut rig), (true, 0.0));

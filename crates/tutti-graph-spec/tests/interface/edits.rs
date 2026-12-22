@@ -592,7 +592,7 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
     let port = Port::new(key(0), input);
     let mut expected = sources.to_vec();
     expected.sort();
-    let expected: Vec<Port<AudioSource>> = expected.into_iter().map(Port::end).collect();
+    let expected: Vec<Port<AudioSource>> = expected.into_iter().map(Port::to_end).collect();
     assert_eq!(topology.audio_sources(port).collect::<Vec<_>>(), expected);
     // Removing a wire and removing a node take their wires out of the index.
     topology
@@ -601,7 +601,7 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
     topology.remove(key(9)).unwrap();
     assert_eq!(
         topology.audio_sources(port).collect::<Vec<_>>(),
-        [from(1, first), from(3, second), from(5, second)].map(Port::end)
+        [from(1, first), from(3, second), from(5, second)].map(Port::to_end)
     );
     // A port with no wire, and a port of a node that is not there, have none.
     assert_eq!(topology.audio_sources(Port::new(key(1), input)).count(), 0);

@@ -73,7 +73,7 @@ fn a_push_past_the_rate_of_the_source_is_refused_at_the_push_and_returned() {
     let (mut rig, taken) = pusher(2, vec![0, 10, 20]);
     rig.run(Samples::new(32), block_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [true, true, false]);
-    assert_eq!(rig.rate_refused(), 1);
+    assert_eq!(rig.refused_events(), 1);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn the_window_slides_across_blocks_and_counts_by_frame() {
         *taken.lock().unwrap(),
         [true, true, false, false, true, true]
     );
-    assert_eq!(rig.rate_refused(), 2);
+    assert_eq!(rig.refused_events(), 2);
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn a_rate_of_zero_refuses_every_event() {
     let (mut rig, taken) = pusher(0, vec![0, 5]);
     rig.run(Samples::new(8), block_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [false, false]);
-    assert_eq!(rig.rate_refused(), 2);
+    assert_eq!(rig.refused_events(), 2);
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
     rig.run(Samples::new(64), block_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [true, false]);
     assert_eq!(
-        rig.rate_refused(),
+        rig.refused_events(),
         1,
         "the second push is refused by the rate"
     );

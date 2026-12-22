@@ -133,7 +133,7 @@ impl Topology {
         &self,
         port: Port<P>,
     ) -> impl Iterator<Item = Port<AudioSource>> {
-        self.index.audio_sources(port.end())
+        self.index.audio_sources(port.to_end())
     }
 
     /// The sources wired to the event sink `port`, in the order a merge takes them: by node, then
@@ -143,7 +143,7 @@ impl Topology {
         &self,
         port: Port<P>,
     ) -> impl Iterator<Item = Port<EventSource>> {
-        self.index.event_sources(port.end())
+        self.index.event_sources(port.to_end())
     }
 
     /// The nodes and outputs in an order in which every wire goes forward, the smallest key first

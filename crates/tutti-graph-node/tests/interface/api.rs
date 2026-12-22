@@ -97,8 +97,8 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_event_output",
             "push_audio_in_place",
             "push_event_in_place",
-            "audio_outputs_silent",
-            "idle_reported"
+            "audio_output_silent_flags",
+            "has_reported_idle"
         ])
     );
     assert_eq!(

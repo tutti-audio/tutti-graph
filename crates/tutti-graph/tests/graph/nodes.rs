@@ -232,7 +232,7 @@ impl Node<f64> for EventLatency {
         d.set_latency(Latency::new(Samples::new(self.0)).unwrap());
         let i = d.event_input();
         // It passes every event on, so its rate is its input's.
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1));
+        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, 1));
         Ok((
             d,
             Box::new(EventLatencyP {
@@ -1060,7 +1060,7 @@ impl Node<f64> for Chord {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let i = d.event_input();
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(i, self.0));
+        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, self.0));
         Ok((
             d,
             Box::new(ChordP {
@@ -1116,8 +1116,8 @@ impl Node<f64> for Merge {
         let inputs = [first, second];
         let o = d.event_output(
             RelativeRate::new(FixedRate::ZERO)
-                .plus(first, 1)
-                .plus(second, 1),
+                .with_term(first, 1)
+                .with_term(second, 1),
         );
         Ok((
             d,
@@ -1181,7 +1181,7 @@ impl Node<f64> for Greedy {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let i = d.event_input();
-        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(i, 1));
+        let o = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(i, 1));
         Ok((
             d,
             Box::new(GreedyP {

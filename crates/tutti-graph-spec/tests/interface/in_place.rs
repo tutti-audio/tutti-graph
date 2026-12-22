@@ -474,8 +474,8 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     ] {
         topology.connect(wire).unwrap();
     }
-    let s_line = AudioLineSource::Source(s_port.end());
-    let n_line = AudioLineSource::Source(Port::new(N, n_audio).end());
+    let s_line = AudioLineSource::Source(s_port.to_end());
+    let n_line = AudioLineSource::Source(Port::new(N, n_audio).to_end());
     let none = || PortValues::<EventSignal>::new([], [], []);
     // Values: a0 S, a1 L, a2 N's output, a3 and a4 the delays on the lines of S and N, a5 the sum into
     // M (of S, N and L, in key order), a6 the copy N changes. N's chain a6 -> a2 is at offset 10. N's event port has no wire: it
@@ -531,7 +531,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
                     output: audio_value(4),
                 }),
                 Operation::SumAudio(Sum {
-                    port: Port::new(m_key, m_in).end(),
+                    port: Port::new(m_key, m_in).to_end(),
                     inputs: [audio_value(3), audio_value(4), audio_value(1)].into(),
                     output: audio_value(5),
                 }),

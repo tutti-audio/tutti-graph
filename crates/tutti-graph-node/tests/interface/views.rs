@@ -162,15 +162,15 @@ fn the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first
     // A full block that skips its last sample leaves the poison behind.
     let mut rig = fill_node_rig(Mode::SkipsLast);
     rig.run(Samples::new(64), at_zero()).unwrap();
-    assert!(!rig.outputs_finite());
+    assert!(!rig.has_finite_outputs());
     // A node that reads an output before it writes it propagates the poison.
     let mut rig = fill_node_rig(Mode::ReadsFirst);
     rig.run(Samples::new(64), at_zero()).unwrap();
-    assert!(!rig.outputs_finite());
+    assert!(!rig.has_finite_outputs());
     // A node that writes every sample of a full block leaves nothing behind.
     let mut rig = fill_node_rig(Mode::Writes);
     rig.run(Samples::new(64), at_zero()).unwrap();
-    assert!(rig.outputs_finite());
+    assert!(rig.has_finite_outputs());
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn a_block_longer_than_the_largest_is_refused_and_leaves_the_node_rig_as_it_was(
             max: 64
         })
     );
-    assert!(rig.outputs_finite());
+    assert!(rig.has_finite_outputs());
     assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
 }
 
@@ -198,7 +198,7 @@ fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
         Err(RunError::Io(IoError::EmptyBlock))
     );
     // Nothing ran, so nothing was poisoned: a rig that has not run is as finite as it began.
-    assert!(rig.outputs_finite());
+    assert!(rig.has_finite_outputs());
     // After a block the outputs hold what the node wrote; a refused call does not poison them.
     rig.run(Samples::new(8), at_zero()).unwrap();
     let [out] = rig.declaration().audio_outputs().indices().unwrap();
@@ -208,7 +208,7 @@ fn a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was() {
         rig.run(Samples::ZERO, at_zero()),
         Err(RunError::Io(IoError::EmptyBlock))
     );
-    assert!(rig.outputs_finite());
+    assert!(rig.has_finite_outputs());
     assert_eq!(rig.audio_output(out).plane(0)[..8], written[..]);
 }
 

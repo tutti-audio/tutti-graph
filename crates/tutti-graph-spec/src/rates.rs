@@ -29,7 +29,7 @@ impl EventRates {
     /// port.
     #[must_use]
     pub fn source<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
-        self.sources.get(&port.end()).copied()
+        self.sources.get(&port.to_end()).copied()
     }
 
     /// The rate of what arrives at `port`, an input or in-place port or the `EventSink` that holds
@@ -37,7 +37,7 @@ impl EventRates {
     /// graph has no such port.
     #[must_use]
     pub fn sink<P: Into<EventSink>>(&self, port: Port<P>) -> Option<Rate> {
-        self.sinks.get(&port.end()).copied()
+        self.sinks.get(&port.to_end()).copied()
     }
 
     /// Every source and its rate, in port order.

@@ -67,7 +67,7 @@ impl<P> Port<P> {
     /// The same port, named as the wire end `Q` that holds it: an `AudioOutput` port as an
     /// `AudioSource`, for instance.
     #[must_use]
-    pub fn end<Q>(self) -> Port<Q>
+    pub fn to_end<Q>(self) -> Port<Q>
     where
         P: Into<Q>,
     {

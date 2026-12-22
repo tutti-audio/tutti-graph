@@ -34,7 +34,7 @@ fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
 fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
     let mut d = declare(0);
     let input = d.event_input();
-    let out = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, 1));
+    let out = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
     graph
         .add(
             NodeKey::new(2),

@@ -259,7 +259,7 @@ impl Wiring<'_> {
         output: NodeKey,
         found: Input<AudioSignal>,
     ) -> Result<(), VerifyError> {
-        let port: Port<tutti_graph_node::AudioSink> = output_port(self.topology, output).end();
+        let port: Port<tutti_graph_node::AudioSink> = output_port(self.topology, output).to_end();
         let width = self
             .topology
             .declaration(output)

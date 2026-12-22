@@ -195,7 +195,7 @@ impl Node<f32> for Relay {
         let input = d.audio_input(ChannelMap::MONO);
         let out = d.audio_output(ChannelMap::MONO);
         let events_in = d.event_input();
-        let events_out = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(events_in, 1));
+        let events_out = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(events_in, 1));
         Ok((
             d,
             Box::new(RelayProcessor {

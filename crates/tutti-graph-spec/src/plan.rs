@@ -169,7 +169,7 @@ impl Plan {
     /// graph has no such port.
     #[must_use]
     pub fn event_rate<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
-        let port = port.end();
+        let port = port.to_end();
         self.derived
             .event_rates
             .get(&port.node)?

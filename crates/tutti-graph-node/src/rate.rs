@@ -106,7 +106,7 @@ impl FixedRate {
 
 /// A rate that follows the rates of some of the node's event inputs: the constant plus, for each term, its factor times the rate of its input.
 ///
-/// It is built from the constant with [`new`](Self::new) and one [`plus`](Self::plus) per
+/// It is built from the constant with [`new`](Self::new) and one [`with_term`](Self::with_term) per
 /// input. A term names an [`EventSink`], an event input or an in-place event port, of the same node;
 /// [`Declaration::check`](crate::Declaration::check) refuses a term that names a port
 /// the node does not have, or one port twice.
@@ -119,7 +119,7 @@ impl FixedRate {
 /// // A chord of three notes for every note in, and one more event per window.
 /// let mut d = Declaration::new();
 /// let notes = d.event_input();
-/// let chord = RelativeRate::new(FixedRate::new(1).unwrap()).plus(notes, 3);
+/// let chord = RelativeRate::new(FixedRate::new(1).unwrap()).with_term(notes, 3);
 /// assert_eq!(chord.apply(|_| Rate::new(10)), Rate::new(31));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -141,7 +141,7 @@ impl RelativeRate {
 
     /// Adds `factor` events out for every event that arrives at `input`.
     #[must_use]
-    pub fn plus(mut self, input: impl Into<EventSink>, factor: u32) -> Self {
+    pub fn with_term(mut self, input: impl Into<EventSink>, factor: u32) -> Self {
         self.terms.push((input.into(), factor));
         self
     }
@@ -152,7 +152,7 @@ impl RelativeRate {
         self.constant
     }
 
-    /// The terms, in the order [`plus`](Self::plus) added them: each input and its factor.
+    /// The terms, in the order [`with_term`](Self::with_term) added them: each input and its factor.
     pub fn terms(&self) -> impl ExactSizeIterator<Item = (EventSink, u32)> + Clone + '_ {
         self.terms.iter().copied()
     }

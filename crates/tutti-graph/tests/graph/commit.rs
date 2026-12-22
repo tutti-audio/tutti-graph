@@ -135,7 +135,7 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
     // A relative rate that names a port the node lacks.
     let mut lacking = declare(0);
     let ghost = Declaration::new().event_input();
-    let out = lacking.event_output(RelativeRate::new(FixedRate::ZERO).plus(ghost, 1));
+    let out = lacking.event_output(RelativeRate::new(FixedRate::ZERO).with_term(ghost, 1));
     let refused = graph.add(NodeKey::new(1), Prepared::new(lacking, |_| {}));
     assert!(
         matches!(
@@ -293,7 +293,7 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     for key in [3, 4] {
         let mut d = declare(0);
         let input = d.event_input();
-        let next = d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, u32::MAX));
+        let next = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, u32::MAX));
         graph
             .add(NodeKey::new(key), Prepared::new(d, |_| {}))
             .unwrap();

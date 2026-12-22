@@ -120,8 +120,8 @@ impl DrainingWire {
         until: Generation,
     ) -> Self {
         Self {
-            source: from.end(),
-            sink: to.end(),
+            source: from.to_end(),
+            sink: to.to_end(),
             length,
             rate,
             generations: GenerationRange {
@@ -190,7 +190,7 @@ impl Lifetimes {
         to: Port<K>,
         since: Generation,
     ) {
-        self.since.insert((from.end(), to.end()), since);
+        self.since.insert((from.to_end(), to.to_end()), since);
     }
 
     /// The plans whose events the connected wire from `from` to `to` delivers.
@@ -201,7 +201,7 @@ impl Lifetimes {
         to: Port<K>,
     ) -> GenerationRange {
         self.since
-            .get(&(from.end(), to.end()))
+            .get(&(from.to_end(), to.to_end()))
             .map_or(GenerationRange::ALL, |&since| {
                 GenerationRange::starting_at(since)
             })
@@ -222,7 +222,7 @@ impl Lifetimes {
         &self,
         port: Port<K>,
     ) -> impl Iterator<Item = &DrainingWire> + '_ {
-        let port = port.end();
+        let port = port.to_end();
         self.draining.iter().filter(move |wire| wire.sink == port)
     }
 
@@ -231,7 +231,7 @@ impl Lifetimes {
         &self,
         port: Port<S>,
     ) -> impl Iterator<Item = &DrainingWire> + '_ {
-        let port = port.end();
+        let port = port.to_end();
         self.draining.iter().filter(move |wire| wire.source == port)
     }
 }

@@ -22,7 +22,9 @@ fn two_inputs_and_an_in_place() -> Declaration {
 fn a_relative_rate_is_its_constant_plus_each_factor_times_the_rate_of_its_input() {
     let ports = two_inputs_and_an_in_place();
     let [first, second] = ports.event_inputs().indices().unwrap();
-    let weighted = RelativeRate::new(rate(1)).plus(first, 2).plus(second, 3);
+    let weighted = RelativeRate::new(rate(1))
+        .with_term(first, 2)
+        .with_term(second, 3);
     let figure = weighted.apply(|sink| match sink {
         EventSink::Input(port) if port == first => Rate::new(10),
         EventSink::Input(port) if port == second => Rate::new(100),
@@ -56,10 +58,10 @@ fn the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names() {
     d.event_in_place(rate(2));
     let merged = d.event_output(
         RelativeRate::new(FixedRate::ZERO)
-            .plus(first, 1)
-            .plus(second, 1),
+            .with_term(first, 1)
+            .with_term(second, 1),
     );
-    let chord = d.event_output(RelativeRate::new(rate(4)).plus(edit, 3));
+    let chord = d.event_output(RelativeRate::new(rate(4)).with_term(edit, 3));
     let arriving = |sink: EventSink| match sink {
         EventSink::Input(port) if port == first => Rate::new(5),
         EventSink::Input(_) => Rate::new(7),
@@ -113,7 +115,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_by_the_check_by_name() {
         d.event_output(rate);
         d.check()
     };
-    let refused = one_input(RelativeRate::new(FixedRate::ZERO).plus(second, 1)).unwrap_err();
+    let refused = one_input(RelativeRate::new(FixedRate::ZERO).with_term(second, 1)).unwrap_err();
     let DeclarationError::UnknownRateInput { output, input } = refused else {
         panic!("{refused:?}");
     };
@@ -124,7 +126,7 @@ fn a_rate_that_names_a_port_the_node_lacks_is_refused_by_the_check_by_name() {
         "the rate of event output 0 follows event input 1, which the node does not have"
     );
     assert!(matches!(
-        one_input(RelativeRate::new(FixedRate::ZERO).plus(edit, 1)),
+        one_input(RelativeRate::new(FixedRate::ZERO).with_term(edit, 1)),
         Err(DeclarationError::UnknownRateInput {
             input: EventSink::InPlace(_),
             ..
@@ -141,9 +143,9 @@ fn a_rate_that_names_one_port_twice_is_refused_by_the_check_by_name() {
     d.event_input();
     d.event_output(
         RelativeRate::new(FixedRate::ZERO)
-            .plus(first, 1)
-            .plus(second, 1)
-            .plus(first, 2),
+            .with_term(first, 1)
+            .with_term(second, 1)
+            .with_term(first, 2),
     );
     let refused = d.check().unwrap_err();
     assert!(matches!(
@@ -165,6 +167,6 @@ fn rate_arithmetic_stops_at_saturated() {
     assert!(!Rate::new(u64::MAX - 1).is_saturated());
     let ports = two_inputs_and_an_in_place();
     let [first, _] = ports.event_inputs().indices().unwrap();
-    let huge = RelativeRate::new(FixedRate::MAX).plus(first, u32::MAX);
+    let huge = RelativeRate::new(FixedRate::MAX).with_term(first, u32::MAX);
     assert!(huge.apply(|_| Rate::new(u64::MAX / 4)).is_saturated());
 }

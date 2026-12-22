@@ -11,11 +11,11 @@
 //! [`honour_idle`](NodeRig::honour_idle) on, a run is skipped as the renderer skips a call: the node
 //! reported idle in its last call, every audio input and in-place port is marked silent, no event
 //! arrives and the node's [`wakes`](Processor::wakes) answers `false`. A skipped run does not call
-//! `process`, leaves its outputs silent and is reported by [`skipped`](NodeRig::skipped). With it
+//! `process`, leaves its outputs silent and is reported by [`is_skipped`](NodeRig::is_skipped). With it
 //! off the node is called every block.
 //!
 //! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
-//! with finite inputs, [`outputs_finite`](NodeRig::outputs_finite) is false after a call that skipped one.
+//! with finite inputs, [`has_finite_outputs`](NodeRig::has_finite_outputs) is false after a call that skipped one.
 //! An output the node marked silent with [`Io::silence_audio_output`] counts as written, as in the
 //! renderer, where a reader of a silent value reads zeros: the rig zeroes it after the call. R79's
 //! rule holds for every output not marked.
@@ -356,7 +356,7 @@ impl<F: Float> NodeRig<F> {
     /// in-place ports are silent, its event ports are empty and [`audio_output_is_silent`](Self::audio_output_is_silent)
     /// is true for every output.
     #[must_use]
-    pub const fn skipped(&self) -> bool {
+    pub const fn is_skipped(&self) -> bool {
         self.skipped
     }
 
@@ -426,13 +426,13 @@ impl<F: Float> NodeRig<F> {
 
     /// Whether the last call reported idle.
     #[must_use]
-    pub const fn idle_reported(&self) -> bool {
+    pub const fn has_reported_idle(&self) -> bool {
         self.idle
     }
 
     /// The events every event port of the node refused past its rate since the rig was made.
     #[must_use]
-    pub fn rate_refused(&self) -> u64 {
+    pub fn refused_events(&self) -> u64 {
         self.output_rates
             .iter()
             .chain(&self.in_place_rates)
@@ -553,8 +553,8 @@ impl<F: Float> NodeRig<F> {
         let ran = fuse.run(|| processor.process(&mut io));
         // A table of at most `MAX_PORTS_PER_KIND`, so a call allocates nothing.
         let marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND> =
-            views.audio_outputs_silent().collect();
-        let idle = views.idle_reported();
+            views.audio_output_silent_flags().collect();
+        let idle = views.has_reported_idle();
         drop(views);
         for (buf, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
             buf.len = state.len();
@@ -620,7 +620,7 @@ impl<F: Float> NodeRig<F> {
     /// After a call with finite inputs it is the check that the node wrote every sample, because the
     /// outputs were NaN on entry.
     #[must_use]
-    pub fn outputs_finite(&self) -> bool {
+    pub fn has_finite_outputs(&self) -> bool {
         self.audio_outputs.iter().all(|buffer| {
             let buffer = buffer.as_planes();
             buffer.channels() == ChannelCount::EMPTY

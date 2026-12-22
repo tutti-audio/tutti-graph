@@ -187,8 +187,8 @@ impl OutputFrame {
 /// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
 /// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
 /// block's frames when a node asks for it. After the call the renderer reads what the node reported:
-/// the audio outputs it [marked silent](Self::audio_outputs_silent) and whether it
-/// [reported idle](Self::idle_reported).
+/// the audio outputs it [marked silent](Self::audio_output_silent_flags) and whether it
+/// [reported idle](Self::has_reported_idle).
 #[derive(Debug)]
 pub struct PortViews<'b, F: Float> {
     audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
@@ -412,14 +412,14 @@ impl<'b, F: Float> PortViews<'b, F> {
 
     /// Whether the node marked each audio output silent during the call, in the order of the ports.
     /// A marked output was left unwritten and counts as written, as silence.
-    pub fn audio_outputs_silent(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
+    pub fn audio_output_silent_flags(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
         let flags = self.output_silent;
         (0..self.audio_outputs.len()).map(move |port| flags.get(port))
     }
 
     /// Whether the node reported idle during the call.
     #[must_use]
-    pub const fn idle_reported(&self) -> bool {
+    pub const fn has_reported_idle(&self) -> bool {
         self.idle
     }
 }

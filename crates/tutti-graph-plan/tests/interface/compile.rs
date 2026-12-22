@@ -240,7 +240,7 @@ fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
     let output = source.event_output(FixedRate::MAX);
     let mut d = Declaration::new();
     let input = d.event_input();
-    d.event_output(RelativeRate::new(FixedRate::ZERO).plus(input, factor));
+    d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, factor));
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), d).unwrap();

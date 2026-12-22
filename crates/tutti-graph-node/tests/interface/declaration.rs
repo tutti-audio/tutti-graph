@@ -169,10 +169,12 @@ fn the_node_rig_refuses_a_declaration_that_fails_the_check_with_the_prepare_erro
 #[test]
 fn the_node_rig_refuses_a_rate_that_names_a_port_the_node_lacks() {
     let mut d = Declaration::new();
-    let out = d.event_output(tutti_graph_node::RelativeRate::new(FixedRate::ZERO).plus(
-        tutti_graph_node::EventSink::Input(Declaration::new().event_input()),
-        1,
-    ));
+    let out = d.event_output(
+        tutti_graph_node::RelativeRate::new(FixedRate::ZERO).with_term(
+            tutti_graph_node::EventSink::Input(Declaration::new().event_input()),
+            1,
+        ),
+    );
     let mut node = Offers(d);
     let refused = NodeRig::<f32>::prepare(&mut node, config(RenderMode::Offline));
     assert!(
