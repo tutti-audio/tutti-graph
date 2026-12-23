@@ -92,5 +92,5 @@ graph.reclaim();
 
 ## Specification and guide
 
-The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [5. The `Graph`](../../docs/reference/src/graph/overview.md), [5.1 Edits](../../docs/reference/src/graph/edits.md), [5.3 Commit, swap and reuse](../../docs/reference/src/graph/commit.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [The crates](../../docs/dev-guide/src/crates/overview.md), [How to test](../../docs/dev-guide/src/testing.md).
+The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [5. The `Graph`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/overview.md), [5.1 Edits](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/edits.md), [5.3 Commit, swap and reuse](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/commit.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [The crates](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/overview.md), [How to test](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/testing.md).
 

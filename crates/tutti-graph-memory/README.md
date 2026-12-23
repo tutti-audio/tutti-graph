@@ -123,7 +123,7 @@ states its contract.
 
 ## Specification and guide
 
-The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [5.2 The memory limit](../../docs/reference/src/graph/memory-limit.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [`tutti-graph-memory`](../../docs/dev-guide/src/crates/memory.md), [How to test](../../docs/dev-guide/src/testing.md).
+The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [5.2 The memory limit](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/memory-limit.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [`tutti-graph-memory`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/memory.md), [How to test](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/testing.md).
 
 ## License
 

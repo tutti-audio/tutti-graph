@@ -32,7 +32,7 @@ The crate holds `unsafe` in two places, each with its `SAFETY` comments: the `Ex
 
 ## Specification and guide
 
-The rules this crate follows are in [The tutti-graph Reference](../../docs/reference/src/README.md): [4.5 The pool](../../docs/reference/src/requirements/pool.md), [6.5 Exclusion of a processor](../../docs/reference/src/renderer/exclusion.md). How it is built and tested is in [The Contributor Guide](../../docs/dev-guide/src/README.md): [`tutti-graph-pool`](../../docs/dev-guide/src/crates/pool.md), [How to test](../../docs/dev-guide/src/testing.md).
+The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [4.5 The pool](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/pool.md), [6.5 Exclusion of a processor](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/exclusion.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [`tutti-graph-pool`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/pool.md), [How to test](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/testing.md).
 
 ## Minimum Rust version
 

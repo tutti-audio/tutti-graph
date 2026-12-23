@@ -102,3 +102,8 @@ pub use cell::{ExclusiveCell, ExclusiveGuard};
 pub use idle::{Clock, MonotonicClock, SpinBudget};
 pub use pool::{PerThread, ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 pub use schedule::{Schedule, ScheduleError, ScheduledTask, TaskIndex};
+
+// The README's example, compiled as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
