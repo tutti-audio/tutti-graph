@@ -8,13 +8,13 @@ mod storage;
 mod wiring;
 
 use crate::plan::{Draft, ValueLayout, VerifiedFacts};
-use crate::program::{DelayLines, Input, PortValues, ValueId, ValueSizes};
+use crate::program::{Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
 use crate::topology::Topology;
 use crate::topology::ends::{self, End};
 use crate::wire::{NodeKey, Port};
-use derive::GraphFacts;
+use derive::{GraphFacts, SignalDelays};
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind, Rate};
@@ -39,9 +39,9 @@ pub(crate) fn check(
         silence_width: silence_width(topology, draft),
         alignment: derived.alignment(),
         arrivals: derived.arrivals(),
-        audio_lines: derived.audio_lines,
-        event_lines: derived.event_lines,
-        event_rates: group_by_node(&derived.source_rates),
+        event_rates: group_by_node(derived.source_rates()),
+        audio_lines: derived.audio.lines,
+        event_lines: derived.events.lines,
     })
 }
 
@@ -117,17 +117,19 @@ impl<K: SignalKind> ValueAccess<K> {
     }
 }
 
+/// What the form check found of one signal's values and operations.
+struct SignalFacts<K: SignalKind> {
+    access: ValueAccess<K>,
+    delays: Delays<K>,
+    sums: BTreeMap<K::Sink, OperationId>,
+    copies: BTreeMap<ValueId<K>, OperationId>,
+}
+
 /// What the form check found, for the later checks to read.
 struct Dataflow {
-    audio: ValueAccess<AudioSignal>,
-    events: ValueAccess<EventSignal>,
+    audio: SignalFacts<AudioSignal>,
+    events: SignalFacts<EventSignal>,
     call_operations: BTreeMap<NodeKey, OperationId>,
-    audio_delays: Delays<AudioSignal>,
-    event_delays: Delays<EventSignal>,
-    audio_sums: BTreeMap<Port<AudioSink>, OperationId>,
-    event_sums: BTreeMap<Port<EventSink>, OperationId>,
-    audio_copies: BTreeMap<ValueId<AudioSignal>, OperationId>,
-    event_copies: BTreeMap<ValueId<EventSignal>, OperationId>,
     output_values: Vec<ValueId<AudioSignal>>,
 }
 
@@ -140,12 +142,9 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
 
     fn sizes(draft: &Draft) -> &ValueSizes<Self>;
     fn arena(draft: &Draft) -> &ValueLayout<Self>;
-    fn access(dataflow: &Dataflow) -> &ValueAccess<Self>;
-    fn delays(dataflow: &Dataflow) -> &Delays<Self>;
-    fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
-    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId>;
-    fn lines(derived: &GraphFacts) -> &DelayLines<Self>;
-    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>>;
+    fn facts(dataflow: &Dataflow) -> &SignalFacts<Self>;
+    /// The delays the graph needs of this signal and the lines they read.
+    fn delay_needs(derived: &GraphFacts) -> &SignalDelays<Self>;
     /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
     /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
     /// draining one, since it delivers only that wire's events.
@@ -208,27 +207,16 @@ impl PerSignal for AudioSignal {
     fn arena(draft: &Draft) -> &ValueLayout<Self> {
         &draft.storage.audio
     }
-    fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
+    fn facts(dataflow: &Dataflow) -> &SignalFacts<Self> {
         &dataflow.audio
     }
-    fn delays(dataflow: &Dataflow) -> &Delays<Self> {
-        &dataflow.audio_delays
-    }
-    fn sums(dataflow: &Dataflow) -> &BTreeMap<Port<AudioSink>, OperationId> {
-        &dataflow.audio_sums
-    }
-    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
-        &dataflow.audio_copies
-    }
-    fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
-        &derived.audio_lines
-    }
-    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
-        &derived.audio_delays
+    fn delay_needs(derived: &GraphFacts) -> &SignalDelays<Self> {
+        &derived.audio
     }
     fn delay_size(derived: &GraphFacts, key: DelayKey<Self>) -> u64 {
         derived
-            .audio_lines
+            .audio
+            .lines
             .get(key.line)
             .map_or(0, |line| Self::units(line.size))
     }
@@ -266,23 +254,11 @@ impl PerSignal for EventSignal {
     fn arena(draft: &Draft) -> &ValueLayout<Self> {
         &draft.storage.events
     }
-    fn access(dataflow: &Dataflow) -> &ValueAccess<Self> {
+    fn facts(dataflow: &Dataflow) -> &SignalFacts<Self> {
         &dataflow.events
     }
-    fn delays(dataflow: &Dataflow) -> &Delays<Self> {
-        &dataflow.event_delays
-    }
-    fn sums(dataflow: &Dataflow) -> &BTreeMap<Port<EventSink>, OperationId> {
-        &dataflow.event_sums
-    }
-    fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId> {
-        &dataflow.event_copies
-    }
-    fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
-        &derived.event_lines
-    }
-    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
-        &derived.event_delays
+    fn delay_needs(derived: &GraphFacts) -> &SignalDelays<Self> {
+        &derived.events
     }
     fn delay_size(
         derived: &GraphFacts,

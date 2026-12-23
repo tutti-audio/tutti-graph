@@ -2,7 +2,8 @@
 
 use super::derive::GraphFacts;
 use super::{
-    AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, ValueAccess, VerifyError,
+    AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, SignalFacts, ValueAccess,
+    VerifyError,
 };
 use crate::plan::Draft;
 use crate::program::{InPlace, Input, NodeCall, Operation, PortValues, ValueId};
@@ -36,15 +37,19 @@ pub(super) fn check(
     let event_copies = check_copies::<EventSignal>(draft)?;
     let output_values = check_outputs(topology, draft)?;
     Ok(Dataflow {
-        audio,
-        events,
+        audio: SignalFacts {
+            access: audio,
+            delays: audio_delays,
+            sums: audio_sums,
+            copies: audio_copies,
+        },
+        events: SignalFacts {
+            access: events,
+            delays: event_delays,
+            sums: event_sums,
+            copies: event_copies,
+        },
         call_operations,
-        audio_delays,
-        event_delays,
-        audio_sums,
-        event_sums,
-        audio_copies,
-        event_copies,
         output_values,
     })
 }
@@ -469,12 +474,14 @@ fn check_delay_form<K: PerSignal>(
         let Some(delay) = operation.as_delay::<K>() else {
             continue;
         };
-        let line = K::lines(derived)
-            .get(delay.line)
-            .ok_or(VerifyError::UnknownLine {
-                operation_id,
-                line: K::any_line_source(delay.line),
-            })?;
+        let line =
+            K::delay_needs(derived)
+                .lines
+                .get(delay.line)
+                .ok_or(VerifyError::UnknownLine {
+                    operation_id,
+                    line: K::any_line_source(delay.line),
+                })?;
         if delay.length > line.length {
             return Err(VerifyError::DelayPastLine {
                 operation_id,

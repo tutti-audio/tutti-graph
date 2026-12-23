@@ -4,7 +4,7 @@
 use super::DelayKey;
 use crate::lifetime::{DrainingWire, Lifetimes};
 use crate::program::{DelayLine, DelayLines};
-use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
+use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::timing::{arrival_after, frames_to_samples};
 use crate::topology::Topology;
 use crate::topology::ends;
@@ -14,18 +14,29 @@ use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Alignment, Arrival, AudioInput, EventSink, EventSource, Rate};
 use tutti_units::{Latency, Samples};
 
+/// The delays a graph needs of one signal and the lines they read.
+pub(super) struct SignalDelays<K: SignalKind> {
+    pub(super) needed: BTreeSet<DelayKey<K>>,
+    pub(super) lines: DelayLines<K>,
+}
+
+impl<K: SignalKind> SignalDelays<K> {
+    fn new() -> Self {
+        Self {
+            needed: BTreeSet::new(),
+            lines: DelayLines::new([]),
+        }
+    }
+}
+
 /// The timing and rates of a graph, derived by a first-in first-out walk over its wires.
 pub(super) struct GraphFacts {
-    latency: BTreeMap<NodeKey, Latency>,
-    arrival: BTreeMap<NodeKey, u64>,
+    walk: Walk,
     alignment: u64,
-    pub(super) source_rates: BTreeMap<Port<EventSource>, Rate>,
-    pub(super) audio_delays: BTreeSet<DelayKey<AudioSignal>>,
-    pub(super) event_delays: BTreeSet<DelayKey<EventSignal>>,
     /// The generations of the wires and the draining wires.
     pub(super) lifetimes: Lifetimes,
-    pub(super) audio_lines: DelayLines<AudioSignal>,
-    pub(super) event_lines: DelayLines<EventSignal>,
+    pub(super) audio: SignalDelays<AudioSignal>,
+    pub(super) events: SignalDelays<EventSignal>,
 }
 
 /// What the walk over the wires finds: each node's latency and arrival, and the event source rates.
@@ -81,26 +92,18 @@ impl Walk {
 
 impl GraphFacts {
     pub(super) fn new(topology: &Topology, lifetimes: &Lifetimes) -> Self {
-        let Walk {
-            latency,
-            arrival,
-            source_rates,
-        } = Walk::new(topology, lifetimes);
+        let walk = Walk::new(topology, lifetimes);
         let alignment = topology
             .outputs()
-            .map(|(output, _)| arrival[&output])
+            .map(|(output, _)| walk.arrival[&output])
             .max()
             .unwrap_or(0);
         let mut derived = Self {
-            latency,
-            arrival,
+            walk,
             alignment,
-            source_rates,
-            audio_delays: BTreeSet::new(),
-            event_delays: BTreeSet::new(),
             lifetimes: lifetimes.clone(),
-            audio_lines: DelayLines::new([]),
-            event_lines: DelayLines::new([]),
+            audio: SignalDelays::new(),
+            events: SignalDelays::new(),
         };
         derived.add_delays(topology);
         derived.add_lines(topology);
@@ -116,14 +119,14 @@ impl GraphFacts {
                 continue;
             }
             match wire {
-                Wire::Audio { from, .. } => self.audio_delays.insert(DelayKey {
+                Wire::Audio { from, .. } => self.audio.needed.insert(DelayKey {
                     line: AudioLineSource::Source(from),
                     length: slack,
                     generations: (),
                 }),
                 Wire::Event { from, to } => {
                     let generations = self.lifetimes.generations(from, to);
-                    self.event_delays.insert(DelayKey {
+                    self.events.needed.insert(DelayKey {
                         line: from,
                         length: slack,
                         generations,
@@ -132,7 +135,7 @@ impl GraphFacts {
             };
         }
         for wire in delivering_wires(topology, &self.lifetimes) {
-            self.event_delays.insert(DelayKey {
+            self.events.needed.insert(DelayKey {
                 line: wire.source(),
                 length: wire.length().get(),
                 generations: wire.generations(),
@@ -141,7 +144,7 @@ impl GraphFacts {
         for (output, _) in topology.outputs() {
             let slack = self.output_slack(output);
             if let (true, Some(line)) = (slack > 0, output_line(topology, output)) {
-                self.audio_delays.insert(DelayKey {
+                self.audio.needed.insert(DelayKey {
                     line,
                     length: slack,
                     generations: (),
@@ -158,7 +161,7 @@ impl GraphFacts {
             line: source,
             length: slack,
             ..
-        } in &self.audio_delays
+        } in &self.audio.needed
         {
             let longest = audio.entry(source).or_default();
             *longest = (*longest).max(slack);
@@ -168,19 +171,19 @@ impl GraphFacts {
             line: source,
             length: slack,
             ..
-        } in &self.event_delays
+        } in &self.events.needed
         {
             let longest = events.entry(source).or_default();
             *longest = (*longest).max(slack);
         }
-        self.audio_lines = DelayLines::new(audio.into_iter().map(|(source, longest)| DelayLine {
+        self.audio.lines = DelayLines::new(audio.into_iter().map(|(source, longest)| DelayLine {
             source,
             length: Samples::new(longest),
             size: audio_line_width(topology, source),
         }));
         // A line keeps the events some delay of it delivers: those its source sends now, and those
         // the draining wires from it still carry.
-        self.event_lines = DelayLines::new(events.into_iter().map(|(source, longest)| {
+        self.events.lines = DelayLines::new(events.into_iter().map(|(source, longest)| {
             DelayLine {
                 source,
                 length: Samples::new(longest),
@@ -195,27 +198,38 @@ impl GraphFacts {
 
     /// The rate of the event source `port`; zero for a port the walk did not reach.
     pub(super) fn source_rate(&self, port: Port<EventSource>) -> Rate {
-        self.source_rates.get(&port).copied().unwrap_or(Rate::ZERO)
+        self.walk
+            .source_rates
+            .get(&port)
+            .copied()
+            .unwrap_or(Rate::ZERO)
     }
 
     /// The delay `wire` needs, in frames.
     pub(super) fn wire_slack(&self, wire: Wire) -> usize {
         let (source, target) = wire.endpoints();
-        let after = arrival_after(self.arrival[&source], self.latency[&source]);
-        frames_to_samples(self.arrival[&target].saturating_sub(after)).get()
+        let arrival = &self.walk.arrival;
+        let after = arrival_after(arrival[&source], self.walk.latency[&source]);
+        frames_to_samples(arrival[&target].saturating_sub(after)).get()
     }
 
     /// The delay the output `output` needs, in frames.
     pub(super) fn output_slack(&self, output: NodeKey) -> usize {
-        frames_to_samples(self.alignment.saturating_sub(self.arrival[&output])).get()
+        frames_to_samples(self.alignment.saturating_sub(self.walk.arrival[&output])).get()
     }
 
     pub(super) fn alignment(&self) -> Alignment {
         Alignment::new(frames_to_samples(self.alignment))
     }
 
+    /// The rate of each event source the walk reached.
+    pub(super) fn source_rates(&self) -> &BTreeMap<Port<EventSource>, Rate> {
+        &self.walk.source_rates
+    }
+
     pub(super) fn arrivals(&self) -> BTreeMap<NodeKey, Arrival> {
-        self.arrival
+        self.walk
+            .arrival
             .iter()
             .map(|(&node, &frames)| (node, Arrival::new(frames_to_samples(frames))))
             .collect()

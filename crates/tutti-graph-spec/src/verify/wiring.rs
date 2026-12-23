@@ -25,8 +25,8 @@ fn check_delays_of<K: PerSignal>(
     derived: &GraphFacts,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
-    let needed = K::needed_delays(derived);
-    let delays = K::delays(dataflow);
+    let needed = &K::delay_needs(derived).needed;
+    let delays = &K::facts(dataflow).delays;
     if let Some(&DelayKey { line, length, .. }) =
         needed.iter().find(|key| !delays.contains_key(*key))
     {
@@ -140,7 +140,8 @@ impl Wiring<'_> {
     /// The value of the delay `key`.
     fn delay_value<K: PerSignal>(&self, key: DelayKey<K>) -> Result<ValueId<K>, VerifyError> {
         let DelayKey { line, length, .. } = key;
-        K::delays(self.dataflow)
+        K::facts(self.dataflow)
+            .delays
             .get(&key)
             .map(|delay| delay.output)
             .ok_or(VerifyError::MissingDelay {
@@ -155,7 +156,7 @@ impl Wiring<'_> {
         port: Port<K::SinkEnd>,
         expected: &[ValueId<K>],
     ) -> Result<ValueId<K>, VerifyError> {
-        let operation_id = *K::sums(self.dataflow).get(&port).ok_or_else(|| {
+        let operation_id = *K::facts(self.dataflow).sums.get(&port).ok_or_else(|| {
             let (port_kind, position) = port.index.port();
             VerifyError::MissingSum {
                 node: port.node,
@@ -207,7 +208,7 @@ impl Wiring<'_> {
         let Input::Value(value) = found else {
             return found;
         };
-        let Some(&copy_at) = K::copies(self.dataflow).get(&value) else {
+        let Some(&copy_at) = K::facts(self.dataflow).copies.get(&value) else {
             return found;
         };
         let copy = self
@@ -299,7 +300,8 @@ impl Wiring<'_> {
         }
         let delay = self
             .dataflow
-            .audio_delays
+            .audio
+            .delays
             .get(&DelayKey {
                 line,
                 length: slack,

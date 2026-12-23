@@ -90,7 +90,7 @@ fn occupants<K: PerSignal>(
     pinned: &[bool],
 ) -> Result<Vec<Occupant<K>>, VerifyError> {
     let arena = K::arena(draft);
-    let access = K::access(dataflow);
+    let access = &K::facts(dataflow).access;
     let mut joined = Joined::from_draft::<K>(draft)?;
     let mut occupant_of: Vec<Option<usize>> = vec![None; arena.offsets.len()];
     let mut occupants: Vec<Occupant<K>> = Vec::new();

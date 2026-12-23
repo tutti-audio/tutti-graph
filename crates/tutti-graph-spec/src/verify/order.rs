@@ -88,7 +88,7 @@ fn check_audio_delays(
     feeds: &Feeds,
     reach: &TaskReach,
 ) -> Result<(), VerifyError> {
-    for (&DelayKey { line, .. }, delay) in &dataflow.audio_delays {
+    for (&DelayKey { line, .. }, delay) in &dataflow.audio.delays {
         let feeder = feeds.audio[&line];
         check_delay(
             AnyLineSource::Audio(line),
@@ -116,7 +116,7 @@ fn check_event_delays(
             line, generations, ..
         },
         delay,
-    ) in &dataflow.event_delays
+    ) in &dataflow.events.delays
     {
         let feeder = feeds.events.get(&line).copied();
         if generations.end().is_none() {
@@ -143,7 +143,7 @@ fn check_event_delays(
 
 /// Every reader of a value runs after its writer.
 fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &TaskReach) -> Result<(), VerifyError> {
-    let access = K::access(dataflow);
+    let access = &K::facts(dataflow).access;
     for (value, &writer) in access.writer.iter().enumerate() {
         for &reader in &access.readers[value] {
             if !reach.is_before(writer, reader) {
@@ -198,14 +198,14 @@ impl Feeds {
             audio_values: BTreeMap::new(),
             event_values: BTreeMap::new(),
         };
-        for line in derived.audio_lines.iter() {
+        for line in derived.audio.lines.iter() {
             let feed = audio_feed(topology, draft, dataflow, line.source)?;
             feeds.audio.insert(line.source, feed.operation_id);
             feeds
                 .audio_values
                 .insert(feed.value, AnyLineSource::Audio(line.source));
         }
-        for line in derived.event_lines.iter() {
+        for line in derived.events.lines.iter() {
             let Some(feed) = event_feed(draft, dataflow, line.source) else {
                 continue;
             };
@@ -245,7 +245,8 @@ fn audio_feed(
         AudioLineSource::Output(output) => {
             let sink: Port<tutti_graph_node::AudioSink> = output_port(topology, output).to_end();
             let operation_id = *dataflow
-                .audio_sums
+                .audio
+                .sums
                 .get(&sink)
                 .ok_or_else(|| missing_output_sum(topology, output))?;
             match draft.tasks.operation(operation_id) {
@@ -253,7 +254,7 @@ fn audio_feed(
                     operation_id,
                     value: sum.output,
                 }),
-                _ => unreachable!("audio_sums names a SumAudio"),
+                _ => unreachable!("audio sums names a SumAudio"),
             }
         }
     }
@@ -329,7 +330,7 @@ fn check_not_read_after<K: PerSignal>(
     reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     let mut reads_by_call = 0;
-    for &reader in K::access(dataflow).readers_of(value) {
+    for &reader in K::facts(dataflow).access.readers_of(value) {
         reads_by_call += usize::from(reader == operation_id);
         let still_read = if reader == operation_id {
             reads_by_call > 1
