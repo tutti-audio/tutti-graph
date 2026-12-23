@@ -1,5 +1,5 @@
 //! The executor on dependency graphs: every task runs once per block, after every predecessor and
-//! seeing its writes, on any shape and any number of workers, and the schedule serves block after
+//! seeing its writes, on any shape and any number of workers, and the schedule takes block after
 //! block.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -86,7 +86,7 @@ impl Graph {
 /// Runs `blocks` blocks of `graph` on a pool of `workers`. Each task checks that every
 /// predecessor wrote this block's stamp (a relaxed cell: only the pool's ordering shows it) and
 /// writes its own; after each block every task has run once.
-fn check(graph: &Graph, workers: usize, blocks: u32, what: &str) {
+fn assert_blocks_run_in_order(graph: &Graph, workers: usize, blocks: u32, what: &str) {
     let schedule = graph.schedule();
     let predecessors = graph.predecessors();
     let tasks = graph.successors.len();
@@ -126,7 +126,7 @@ fn random_dags_run_every_task_once_after_its_predecessors_at_any_worker_count() 
         let percent = [0, 5, 15, 40][case % 4];
         let graph = Graph::random(&mut rng, tasks, percent);
         for workers in WORKER_COUNTS {
-            check(&graph, workers, 30, &format!("random case {case}"));
+            assert_blocks_run_in_order(&graph, workers, 30, &format!("random case {case}"));
         }
     }
 }
@@ -156,7 +156,7 @@ fn a_chain_a_diamond_a_wide_fan_out_and_a_wide_fan_in_run_in_order() {
         ("fan-in", &fan_in),
     ] {
         for workers in WORKER_COUNTS {
-            check(graph, workers, 60, name);
+            assert_blocks_run_in_order(graph, workers, 60, name);
         }
     }
 }
@@ -173,12 +173,12 @@ fn many_consecutive_blocks_on_one_schedule_each_run_every_task_once() {
         vec![],
     ]);
     for workers in WORKER_COUNTS {
-        check(&graph, workers, 2000, "repeated blocks");
+        assert_blocks_run_in_order(&graph, workers, 2000, "repeated blocks");
     }
 }
 
 #[test]
-fn a_schedule_serves_a_block_after_a_block_that_panicked() {
+fn a_schedule_takes_another_block_after_a_block_that_panicked() {
     let graph = Graph::new(vec![vec![1, 2, 3], vec![4], vec![4], vec![4], vec![]]);
     let schedule = graph.schedule();
     for workers in WORKER_COUNTS {
@@ -254,7 +254,7 @@ fn a_block_that_uses_a_schedule_another_block_is_using_panics_by_name() {
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or_default();
     assert!(text.contains("one for_each at a time"), "{text}");
-    // The outer block still ended cleanly: the schedule serves another.
+    // The outer block still ended cleanly: the schedule takes another.
     outer.pool().for_each(&schedule, |_| {});
 }
 

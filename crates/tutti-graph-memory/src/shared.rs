@@ -97,7 +97,7 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     #[track_caller]
     pub fn region(&self, range: Range<usize>) -> Region {
         Region {
-            buffer: self.id,
+            buffer_id: self.id,
             pieces: self.claims.pieces(&range),
             range,
         }
@@ -136,10 +136,10 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     /// If `region` is of another buffer.
     #[track_caller]
     pub fn try_borrow(&self, region: &Region) -> Result<Ref<'_, T>, BorrowError> {
-        self.check(region);
+        self.assert_own_region(region);
         let pieces = self
             .claims
-            .read(&region.pieces)
+            .claim_read(&region.pieces)
             .ok_or_else(|| BorrowError {
                 range: region.range.clone(),
             })?;
@@ -161,10 +161,10 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     /// If `region` is of another buffer.
     #[track_caller]
     pub fn try_borrow_mut(&self, region: &Region) -> Result<RefMut<'_, T>, BorrowMutError> {
-        self.check(region);
+        self.assert_own_region(region);
         let pieces = self
             .claims
-            .write(&region.pieces)
+            .claim_write(&region.pieces)
             .ok_or_else(|| BorrowMutError {
                 range: region.range.clone(),
             })?;
@@ -178,9 +178,9 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
 
     /// Panics if `region` is of another buffer: its pieces and range would not be this buffer's.
     #[track_caller]
-    fn check(&self, region: &Region) {
+    fn assert_own_region(&self, region: &Region) {
         assert_eq!(
-            region.buffer, self.id,
+            region.buffer_id, self.id,
             "the region {:?} is of another buffer",
             region.range
         );
@@ -204,9 +204,9 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     }
 
     /// The values of `range`, which a live claim of its pieces covers.
-    fn values(&self, range: &Range<usize>) -> *mut T {
+    fn range_ptr(&self, range: &Range<usize>) -> *mut T {
         // SAFETY: the claim table checked that `range` is within the buffer's `len` values.
-        unsafe { self.buffer.first().add(range.start) }
+        unsafe { self.buffer.as_mut_ptr().add(range.start) }
     }
 }
 
@@ -216,7 +216,7 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
 /// It is of the buffer that made it, and a borrow of another buffer panics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
-    buffer: u64,
+    buffer_id: u64,
     range: Range<usize>,
     pieces: PieceRange,
 }
@@ -254,13 +254,13 @@ impl<T: Zeroable + Copy> Deref for Ref<'_, T> {
     fn deref(&self) -> &[T] {
         // SAFETY: this borrow holds a read of every piece its range meets, so no `&mut` to any of
         // its values is live until it ends; the values are valid `T`s, as in `Buffer::as_slice`.
-        unsafe { core::slice::from_raw_parts(self.shared.values(&self.range), self.range.len()) }
+        unsafe { core::slice::from_raw_parts(self.shared.range_ptr(&self.range), self.range.len()) }
     }
 }
 
 impl<T: Zeroable + Copy> Drop for Ref<'_, T> {
     fn drop(&mut self) {
-        self.shared.claims.release_reads(self.pieces.clone());
+        self.shared.claims.release_read(self.pieces.clone());
     }
 }
 
@@ -285,7 +285,7 @@ impl<T: Zeroable + Copy> Deref for RefMut<'_, T> {
 
     fn deref(&self) -> &[T] {
         // SAFETY: as for `deref_mut`; `&self` gives out only a shared view.
-        unsafe { core::slice::from_raw_parts(self.shared.values(&self.range), self.range.len()) }
+        unsafe { core::slice::from_raw_parts(self.shared.range_ptr(&self.range), self.range.len()) }
     }
 }
 
@@ -294,7 +294,7 @@ impl<T: Zeroable + Copy> DerefMut for RefMut<'_, T> {
         // SAFETY: this borrow holds the write of every piece its range meets, so no other view of
         // its values is live until it ends, and `&mut self` makes this the only one from it.
         unsafe {
-            core::slice::from_raw_parts_mut(self.shared.values(&self.range), self.range.len())
+            core::slice::from_raw_parts_mut(self.shared.range_ptr(&self.range), self.range.len())
         }
     }
 }

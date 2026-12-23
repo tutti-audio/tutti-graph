@@ -2,12 +2,12 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_with_widths};
 
 #[test]
 fn no_task_starts_before_every_task_of_an_earlier_stage_has_ended() {
     let widths = [5u32, 1, 9, 2, 7, 3];
-    let schedule = schedule_of(&widths);
+    let schedule = schedule_with_widths(&widths);
     let stage_of: Vec<usize> = widths
         .iter()
         .enumerate()
@@ -41,7 +41,7 @@ fn no_task_starts_before_every_task_of_an_earlier_stage_has_ended() {
 fn a_task_sees_every_write_of_the_earlier_stages() {
     // Stage 0 writes plain relaxed cells; stage 1 reads them all. Only the pool's ordering makes
     // the reads see the writes.
-    let schedule = schedule_of(&[6, 6]);
+    let schedule = schedule_with_widths(&[6, 6]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
         let cells: Vec<AtomicU64> = (0..6).map(|_| AtomicU64::new(0)).collect();

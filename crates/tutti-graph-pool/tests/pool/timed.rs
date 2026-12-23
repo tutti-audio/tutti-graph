@@ -7,7 +7,7 @@ use std::time::Duration;
 use tutti_graph_pool::SpinBudget;
 use tutti_graph_pool::testing::StepClock;
 
-use crate::rig::{Rig, do_busy_work, schedule_of};
+use crate::rig::{Rig, do_busy_work, schedule_with_widths};
 
 #[test]
 fn a_pool_with_a_timed_budget_runs_every_task_once_per_call() {
@@ -15,8 +15,8 @@ fn a_pool_with_a_timed_budget_runs_every_task_once_per_call() {
     let budget = SpinBudget::new(clock.clone())
         .caller_yield_after(Duration::from_micros(50))
         .worker_leave_after(Duration::from_micros(5));
-    let schedule = schedule_of(&[1, 6, 1, 6, 2]);
-    let mut rig = Rig::with_spin(3, budget);
+    let schedule = schedule_with_widths(&[1, 6, 1, 6, 2]);
+    let mut rig = Rig::with_spin_budget(3, budget);
     let times_run: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
     for call in 0..200 {
         rig.pool().for_each(&schedule, |task| {

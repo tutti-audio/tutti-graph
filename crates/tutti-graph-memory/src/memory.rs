@@ -104,8 +104,8 @@ impl Memory {
                 align: layout.align(),
             });
         }
-        let units = units_of(layout.size());
-        match self.grow(units, layout.size()) {
+        let units = units_for(layout.size());
+        match self.arena_to_grow_by(units, layout.size()) {
             // A fresh arena of at least the size's bin gives the range (the bin test pins it).
             Ok(mut arena) => {
                 let allocation = arena.allocate(layout);
@@ -176,11 +176,11 @@ impl Memory {
     /// [`AllocError::NoRoom`] when no arena that gives it fits under the limit or within
     /// `u32::MAX` units, and [`AllocError::Refused`] when the global allocator gives none.
     pub fn try_reserve_range(&mut self, len: usize) -> Result<(), AllocError> {
-        let units = units_of(len);
+        let units = units_for(len);
         if self.arenas.iter().any(|arena| arena.can_allocate(units)) {
             return Ok(());
         }
-        let arena = self.grow(units, len)?;
+        let arena = self.arena_to_grow_by(units, len)?;
         self.arenas.push(arena);
         Ok(())
     }
@@ -189,7 +189,7 @@ impl Memory {
     /// that would leave less than `min_capacity`.
     pub fn shrink_to(&mut self, min_capacity: usize) {
         let mut empty: Vec<usize> = (0..self.arenas.len())
-            .filter(|&i| self.arenas[i].allocations() == 0)
+            .filter(|&i| self.arenas[i].allocation_count() == 0)
             .collect();
         empty.sort_by_key(|&i| core::cmp::Reverse(self.arenas[i].capacity()));
         let mut capacity = self.capacity();
@@ -247,7 +247,7 @@ impl Memory {
     /// global allocator refuses that size, or it is past what a `usize` counts in bytes, it tries
     /// once more with the units' bin alone. `requested` is the size asked for, in bytes, for the
     /// error.
-    fn grow(&self, units: u64, requested: usize) -> Result<Arena, AllocError> {
+    fn arena_to_grow_by(&self, units: u64, requested: usize) -> Result<Arena, AllocError> {
         let no_room = AllocError::NoRoom {
             requested,
             largest_free: self.largest_free(),
@@ -287,7 +287,7 @@ impl Memory {
 }
 
 /// The units a range of `len` bytes takes: at least one.
-fn units_of(len: usize) -> u64 {
+fn units_for(len: usize) -> u64 {
     len.div_ceil(UNIT).max(1) as u64
 }
 

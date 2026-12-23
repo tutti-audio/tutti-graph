@@ -18,10 +18,10 @@ pub(crate) struct Rig {
 
 impl Rig {
     pub(crate) fn new(workers: usize) -> Self {
-        Self::with_spin(workers, step_budget())
+        Self::with_spin_budget(workers, step_budget())
     }
 
-    pub(crate) fn with_spin(workers: usize, spin: SpinBudget) -> Self {
+    pub(crate) fn with_spin_budget(workers: usize, spin: SpinBudget) -> Self {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
         let pool = ThreadPoolBuilder::new()
@@ -63,7 +63,7 @@ impl Drop for Rig {
 }
 
 /// A schedule of stages of the given widths, tasks numbered stage by stage.
-pub(crate) fn schedule_of(widths: &[u32]) -> Schedule {
+pub(crate) fn schedule_with_widths(widths: &[u32]) -> Schedule {
     staged_schedule(widths.iter().map(|&width| width as usize))
 }
 

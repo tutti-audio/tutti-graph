@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_graph_pool::Schedule;
 use tutti_graph_pool::testing::step_budget;
 
-use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_with_widths};
 
 #[test]
 fn every_task_runs_exactly_once_per_call() {
-    let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
+    let schedule = schedule_with_widths(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
         let times_run: Vec<AtomicU32> = (0..schedule.len()).map(|_| AtomicU32::new(0)).collect();
@@ -33,7 +33,7 @@ fn every_task_runs_exactly_once_per_call() {
 #[test]
 fn with_no_worker_the_caller_runs_every_task_on_its_own_thread_in_dependency_order() {
     let widths = [3u32, 1, 4, 1, 5];
-    let schedule = schedule_of(&widths);
+    let schedule = schedule_with_widths(&widths);
     let stage_of: Vec<usize> = widths
         .iter()
         .enumerate()
@@ -78,7 +78,7 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
         })
         .build()
         .unwrap();
-    let schedule = schedule_of(&[4, 4, 1]);
+    let schedule = schedule_with_widths(&[4, 4, 1]);
     let times_run: Vec<AtomicU32> = (0..9).map(|_| AtomicU32::new(0)).collect();
     pool.for_each(&schedule, |task| {
         times_run[task.get() as usize].fetch_add(1, Ordering::Relaxed);
@@ -92,7 +92,7 @@ fn a_pool_with_workers_that_never_started_still_runs_every_task() {
 
 #[test]
 fn workers_started_between_calls_join_later_calls() {
-    let schedule = schedule_of(&[6, 6, 6]);
+    let schedule = schedule_with_widths(&[6, 6, 6]);
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&kept);
     let mut pool = tutti_graph_pool::ThreadPoolBuilder::new()
@@ -135,7 +135,7 @@ fn workers_started_between_calls_join_later_calls() {
 /// recorded once, whatever the number of workers.
 #[test]
 fn a_task_gets_the_local_of_the_thread_that_runs_it() {
-    let schedule = schedule_of(&[1, 8, 3, 16, 2, 5, 1]);
+    let schedule = schedule_with_widths(&[1, 8, 3, 16, 2, 5, 1]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
         let mut per_thread = rig

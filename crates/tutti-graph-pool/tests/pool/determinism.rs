@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_with_widths};
 
 const WIDTH: u32 = 8;
 const STAGES: u32 = 6;
@@ -10,7 +10,7 @@ const STAGES: u32 = 6;
 /// A wide fixed graph: task `(stage, column)` folds the previous stage's cells, in column order,
 /// with a float expression whose result depends on the order of its operands.
 fn schedule() -> tutti_graph_pool::Schedule {
-    schedule_of(&[WIDTH; STAGES as usize])
+    schedule_with_widths(&[WIDTH; STAGES as usize])
 }
 
 fn render(rig: &mut Rig, input: f64) -> Vec<u64> {

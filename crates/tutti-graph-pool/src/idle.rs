@@ -208,7 +208,7 @@ impl<'a> SpinWait<'a> {
         }
         spin_loop();
         self.spins = self.spins.saturating_add(1);
-        if !self.is_spent() {
+        if !self.check_spent() {
             return SpinStep::Stay;
         }
         match self.role {
@@ -221,7 +221,7 @@ impl<'a> SpinWait<'a> {
         }
     }
 
-    fn is_spent(&mut self) -> bool {
+    fn check_spent(&mut self) -> bool {
         let first = self.started.is_none();
         if !first && !self.spins.is_multiple_of(CLOCK_EVERY) {
             return false;

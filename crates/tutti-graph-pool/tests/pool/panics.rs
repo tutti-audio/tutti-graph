@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_of};
+use crate::rig::{Rig, WORKER_COUNTS, do_busy_work, schedule_with_widths};
 
-fn message(payload: &Box<dyn std::any::Any + Send>) -> String {
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<String>()
         .cloned()
@@ -17,7 +17,7 @@ fn message(payload: &Box<dyn std::any::Any + Send>) -> String {
 
 #[test]
 fn a_panic_in_a_task_resumes_on_the_caller_and_the_pool_runs_on() {
-    let schedule = schedule_of(&[4, 4, 4]);
+    let schedule = schedule_with_widths(&[4, 4, 4]);
     for workers in WORKER_COUNTS {
         let mut rig = Rig::new(workers);
         for failing in [0u32, 5, 11] {
@@ -28,7 +28,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_the_pool_runs_on() {
                 });
             }));
             let payload = result.expect_err("the panic resumes on the caller");
-            assert_eq!(message(&payload), format!("task {failing} failed"));
+            assert_eq!(panic_message(&*payload), format!("task {failing} failed"));
 
             // The next call is clean: every task once.
             let times_run: Vec<AtomicU32> = (0..12).map(|_| AtomicU32::new(0)).collect();
@@ -46,7 +46,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_the_pool_runs_on() {
 
 #[test]
 fn a_panic_ends_the_block_without_running_the_stages_after_it() {
-    let schedule = schedule_of(&[1, 1, 1, 1]);
+    let schedule = schedule_with_widths(&[1, 1, 1, 1]);
     let mut rig = Rig::new(3);
     let ran = AtomicU32::new(0);
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -64,9 +64,9 @@ fn a_panic_ends_the_block_without_running_the_stages_after_it() {
 }
 
 /// A panic payload that counts its drops.
-struct Marker(Arc<AtomicU32>);
+struct DropCounter(Arc<AtomicU32>);
 
-impl Drop for Marker {
+impl Drop for DropCounter {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
@@ -76,7 +76,7 @@ impl Drop for Marker {
 fn two_tasks_that_panic_together_free_no_payload_before_the_caller_drops_the_one_it_resumes() {
     // A pool thread must not run a payload's destructor (SPEC R34): the payload of the panic the
     // caller does not resume is forgotten, not dropped.
-    let schedule = schedule_of(&[2]);
+    let schedule = schedule_with_widths(&[2]);
     let mut rig = Rig::new(1);
     let dropped = Arc::new(AtomicU32::new(0));
     let arrived = [AtomicU32::new(0), AtomicU32::new(0)];
@@ -91,7 +91,7 @@ fn two_tasks_that_panic_together_free_no_payload_before_the_caller_drops_the_one
                 assert!(Instant::now() < limit, "the worker never joined the block");
                 std::hint::spin_loop();
             }
-            panic_any(Marker(Arc::clone(&dropped)));
+            panic_any(DropCounter(Arc::clone(&dropped)));
         });
     }));
     let payload = result.expect_err("a panic resumes on the caller");
@@ -100,7 +100,7 @@ fn two_tasks_that_panic_together_free_no_payload_before_the_caller_drops_the_one
         0,
         "a payload was dropped inside the pool"
     );
-    assert!(payload.downcast_ref::<Marker>().is_some());
+    assert!(payload.downcast_ref::<DropCounter>().is_some());
     drop(payload);
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
 }

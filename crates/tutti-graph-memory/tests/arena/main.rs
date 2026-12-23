@@ -22,11 +22,11 @@ fn arena(units: usize) -> Arena {
 }
 
 /// A layout of `units` whole units.
-fn units(units: usize) -> Layout {
+fn unit_layout(units: usize) -> Layout {
     Layout::from_size_align(units * UNIT, 1).unwrap()
 }
 
 /// An allocation of `n` units from `arena`.
-fn take(arena: &mut Arena, n: usize) -> Allocation {
-    arena.allocate(units(n)).unwrap()
+fn allocate_units(arena: &mut Arena, n: usize) -> Allocation {
+    arena.allocate(unit_layout(n)).unwrap()
 }

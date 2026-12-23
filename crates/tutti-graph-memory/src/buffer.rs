@@ -103,14 +103,14 @@ impl<T: Zeroable + Copy> Buffer<T> {
         // values of `T` (checked by `Allocation::into_buffer`), each a valid `T` (zeros, which
         // `Zeroable` makes a value, or a `T` written through this buffer). This buffer owns the
         // range alone, and `&self` keeps it from being written while the slice lives.
-        unsafe { core::slice::from_raw_parts(self.first(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.as_mut_ptr(), self.len) }
     }
 
     /// The values, to change.
     #[must_use]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: as for `as_slice`, and `&mut self` makes this the only view of the range.
-        unsafe { core::slice::from_raw_parts_mut(self.first(), self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len) }
     }
 
     /// The allocation the values are in, to ask which memory made it.
@@ -136,7 +136,7 @@ impl<T: Zeroable + Copy> Buffer<T> {
     }
 
     /// The first value.
-    pub(crate) fn first(&self) -> *mut T {
+    pub(crate) fn as_mut_ptr(&self) -> *mut T {
         self.allocation.start().as_ptr().cast()
     }
 }

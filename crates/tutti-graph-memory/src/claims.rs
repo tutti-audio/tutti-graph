@@ -70,7 +70,7 @@ impl Claims {
 
     /// Takes `pieces` for reading, or `None`, having taken nothing, when a writer holds one of
     /// them.
-    pub(crate) fn read(&self, pieces: &PieceRange) -> Option<PieceRange> {
+    pub(crate) fn claim_read(&self, pieces: &PieceRange) -> Option<PieceRange> {
         let pieces = pieces.clone();
         for piece in pieces.clone() {
             let state = &self.states[piece];
@@ -78,7 +78,7 @@ impl Claims {
             loop {
                 // A writer, or a count of readers one short of the writer's mark.
                 if seen >= WRITER - 1 {
-                    self.release_reads(pieces.start..piece);
+                    self.release_read(pieces.start..piece);
                     return None;
                 }
                 match state.compare_exchange_weak(
@@ -96,7 +96,7 @@ impl Claims {
     }
 
     /// Takes `pieces` for writing, or `None`, having taken nothing, when any of them is borrowed.
-    pub(crate) fn write(&self, pieces: &PieceRange) -> Option<PieceRange> {
+    pub(crate) fn claim_write(&self, pieces: &PieceRange) -> Option<PieceRange> {
         let pieces = pieces.clone();
         for piece in pieces.clone() {
             if self.states[piece]
@@ -111,7 +111,7 @@ impl Claims {
     }
 
     /// Gives up a read of `pieces`, publishing nothing it did not see.
-    pub(crate) fn release_reads(&self, pieces: PieceRange) {
+    pub(crate) fn release_read(&self, pieces: PieceRange) {
         for piece in pieces {
             self.states[piece].fetch_sub(1, Ordering::Release);
         }
@@ -182,22 +182,22 @@ mod models {
         fn claim(&self, range: &Range<usize>, reading: bool) -> Option<PieceRange> {
             let pieces = self.claims.pieces(range);
             if reading {
-                self.claims.read(&pieces)
+                self.claims.claim_read(&pieces)
             } else {
-                self.claims.write(&pieces)
+                self.claims.claim_write(&pieces)
             }
         }
 
         fn release(&self, pieces: PieceRange, reading: bool) {
             if reading {
-                self.claims.release_reads(pieces);
+                self.claims.release_read(pieces);
             } else {
                 self.claims.release_write(pieces);
             }
         }
     }
 
-    fn bounded(preemptions: usize, model: impl Fn() + Sync + Send + 'static) {
+    fn check_bounded(preemptions: usize, model: impl Fn() + Sync + Send + 'static) {
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(preemptions);
         builder.check(model);
@@ -209,7 +209,7 @@ mod models {
     /// only order between them.
     #[test]
     fn two_writers_of_disjoint_ranges_are_both_granted_and_a_later_reader_sees_both() {
-        bounded(2, || {
+        check_bounded(2, || {
             let shared = Shared::new([0, 4, 8]);
             let done = Arc::new(AtomicU32::new(0));
             let handles: Vec<_> = [(0..4, 1), (4..8, 2)]
@@ -219,7 +219,7 @@ mod models {
                     loom::thread::spawn(move || {
                         let pieces = shared
                             .claims
-                            .write(&shared.claims.pieces(&range))
+                            .claim_write(&shared.claims.pieces(&range))
                             .expect("disjoint writes");
                         shared.write(range, id);
                         shared.claims.release_write(pieces);
@@ -231,14 +231,14 @@ mod models {
             // refused, and asked again.
             let pieces = loop {
                 if done.load(Ordering::Relaxed) == 2
-                    && let Some(pieces) = shared.claims.read(&shared.claims.pieces(&(0..8)))
+                    && let Some(pieces) = shared.claims.claim_read(&shared.claims.pieces(&(0..8)))
                 {
                     break pieces;
                 }
                 loom::thread::yield_now();
             };
             assert_eq!(shared.read(0..8), [1, 1, 1, 1, 2, 2, 2, 2]);
-            shared.claims.release_reads(pieces);
+            shared.claims.release_read(pieces);
             for handle in handles {
                 handle.join().unwrap();
             }
@@ -250,7 +250,7 @@ mod models {
     /// model if their accesses to the overlap race. Where one claim follows the other's end it
     /// sees all of the other's writes. Both results, a refusal and one claim after the other,
     /// are reached.
-    fn meeting(first_reads: bool) {
+    fn check_claims_that_meet(first_reads: bool) {
         let reached = std::sync::Arc::new([StdBool::new(false), StdBool::new(false)]);
         let seen = std::sync::Arc::clone(&reached);
         loom::model(move || {
@@ -300,12 +300,12 @@ mod models {
 
     #[test]
     fn two_writers_of_ranges_that_meet_are_never_granted_together() {
-        meeting(false);
+        check_claims_that_meet(false);
     }
 
     #[test]
     fn a_reader_and_a_writer_of_ranges_that_meet_are_never_granted_together() {
-        meeting(true);
+        check_claims_that_meet(true);
     }
 
     /// Two readers of ranges that meet share their pieces, and a writer of the whole buffer that
@@ -314,29 +314,29 @@ mod models {
     /// on giving up orders the reads before its writes.
     #[test]
     fn readers_share_a_piece_and_a_later_writer_writes_after_their_reads() {
-        bounded(2, || {
+        check_bounded(2, || {
             let shared = Shared::new([0, 4, 8]);
-            let holding = Arc::new(AtomicU32::new(0));
+            let claimed = Arc::new(AtomicU32::new(0));
             let handles: Vec<_> = [0..6, 2..8]
                 .into_iter()
                 .map(|range| {
-                    let (shared, holding) = (Arc::clone(&shared), Arc::clone(&holding));
+                    let (shared, claimed) = (Arc::clone(&shared), Arc::clone(&claimed));
                     loom::thread::spawn(move || {
                         let pieces = shared
                             .claims
-                            .read(&shared.claims.pieces(&range))
+                            .claim_read(&shared.claims.pieces(&range))
                             .expect("readers share");
-                        holding.fetch_add(1, Ordering::Relaxed);
+                        claimed.fetch_add(1, Ordering::Relaxed);
                         let _ = shared.read(range);
-                        shared.claims.release_reads(pieces);
+                        shared.claims.release_read(pieces);
                     })
                 })
                 .collect();
-            while holding.load(Ordering::Relaxed) < 2 {
+            while claimed.load(Ordering::Relaxed) < 2 {
                 loom::thread::yield_now();
             }
             let pieces = loop {
-                if let Some(pieces) = shared.claims.write(&shared.claims.pieces(&(0..8))) {
+                if let Some(pieces) = shared.claims.claim_write(&shared.claims.pieces(&(0..8))) {
                     break pieces;
                 }
                 loom::thread::yield_now();

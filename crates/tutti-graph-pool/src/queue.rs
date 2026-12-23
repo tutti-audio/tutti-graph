@@ -217,7 +217,7 @@ mod loom_tests {
 
     /// Runs `model` with at most 3 preemptions: the retry loops of the models would otherwise
     /// make the number of branches outgrow loom's limit.
-    fn bounded(model: impl Fn() + Sync + Send + 'static) {
+    fn check_bounded(model: impl Fn() + Sync + Send + 'static) {
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(3);
         builder.max_branches = 20_000;
@@ -230,7 +230,7 @@ mod loom_tests {
     /// pairs with the pusher's `Release` store of it.
     #[test]
     fn concurrent_pushes_and_a_pop_see_each_value_once_and_intact() {
-        bounded(|| {
+        check_bounded(|| {
             let queue = Arc::new(ReadyQueue::with_capacity(3).unwrap());
             let pushers: Vec<_> = [[10, 11], [20, 21]]
                 .into_iter()
@@ -264,7 +264,7 @@ mod loom_tests {
     /// each value is taken by one of the consumers only.
     #[test]
     fn concurrent_pops_and_a_reused_cell_take_each_value_once() {
-        bounded(|| {
+        check_bounded(|| {
             let queue = Arc::new(ReadyQueue::with_capacity(2).unwrap());
             let producer = {
                 let queue = Arc::clone(&queue);

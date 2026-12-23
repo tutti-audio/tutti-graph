@@ -46,7 +46,7 @@ pub struct Arena {
     /// The units of the live allocations.
     allocated: u32,
     /// The live allocations.
-    live: u32,
+    live_allocations: u32,
     /// One past the last unit ever handed out: the units from here on are still zero from the
     /// allocation of the block.
     touched: u32,
@@ -57,7 +57,7 @@ impl fmt::Debug for Arena {
         f.debug_struct("Arena")
             .field("capacity", &self.capacity())
             .field("allocated", &self.allocated())
-            .field("allocations", &self.live)
+            .field("allocations", &self.live_allocations)
             .finish_non_exhaustive()
     }
 }
@@ -75,13 +75,13 @@ impl Arena {
         let units = u32::try_from(capacity.div_ceil(UNIT)).map_err(|_| too_large)?;
         // Rounded up, a capacity near `usize::MAX` passes what a `usize` counts.
         let len = (units as usize).checked_mul(UNIT).ok_or(too_large)?;
-        let block = Block::zeroed(len).ok_or(CapacityError::Refused { capacity: len })?;
+        let block = Block::new_zeroed(len).ok_or(CapacityError::Refused { capacity: len })?;
         Ok(Self {
             block: Arc::new(block),
             ranges: offset_allocator::Allocator::with_max_allocs(units, bookkeeping_nodes(units)),
             units,
             allocated: 0,
-            live: 0,
+            live_allocations: 0,
             touched: 0,
         })
     }
@@ -104,7 +104,7 @@ impl Arena {
                 align: layout.align(),
             });
         }
-        if self.live == MAX_ALLOCATIONS {
+        if self.live_allocations == MAX_ALLOCATIONS {
             return Err(AllocError::TooManyAllocations {
                 max: MAX_ALLOCATIONS,
             });
@@ -133,7 +133,7 @@ impl Arena {
         }
         self.touched = self.touched.max(end);
         self.allocated += units;
-        self.live += 1;
+        self.live_allocations += 1;
         Ok(Allocation {
             block: Arc::clone(&self.block),
             range,
@@ -181,7 +181,7 @@ impl Arena {
         }
         self.ranges.free(allocation.range);
         self.allocated -= allocation.units;
-        self.live -= 1;
+        self.live_allocations -= 1;
         Ok(())
     }
 
@@ -211,14 +211,15 @@ impl Arena {
     }
 
     /// The live allocations.
-    pub(crate) const fn allocations(&self) -> u32 {
-        self.live
+    pub(crate) const fn allocation_count(&self) -> u32 {
+        self.live_allocations
     }
 
     /// Whether [`allocate`](Self::allocate) gives a range of `units` now: one more allocation fits
     /// and a free range's bin reaches the units' bin.
     pub(crate) fn can_allocate(&self, units: u64) -> bool {
-        self.live < MAX_ALLOCATIONS && (self.largest_free() / UNIT) as u64 >= round_up_to_bin(units)
+        self.live_allocations < MAX_ALLOCATIONS
+            && (self.largest_free() / UNIT) as u64 >= round_up_to_bin(units)
     }
 }
 

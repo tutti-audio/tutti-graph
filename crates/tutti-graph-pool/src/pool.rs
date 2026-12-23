@@ -48,7 +48,7 @@ type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 #[must_use]
 pub struct ThreadPoolBuilder {
     workers: usize,
-    spin: SpinBudget,
+    spin_budget: SpinBudget,
     spawn: Option<SpawnHandler>,
 }
 
@@ -62,7 +62,7 @@ impl std::fmt::Debug for ThreadPoolBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThreadPoolBuilder")
             .field("workers", &self.workers)
-            .field("spin", &self.spin)
+            .field("spin_budget", &self.spin_budget)
             .field("spawn", &self.spawn.as_ref().map(|_| ".."))
             .finish()
     }
@@ -77,14 +77,14 @@ impl ThreadPoolBuilder {
     pub fn new() -> Self {
         Self {
             workers: 0,
-            spin: SpinBudget::default(),
+            spin_budget: SpinBudget::default(),
             spawn: None,
         }
     }
 
     /// The budget by which the caller and the workers idle while no task is ready.
     pub fn spin_budget(mut self, budget: SpinBudget) -> Self {
-        self.spin = budget;
+        self.spin_budget = budget;
         self
     }
 
@@ -144,7 +144,7 @@ impl ThreadPoolBuilder {
             job: AtomicPtr::new(std::ptr::null_mut()),
             dispatch: Dispatch::default(),
             threads: (0..self.workers).map(|_| ThreadSlot::default()).collect(),
-            spin: self.spin,
+            spin_budget: self.spin_budget,
             panics: PanicSlot::default(),
         });
         // Dropped on an error below: it stops the workers handed out so far.
@@ -250,7 +250,7 @@ struct Registry {
     job: AtomicPtr<Job<'static>>,
     dispatch: Dispatch,
     threads: Box<[ThreadSlot]>,
-    spin: SpinBudget,
+    spin_budget: SpinBudget,
     panics: PanicSlot,
 }
 
@@ -326,7 +326,7 @@ impl Drop for Latch<'_> {
         ThreadSlot::wake(&registry.threads, usize::MAX);
         // The wait is for workers already inside, each of which leaves once it finishes the task
         // it is running: it is bounded by the longest task, never by a worker that has not entered.
-        let mut spin_wait = SpinWait::new(Role::Caller, &registry.spin, 0);
+        let mut spin_wait = SpinWait::new(Role::Caller, &registry.spin_budget, 0);
         loop {
             let state = BroadcastState::unpack(registry.state.0.load(Ordering::Acquire));
             if state.inside == 0 {
@@ -336,7 +336,7 @@ impl Drop for Latch<'_> {
         }
         registry.job.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.schedule
-            .live()
+            .counters()
             .release(self.schedule, registry.dispatch.is_aborted());
         let idle_state = BroadcastState::new(Phase::Idle, self.epoch, 0);
         registry.state.0.store(idle_state.pack(), Ordering::Release);
@@ -455,7 +455,7 @@ impl ThreadPool {
                 &BlockShared {
                     threads: &registry.threads,
                     schedule,
-                    budget: &registry.spin,
+                    budget: &registry.spin_budget,
                     panics: &registry.panics,
                 },
                 &enter,
@@ -469,7 +469,7 @@ impl ThreadPool {
             "for_each runs on an idle pool"
         );
         let epoch = idle.epoch.wrapping_add(1);
-        schedule.live().acquire();
+        schedule.counters().acquire();
         // The latch exists before anything of this block is visible to a worker: whatever
         // unwinds from here on, its drop waits for every worker inside, clears the job, puts the
         // schedule back and leaves the pool `Idle`, so no worker outlives the job on this stack.
@@ -479,7 +479,7 @@ impl ThreadPool {
             epoch,
         };
         registry.dispatch.begin();
-        schedule.live().reset(schedule);
+        schedule.counters().reset(schedule);
         // The lifetime of the job is erased to put it in the atomic; the latch keeps the
         // pointer from outliving it.
         registry.job.store(

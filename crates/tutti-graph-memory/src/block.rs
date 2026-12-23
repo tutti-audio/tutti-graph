@@ -24,7 +24,7 @@ unsafe impl Sync for Block {}
 
 impl Block {
     /// `len` zeroed bytes, or `None` when the global allocator refuses them.
-    pub(crate) fn zeroed(len: usize) -> Option<Self> {
+    pub(crate) fn new_zeroed(len: usize) -> Option<Self> {
         if len == 0 {
             return Some(Self {
                 base: NonNull::without_provenance(const { core::num::NonZero::new(UNIT).unwrap() }),

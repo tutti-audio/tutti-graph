@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 use tutti_graph_pool::ThreadPoolBuilder;
 use tutti_graph_pool::testing::step_budget;
 
-use crate::rig::{Rig, do_busy_work, schedule_of};
+use crate::rig::{Rig, do_busy_work, schedule_with_widths};
 
 #[test]
 fn dropping_the_pool_returns_every_worker_from_run() {
     for workers in [1, 4, 9] {
         let mut rig = Rig::new(workers);
-        let schedule = schedule_of(&[workers as u32 * 2, 3]);
+        let schedule = schedule_with_widths(&[workers as u32 * 2, 3]);
         for _ in 0..20 {
             rig.pool()
                 .for_each(&schedule, |task| do_busy_work(task.get()));

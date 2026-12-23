@@ -113,7 +113,7 @@ fn a_builder_with_its_handler_moves_to_another_thread() {
 
 #[test]
 fn a_pool_built_with_no_setting_runs_a_schedule() {
-    let schedule = crate::rig::schedule_of(&[1, 1, 1]);
+    let schedule = crate::rig::schedule_with_widths(&[1, 1, 1]);
     let mut pool = ThreadPoolBuilder::new().build().unwrap();
     let ran = std::sync::atomic::AtomicU32::new(0);
     pool.for_each(&schedule, |_task| {

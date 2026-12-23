@@ -5,7 +5,7 @@ use tutti_graph_memory::{Arena, BorrowError, BorrowMutError, SharedBuffer};
 
 /// 16 values of `u32` cut at 4, 8 and 12.
 fn shared(arena: &mut Arena) -> SharedBuffer<u32> {
-    crate::take(arena, 1)
+    crate::allocate_units(arena, 1)
         .into_buffer::<u32>(16)
         .unwrap()
         .into_shared([4, 8, 12])
@@ -136,7 +136,7 @@ fn a_region_of_another_buffer_panics_by_name() {
 #[should_panic(expected = "a boundary is past the 16 values")]
 fn a_boundary_past_the_buffer_panics_by_name() {
     let mut arena = crate::arena(1);
-    let _ = crate::take(&mut arena, 1)
+    let _ = crate::allocate_units(&mut arena, 1)
         .into_buffer::<u32>(16)
         .unwrap()
         .into_shared([17]);

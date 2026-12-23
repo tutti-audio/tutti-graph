@@ -36,18 +36,18 @@ unsafe impl GlobalAlloc for Refusing {
 #[global_allocator]
 static ALLOCATOR: Refusing = Refusing;
 
-fn units(n: usize) -> Layout {
+fn unit_layout(n: usize) -> Layout {
     Layout::from_size_align(n * UNIT, 1).unwrap()
 }
 
 #[test]
 fn a_refused_doubling_falls_back_to_the_ranges_size() {
     let mut memory = Memory::with_capacity(1024 * UNIT).unwrap();
-    let _filled = memory.allocate(units(1024)).unwrap();
+    let _filled = memory.allocate(unit_layout(1024)).unwrap();
     // The doubling would be 1024 units; only 16 are given.
     REFUSE_ABOVE.store(16 * UNIT, Ordering::Relaxed);
-    let small = memory.allocate(units(2));
-    let large = memory.allocate(units(17));
+    let small = memory.allocate(unit_layout(2));
+    let large = memory.allocate(unit_layout(17));
     REFUSE_ABOVE.store(usize::MAX, Ordering::Relaxed);
     assert!(small.is_ok(), "{small:?}");
     assert_eq!(

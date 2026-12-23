@@ -14,7 +14,7 @@ panic after the latch. The session's executor starts each worker through the bui
 no thread. A schedule serves one `for_each` at a time; a second one at once panics by name.
 
 *Test* (`pool`): the random-DAG test of `tests/pool/dag.rs` (fixed seed, 0, 1, 3 and 7 workers, 30 blocks each);
-`with_no_worker_the_caller_runs_every_task_on_its_own_thread_in_dependency_order`; `a_schedule_serves_a_block_after_a_block_that_panicked`;
+`with_no_worker_the_caller_runs_every_task_on_its_own_thread_in_dependency_order`; `a_schedule_takes_another_block_after_a_block_that_panicked`;
 `many_consecutive_blocks_on_one_schedule_each_run_every_task_once`; `for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers`.
 
 <a id="r91"></a>**R91.** The dispatcher shall be eager, driven by the task graph and without work stealing: a task is taken only once every

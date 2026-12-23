@@ -42,7 +42,7 @@ fn budget() -> SpinBudget {
 /// worker's spin, sleep and wake-up add schedule points to every task: a bound of 1 reaches the
 /// interleavings of one worker's join, wait and wake-up against the caller's; 2 is used where the
 /// model is small enough to afford it.
-fn bounded(preemptions: usize, model: impl Fn() + Sync + Send + 'static) {
+fn check_bounded(preemptions: usize, model: impl Fn() + Sync + Send + 'static) {
     let mut builder = loom::model::Builder::new();
     builder.preemption_bound = Some(preemptions);
     builder.check(model);
@@ -98,7 +98,7 @@ fn assert_each_ran_once(times_run: &[AtomicU32], calls: u32) {
 fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
     static RAN_ON_WORKER: StdBool = StdBool::new(false);
     static RAN_ON_CALLER_ONLY: StdBool = StdBool::new(false);
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(2);
         let schedule = schedule(&[2]);
         let times_run = counters(2);
@@ -134,7 +134,7 @@ fn one_caller_and_two_workers_run_every_task_once_and_none_runs_after_return() {
 /// threads at once fails the model, and so does a local that a thread leaves without the caller seeing its writes.
 #[test]
 fn a_task_uses_the_local_of_its_own_thread_and_the_caller_sees_every_write_after_the_block() {
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2]);
         let mut per_thread = pool.per_thread(|| 0u32);
@@ -160,7 +160,7 @@ fn rendezvous(arrived: &[AtomicU32], task: TaskIndex) {
 /// caller's task waits for it, and the model does not finish.
 #[test]
 fn a_worker_that_registered_before_the_block_joins_it() {
-    bounded(2, || {
+    check_bounded(2, || {
         let (mut pool, handles) = pool(1);
         let arrived = counters(2);
         pool.for_each(&schedule(&[2]), |task| rendezvous(&arrived, task));
@@ -172,7 +172,7 @@ fn a_worker_that_registered_before_the_block_joins_it() {
 /// `Stopped`. Without the caller's fence a worker can park for good and the join deadlocks.
 #[test]
 fn a_worker_that_registered_before_the_drop_returns() {
-    bounded(2, || {
+    check_bounded(2, || {
         let (pool, handles) = pool(1);
         shut_down(pool, &handles);
     });
@@ -186,7 +186,7 @@ fn a_worker_that_registered_before_the_drop_returns() {
 fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
     static JOINED_ONLY_THE_SECOND: StdBool = StdBool::new(false);
     static JOINED_THE_FIRST: StdBool = StdBool::new(false);
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 1]);
         let times_run = counters(3);
@@ -228,7 +228,7 @@ fn a_late_worker_arrives_in_finishing_or_idle_and_joins_the_next_block() {
 
 #[test]
 fn with_no_worker_the_caller_runs_every_task_in_dependency_order() {
-    bounded(2, || {
+    check_bounded(2, || {
         let (mut pool, handles) = pool(0);
         let order = Arc::new(Mutex::new(Vec::new()));
         pool.for_each(&schedule(&[2, 2, 1]), |task| {
@@ -250,7 +250,7 @@ fn with_no_worker_the_caller_runs_every_task_in_dependency_order() {
 /// fence of either weakened the worker can sleep for good and the model deadlocks.
 #[test]
 fn a_sleeping_worker_is_woken_by_a_push() {
-    bounded(2, || {
+    check_bounded(2, || {
         let (mut pool, handles) = pool(1);
         let fan_out = Schedule::from_successors([
             ScheduledTask {
@@ -279,7 +279,7 @@ fn a_sleeping_worker_is_woken_by_a_push() {
 
 #[test]
 fn two_stages_of_two_tasks_run_once_and_a_task_sees_every_write_of_the_earlier_stage() {
-    bounded(2, || {
+    check_bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
         let times_run = counters(4);
@@ -312,7 +312,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
     silence_panics();
     static ON_CALLER: StdBool = StdBool::new(false);
     static ON_WORKER: StdBool = StdBool::new(false);
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[2, 2]);
         let times_run = counters(4);
@@ -362,7 +362,7 @@ fn a_panic_in_a_task_resumes_on_the_caller_and_every_thread_leaves() {
 #[test]
 fn two_tasks_that_panic_together_resume_one_payload_on_the_caller() {
     silence_panics();
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(1);
         let arrived = counters(2);
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -383,7 +383,7 @@ fn two_tasks_that_panic_together_resume_one_payload_on_the_caller() {
 #[test]
 fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
     silence_panics();
-    bounded(2, || {
+    check_bounded(2, || {
         let (mut pool, handles) = pool(1);
         let schedule = schedule(&[1, 2]);
         let times_run = counters(3);
@@ -403,7 +403,7 @@ fn a_panic_in_a_later_stage_ends_the_block_for_every_thread() {
 
 #[test]
 fn dropping_the_pool_returns_every_worker_from_run_whether_or_not_it_started() {
-    bounded(1, || {
+    check_bounded(1, || {
         let (pool, handles) = pool(2);
         shut_down(pool, &handles);
     });
@@ -411,7 +411,7 @@ fn dropping_the_pool_returns_every_worker_from_run_whether_or_not_it_started() {
 
 #[test]
 fn dropping_the_pool_after_a_block_returns_every_worker_from_run() {
-    bounded(1, || {
+    check_bounded(1, || {
         let (mut pool, handles) = pool(2);
         let times_run = counters(2);
         pool.for_each(&schedule(&[2]), |task| {

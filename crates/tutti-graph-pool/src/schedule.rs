@@ -93,7 +93,7 @@ pub enum ScheduleError {
 ///
 /// It is built on the control side, and allocates there everything a block counts with: the
 /// counter of each task and the queue of the ready ones. A block resets what it used, so one
-/// schedule serves any number of blocks. The counters are the schedule's, so one `for_each` at a
+/// schedule takes any number of blocks. The counters are the schedule's, so one `for_each` at a
 /// time may use a schedule (another panics at once, before it touches the pool). A clone has
 /// counters of its own, and two schedules are equal when their tasks, edges and priorities are.
 #[derive(Debug)]
@@ -107,7 +107,7 @@ pub struct Schedule {
     predecessor_counts: Box<[u32]>,
     /// The tasks with no predecessor, in order.
     roots: Box<[u32]>,
-    live: Live,
+    counters: BlockCounters,
 }
 
 /// What a block counts with.
@@ -115,7 +115,7 @@ pub struct Schedule {
 /// Between blocks `unmet_predecessors` equals `predecessor_counts`, `unfinished_tasks` is 0, the queue is empty and `busy` is
 /// false.
 #[derive(Debug)]
-pub(crate) struct Live {
+pub(crate) struct BlockCounters {
     /// The predecessors of each task that have not finished in this block. The thread whose
     /// decrement brings one to 0 owns the task: it stores `predecessor_counts` back, which no other thread
     /// races with, because every predecessor has already decremented.
@@ -189,7 +189,7 @@ impl Schedule {
         }
         let mut predecessor_counts = vec![0u32; count];
         for task in 0..tasks {
-            for &target in csr_successors(&offsets, &targets, task) {
+            for &target in successors_in_offsets(&offsets, &targets, task) {
                 if target >= tasks {
                     return Err(ScheduleError::TargetOutOfRange { task, target });
                 }
@@ -211,7 +211,7 @@ impl Schedule {
         let mut reached = 0usize;
         while let Some(task) = stack.pop() {
             reached += 1;
-            for &target in csr_successors(&offsets, &targets, task) {
+            for &target in successors_in_offsets(&offsets, &targets, task) {
                 // Every target is a task (checked above), and a task that is reached has a predecessor left.
                 if let Some(count) = left.get_mut(target as usize) {
                     *count = count.saturating_sub(1);
@@ -224,14 +224,15 @@ impl Schedule {
         if reached != count {
             return Err(ScheduleError::Cycle);
         }
-        let live = Live::new(&predecessor_counts).ok_or(ScheduleError::TooManyTasks)?;
+        let counters =
+            BlockCounters::new(&predecessor_counts).ok_or(ScheduleError::TooManyTasks)?;
         Ok(Self {
             offsets,
             targets,
             priorities,
             predecessor_counts: predecessor_counts.into(),
             roots: roots.into(),
-            live,
+            counters,
         })
     }
 
@@ -284,7 +285,7 @@ impl Schedule {
     }
 
     pub(crate) fn successor_slice(&self, task: u32) -> &[u32] {
-        csr_successors(&self.offsets, &self.targets, task)
+        successors_in_offsets(&self.offsets, &self.targets, task)
     }
 
     /// The priority of `task`; 0 for a task the schedule does not have.
@@ -304,16 +305,16 @@ impl Schedule {
         &self.roots
     }
 
-    pub(crate) fn live(&self) -> &Live {
-        &self.live
+    pub(crate) fn counters(&self) -> &BlockCounters {
+        &self.counters
     }
 }
 
 /// The successors of `task` in offset form: `targets[offsets[task]..offsets[task + 1]]`, empty for a task past the
 /// offsets or a range past the targets.
-fn csr_successors<'a>(offsets: &[u32], targets: &'a [u32], task: u32) -> &'a [u32] {
-    let at = task as usize;
-    match (offsets.get(at), offsets.get(at + 1)) {
+fn successors_in_offsets<'a>(offsets: &[u32], targets: &'a [u32], task: u32) -> &'a [u32] {
+    let index = task as usize;
+    match (offsets.get(index), offsets.get(index + 1)) {
         (Some(&start), Some(&end)) => targets
             .get(start as usize..end as usize)
             .unwrap_or_default(),
@@ -322,12 +323,14 @@ fn csr_successors<'a>(offsets: &[u32], targets: &'a [u32], task: u32) -> &'a [u3
 }
 
 /// The number of tasks of a schedule whose offset list has `offsets` entries.
-fn task_count(offsets: usize) -> Result<u32, ScheduleError> {
-    let count = offsets.checked_sub(1).ok_or(ScheduleError::BadOffsets)?;
+fn task_count(offset_count: usize) -> Result<u32, ScheduleError> {
+    let count = offset_count
+        .checked_sub(1)
+        .ok_or(ScheduleError::BadOffsets)?;
     u32::try_from(count).map_err(|_| ScheduleError::TooManyTasks)
 }
 
-impl Live {
+impl BlockCounters {
     fn new(predecessor_counts: &[u32]) -> Option<Self> {
         Some(Self {
             unmet_predecessors: predecessor_counts
@@ -348,7 +351,7 @@ impl Live {
     pub(crate) fn acquire(&self) {
         assert!(
             !self.busy.swap(true, Ordering::Acquire),
-            "a schedule serves one for_each at a time"
+            "a schedule takes one for_each at a time"
         );
     }
 
@@ -461,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn the_successor_iterator_form_builds_the_same_schedule_as_csr() {
+    fn the_successor_iterator_form_builds_the_same_schedule_as_the_offset_form() {
         let task = |priority, successors| ScheduledTask {
             priority,
             successors,
@@ -558,15 +561,15 @@ mod tests {
         let schedule = diamond();
         let copy = schedule.clone();
         assert_eq!(copy, schedule);
-        schedule.live().acquire();
-        copy.live().acquire();
+        schedule.counters().acquire();
+        copy.counters().acquire();
     }
 
     #[test]
     #[should_panic(expected = "one for_each at a time")]
     fn a_schedule_in_use_is_refused_a_second_claim() {
         let schedule = diamond();
-        schedule.live().acquire();
-        schedule.live().acquire();
+        schedule.counters().acquire();
+        schedule.counters().acquire();
     }
 }

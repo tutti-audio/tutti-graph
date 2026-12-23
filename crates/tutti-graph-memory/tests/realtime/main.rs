@@ -64,7 +64,7 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 /// The allocations and frees `work` makes on this thread.
-fn counted(work: impl FnOnce()) -> usize {
+fn count_allocations(work: impl FnOnce()) -> usize {
     opt_in();
     COUNTED.store(0, Ordering::Relaxed);
     WINDOW.store(true, Ordering::SeqCst);
@@ -81,7 +81,7 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
         .into_buffer::<f32>(256)
         .unwrap()
         .into_shared((0..=256).step_by(32));
-    let made = counted(|| {
+    let made = count_allocations(|| {
         let input = shared.borrow(&shared.region(0..64));
         let mut output = shared.borrow_mut(&shared.region(64..128));
         output.copy_from_slice(&input);
@@ -98,6 +98,6 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.
 #[test]
 fn the_window_counts_an_allocation() {
-    let made = counted(|| drop(std::hint::black_box(Box::new(1u8))));
+    let made = count_allocations(|| drop(std::hint::black_box(Box::new(1u8))));
     assert_eq!(made, 2);
 }

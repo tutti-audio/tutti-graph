@@ -4,7 +4,7 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::idle::{Role, SpinBudget, SpinStep, SpinWait};
-use crate::schedule::{Live, Schedule, TaskIndex};
+use crate::schedule::{BlockCounters, Schedule, TaskIndex};
 use crate::sync::{AtomicBool, Exclusive, Ordering, ThreadSlot};
 
 type Payload = Box<dyn Any + Send>;
@@ -106,25 +106,25 @@ impl Dispatch {
         enter: impl FnOnce(usize) -> W,
     ) {
         // A panic of `enter` is a task's panic: kept, and the block aborts.
-        let mut run = match catch_unwind(AssertUnwindSafe(|| enter(worker.participant))) {
-            Ok(run) => run,
+        let mut run_task = match catch_unwind(AssertUnwindSafe(|| enter(worker.participant))) {
+            Ok(run_task) => run_task,
             Err(payload) => {
                 self.abort(block.panics, payload);
                 return;
             }
         };
-        let live = block.schedule.live();
+        let counters = block.schedule.counters();
         let mut spin_wait = SpinWait::new(
             worker.role,
             block.budget,
-            live.unfinished_tasks().load(Ordering::Relaxed),
+            counters.unfinished_tasks().load(Ordering::Relaxed),
         );
         // The task this thread continues with: the ready successor of the one it finished.
         let mut continuing = None;
-        while let Some(task) = self.next_task(worker, live, &mut spin_wait, continuing.take()) {
+        while let Some(task) = self.next_task(worker, counters, &mut spin_wait, continuing.take()) {
             spin_wait.reset(0);
             let finished = catch_unwind(AssertUnwindSafe(|| {
-                run(TaskIndex::new(task));
+                run_task(TaskIndex::new(task));
                 finish_and_release_successors(block.schedule, block.threads, task)
             }));
             match finished {
@@ -148,7 +148,7 @@ impl Dispatch {
     fn next_task(
         &self,
         worker: &Worker<'_>,
-        live: &Live,
+        counters: &BlockCounters,
         spin_wait: &mut SpinWait,
         mut continuing: Option<u32>,
     ) -> Option<u32> {
@@ -156,20 +156,20 @@ impl Dispatch {
             if self.is_aborted() {
                 return None;
             }
-            if let Some(task) = continuing.take().or_else(|| live.queue().pop()) {
+            if let Some(task) = continuing.take().or_else(|| counters.queue().pop()) {
                 return Some(task);
             }
             // `Acquire` pairs with the `AcqRel` decrement of every finished task:
             // at 0, every task's writes happen before this read.
-            let remaining = live.unfinished_tasks().load(Ordering::Acquire);
+            let remaining = counters.unfinished_tasks().load(Ordering::Acquire);
             if remaining == 0 {
                 return None;
             }
             if spin_wait.spin(remaining) == SpinStep::Park {
                 if let Some(slot) = worker.slot {
                     slot.sleep(|| {
-                        live.queue().has_items()
-                            || live.unfinished_tasks().load(Ordering::Relaxed) == 0
+                        counters.queue().has_items()
+                            || counters.unfinished_tasks().load(Ordering::Relaxed) == 0
                             || self.is_aborted()
                     });
                 }
@@ -210,13 +210,13 @@ fn finish_and_release_successors(
     threads: &[ThreadSlot],
     task: u32,
 ) -> Option<u32> {
-    let live = schedule.live();
+    let counters = schedule.counters();
     let mut highest = HighestPriority { task: None };
     let mut queued = 0usize;
     for &successor in schedule.successor_slice(task) {
         // `AcqRel`: releases this task's writes to the thread that takes the successor, and
         // acquires those of the predecessors that decremented before.
-        let Some(pending) = live.unmet_predecessors(successor) else {
+        let Some(pending) = counters.unmet_predecessors(successor) else {
             continue;
         };
         if pending.fetch_sub(1, Ordering::AcqRel) != 1 {
@@ -225,13 +225,16 @@ fn finish_and_release_successors(
         // This thread owns the successor, and no other decrement of it can arrive this block.
         pending.store(schedule.predecessor_count_of(successor), Ordering::Relaxed);
         if let Some(ready) = highest.offer(schedule, successor) {
-            assert!(live.queue().push(ready).is_ok(), "a push is never refused");
+            assert!(
+                counters.queue().push(ready).is_ok(),
+                "a push is never refused"
+            );
             queued += 1;
         }
     }
     // A queued task is waited for by at most one sleeper each.
     ThreadSlot::wake(threads, queued);
-    live.unfinished_tasks().fetch_sub(1, Ordering::AcqRel);
+    counters.unfinished_tasks().fetch_sub(1, Ordering::AcqRel);
     highest.task
 }
 
@@ -265,7 +268,7 @@ mod loom_tests {
             }
         }
 
-        fn run(&self, task: TaskIndex) {
+        fn run_task(&self, task: TaskIndex) {
             let me = task.get() as usize;
             for &predecessor in &self.predecessors[me] {
                 assert_eq!(
@@ -308,9 +311,9 @@ mod loom_tests {
             let dispatch = Arc::new(Dispatch::default());
             let budget = Arc::new(SpinBudget::new(StepClock::new(Duration::from_micros(1))));
             let panics = Arc::new(PanicSlot::default());
-            schedule.live().acquire();
+            schedule.counters().acquire();
             dispatch.begin();
-            schedule.live().reset(&schedule);
+            schedule.counters().reset(&schedule);
             let other = {
                 let (schedule, cells, dispatch, budget, panics) = (
                     Arc::clone(&schedule),
@@ -332,7 +335,7 @@ mod loom_tests {
                             budget: &budget,
                             panics: &panics,
                         },
-                        |_| |task| cells.run(task),
+                        |_| |task| cells.run_task(task),
                     );
                 })
             };
@@ -348,26 +351,27 @@ mod loom_tests {
                     budget: &budget,
                     panics: &panics,
                 },
-                |_| |task| cells.run(task),
+                |_| |task| cells.run_task(task),
             );
             other.join().unwrap();
             for count in &cells.times_run {
                 assert_eq!(count.load(Ordering::Relaxed), 1);
             }
-            let live = schedule.live();
-            assert_eq!(live.unfinished_tasks().load(Ordering::Relaxed), 0);
+            let counters = schedule.counters();
+            assert_eq!(counters.unfinished_tasks().load(Ordering::Relaxed), 0);
             for task in 0..schedule.len() as u32 {
                 assert_eq!(
-                    live.unmet_predecessors(task)
+                    counters
+                        .unmet_predecessors(task)
                         .map(|pending| pending.load(Ordering::Relaxed)),
                     Some(schedule.predecessor_count_of(task)),
                     "the counter of task {task} is not back at predecessor_counts"
                 );
             }
-            assert!(live.queue().pop().is_none());
+            assert!(counters.queue().pop().is_none());
             assert!(!dispatch.is_aborted());
             assert!(panics.take().is_none());
-            live.release(&schedule, false);
+            counters.release(&schedule, false);
         });
     }
 
