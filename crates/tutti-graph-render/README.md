@@ -41,13 +41,14 @@ let config = RenderConfig::new(
     MaxBlock::new(Samples::new(64)).expect("not zero"),
     RenderMode::Realtime,
 );
-let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
-let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
-let instance = Instance::new(plan, &config, &nodes, &mut lines, &mut memory, Generation::new(1))?;
-
 // A pool with no worker renders on the calling thread.
 let pool = ThreadPoolBuilder::new().build()?;
 let (mut renderer, mut control, _log) = Renderer::new(pool, config, 64);
+
+// An instance is built for the blocks of the renderer it is sent to.
+let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
+let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+let instance = Instance::new(plan, &control, &nodes, &mut lines, &mut memory, Generation::new(1))?;
 assert!(control.send(Box::new(instance)).is_ok());
 
 // The audio side.
@@ -60,7 +61,8 @@ assert_eq!(frames, 64);
 ```
 
 - **An instance is built on the control side.** [`Instance::new`] takes a `Plan` that
-  `tutti-graph-spec`'s verifier accepted, places its values in two ranges of a
+  `tutti-graph-spec`'s verifier accepted and the [`Control`] it will be sent through, whose renderer
+  sets the length of every block; it places its values in two ranges of a
   `tutti-graph-memory` `Memory`, builds the pool's schedule from the plan's task graph, and
   resolves every operation to the ranges, cells and node states it touches. The audio thread
   looks nothing up.

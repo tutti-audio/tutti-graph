@@ -2,8 +2,9 @@
 
 <a id="s6-2"></a>
 
-<a id="d23"></a>**D23 Instance.** The renderer's whole running state, built on the control side by `Instance::new(plan, config, nodes,
-lines, memory, generation) -> Result<Instance, BuildError>` from a `Plan`, the node handles, the `Graph`'s `LineStorage` and its
+<a id="d23"></a>**D23 Instance.** The renderer's whole running state, built on the control side by `Instance::new(plan, control, nodes,
+lines, memory, generation) -> Result<Instance, BuildError>` from a `Plan`, the `Control` it is sent through (whose renderer's
+`RenderConfig` sets its blocks, and which refuses an instance built for another largest block), the node handles, the `Graph`'s `LineStorage` and its
 `Memory` ([D73](../model/delay-lines.md#d73)). It checks every node's state and makes every rate ring before it takes any memory, so a refusal takes nothing
 ([R149](failure.md#r149)). It holds the plan; the pool's `Schedule`
 built once from the task graph; `tasks`, each task's operations as operation records (`ResolvedCall` for a node call) in order, which `Instance::new`

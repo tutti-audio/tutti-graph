@@ -269,8 +269,13 @@ impl<F: Float> Control<F> {
     ///
     /// # Errors
     ///
-    /// `instance` back when one sent earlier is not adopted yet.
+    /// `instance` back when one sent earlier is not adopted yet, or when it was built
+    /// ([`Instance::new`]) through the control end of a renderer of another largest block.
     pub fn send(&mut self, instance: Box<Instance<F>>) -> Result<(), Box<Instance<F>>> {
+        // This renderer cuts its own blocks, which the instance's values must be as long as.
+        if instance.arenas.block != self.config.max_block().samples().get() {
+            return Err(instance);
+        }
         self.sender.send(instance)
     }
 

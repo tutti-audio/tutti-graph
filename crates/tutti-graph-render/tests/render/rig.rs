@@ -36,7 +36,6 @@ pub(crate) struct Rig {
     pub(crate) renderer: Renderer<f32>,
     pub(crate) control: Control<f32>,
     log: LogDrain,
-    config: RenderConfig,
     generation: u32,
 }
 
@@ -78,7 +77,6 @@ impl Rig {
             renderer,
             control,
             log,
-            config,
             generation: 0,
         }
     }
@@ -125,23 +123,29 @@ impl Rig {
     /// As [`commit`](Self::commit), with the wires `lifetimes` states.
     pub(crate) fn commit_with(&mut self, lifetimes: &tutti_graph_spec::Lifetimes) -> Generation {
         self.free_returned();
-        self.generation += 1;
-        let generation = Generation::new(self.generation);
-        let plan = compile(&self.topology, lifetimes, &Weights::default()).unwrap();
-        let instance = Instance::new(
-            plan,
-            &self.config,
-            &self.nodes,
-            &mut self.lines,
-            &mut self.memory,
-            generation,
-        )
-        .unwrap();
+        let instance = self.build(lifetimes);
+        let generation = instance.generation();
         assert!(
             self.control.send(Box::new(instance)).is_ok(),
             "the last instance was adopted"
         );
         generation
+    }
+
+    /// Compiles the topology with the wires `lifetimes` states and builds its instance, unsent.
+    pub(crate) fn build(&mut self, lifetimes: &tutti_graph_spec::Lifetimes) -> Instance<f32> {
+        self.generation += 1;
+        let generation = Generation::new(self.generation);
+        let plan = compile(&self.topology, lifetimes, &Weights::default()).unwrap();
+        Instance::new(
+            plan,
+            &self.control,
+            &self.nodes,
+            &mut self.lines,
+            &mut self.memory,
+            generation,
+        )
+        .unwrap()
     }
 
     /// Renders `frames` frames and returns each output's frames, channel by channel, by key.
@@ -218,7 +222,7 @@ impl Rig {
         .unwrap();
         Instance::new(
             plan,
-            &self.config,
+            &self.control,
             &self.nodes,
             &mut self.lines,
             &mut self.memory,

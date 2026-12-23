@@ -290,7 +290,7 @@ impl<F: Float> Graph<F> {
         let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
         let instance =
             self.store
-                .build(plan, self.link.config(), &self.nodes.handles(), generation)?;
+                .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
         self.link.send(instance, pending, &mut self.store)?;
         self.edited = false;
         Ok(generation)

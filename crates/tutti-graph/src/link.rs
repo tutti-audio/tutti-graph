@@ -36,6 +36,10 @@ impl<F: Float> Link<F> {
         }
     }
 
+    pub(crate) const fn control(&self) -> &Control<F> {
+        &self.control
+    }
+
     pub(crate) const fn config(&self) -> &RenderConfig {
         self.control.config()
     }

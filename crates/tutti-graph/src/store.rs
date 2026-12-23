@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use tutti_buffers::Float;
 use tutti_graph_memory::{AllocError, CapacityError, Memory};
-use tutti_graph_node::RenderConfig;
-use tutti_graph_render::{BuildError, Instance, LineStorage, NodeHandle};
+use tutti_graph_render::{BuildError, Control, Instance, LineStorage, NodeHandle};
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_seqlock::Generation;
 
@@ -71,17 +70,18 @@ impl<F: Float> Store<F> {
         let _ = instance.free(&mut self.memory);
     }
 
-    /// The instance of `plan` in this memory, over the lines of the instances before it.
+    /// The instance of `plan` in this memory, over the lines of the instances before it, for the
+    /// renderer of `control`.
     pub(crate) fn build(
         &mut self,
         plan: Plan,
-        config: &RenderConfig,
+        control: &Control<F>,
         nodes: &BTreeMap<NodeKey, NodeHandle<F>>,
         generation: Generation,
     ) -> Result<Instance<F>, BuildError> {
         Instance::new(
             plan,
-            config,
+            control,
             nodes,
             &mut self.lines,
             &mut self.memory,

@@ -4,11 +4,12 @@
 use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration, ramp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use tutti_buffers::ChannelMap;
-use tutti_graph_node::Io;
-use tutti_graph_spec::{NodeKey, Port};
+use tutti_buffers::{ChannelMap, MaxBlock};
+use tutti_graph_node::{Io, RenderConfig, RenderMode};
+use tutti_graph_spec::{Lifetimes, NodeKey, Port};
 use tutti_rt_log::Level;
 use tutti_rt_seqlock::Generation;
+use tutti_units::Samples;
 
 /// A stereo source that writes `ramp` at each output frame.
 fn ramp_source(rig: &mut Rig, key: u64) -> Port<tutti_graph_node::AudioOutput> {
@@ -54,6 +55,46 @@ fn a_source_reaches_its_output_frame_by_frame_across_blocks_of_any_length() {
         assert_eq!(plane, &expected, "channel {channel}");
     }
     assert_eq!(rig.renderer_metrics().frames_rendered(), frames as u64);
+}
+
+/// A rig rendering blocks of `block` frames, with a source that writes ones wired to output 9.
+fn ones_rig(block: usize) -> Rig {
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(block)).unwrap(),
+        RenderMode::Realtime,
+    );
+    let mut rig = Rig::with_config(0, config);
+    let mut declaration = empty_declaration();
+    let out = declaration.audio_output(ChannelMap::MONO);
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            io.audio_output(out).plane_mut(0).fill(1.0);
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.connect_audio(Port::new(node, out), output);
+    rig
+}
+
+#[test]
+fn an_instance_is_built_for_the_block_of_the_renderer_it_is_sent_to() {
+    let mut rig = ones_rig(512);
+    rig.commit();
+    let seen = rig.render(512);
+    assert_eq!(seen[&NodeKey::new(9)], vec![vec![1.0; 512]]);
+}
+
+#[test]
+fn a_renderer_refuses_an_instance_built_for_another_block() {
+    let mut small = ones_rig(64);
+    let mut large = ones_rig(512);
+    let instance = small.build(&Lifetimes::new());
+    assert!(large.control.send(Box::new(instance)).is_err());
+    assert!(!large.control.is_pending());
+    assert!(large.render(512).is_empty());
 }
 
 #[test]

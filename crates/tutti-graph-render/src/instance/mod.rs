@@ -23,6 +23,7 @@ use self::operations::{BuiltOperations, Feeds, OperationBuilder, event_port_stat
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
+use crate::renderer::Control;
 use crate::value::AudioIn;
 use core::alloc::Layout;
 use core::alloc::LayoutError;
@@ -31,7 +32,7 @@ use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_events::Timed;
 use tutti_graph_memory::{AllocError, Allocation, Memory};
-use tutti_graph_node::{RenderConfig, RingTooLarge};
+use tutti_graph_node::RingTooLarge;
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_metrics::SharedCounter;
@@ -91,7 +92,10 @@ impl<F: Float> core::fmt::Debug for Instance<F> {
 }
 
 impl<F: Float> Instance<F> {
-    /// Builds the instance of `plan` for blocks of `config`, with the ticket `generation`.
+    /// Builds the instance of `plan` for the blocks of the renderer whose control end is `control`,
+    /// with the ticket `generation`.
+    ///
+    /// Every node of the plan is prepared for [`Control::config`].
     ///
     /// `nodes` holds the state of each node of the plan, and `lines` the delay lines of the instances
     /// before it. A line whose ring is wide and long enough is kept, contents and all; a line that
@@ -114,13 +118,14 @@ impl<F: Float> Instance<F> {
     /// verified plan has.
     pub fn new(
         plan: Plan,
-        config: &RenderConfig,
+        control: &Control<F>,
         nodes: &BTreeMap<NodeKey, NodeHandle<F>>,
         lines: &mut LineStorage<F>,
         memory: &mut Memory,
         generation: Generation,
     ) -> Result<Self, BuildError> {
         let draft = plan.draft();
+        let config = control.config();
         let port_states = event_port_states(&plan, config, nodes)?;
         let block = config.max_block().samples().get();
         let sizes = ArenaSizes::new(&plan, block)?;
