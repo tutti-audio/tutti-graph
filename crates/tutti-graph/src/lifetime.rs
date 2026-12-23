@@ -98,9 +98,8 @@ pub(crate) struct WireHistory {
 /// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is sent.
 pub(crate) struct PendingWires {
     lifetimes: Lifetimes,
-    connected: Vec<ConnectedWire>,
-    draining: Vec<DrainingEntry>,
-    downstream_frames: BTreeMap<NodeKey, usize>,
+    /// The wires as they are once the plan is sent, with no rate until it is read.
+    next: WireHistory,
 }
 
 impl PendingWires {
@@ -111,7 +110,7 @@ impl PendingWires {
 
     /// Reads each connected wire's rate from `plan`, the plan compiled with these wires.
     pub(crate) fn read_rates(&mut self, plan: &Plan) {
-        for wire in &mut self.connected {
+        for wire in &mut self.next.connected {
             wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
         }
     }
@@ -156,9 +155,11 @@ impl WireHistory {
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
         PendingWires {
             lifetimes,
-            connected,
-            draining,
-            downstream_frames: plan.downstream_frames,
+            next: WireHistory {
+                connected,
+                draining,
+                downstream_frames: plan.downstream_frames,
+            },
         }
     }
 
@@ -255,9 +256,7 @@ impl WireHistory {
 
     /// Takes the wires of `next` once its plan is sent.
     pub(crate) fn commit(&mut self, next: PendingWires) {
-        self.connected = next.connected;
-        self.draining = next.draining;
-        self.downstream_frames = next.downstream_frames;
+        *self = next.next;
     }
 }
 

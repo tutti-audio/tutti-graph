@@ -652,10 +652,72 @@ impl EventList {
 /// nothing else holds it: [`reclaim`](Self::reclaim) then gives its memory back. The audio thread
 /// never frees one.
 pub struct LineStorage<F: Float> {
-    pub(crate) audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
-    pub(crate) events: BTreeMap<Port<EventSource>, Arc<EventList>>,
-    unused_audio: Vec<Arc<AudioRing<F>>>,
-    unused_events: Vec<Arc<EventList>>,
+    pub(crate) audio: LineSet<AudioLineSource, AudioRing<F>>,
+    pub(crate) events: LineSet<Port<EventSource>, EventList>,
+}
+
+/// The lines of one signal: those of the last instance built, by source, and the ones it let go of
+/// that wait for [`LineStorage::reclaim`].
+pub(crate) struct LineSet<K, T> {
+    live: BTreeMap<K, Arc<T>>,
+    unused: Vec<Arc<T>>,
+}
+
+impl<K: Ord, T> LineSet<K, T> {
+    const fn new() -> Self {
+        Self {
+            live: BTreeMap::new(),
+            unused: Vec::new(),
+        }
+    }
+
+    /// The line of `source`.
+    pub(crate) fn get(&self, source: &K) -> Option<&Arc<T>> {
+        self.live.get(source)
+    }
+
+    /// Releases every line.
+    fn release_all(&mut self) {
+        let live = std::mem::take(&mut self.live);
+        self.unused.extend(live.into_values());
+    }
+
+    /// Replaces the lines with `live`, releasing every one `live` does not have as the same
+    /// allocation.
+    fn replace(&mut self, live: BTreeMap<K, Arc<T>>) {
+        let replaced = std::mem::replace(&mut self.live, live);
+        for (source, line) in replaced {
+            if !self
+                .live
+                .get(&source)
+                .is_some_and(|new| Arc::ptr_eq(new, &line))
+            {
+                self.unused.push(line);
+            }
+        }
+    }
+
+    /// Frees with `free` each unused line that nothing else points to, and keeps the rest unused.
+    /// When `free` fails, the lines not yet visited stay unused and the error comes back.
+    fn reclaim(
+        &mut self,
+        mut free: impl FnMut(T) -> Result<(), ForeignAllocation>,
+    ) -> Result<(), ForeignAllocation> {
+        let pending = std::mem::take(&mut self.unused);
+        let mut pending = pending.into_iter();
+        while let Some(line) = pending.next() {
+            match Arc::try_unwrap(line) {
+                Ok(line) => {
+                    if let Err(error) = free(line) {
+                        self.unused.extend(pending);
+                        return Err(error);
+                    }
+                }
+                Err(line) => self.unused.push(line),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<F: Float> core::fmt::Debug for LineStorage<F> {
@@ -678,17 +740,15 @@ impl<F: Float> LineStorage<F> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            audio: BTreeMap::new(),
-            events: BTreeMap::new(),
-            unused_audio: Vec::new(),
-            unused_events: Vec::new(),
+            audio: LineSet::new(),
+            events: LineSet::new(),
         }
     }
 
     /// The number of audio and event lines of the last instance built.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.audio.len() + self.events.len()
+        self.audio.live.len() + self.events.live.len()
     }
 
     /// Whether the last instance built has no line.
@@ -700,7 +760,7 @@ impl<F: Float> LineStorage<F> {
     /// The rings and lists replaced or unused that [`reclaim`](Self::reclaim) has not freed yet.
     #[must_use]
     pub fn unused_len(&self) -> usize {
-        self.unused_audio.len() + self.unused_events.len()
+        self.audio.unused.len() + self.events.unused.len()
     }
 
     /// Gives back to `memory` every unused ring and list that nothing else holds any more: no
@@ -711,20 +771,16 @@ impl<F: Float> LineStorage<F> {
     /// [`ForeignAllocation`] if `memory` is not the memory the lines were made from. The rings and
     /// lists not yet freed then stay unused.
     pub fn reclaim(&mut self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
-        reclaim_unused(&mut self.unused_audio, |ring| {
-            memory.free(ring.state.into_inner().data.into_allocation())
-        })?;
-        reclaim_unused(&mut self.unused_events, |list| {
-            memory.free(list.state.into_inner().kept.into_allocation())
-        })
+        self.audio
+            .reclaim(|ring| memory.free(ring.state.into_inner().data.into_allocation()))?;
+        self.events
+            .reclaim(|list| memory.free(list.state.into_inner().kept.into_allocation()))
     }
 
     /// Releases every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
     pub fn release_all(&mut self) {
-        let audio = std::mem::take(&mut self.audio);
-        self.unused_audio.extend(audio.into_values());
-        let events = std::mem::take(&mut self.events);
-        self.unused_events.extend(events.into_values());
+        self.audio.release_all();
+        self.events.release_all();
     }
 
     /// Replaces the lines with `audio` and `events`, releasing every one they no longer hold.
@@ -733,48 +789,8 @@ impl<F: Float> LineStorage<F> {
         audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
         events: BTreeMap<Port<EventSource>, Arc<EventList>>,
     ) {
-        let replaced = std::mem::replace(&mut self.audio, audio);
-        release_replaced(replaced, &self.audio, &mut self.unused_audio);
-        let replaced = std::mem::replace(&mut self.events, events);
-        release_replaced(replaced, &self.events, &mut self.unused_events);
-    }
-}
-
-/// Frees each line of `unused` that nothing else holds with `free`, and keeps the rest unused.
-/// When `free` fails, the lines not yet visited stay unused and the error comes back.
-fn reclaim_unused<T>(
-    unused: &mut Vec<Arc<T>>,
-    mut free: impl FnMut(T) -> Result<(), ForeignAllocation>,
-) -> Result<(), ForeignAllocation> {
-    let pending = std::mem::take(unused);
-    let mut pending = pending.into_iter();
-    while let Some(line) = pending.next() {
-        match Arc::try_unwrap(line) {
-            Ok(line) => {
-                if let Err(error) = free(line) {
-                    unused.extend(pending);
-                    return Err(error);
-                }
-            }
-            Err(line) => unused.push(line),
-        }
-    }
-    Ok(())
-}
-
-/// Releases each line of `replaced` that `current` does not hold as the same allocation.
-fn release_replaced<K: Ord, T>(
-    replaced: BTreeMap<K, Arc<T>>,
-    current: &BTreeMap<K, Arc<T>>,
-    unused: &mut Vec<Arc<T>>,
-) {
-    for (source, line) in replaced {
-        if !current
-            .get(&source)
-            .is_some_and(|new| Arc::ptr_eq(new, &line))
-        {
-            unused.push(line);
-        }
+        self.audio.replace(audio);
+        self.events.replace(events);
     }
 }
 
