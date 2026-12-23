@@ -23,8 +23,9 @@ pub struct NodeState<F: Float> {
     pub(crate) later_payload: Option<Payload>,
     /// Whether the last call reported idle.
     pub(crate) idle: bool,
-    /// Whether that call left sound in an audio output, so a debug build checks the node before
-    /// it first skips it. Always `false` in a release build.
+    /// Whether a debug build checks the node before it first skips it: that call left sound in an
+    /// audio output, or the node has an event output or in-place event port. Always `false` in a
+    /// release build.
     pub(crate) unchecked: bool,
     pub(crate) writers: NodeMetricsWriters,
 }
@@ -122,10 +123,11 @@ impl NodeMetrics {
         self.refused_events.get()
     }
 
-    /// The times a debug build found that the node reported idle and then wrote sound, on silent
-    /// inputs and with no wake, since the node was made: cumulative, never reset on read. Its
-    /// outputs read silence all the same, and each time is logged as an error. A release build
-    /// checks nothing and leaves it at zero.
+    /// The times a debug build found that the node reported idle and then wrote sound or gave an
+    /// event, on silent inputs, no input event and no wake, since the node was made: cumulative,
+    /// never reset on read. One call that does both is counted once. Its outputs read silence and
+    /// hold no event all the same, and each time is logged as an error. A release build checks
+    /// nothing and leaves it at zero.
     #[must_use]
     pub fn idle_breaches(&self) -> u64 {
         self.idle_breaches.get()

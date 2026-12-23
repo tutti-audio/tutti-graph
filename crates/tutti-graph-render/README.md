@@ -85,9 +85,10 @@ assert_eq!(frames, 64);
   participant enters at a time.
 - **Silence is a state, not a buffer of zeros.** A value a node marks silent, or a sum of silent
   values, is not written; its readers are given the silence buffer. A node that reported idle
-  and whose inputs are all silent is not called. A debug build checks a report made over sound:
-  it calls the node once more before the first skip, and counts and logs a node that writes sound
-  then ([`NodeMetrics::idle_breaches`]).
+  and whose inputs are all silent is not called, and gives no event. A debug build checks a
+  report made over sound, and every report of a node with an event output or in-place event port:
+  it calls the node once more before the first skip, discards the events of that call, and counts
+  and logs a node that writes sound or gives an event then ([`NodeMetrics::idle_breaches`]).
 - **A node that panics is fused.** Its fuse catches the panic, its outputs read silence from that
   block on, [`NodeMetrics::has_panicked`] turns true, and the panic is logged.
 - **Nodes log with `tutti-rt-log`.** Each participant sets its thread's level once per block and,

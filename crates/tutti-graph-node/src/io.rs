@@ -640,20 +640,24 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// Reports, at the end of a call, that the node is idle: while every audio input stays
     /// silent, no event arrives at any event input and nothing the node reads outside its ports
-    /// changes, its outputs stay silent and its state does not change.
+    /// changes, its outputs stay silent, it gives no event and its state does not change.
     ///
     /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
-    /// The renderer then skips the node, with silent outputs, until a block in which an audio input
+    /// The renderer then skips the node, with silent audio outputs and no event at any event
+    /// output or in-place event port, until a block in which an audio input
     /// has sound, an event input has an event or the node's
     /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
     /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
     ///
     /// A node keeping a non-zero output, such as a gate that stays high or a pitch CV, does not
     /// report idle, and keeps being called: a skipped node's outputs read as silence, not as the
-    /// last block it wrote. A node may report idle in the call in which its sound ends. A debug
-    /// build of the renderer checks such a report: the block that would first skip the node calls
-    /// it instead. A node that writes anything but zero into an audio output then is counted in its
-    /// metrics and logged as an error, and its outputs read silence as a skipped node's do.
+    /// last block it wrote. Nor does a node that has an event left to give report idle: a skipped
+    /// node gives none. A node may report idle in the call in which its sound ends or it gives its
+    /// last event. A debug build of the renderer checks a report made over sound, and every report
+    /// of a node with an event output or in-place event port: the block that would first skip the
+    /// node calls it instead. A node that writes anything but zero into an audio output then, or
+    /// pushes an event, is counted in its metrics and logged as an error, and its outputs are a
+    /// skipped node's.
     ///
     /// Something that moves by itself (a ramp, a ring-out) is a change of state: a node reports idle
     /// only once it has ended, or where it can move it on in its next call by the frames it was

@@ -2,10 +2,13 @@
 //! past a port's rate is refused and counted.
 
 use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_node::{EventInput, EventOutput, FixedRate, Io};
 use tutti_graph_spec::{NodeKey, Port};
+use tutti_rt_log::Level;
 use tutti_ump::Ump;
 use tutti_units::Samples;
 
@@ -323,4 +326,168 @@ fn an_idle_in_place_event_port_and_merged_events_render_the_same_bits_at_any_par
     let serial = render(0);
     assert!(serial.iter().any(|&bits| bits != 0));
     assert_eq!(serial, render(3));
+}
+
+/// How many times a debug build finds out a node: a release build checks nothing.
+const FOUND: u64 = if cfg!(debug_assertions) { 1 } else { 0 };
+
+/// A rig of a node keyed 1, into a sink of [`add_sink`] into the output keyed 9. The node's event
+/// output has rate 1; in each call it counts the call, pushes an event tagged 9 at offset `o` for
+/// the entry `(f, o)` of `pushes` whose frame `f` starts the block, and reports idle.
+fn idling_source(pushes: &'static [(u64, usize)]) -> (Rig, NodeKey, Arc<AtomicUsize>) {
+    let mut rig = Rig::new(0);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(1).unwrap());
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            let frame = io.output_frame().get();
+            if let Some(&(_, offset)) = pushes.iter().find(|(f, _)| *f == frame) {
+                let _ = io.event_output(out).push(tagged_event(offset, 9));
+            }
+            io.report_idle();
+        }),
+    );
+    let (input, sink_out) = add_sink(&mut rig, 3);
+    rig.connect_event(Port::new(node, out), input);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.connect_audio(sink_out, output);
+    rig.commit();
+    (rig, node, calls)
+}
+
+/// The frames of `tags` that hold an event's tag.
+fn tagged_frames(tags: &[f32]) -> Vec<usize> {
+    (0..tags.len()).filter(|&i| tags[i] != 0.0).collect()
+}
+
+#[test]
+fn a_node_that_reports_idle_and_then_gives_an_event_is_counted_with_no_allocation() {
+    let (mut rig, node, calls) = idling_source(&[(BLOCK as u64, 4)]);
+    rig.render_without_allocating(BLOCK * 4);
+    assert_eq!(calls.load(Ordering::Relaxed) as u64, 1 + FOUND);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), FOUND);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+    assert_eq!(rig.node_metrics(node).refused_events(), 0);
+}
+
+#[test]
+fn the_event_of_a_node_checked_while_idle_reaches_no_input_and_is_logged() {
+    let (mut rig, node, _) = idling_source(&[(BLOCK as u64, 4)]);
+    let seen = rig.render(BLOCK * 4);
+    assert_eq!(tagged_frames(&seen[&NodeKey::new(9)][0]), [0usize; 0]);
+    let records = rig.records();
+    assert_eq!(records.len() as u64, FOUND);
+    assert!(records.iter().all(|record| {
+        record.severity() == Level::ERROR
+            && record.source() == node.get()
+            && record.message() == "a node reported idle and gave an event"
+    }));
+}
+
+#[test]
+fn a_node_that_gives_its_last_event_as_it_reports_idle_is_checked_once_and_not_counted() {
+    let (mut rig, node, calls) = idling_source(&[(0, 4)]);
+    let seen = rig.render(BLOCK * 4);
+    // A debug build calls it once more, in the first block that skips it, to see that it gives none.
+    assert_eq!(calls.load(Ordering::Relaxed) as u64, 1 + FOUND);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), 0);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+    assert_eq!(tagged_frames(&seen[&NodeKey::new(9)][0]), [0]);
+    assert!(rig.records().is_empty());
+}
+
+/// A node keyed 2 with no input that gives an event to the node keyed 1 in the block that starts at
+/// `frame`, which wakes it.
+fn wake_at(rig: &mut Rig, to: Port<EventInput>, frame: u64) {
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(1).unwrap());
+    let node = rig.add(
+        2,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            if io.output_frame().get() == frame {
+                let _ = io.event_output(out).push(tagged_event(0, 1));
+            }
+        }),
+    );
+    rig.connect_event(Port::new(node, out), to);
+}
+
+/// A rig as [`idling_source`], whose node also has an event input that [`wake_at`] feeds in the
+/// block that starts at `wake`.
+fn woken_source(pushes: &'static [(u64, usize)], wake: u64) -> (Rig, NodeKey) {
+    let mut rig = Rig::new(0);
+    let mut declaration = empty_declaration();
+    let input = declaration.event_input();
+    let out = declaration.event_output(FixedRate::new(1).unwrap());
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let frame = io.output_frame().get();
+            if let Some(&(_, offset)) = pushes.iter().find(|(f, _)| *f == frame) {
+                let _ = io.event_output(out).push(tagged_event(offset, 9));
+            }
+            io.report_idle();
+        }),
+    );
+    wake_at(&mut rig, Port::new(node, input), wake);
+    let (sink_in, sink_out) = add_sink(&mut rig, 3);
+    rig.connect_event(Port::new(node, out), sink_in);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.connect_audio(sink_out, output);
+    rig.commit();
+    (rig, node)
+}
+
+#[test]
+fn an_event_discarded_by_the_check_takes_no_room_of_the_ports_rate() {
+    // The check of the second block pushes at frame 24; the node is woken in the third, and its
+    // push at frame 36 is less than a window of the rate after that.
+    let (mut rig, node) = woken_source(&[(16, 8), (32, 4)], 32);
+    let seen = rig.render(BLOCK * 3);
+    assert_eq!(tagged_frames(&seen[&NodeKey::new(9)][0]), [2 * BLOCK]);
+    assert_eq!(rig.node_metrics(node).refused_events(), 0);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), FOUND);
+}
+
+#[test]
+fn an_event_the_rate_refuses_in_a_check_is_counted() {
+    // Blocks of 4 frames: the checks push at frames 4 and 12, less than a window apart, so the
+    // second push is past the rate of the ports the checks use.
+    let (mut rig, node) = woken_source(&[(4, 0), (12, 0)], 8);
+    for _ in 0..4 {
+        rig.render(4);
+    }
+    assert_eq!(rig.node_metrics(node).idle_breaches(), 2 * FOUND);
+    assert_eq!(rig.node_metrics(node).refused_events(), 0);
+}
+
+#[test]
+fn a_node_that_reports_idle_and_then_gives_an_event_in_place_is_counted() {
+    let mut rig = Rig::new(0);
+    let mut declaration = empty_declaration();
+    let port = declaration.event_in_place(FixedRate::new(1).unwrap());
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            if io.output_frame().get() != 0 {
+                let _ = io.event_in_place(port).push(tagged_event(4, 9));
+            }
+            io.report_idle();
+        }),
+    );
+    let (input, sink_out) = add_sink(&mut rig, 3);
+    rig.connect_event(Port::new(node, port), input);
+    let output = rig.output(9, ChannelMap::STEREO);
+    rig.connect_audio(sink_out, output);
+    rig.commit();
+    rig.render_without_allocating(BLOCK * 3);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), FOUND);
 }

@@ -286,6 +286,13 @@ impl<F: Float> OperationBuilder<'_, F> {
     pub(super) fn resolve_call(&mut self, call: &NodeCall) -> ResolvedCall<F> {
         let values = self.values;
         let (audio, events) = (&call.audio, &call.events);
+        let ports = expect_verified(self.port_states.remove(&call.node));
+        // Only a debug build checks a report of idle, over ports like the call's own.
+        let check_ports = if cfg!(debug_assertions) {
+            ports.clone()
+        } else {
+            Box::default()
+        };
         ResolvedCall {
             key: call.node,
             node: Arc::clone(expect_verified(self.nodes.get(&call.node))),
@@ -319,7 +326,8 @@ impl<F: Float> OperationBuilder<'_, F> {
                     .collect(),
             },
             state: ExclusiveCell::new(CallState {
-                ports: expect_verified(self.port_states.remove(&call.node)),
+                ports,
+                check_ports,
                 refused_reported: 0,
             }),
         }

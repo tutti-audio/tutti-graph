@@ -126,6 +126,9 @@ pub(crate) struct InPlace<V> {
 /// then the in-place ports, and the refusals of those rates already added to the node's metrics.
 pub(crate) struct CallState {
     pub(crate) ports: Box<[EventPortState]>,
+    /// The ports of the call that checks a report of idle, one for each of `ports`: what that call
+    /// pushes counts against their rates and no other. Empty in a release build.
+    pub(crate) check_ports: Box<[EventPortState]>,
     pub(crate) refused_reported: u64,
 }
 
@@ -571,10 +574,12 @@ impl<F: Float> Instance<F> {
     /// [wakes](tutti_graph_node::Processor::wakes), and unless it does it is not called: its
     /// outputs are silent, and `process` and the memory of its outputs are untouched.
     ///
-    /// A debug build checks a report of idle made over sound: the block that would first skip the
-    /// node calls it instead, on silent inputs and with no wake. The call counts as the skip it
-    /// stands for, and whatever the node wrote is read as silence. A node that wrote sound is
-    /// counted and logged, with no panic: a panic allocates.
+    /// A debug build checks a report of idle made over sound, and every report of a node with an
+    /// event output or in-place event port: the block that would first skip the node calls it
+    /// instead, on silent inputs and with no wake. The call counts as the skip it stands for, over
+    /// event ports of its own, so whatever the node wrote is read as silence, its events are
+    /// discarded and the rates of its ports are as a skip leaves them. A node that wrote sound or
+    /// gave an event is counted and logged, with no panic: a panic allocates.
     ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
@@ -614,7 +619,12 @@ impl<F: Float> Instance<F> {
             .any(|input| matches!(input, AudioBorrow::Silence(_)))
             .then(|| arenas.audio.borrow(&arenas.silence));
         let mut state = call.state.lock();
-        reset_event_ports(&mut state.ports, call, &arenas.flags);
+        let CallState {
+            ports, check_ports, ..
+        } = &mut *state;
+        let ports = if checking { check_ports } else { ports };
+        reset_event_ports(ports, call, &arenas.flags);
+        let refused_before = if checking { refused_count(ports) } else { 0 };
 
         let node = &mut *node;
         let start = web_time::Instant::now();
@@ -622,7 +632,7 @@ impl<F: Float> Instance<F> {
             call,
             node,
             &mut borrowed,
-            &mut state.ports,
+            ports,
             silence.as_deref().unwrap_or_default(),
             block,
         );
@@ -631,15 +641,23 @@ impl<F: Float> Instance<F> {
             && (checking || processed.idle)
             && borrowed.has_sound(call, &processed.audio_silent, block.frames);
         if checking && matches!(processed.result, Fused::Ran(())) {
+            // A push the rate refused is an event the node gave too.
+            let gave_event =
+                ports.iter().any(|port| !port.is_empty()) || refused_count(ports) > refused_before;
             if sound {
-                record_idle_breach(node);
+                record_idle_breach(node, "a node reported idle and wrote sound");
+            } else if gave_event {
+                record_idle_breach(node, "a node reported idle and gave an event");
             }
             node.unchecked = false;
             arenas.silence_outputs(call);
             block.counters.skipped.add(1);
         } else {
-            node.unchecked = sound;
-            publish_outputs(call, arenas, node, &state.ports, processed, elapsed);
+            // One block's events say nothing of the next one's, so every report of a node that can
+            // give one is checked.
+            let gives_events = call.events.written().next().is_some();
+            node.unchecked = sound || (cfg!(debug_assertions) && processed.idle && gives_events);
+            publish_outputs(call, arenas, node, ports, processed, elapsed);
         }
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
@@ -786,24 +804,25 @@ fn record_panic<F: Float>(node: &mut NodeState<F>, payload: Payload) {
     node.payload = Some(payload);
 }
 
-/// Counts and logs a node that reported idle and, called in place of its skip, wrote sound.
-fn record_idle_breach<F: Float>(node: &mut NodeState<F>) {
-    tutti_rt_log::log(Record::new(
-        Level::ERROR,
-        "tutti_graph",
-        "a node reported idle and wrote sound",
-    ));
+/// Counts and logs, as `message`, a node that reported idle and, called in place of its skip,
+/// wrote sound or gave an event.
+fn record_idle_breach<F: Float>(node: &mut NodeState<F>, message: &'static str) {
+    tutti_rt_log::log(Record::new(Level::ERROR, "tutti_graph", message));
     node.writers.idle_breaches.add(1);
+}
+
+/// The events the rates of `ports` have refused.
+fn refused_count(ports: &[EventPortState]) -> u64 {
+    ports
+        .iter()
+        .map(|port| port.limiter().refused_count())
+        .sum()
 }
 
 /// Adds to the node's metrics the events a push refused since the last call, whether or not the
 /// call returned.
 fn count_refused_events<F: Float>(node: &mut NodeState<F>, state: &mut CallState) {
-    let refused: u64 = state
-        .ports
-        .iter()
-        .map(|port| port.limiter().refused_count())
-        .sum();
+    let refused = refused_count(&state.ports);
     if refused > state.refused_reported {
         node.writers
             .refused_events
