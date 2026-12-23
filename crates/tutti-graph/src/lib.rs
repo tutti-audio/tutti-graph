@@ -245,21 +245,21 @@ mod priority;
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
 pub use graph::{AddError, CommitError, Graph};
 
-pub use tutti_buffers::{ChannelMap, Float, MaxBlock, Planes, PlanesMut};
+pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
     Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate, RelativeRate, RenderConfig,
-    RenderMode,
+    RenderMode, RingTooLarge,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
-pub use tutti_graph_spec::{EditError, NodeKey, Port, Wire};
+pub use tutti_graph_spec::{EditError, NodeKey, Port, Signal, VerifyError, Wire};
 pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
-pub use tutti_units::{Latency, SampleRate, Samples, Seconds};
+pub use tutti_units::{Frame, Latency, SampleRate, Samples, Seconds};
 
 /// The ends a wire joins and the lists of a node's ports.
 ///
@@ -284,7 +284,7 @@ pub mod topology {
 
 /// The records nodes log, which a [`LogDrain`] hands to the app.
 pub mod log {
-    pub use tutti_rt_log::{Level, LevelFilter, Lost, Record};
+    pub use tutti_rt_log::{Level, LevelFilter, Lost, Record, Value};
 }
 
 /// The pool of worker threads, for an app that starts the workers itself
