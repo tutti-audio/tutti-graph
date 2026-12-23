@@ -128,15 +128,18 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
             }
         }),
     );
-    // A node that adds 1.0 in place and reports idle after each call.
+    // A node that adds 1.0 in place to sound, leaves silence as it is and reports idle after each
+    // call.
     let mut declaration = empty_declaration();
     let port = declaration.audio_in_place(ChannelMap::MONO);
     let node = rig.add(
         2,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            for sample in io.audio_in_place(port).plane_mut(0) {
-                *sample += 1.0;
+            if !io.audio_in_place_is_silent(port) {
+                for sample in io.audio_in_place(port).plane_mut(0) {
+                    *sample += 1.0;
+                }
             }
             io.report_idle();
         }),
@@ -148,7 +151,7 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
     let seen = rig.render(BLOCK * 3);
     let plane = &seen[&NodeKey::new(9)][0];
     // Called on silence, skipped while idle on silence, called again on sound.
-    assert!(plane[..BLOCK].iter().all(|&x| x == 1.0));
-    assert!(plane[BLOCK..2 * BLOCK].iter().all(|&x| x.to_bits() == 0));
+    assert_eq!(rig.renderer_metrics().skipped_calls(), 1);
+    assert!(plane[..2 * BLOCK].iter().all(|&x| x.to_bits() == 0));
     assert!(plane[2 * BLOCK..].iter().all(|&x| x == 3.0));
 }

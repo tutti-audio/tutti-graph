@@ -23,6 +23,9 @@ pub struct NodeState<F: Float> {
     pub(crate) later_payload: Option<Payload>,
     /// Whether the last call reported idle.
     pub(crate) idle: bool,
+    /// Whether that call left sound in an audio output, so a debug build checks the node before
+    /// it first skips it. Always `false` in a release build.
+    pub(crate) unchecked: bool,
     pub(crate) writers: NodeMetricsWriters,
 }
 
@@ -49,22 +52,26 @@ impl<F: Float> NodeState<F> {
         let (last_call_time_writer, last_call_time) = gauge(Seconds::new(0.0));
         let (panicked_writer, panicked) = gauge(false);
         let (refused_writer, refused_events) = counter::<u64>();
+        let (breach_writer, idle_breaches) = counter::<u64>();
         let state = Self {
             processor,
             fuse: Fuse::new(),
             payload: None,
             later_payload: None,
             idle: false,
+            unchecked: false,
             writers: NodeMetricsWriters {
                 last_call_time: last_call_time_writer,
                 panicked: panicked_writer,
                 refused_events: refused_writer,
+                idle_breaches: breach_writer,
             },
         };
         let metrics = NodeMetrics {
             last_call_time,
             panicked,
             refused_events,
+            idle_breaches,
         };
         (state, metrics)
     }
@@ -81,6 +88,7 @@ pub(crate) struct NodeMetricsWriters {
     pub(crate) last_call_time: GaugeWriter<Seconds>,
     pub(crate) panicked: GaugeWriter<bool>,
     pub(crate) refused_events: CounterWriter<u64>,
+    pub(crate) idle_breaches: CounterWriter<u64>,
 }
 
 /// What the control side reads of a node, written by the audio thread. Each `Clone` reads the same
@@ -90,6 +98,7 @@ pub struct NodeMetrics {
     last_call_time: Gauge<Seconds>,
     panicked: Gauge<bool>,
     refused_events: Counter<u64>,
+    idle_breaches: Counter<u64>,
 }
 
 impl NodeMetrics {
@@ -111,5 +120,14 @@ impl NodeMetrics {
     #[must_use]
     pub fn refused_events(&self) -> u64 {
         self.refused_events.get()
+    }
+
+    /// The times a debug build found that the node reported idle and then wrote sound, on silent
+    /// inputs and with no wake, since the node was made: cumulative, never reset on read. Its
+    /// outputs read silence all the same, and each time is logged as an error. A release build
+    /// checks nothing and leaves it at zero.
+    #[must_use]
+    pub fn idle_breaches(&self) -> u64 {
+        self.idle_breaches.get()
     }
 }

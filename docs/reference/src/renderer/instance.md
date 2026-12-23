@@ -15,7 +15,8 @@ port slots and the feeds; and the outputs. A `NodeCall` record holds value ids r
 table and no lookup on the audio path can fail. `Instance::new` is the renderer's constructor; the verifier never reads the tables.
 
 <a id="d55"></a>**D55 Metrics.** `NodeMetrics`, one per node, shared between the node's state and its entry in the `Graph`: the node's
-timing gauge (`last_call_time`), its `has_panicked` flag, set by the node's first panic ([R52](failure.md#r52)), and its `refused_events` count
+timing gauge (`last_call_time`), its `has_panicked` flag, set by the node's first panic ([R52](failure.md#r52)), its `idle_breaches` count
+([D70](../model/boundary-types.md#d70)) and its `refused_events` count
 ([R139](../requirements/event-rates.md#r139)). `Metrics` is the renderer's: `frames_rendered`, `running_generation`, the calls skipped while idle (`skipped_calls`)
 and the events a delay line lost (`lost_line_events`, [D70](../model/boundary-types.md#d70)); the log losses are the `LogDrain`'s ([R131](panics-logs.md#r131)). Each reading is
 written on the audio side and read on the control side with no wait.

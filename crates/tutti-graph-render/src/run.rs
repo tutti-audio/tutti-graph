@@ -181,6 +181,29 @@ struct Borrowed<'a, F: Float> {
 }
 
 impl<F: Float> Borrowed<'_, F> {
+    /// Whether the call of `call` left sound in an audio output or in-place port: a sample that is
+    /// not zero in the first `frames` frames. An output marked in `marked` reads as silence
+    /// whatever its memory holds. It reads at most each port's width times `frames` samples.
+    fn has_sound(&self, call: &ResolvedCall<F>, marked: &[bool], frames: Samples) -> bool {
+        let sound = |samples: &[F], channels: ChannelCount| {
+            planes(samples, channels).iter().any(|plane| {
+                plane
+                    .iter()
+                    .take(frames.get())
+                    .any(|&sample| sample != F::SILENCE)
+            })
+        };
+        let outputs = self.audio_out.iter().zip(&call.audio.outputs).zip(marked);
+        outputs
+            .into_iter()
+            .any(|((samples, value), &marked)| !marked && sound(samples, value.channels))
+            || self
+                .audio_in_place
+                .iter()
+                .zip(&call.audio.in_place)
+                .any(|(port, record)| sound(&port.samples, record.output.channels))
+    }
+
     const fn new() -> Self {
         Self {
             audio_in: ArrayVec::new_const(),
@@ -548,15 +571,23 @@ impl<F: Float> Instance<F> {
     /// [wakes](tutti_graph_node::Processor::wakes), and unless it does it is not called: its
     /// outputs are silent, and `process` and the memory of its outputs are untouched.
     ///
+    /// A debug build checks a report of idle made over sound: the block that would first skip the
+    /// node calls it instead, on silent inputs and with no wake. The call counts as the skip it
+    /// stands for, and whatever the node wrote is read as silence. A node that wrote sound is
+    /// counted and logged, with no panic: a panic allocates.
+    ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
     fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
         let arenas = &self.arenas;
         let mut node = call.node.lock();
+        // Whether this call is the check of an idle node, in place of its skip.
+        let mut checking = false;
         if node.idle && call.has_silent_inputs(&arenas.flags) {
             let state = &mut *node;
             match state.fuse.run(|| state.processor.wakes()) {
                 Fused::Ran(true) => {}
+                Fused::Ran(false) | Fused::Skipped if state.unchecked => checking = true,
                 Fused::Ran(false) | Fused::Skipped => {
                     arenas.silence_outputs(call);
                     block.counters.skipped.add(1);
@@ -596,7 +627,20 @@ impl<F: Float> Instance<F> {
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
-        publish_outputs(call, arenas, node, &state.ports, processed, elapsed);
+        let sound = cfg!(debug_assertions)
+            && (checking || processed.idle)
+            && borrowed.has_sound(call, &processed.audio_silent, block.frames);
+        if checking && matches!(processed.result, Fused::Ran(())) {
+            if sound {
+                record_idle_breach(node);
+            }
+            node.unchecked = false;
+            arenas.silence_outputs(call);
+            block.counters.skipped.add(1);
+        } else {
+            node.unchecked = sound;
+            publish_outputs(call, arenas, node, &state.ports, processed, elapsed);
+        }
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
         participant.sender.flush(call.key.get(), block.start.get());
@@ -740,6 +784,16 @@ fn record_panic<F: Float>(node: &mut NodeState<F>, payload: Payload) {
     node.idle = false;
     // The payload is kept, so the audio thread frees none.
     node.payload = Some(payload);
+}
+
+/// Counts and logs a node that reported idle and, called in place of its skip, wrote sound.
+fn record_idle_breach<F: Float>(node: &mut NodeState<F>) {
+    tutti_rt_log::log(Record::new(
+        Level::ERROR,
+        "tutti_graph",
+        "a node reported idle and wrote sound",
+    ));
+    node.writers.idle_breaches.add(1);
 }
 
 /// Adds to the node's metrics the events a push refused since the last call, whether or not the

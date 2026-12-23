@@ -88,7 +88,17 @@ plan and the verifier are unchanged, and the executor still takes every task.
   event arrives and nothing it reads outside its ports changes, its outputs stay silent (as `+0.0`) and its state does
   not change. The default is not idle, so a
   node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
-  `Io::output_frame` on its next call.
+  `Io::output_frame` on its next call. A node keeping a non-zero output does not report idle.
+- **The report is checked in a debug build.** A report may be made in the call in which the node's sound ends, so one
+  block cannot tell it from a report over an output that stays non-zero. Where a call reports idle and leaves a sample
+  that is not zero in an audio output not marked silent, the block that would first skip the node calls it instead, on
+  its silent inputs and with no wake. The call counts as the skip it stands for: its outputs read silence, and the node
+  is skipped from then on. A node that writes a non-zero sample then breaks the contract, and is counted in
+  `NodeMetrics::idle_breaches` and logged as one error record. It is not fused and nothing panics, since a panic
+  allocates on the audio thread. The scan reads at most each output's width times the largest block. A release build
+  checks nothing.
+
+  *Test* (`render`): `a_node_that_writes_silence_and_reports_idle_is_not_called_again`; `a_node_whose_sound_ends_in_the_call_that_reports_idle_is_checked_once_and_then_skipped`; `checking_a_node_that_reported_idle_over_sound_allocates_nothing`; `a_node_that_reports_idle_and_keeps_writing_sound_is_counted_with_no_allocation`; `a_node_that_reports_idle_and_keeps_writing_sound_reads_silence_and_is_logged`; `a_node_that_reports_idle_and_keeps_writing_sound_in_place_is_counted`; (`tutti-graph`): `a_node_keeping_a_non_zero_output_and_never_idle_renders_as_one_called_every_block`.
 - **Wake is the node's answer.** A node may read cells of its own, which the graph does not see ([R17](../requirements/nodes-wires.md#r17)). So before
   the renderer skips a node it calls `Processor::wakes`, under the node's fuse, exactly once for that node in that
   block, and never in a block the node would be called in anyway. On `true` the node is called in that block. The

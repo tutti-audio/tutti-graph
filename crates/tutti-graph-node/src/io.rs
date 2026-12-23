@@ -648,6 +648,13 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
     /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
     ///
+    /// A node keeping a non-zero output, such as a gate that stays high or a pitch CV, does not
+    /// report idle, and keeps being called: a skipped node's outputs read as silence, not as the
+    /// last block it wrote. A node may report idle in the call in which its sound ends. A debug
+    /// build of the renderer checks such a report: the block that would first skip the node calls
+    /// it instead. A node that writes anything but zero into an audio output then is counted in its
+    /// metrics and logged as an error, and its outputs read silence as a skipped node's do.
+    ///
     /// Something that moves by itself (a ramp, a ring-out) is a change of state: a node reports idle
     /// only once it has ended, or where it can move it on in its next call by the frames it was
     /// skipped for. What the node reads outside its ports is compared in

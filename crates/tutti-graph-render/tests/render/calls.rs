@@ -124,8 +124,15 @@ fn the_renderer_publishes_the_ticket_of_the_instance_it_runs_once_it_runs_it() {
     assert!(second.has_reached(Generation::new(first.get())));
 }
 
-/// A node with one input and one output that writes `value`, counts its calls and reports idle.
-fn add_idling_node(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>) -> NodeKey {
+/// A node with one input and one output that writes `first` in its first call and `later` in every
+/// call after it, counts its calls and reports idle.
+fn add_idling_node(
+    rig: &mut Rig,
+    key: u64,
+    first: f32,
+    later: f32,
+    calls: &Arc<AtomicUsize>,
+) -> NodeKey {
     let mut declaration = empty_declaration();
     declaration.audio_input(ChannelMap::MONO);
     let out = declaration.audio_output(ChannelMap::MONO);
@@ -134,7 +141,8 @@ fn add_idling_node(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>
         key,
         declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
-            calls.fetch_add(1, Ordering::Relaxed);
+            let earlier = calls.fetch_add(1, Ordering::Relaxed);
+            let value = if earlier == 0 { first } else { later };
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(value);
             io.report_idle();
@@ -142,23 +150,100 @@ fn add_idling_node(rig: &mut Rig, key: u64, value: f32, calls: &Arc<AtomicUsize>
     )
 }
 
-#[test]
-fn a_node_idle_with_silent_inputs_is_not_called_and_its_output_reads_silence() {
+/// A rig of one node of [`add_idling_node`], keyed 1, into the output keyed 9.
+fn idling_rig(first: f32, later: f32) -> (Rig, NodeKey, Arc<AtomicUsize>) {
     let mut rig = Rig::new(0);
     let calls = Arc::new(AtomicUsize::new(0));
-    let node = add_idling_node(&mut rig, 1, 7.0, &calls);
+    let node = add_idling_node(&mut rig, 1, first, later, &calls);
     let declaration = rig.topology.declaration(node).unwrap();
     let [out] = declaration.audio_outputs().indices().unwrap();
     let output = rig.output(9, ChannelMap::MONO);
     rig.connect_audio(Port::new(node, out), output);
     rig.commit();
+    (rig, node, calls)
+}
+
+#[test]
+fn a_node_that_writes_silence_and_reports_idle_is_not_called_again() {
+    let (mut rig, node, calls) = idling_rig(0.0, 0.0);
     let seen = rig.render(BLOCK * 3);
-    let plane = &seen[&NodeKey::new(9)][0];
     // Its first call reports idle; its input has no wire, so the next two blocks skip it.
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(rig.control.metrics().skipped_calls(), 2);
+    assert!(!rig.node_metrics(node).has_panicked());
+    assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x.to_bits() == 0));
+}
+
+#[test]
+fn a_node_whose_sound_ends_in_the_call_that_reports_idle_is_checked_once_and_then_skipped() {
+    let (mut rig, node, calls) = idling_rig(7.0, 0.0);
+    let seen = rig.render(BLOCK * 4);
+    let plane = &seen[&NodeKey::new(9)][0];
+    // A debug build calls it once more, in the first block that skips it, to see that it is silent.
+    assert_eq!(calls.load(Ordering::Relaxed) as u64, 1 + FOUND);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), 0);
     assert!(plane[..BLOCK].iter().all(|&x| x == 7.0));
     assert!(plane[BLOCK..].iter().all(|&x| x.to_bits() == 0));
+}
+
+#[test]
+fn checking_a_node_that_reported_idle_over_sound_allocates_nothing() {
+    let (mut rig, _, calls) = idling_rig(7.0, 0.0);
+    rig.render(BLOCK);
+    rig.render_without_allocating(BLOCK * 3);
+    assert_eq!(calls.load(Ordering::Relaxed) as u64, 1 + FOUND);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+}
+
+/// How many times this build finds out a node that keeps writing sound: only a debug build checks.
+const FOUND: u64 = if cfg!(debug_assertions) { 1 } else { 0 };
+
+#[test]
+fn a_node_that_reports_idle_and_keeps_writing_sound_is_counted_with_no_allocation() {
+    let (mut rig, node, calls) = idling_rig(1.0, 1.0);
+    // The block that finds the node out is rendered inside the allocation check, as every one is.
+    rig.render_without_allocating(BLOCK * 4);
+    assert_eq!(calls.load(Ordering::Relaxed) as u64, 1 + FOUND);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), FOUND);
+    assert_eq!(rig.control.metrics().skipped_calls(), 3);
+    assert!(!rig.node_metrics(node).has_panicked());
+}
+
+#[test]
+fn a_node_that_reports_idle_and_keeps_writing_sound_reads_silence_and_is_logged() {
+    let (mut rig, node, _) = idling_rig(1.0, 1.0);
+    let seen = rig.render(BLOCK * 4);
+    let plane = &seen[&NodeKey::new(9)][0];
+    assert!(plane[..BLOCK].iter().all(|&x| x == 1.0));
+    assert!(plane[BLOCK..].iter().all(|&x| x.to_bits() == 0));
+    let records = rig.records();
+    assert_eq!(records.len() as u64, FOUND);
+    assert!(records.iter().all(|record| {
+        record.severity() == Level::ERROR
+            && record.source() == node.get()
+            && record.message() == "a node reported idle and wrote sound"
+    }));
+}
+
+#[test]
+fn a_node_that_reports_idle_and_keeps_writing_sound_in_place_is_counted() {
+    let mut rig = Rig::new(0);
+    let mut declaration = empty_declaration();
+    let port = declaration.audio_in_place(ChannelMap::MONO);
+    let node = rig.add(
+        1,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            io.audio_in_place(port).plane_mut(0).fill(1.0);
+            io.report_idle();
+        }),
+    );
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.connect_audio(Port::new(node, port), output);
+    rig.commit();
+    rig.render_without_allocating(BLOCK * 2);
+    assert_eq!(rig.node_metrics(node).idle_breaches(), FOUND);
 }
 
 #[test]
@@ -529,7 +614,7 @@ fn a_block_that_skips_a_node_adds_no_sample_to_its_call_time() {
                 std::hint::spin_loop();
             }
             let (_, mut outputs) = io.audio();
-            outputs.get_mut(out).plane_mut(0).fill(1.0);
+            outputs.get_mut(out).plane_mut(0).fill(0.0);
             io.report_idle();
         }),
     );
@@ -607,7 +692,8 @@ impl WakeProbe {
     }
 }
 
-/// A node that writes 3, reports idle where `idles` is set and answers `wakes` with its flag.
+/// A node that writes 3 where its `wakes` flag is set and silence elsewhere, reports idle where
+/// `idles` is set and answers `wakes` with its flag.
 struct WakingNode {
     waker: Arc<WakeProbe>,
     out: tutti_graph_node::AudioOutput,
@@ -616,7 +702,12 @@ struct WakingNode {
 impl tutti_graph_node::Processor<f32> for WakingNode {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
         self.waker.calls.fetch_add(1, Ordering::Relaxed);
-        io.audio_output(self.out).plane_mut(0).fill(3.0);
+        let level = if self.waker.wakes.load(Ordering::Relaxed) {
+            3.0
+        } else {
+            0.0
+        };
+        io.audio_output(self.out).plane_mut(0).fill(level);
         if self.waker.idles.load(Ordering::Relaxed) {
             io.report_idle();
         }
@@ -704,12 +795,12 @@ fn asking_a_node_whether_it_wakes_allocates_nothing() {
     assert_eq!(waker.asks_and_calls(), (2, 2));
 }
 
-/// A node that writes 3, reports idle and panics when it is asked whether it wakes.
+/// A node that writes silence, reports idle and panics when it is asked whether it wakes.
 struct PanicsAwake(tutti_graph_node::AudioOutput);
 
 impl tutti_graph_node::Processor<f32> for PanicsAwake {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-        io.audio_output(self.0).plane_mut(0).fill(3.0);
+        io.audio_output(self.0).plane_mut(0).fill(0.0);
         io.report_idle();
     }
 

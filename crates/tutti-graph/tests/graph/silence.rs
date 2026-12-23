@@ -7,12 +7,17 @@ use crate::nodes::{
     AlwaysSilent, Calls, CountedSource, Gain, Gated, IdleDelayEffect, IdleGain, IdlePole,
     IdleSynth, LatencyDelay, NegativeZero, PatternedEventSource, RAMP,
 };
-use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
+use crate::rig::{
+    Bits, Rng, audio_wire, declaration_of, event_wire, graph_f64, key, max_block, render_bits,
+};
 use std::collections::BTreeMap;
-use tutti_graph::Samples;
-use tutti_graph::{ChannelMap, Graph, LogDrain, Renderer};
-#[cfg(debug_assertions)]
-use tutti_graph::{Node, RenderConfig};
+use tutti_graph::{
+    AudioOutput, ChannelMap, Declaration, Graph, Io, LogDrain, Node, Port, PrepareError, Processor,
+    RenderConfig, RenderMode, Renderer, Samples, Wire,
+};
+use tutti_graph_node::testing::NodeRig;
+use tutti_graph_node::{Alignment, Arrival, OutputFrame};
+use tutti_units::Frame;
 
 const ZERO: u64 = 0;
 const NEG_ZERO: u64 = 0x8000_0000_0000_0000;
@@ -234,7 +239,14 @@ fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly(
     // Block 0: called (not idle yet), idles. Blocks 1-2: skipped. Block 3: the event wakes it, and its ramp runs into
     // block 4. Block 4: called to finish the ramp, idles. Blocks 5-7 skipped. Block 8: woken. Block 9: finishes.
     // Blocks 10-11: skipped. Calls at blocks 0, 3, 4, 8, 9.
-    assert_eq!(called_after, [1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5, 5]);
+    // Blocks 4 and 9 report idle with the ramp's end in the output, so a debug build also calls blocks 5 and 10, to
+    // see that they are silent, and counts them as skips.
+    let want = if cfg!(debug_assertions) {
+        [1, 1, 1, 2, 3, 4, 4, 4, 5, 6, 7, 7]
+    } else {
+        [1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5, 5]
+    };
+    assert_eq!(called_after, want);
     assert_eq!(h.skipped(), 7);
 }
 
@@ -634,5 +646,89 @@ mod random {
         }
         // The generator reaches the rule: calls were skipped.
         assert!(skipped_total > 0);
+    }
+}
+
+/// A source that writes a gate, `0.0` before frame 5 and `1.0` from it on, and a pitch of `-0.75`,
+/// and never reports idle.
+struct GateAndPitch;
+
+struct GateAndPitchProcessor {
+    gate: AudioOutput,
+    pitch: AudioOutput,
+}
+
+impl Node<f64> for GateAndPitch {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let gate = declaration.audio_output(ChannelMap::MONO);
+        let pitch = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(GateAndPitchProcessor { gate, pitch })))
+    }
+}
+
+impl Processor<f64> for GateAndPitchProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f64>) {
+        let first = io.output_frame().get();
+        for (i, sample) in io
+            .audio_output(self.gate)
+            .plane_mut(0)
+            .iter_mut()
+            .enumerate()
+        {
+            *sample = if first + (i as u64) < 5 { 0.0 } else { 1.0 };
+        }
+        io.audio_output(self.pitch).plane_mut(0).fill(-0.75);
+    }
+}
+
+#[test]
+fn a_node_keeping_a_non_zero_output_and_never_idle_renders_as_one_called_every_block() {
+    const FRAMES: usize = 64;
+    const BLOCKS: usize = 100;
+    let (mut graph, mut renderer, _log) = graph_f64(0, FRAMES);
+    graph.add(key(1), GateAndPitch).unwrap();
+    let ports: [AudioOutput; 2] = declaration_of(&graph, 1).audio_outputs().indices().unwrap();
+    for (output, port) in [10, 11].into_iter().zip(ports) {
+        let sink = graph.add_output(key(output), ChannelMap::MONO).unwrap();
+        graph
+            .connect(Wire::audio(Port::new(key(1), port), sink))
+            .unwrap();
+    }
+    graph.commit().unwrap();
+
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        max_block(FRAMES),
+        RenderMode::Realtime,
+    );
+    let mut reference = NodeRig::prepare(&mut GateAndPitch, config).unwrap();
+
+    let mut rendered = [[0u64; FRAMES]; 2];
+    for block in 0..BLOCKS {
+        assert_no_alloc::assert_no_alloc(|| {
+            renderer.render(Samples::new(FRAMES), |_, output, planes| {
+                let channel = usize::from(output == key(11));
+                for (to, from) in rendered[channel].iter_mut().zip(planes.plane(0)) {
+                    *to = from.to_bits();
+                }
+            });
+        });
+        let start = (block * FRAMES) as u64;
+        let at = OutputFrame::new(Frame::new(start), Alignment::ZERO, Arrival::ZERO);
+        reference.run(Samples::new(FRAMES), at).unwrap();
+        for (channel, port) in ports.into_iter().enumerate() {
+            let want = reference.audio_output(port);
+            let want: Vec<u64> = want.plane(0).iter().map(|x| x.to_bits()).collect();
+            assert_eq!(rendered[channel].as_slice(), want, "block {block}");
+        }
+        let gate = |i: usize| if start + (i as u64) < 5 { 0.0f64 } else { 1.0 };
+        for i in 0..FRAMES {
+            assert_eq!(rendered[0][i], gate(i).to_bits(), "block {block}");
+            assert_eq!(rendered[1][i], (-0.75f64).to_bits(), "block {block}");
+        }
     }
 }
