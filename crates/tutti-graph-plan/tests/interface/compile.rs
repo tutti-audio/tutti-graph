@@ -209,9 +209,9 @@ fn an_event_sum_past_the_capacity_of_one_output_compiles_with_its_total() {
     let input = sink.event_input();
     topology.add_node(NodeKey::new(100), sink).unwrap();
     for n in 0..3u64 {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(big).unwrap());
-        topology.add_node(NodeKey::new(n), d).unwrap();
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(big).unwrap());
+        topology.add_node(NodeKey::new(n), declaration).unwrap();
         topology
             .connect(Wire::event(
                 Port::new(NodeKey::new(n), output),
@@ -238,12 +238,12 @@ fn multiplied(factor: u32) -> tutti_graph_spec::Topology {
 
     let mut source = Declaration::new();
     let output = source.event_output(FixedRate::MAX);
-    let mut d = Declaration::new();
-    let input = d.event_input();
-    d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, factor));
+    let mut declaration = Declaration::new();
+    let input = declaration.event_input();
+    declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, factor));
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
-    topology.add_node(NodeKey::new(2), d).unwrap();
+    topology.add_node(NodeKey::new(2), declaration).unwrap();
     topology
         .connect(Wire::event(
             Port::new(NodeKey::new(1), EventSource::from(output)),

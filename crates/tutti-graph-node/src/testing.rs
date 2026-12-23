@@ -42,9 +42,9 @@
 //!     MaxBlock::new(Samples::new(64)).unwrap(),
 //!     RenderMode::Realtime,
 //! );
-//! let mut d = Declaration::new();
-//! let out = d.audio_output(ChannelMap::MONO);
-//! let mut rig = NodeRig::<f32>::new(d, Box::new(Ones), config)?;
+//! let mut declaration = Declaration::new();
+//! let out = declaration.audio_output(ChannelMap::MONO);
+//! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config)?;
 //! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
 //! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())

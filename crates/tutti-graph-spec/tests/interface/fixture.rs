@@ -126,16 +126,16 @@ pub(crate) fn diamond_graph() -> (Topology, Ports) {
     source.audio_output(map);
     source.event_output(FixedRate::new(16).unwrap());
     let path = |latency: usize| {
-        let mut d = Declaration::new();
-        d.set_latency(Latency::new(Samples::new(latency)).unwrap());
-        d.audio_input(map);
-        d.audio_output(map);
-        d
+        let mut declaration = Declaration::new();
+        declaration.set_latency(Latency::new(Samples::new(latency)).unwrap());
+        declaration.audio_input(map);
+        declaration.audio_output(map);
+        declaration
     };
-    let mut d = Declaration::new();
-    d.audio_input(map);
-    d.event_input();
-    d.audio_output(map);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(map);
+    declaration.event_input();
+    declaration.audio_output(map);
     let [s_audio] = source.audio_outputs().indices().unwrap();
     let [s_events] = source.event_outputs().indices().unwrap();
     let (a, b) = (path(64), path(256));
@@ -143,14 +143,14 @@ pub(crate) fn diamond_graph() -> (Topology, Ports) {
     let [a_out] = a.audio_outputs().indices().unwrap();
     let [b_in] = b.audio_inputs().indices().unwrap();
     let [b_out] = b.audio_outputs().indices().unwrap();
-    let [m_in] = d.audio_inputs().indices().unwrap();
-    let [m_out] = d.audio_outputs().indices().unwrap();
-    let [m_events] = d.event_inputs().indices().unwrap();
+    let [m_in] = declaration.audio_inputs().indices().unwrap();
+    let [m_out] = declaration.audio_outputs().indices().unwrap();
+    let [m_events] = declaration.event_inputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(S, source).unwrap();
     topology.add_node(A, a).unwrap();
     topology.add_node(B, b).unwrap();
-    topology.add_node(M, d).unwrap();
+    topology.add_node(M, declaration).unwrap();
     let out_in = topology.add_output(OUT, map).unwrap().index;
     let ports = Ports {
         s_audio,
@@ -337,22 +337,22 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let source = || {
-        let mut d = Declaration::new();
-        d.audio_output(mono);
-        d
+        let mut declaration = Declaration::new();
+        declaration.audio_output(mono);
+        declaration
     };
-    let mut d = Declaration::new();
-    d.set_latency(Latency::new(Samples::new(200)).unwrap());
-    d.audio_input(mono);
-    d.audio_output(mono);
+    let mut declaration = Declaration::new();
+    declaration.set_latency(Latency::new(Samples::new(200)).unwrap());
+    declaration.audio_input(mono);
+    declaration.audio_output(mono);
     let [p_out] = source().audio_outputs().indices().unwrap();
     let [q_out] = source().audio_outputs().indices().unwrap();
-    let [l_in] = d.audio_inputs().indices().unwrap();
-    let [l_out] = d.audio_outputs().indices().unwrap();
+    let [l_in] = declaration.audio_inputs().indices().unwrap();
+    let [l_out] = declaration.audio_outputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(P, source()).unwrap();
     topology.add_node(Q, source()).unwrap();
-    topology.add_node(L, d).unwrap();
+    topology.add_node(L, declaration).unwrap();
     let o1 = topology.add_output(O1, mono).unwrap();
     let o2 = topology.add_output(O2, mono).unwrap();
     let o3 = topology.add_output(O3, mono).unwrap();
@@ -454,22 +454,22 @@ pub(crate) fn long_wait_draft(length: usize) -> (Topology, Draft) {
     );
     let latency = Latency::new(Samples::new(LONG)).unwrap();
     let source = |latency| {
-        let mut d = Declaration::new();
-        d.set_latency(latency);
-        d.audio_output(mono);
-        d
+        let mut declaration = Declaration::new();
+        declaration.set_latency(latency);
+        declaration.audio_output(mono);
+        declaration
     };
-    let mut d = Declaration::new();
-    d.audio_input(mono);
-    d.audio_output(mono);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(mono);
+    declaration.audio_output(mono);
     let [x_out] = source(latency).audio_outputs().indices().unwrap();
     let [y_out] = source(Latency::ZERO).audio_outputs().indices().unwrap();
-    let [m_in] = d.audio_inputs().indices().unwrap();
-    let [m_out] = d.audio_outputs().indices().unwrap();
+    let [m_in] = declaration.audio_inputs().indices().unwrap();
+    let [m_out] = declaration.audio_outputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(x, source(latency)).unwrap();
     topology.add_node(y, source(Latency::ZERO)).unwrap();
-    topology.add_node(m, d).unwrap();
+    topology.add_node(m, declaration).unwrap();
     let o_in = topology.add_output(o, mono).unwrap();
     let audio = |from: Port<AudioOutput>, to: Port<AudioInput>| Wire::audio(from, to);
     topology
@@ -521,10 +521,10 @@ pub(crate) fn long_wait_draft(length: usize) -> (Topology, Draft) {
 
 /// A node with one input and one output of `map`.
 pub(crate) fn pass_through(map: ChannelMap) -> (Declaration, AudioInput, AudioOutput) {
-    let mut d = Declaration::new();
-    let input = d.audio_input(map);
-    let output = d.audio_output(map);
-    (d, input, output)
+    let mut declaration = Declaration::new();
+    let input = declaration.audio_input(map);
+    let output = declaration.audio_output(map);
+    (declaration, input, output)
 }
 
 pub(crate) const X: NodeKey = NodeKey::new(1);
@@ -538,20 +538,20 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let source = || {
-        let mut d = Declaration::new();
-        d.audio_output(mono);
-        d
+        let mut declaration = Declaration::new();
+        declaration.audio_output(mono);
+        declaration
     };
-    let mut d = Declaration::new();
-    d.audio_input(mono);
-    d.audio_input(mono);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(mono);
+    declaration.audio_input(mono);
     let [x_out] = source().audio_outputs().indices().unwrap();
     let [y_out] = source().audio_outputs().indices().unwrap();
-    let [first, second] = d.audio_inputs().indices().unwrap();
+    let [first, second] = declaration.audio_inputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(X, source()).unwrap();
     topology.add_node(Y, source()).unwrap();
-    topology.add_node(TWIN, d).unwrap();
+    topology.add_node(TWIN, declaration).unwrap();
     for (node, out) in [(X, x_out), (Y, y_out)] {
         for input in [first, second] {
             topology

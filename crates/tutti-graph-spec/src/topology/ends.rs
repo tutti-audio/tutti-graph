@@ -148,7 +148,7 @@ pub(crate) fn unknown_port(node: NodeKey, declaration: &Declaration, end: impl E
 
 /// The declaration of an output of channel map `map`, and its one audio input.
 pub(crate) fn output_declaration(map: ChannelMap) -> (Declaration, AudioInput) {
-    let mut d = Declaration::new();
-    let input = d.audio_input(map);
-    (d, input)
+    let mut declaration = Declaration::new();
+    let input = declaration.audio_input(map);
+    (declaration, input)
 }

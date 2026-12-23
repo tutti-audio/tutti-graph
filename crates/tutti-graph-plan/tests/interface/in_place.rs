@@ -211,11 +211,11 @@ fn every_random_graph_with_in_place_ports_compiles_to_a_plan_that_changes_and_co
 fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> Plan {
     let mut source = Declaration::new();
     let out = source.audio_output(ChannelMap::MONO);
-    let mut d = Declaration::new();
-    let both = d.audio_in_place(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    let both = declaration.audio_in_place(ChannelMap::MONO);
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
-    topology.add_node(NodeKey::new(2), d).unwrap();
+    topology.add_node(NodeKey::new(2), declaration).unwrap();
     let from = Port::new(NodeKey::new(1), AudioSource::from(out));
     topology
         .connect(Wire::audio(from, Port::new(NodeKey::new(2), both)))
@@ -240,9 +240,9 @@ fn a_port_that_is_its_inputs_only_reader_changes_it_and_shares_its_place() {
 #[test]
 fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
     let read_elsewhere = source_into_changer(|topology, from| {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        topology.add_node(NodeKey::new(3), d).unwrap();
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        topology.add_node(NodeKey::new(3), declaration).unwrap();
         topology
             .connect(Wire::audio(from, Port::new(NodeKey::new(3), input)))
             .unwrap();
@@ -259,11 +259,11 @@ fn a_port_whose_input_another_node_or_an_output_reads_changes_a_copy() {
 
 #[test]
 fn a_port_with_no_wire_changes_a_copy_of_silence() {
-    let mut d = Declaration::new();
-    d.audio_in_place(ChannelMap::STEREO);
-    d.event_in_place(FixedRate::new(3).unwrap());
+    let mut declaration = Declaration::new();
+    declaration.audio_in_place(ChannelMap::STEREO);
+    declaration.event_in_place(FixedRate::new(3).unwrap());
     let mut topology = Topology::new();
-    topology.add_node(NodeKey::new(1), d).unwrap();
+    topology.add_node(NodeKey::new(1), declaration).unwrap();
     let plan = compile(
         &topology,
         &tutti_graph_spec::Lifetimes::new(),

@@ -29,14 +29,14 @@ pub(crate) struct Ports {
 }
 
 pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Declaration, Ports) {
-    let mut d = Declaration::new();
-    d.set_latency(Latency::new(Samples::new(latency)).unwrap());
-    let audio_in = d.audio_input(map);
-    let audio_out = d.audio_output(map);
-    let event_in = d.event_input();
-    let event_out = d.event_output(FixedRate::new(events).unwrap());
+    let mut declaration = Declaration::new();
+    declaration.set_latency(Latency::new(Samples::new(latency)).unwrap());
+    let audio_in = declaration.audio_input(map);
+    let audio_out = declaration.audio_output(map);
+    let event_in = declaration.event_input();
+    let event_out = declaration.event_output(FixedRate::new(events).unwrap());
     (
-        d,
+        declaration,
         Ports {
             audio_in,
             audio_out,

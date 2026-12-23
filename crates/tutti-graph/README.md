@@ -44,9 +44,9 @@ impl Node<f32> for Constant {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(ConstantProcessor(out, self.0))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(ConstantProcessor(out, self.0))))
     }
 }
 

@@ -22,24 +22,24 @@ fn output_frame_zero() -> OutputFrame {
 
 /// A node with one port of each kind.
 fn narrow_declaration() -> Declaration {
-    let mut d = Declaration::new();
-    d.audio_input(ChannelMap::MONO);
-    d.audio_output(ChannelMap::MONO);
-    d.event_input();
-    d.event_output(FixedRate::new(4).unwrap());
-    d
+    let mut declaration = Declaration::new();
+    declaration.audio_input(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
+    declaration.event_input();
+    declaration.event_output(FixedRate::new(4).unwrap());
+    declaration
 }
 
 /// A node with two ports of each kind, whose second index is out of range for a node of one.
 fn wide_declaration() -> Declaration {
-    let mut d = Declaration::new();
+    let mut declaration = Declaration::new();
     for _ in 0..2 {
-        d.audio_input(ChannelMap::MONO);
-        d.audio_output(ChannelMap::MONO);
-        d.event_input();
-        d.event_output(FixedRate::new(4).unwrap());
+        declaration.audio_input(ChannelMap::MONO);
+        declaration.audio_output(ChannelMap::MONO);
+        declaration.event_input();
+        declaration.event_output(FixedRate::new(4).unwrap());
     }
-    d
+    declaration
 }
 
 #[derive(Clone, Copy, Debug)]

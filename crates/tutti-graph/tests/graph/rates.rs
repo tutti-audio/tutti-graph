@@ -57,12 +57,12 @@ impl Node<f64> for Sink {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        d.audio_input(ChannelMap::MONO);
-        let events = d.event_input();
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        declaration.audio_input(ChannelMap::MONO);
+        let events = declaration.event_input();
+        let out = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(SinkProcessor {
                 seen: self.0.clone(),
                 frame: 0,

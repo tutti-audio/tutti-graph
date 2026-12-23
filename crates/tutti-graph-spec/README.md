@@ -56,9 +56,9 @@ use tutti_units::Latency;
 
 // A stereo source wired to an output.
 let mut graph = Topology::new();
-let mut d = Declaration::new();
-let from = d.audio_output(ChannelMap::STEREO);
-graph.add_node(NodeKey::new(1), d)?;
+let mut declaration = Declaration::new();
+let from = declaration.audio_output(ChannelMap::STEREO);
+graph.add_node(NodeKey::new(1), declaration)?;
 let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
 graph.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
 

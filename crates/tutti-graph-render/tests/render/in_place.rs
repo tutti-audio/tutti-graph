@@ -11,11 +11,11 @@ use tutti_units::Samples;
 
 /// A node with one mono in-place audio port that adds `1.0` to each sample.
 fn add_incrementer(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
-    let mut d = empty_declaration();
-    let port = d.audio_in_place(ChannelMap::MONO);
+    let mut declaration = empty_declaration();
+    let port = declaration.audio_in_place(ChannelMap::MONO);
     let node = rig.add(
         key,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             for sample in io.audio_in_place(port).plane_mut(0) {
                 *sample += 1.0;
@@ -27,11 +27,11 @@ fn add_incrementer(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
 
 /// A mono source that writes `value`.
 fn add_constant_source(rig: &mut Rig, key: u64, value: f32) -> Port<tutti_graph_node::AudioOutput> {
-    let mut d = empty_declaration();
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = empty_declaration();
+    let out = declaration.audio_output(ChannelMap::MONO);
     let node = rig.add(
         key,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(value);
@@ -84,12 +84,12 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
         }),
     );
     // The node adds one event of its own to what it holds, and writes how many it holds as audio.
-    let mut d = empty_declaration();
-    let port = d.event_in_place(FixedRate::new(1).unwrap());
-    let audio = d.audio_output(ChannelMap::MONO);
+    let mut declaration = empty_declaration();
+    let port = declaration.event_in_place(FixedRate::new(1).unwrap());
+    let audio = declaration.audio_output(ChannelMap::MONO);
     let node = rig.add(
         2,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut events = io.event_in_place(port);
             let _ = events.push(Timed {
@@ -129,11 +129,11 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
         }),
     );
     // A node that adds 1.0 in place and reports idle after each call.
-    let mut d = empty_declaration();
-    let port = d.audio_in_place(ChannelMap::MONO);
+    let mut declaration = empty_declaration();
+    let port = declaration.audio_in_place(ChannelMap::MONO);
     let node = rig.add(
         2,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             for sample in io.audio_in_place(port).plane_mut(0) {
                 *sample += 1.0;

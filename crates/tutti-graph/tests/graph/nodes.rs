@@ -17,10 +17,10 @@ impl Node<f64> for Counter {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(CounterProcessor {
                 scale: self.0,
                 frames_rendered: 0,
@@ -48,9 +48,9 @@ impl Node<f64> for FrameStamp {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(FrameStampProcessor(out))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(FrameStampProcessor(out))))
     }
 }
 impl Processor<f64> for FrameStampProcessor {
@@ -76,11 +76,11 @@ impl Node<f64> for Gain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(GainProcessor {
                 gain: self.0,
                 input,
@@ -112,12 +112,12 @@ impl Node<f64> for LatencyDelay {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        d.set_latency(Latency::new(Samples::new(self.0)).unwrap());
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        declaration.set_latency(Latency::new(Samples::new(self.0)).unwrap());
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(LatencyProcessor {
                 ring: vec![0.0; self.0],
                 position: 0,
@@ -153,11 +153,11 @@ impl Node<f64> for PanicAt {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(PanicProcessor {
                 panics_after: self.0,
                 calls: 0,
@@ -197,10 +197,10 @@ impl Node<f64> for OncePerBlockSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(8).unwrap());
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(8).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(EventSourceProcessor {
                 offset: self.0,
                 block: 0,
@@ -235,13 +235,14 @@ impl Node<f64> for EventLatency {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        d.set_latency(Latency::new(Samples::new(self.0)).unwrap());
-        let input = d.event_input();
+        let mut declaration = Declaration::new();
+        declaration.set_latency(Latency::new(Samples::new(self.0)).unwrap());
+        let input = declaration.event_input();
         // It passes every event on, so its rate is its input's.
-        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
+        let output =
+            declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
         Ok((
-            d,
+            declaration,
             Box::new(EventLatencyProcessor {
                 latency: self.0,
                 pending: Vec::with_capacity(64),
@@ -289,10 +290,13 @@ impl Node<f64> for EventToAudio {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
-        let output = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(EventToAudioProcessor { input, output })))
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
+        let output = declaration.audio_output(ChannelMap::MONO);
+        Ok((
+            declaration,
+            Box::new(EventToAudioProcessor { input, output }),
+        ))
     }
 }
 impl Processor<f64> for EventToAudioProcessor {
@@ -334,9 +338,12 @@ impl Node<f64> for Meeting {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(MeetingProcessor(self.0.clone(), output))))
+        let mut declaration = Declaration::new();
+        let output = declaration.audio_output(ChannelMap::MONO);
+        Ok((
+            declaration,
+            Box::new(MeetingProcessor(self.0.clone(), output)),
+        ))
     }
 }
 impl Processor<f64> for MeetingProcessor {
@@ -367,9 +374,9 @@ impl Node<f64> for Sloppy {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(SloppyProcessor { out })))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(SloppyProcessor { out })))
     }
 }
 #[cfg(debug_assertions)]
@@ -422,10 +429,10 @@ impl Node<f64> for Gated {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(GatedProcessor {
                 scale: self.scale,
                 pattern: self.pattern,
@@ -466,9 +473,9 @@ impl Node<f64> for NegativeZero {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(NegativeZeroProcessor(out))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(NegativeZeroProcessor(out))))
     }
 }
 impl Processor<f64> for NegativeZeroProcessor {
@@ -486,9 +493,12 @@ impl Node<f64> for AlwaysSilent {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(AlwaysSilentProcessor(out, self.0.clone()))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((
+            declaration,
+            Box::new(AlwaysSilentProcessor(out, self.0.clone())),
+        ))
     }
 }
 impl Processor<f64> for AlwaysSilentProcessor {
@@ -509,10 +519,10 @@ impl Node<f64> for CountedSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(CountedSourceProcessor(self.scale, self.calls.clone(), out)),
         ))
     }
@@ -554,11 +564,11 @@ impl Node<f64> for IdleGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(IdleGainProcessor {
                 gain: self.gain,
                 work: self.work,
@@ -621,11 +631,11 @@ impl Node<f64> for IdlePole {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(IdlePoleProcessor {
                 a: self.a,
                 b: self.b,
@@ -684,11 +694,11 @@ impl Node<f64> for IdleDelayEffect {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.audio_input(ChannelMap::MONO);
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(IdleDelayEffectProcessor {
                 reports_idle: self.reports_idle,
                 ring: vec![0.0; self.len],
@@ -752,11 +762,11 @@ impl Node<f64> for IdleSynth {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
-        let output = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
+        let output = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(IdleSynthProcessor {
                 calls: self.calls.clone(),
                 reports_idle: self.reports_idle,
@@ -830,10 +840,10 @@ impl Node<f64> for PatternedEventSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(8).unwrap());
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(8).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(EventAtProcessor {
                 pattern: self.pattern,
                 offset: self.offset,
@@ -871,9 +881,12 @@ impl Node<f64> for InPlaceGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let port = d.audio_in_place(ChannelMap::MONO);
-        Ok((d, Box::new(InPlaceGainProcessor { gain: self.0, port })))
+        let mut declaration = Declaration::new();
+        let port = declaration.audio_in_place(ChannelMap::MONO);
+        Ok((
+            declaration,
+            Box::new(InPlaceGainProcessor { gain: self.0, port }),
+        ))
     }
 }
 impl Processor<f64> for InPlaceGainProcessor {
@@ -900,10 +913,10 @@ impl Node<f64> for IdleInPlaceGain {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let port = d.audio_in_place(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let port = declaration.audio_in_place(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(IdleInPlaceGainProcessor {
                 gain: self.gain,
                 calls: self.calls.clone(),
@@ -937,10 +950,10 @@ impl Node<f64> for Transpose {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let port = d.event_in_place(FixedRate::new(0).unwrap());
+        let mut declaration = Declaration::new();
+        let port = declaration.event_in_place(FixedRate::new(0).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(TransposeProcessor {
                 semitones: self.0,
                 port,
@@ -969,9 +982,12 @@ impl Node<f64> for KeepNotesFrom {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let port = d.event_in_place(FixedRate::new(0).unwrap());
-        Ok((d, Box::new(KeepFromProcessor { min: self.0, port })))
+        let mut declaration = Declaration::new();
+        let port = declaration.event_in_place(FixedRate::new(0).unwrap());
+        Ok((
+            declaration,
+            Box::new(KeepFromProcessor { min: self.0, port }),
+        ))
     }
 }
 impl Processor<f64> for KeepFromProcessor {
@@ -998,10 +1014,10 @@ impl Node<f64> for EventList {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(8).unwrap());
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(8).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(EventListProcessor {
                 list: self.0.clone(),
                 output,
@@ -1036,10 +1052,10 @@ impl Node<f64> for Burst {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(self.0 as u32).unwrap());
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(self.0 as u32).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(BurstProcessor {
                 count: self.0,
                 output,
@@ -1079,11 +1095,12 @@ impl Node<f64> for Chord {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
-        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, self.0));
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
+        let output =
+            declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, self.0));
         Ok((
-            d,
+            declaration,
             Box::new(ChordProcessor {
                 copies: self.0,
                 scratch: Vec::with_capacity(4096),
@@ -1131,17 +1148,17 @@ impl Node<f64> for Merge {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let first = d.event_input();
-        let second = d.event_input();
+        let mut declaration = Declaration::new();
+        let first = declaration.event_input();
+        let second = declaration.event_input();
         let inputs = [first, second];
-        let output = d.event_output(
+        let output = declaration.event_output(
             RelativeRate::new(FixedRate::ZERO)
                 .with_term(first, 1)
                 .with_term(second, 1),
         );
         Ok((
-            d,
+            declaration,
             Box::new(MergeProcessor {
                 scratch: Vec::with_capacity(4096),
                 inputs,
@@ -1179,9 +1196,9 @@ impl Node<f64> for Adder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        d.event_in_place(FixedRate::new(self.0).unwrap());
-        Ok((d, Box::new(AdderProcessor)))
+        let mut declaration = Declaration::new();
+        declaration.event_in_place(FixedRate::new(self.0).unwrap());
+        Ok((declaration, Box::new(AdderProcessor)))
     }
 }
 impl Processor<f64> for AdderProcessor {
@@ -1200,11 +1217,12 @@ impl Node<f64> for Greedy {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
-        let output = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
+        let output =
+            declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
         Ok((
-            d,
+            declaration,
             Box::new(GreedyProcessor {
                 scratch: Vec::with_capacity(4096),
                 input,
@@ -1241,9 +1259,9 @@ impl Node<f64> for Overadd {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let port = d.event_in_place(FixedRate::new(1).unwrap());
-        Ok((d, Box::new(OveraddProcessor(port))))
+        let mut declaration = Declaration::new();
+        let port = declaration.event_in_place(FixedRate::new(1).unwrap());
+        Ok((declaration, Box::new(OveraddProcessor(port))))
     }
 }
 impl Processor<f64> for OveraddProcessor {
@@ -1278,10 +1296,10 @@ impl Node<f64> for Recorder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
         Ok((
-            d,
+            declaration,
             Box::new(RecorderProcessor {
                 log: self.0.clone(),
                 input,
@@ -1314,10 +1332,10 @@ impl Node<f64> for RenderedRecorder {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let input = d.event_input();
+        let mut declaration = Declaration::new();
+        let input = declaration.event_input();
         Ok((
-            d,
+            declaration,
             Box::new(RenderedRecorderProcessor {
                 log: self.0.clone(),
                 frame: self.1,
@@ -1346,9 +1364,9 @@ impl Node<f64> for PassThroughPort {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        d.event_in_place(FixedRate::new(0).unwrap());
-        Ok((d, Box::new(NarrowProcessor)))
+        let mut declaration = Declaration::new();
+        declaration.event_in_place(FixedRate::new(0).unwrap());
+        Ok((declaration, Box::new(NarrowProcessor)))
     }
 }
 impl Processor<f64> for NarrowProcessor {
@@ -1363,9 +1381,9 @@ impl Node<f64> for StereoSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::STEREO);
-        Ok((d, Box::new(PairProcessor(out))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::STEREO);
+        Ok((declaration, Box::new(PairProcessor(out))))
     }
 }
 impl Processor<f64> for PairProcessor {
@@ -1391,9 +1409,9 @@ impl Node<f64> for EveryTwentieth {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let output = d.event_output(FixedRate::new(8).unwrap());
-        Ok((d, Box::new(EveryTwentiethProcessor(output))))
+        let mut declaration = Declaration::new();
+        let output = declaration.event_output(FixedRate::new(8).unwrap());
+        Ok((declaration, Box::new(EveryTwentiethProcessor(output))))
     }
 }
 impl Processor<f64> for EveryTwentiethProcessor {
@@ -1455,10 +1473,10 @@ impl Node<f64> for RateSource {
         &mut self,
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.event_output(FixedRate::new(self.kappa as u32).unwrap());
+        let mut declaration = Declaration::new();
+        let out = declaration.event_output(FixedRate::new(self.kappa as u32).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(RateSourceProcessor {
                 kappa: self.kappa,
                 max_block: config.max_block().get(),
@@ -1503,10 +1521,10 @@ impl Node<f64> for StartBursts {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.event_output(FixedRate::new(self.kappa as u32).unwrap());
+        let mut declaration = Declaration::new();
+        let out = declaration.event_output(FixedRate::new(self.kappa as u32).unwrap());
         Ok((
-            d,
+            declaration,
             Box::new(BurstsProcessor {
                 kappa: self.kappa,
                 bursts: self.bursts,

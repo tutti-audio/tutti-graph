@@ -11,17 +11,17 @@ fn key(n: u64) -> NodeKey {
 }
 
 fn source(kappa: u32) -> Declaration {
-    let mut d = Declaration::new();
-    d.event_output(FixedRate::new(kappa).unwrap());
-    d
+    let mut declaration = Declaration::new();
+    declaration.event_output(FixedRate::new(kappa).unwrap());
+    declaration
 }
 
 /// `a` events out for each event in, plus `b`.
 fn relative(a: u32, b: u32) -> Declaration {
-    let mut d = Declaration::new();
-    let input = d.event_input();
-    d.event_output(RelativeRate::new(FixedRate::new(b).unwrap()).with_term(input, a));
-    d
+    let mut declaration = Declaration::new();
+    let input = declaration.event_input();
+    declaration.event_output(RelativeRate::new(FixedRate::new(b).unwrap()).with_term(input, a));
+    declaration
 }
 
 /// The first event source of node `n`: its first output, else its first in-place port.
@@ -68,9 +68,9 @@ fn rates_follow_the_wires_through_sums_chains_and_in_place_ports() {
     topology.add_node(key(4), relative(3, 0)).unwrap();
     topology
         .add_node(key(5), {
-            let mut d = Declaration::new();
-            d.event_in_place(FixedRate::new(4).unwrap());
-            d
+            let mut declaration = Declaration::new();
+            declaration.event_in_place(FixedRate::new(4).unwrap());
+            declaration
         })
         .unwrap();
     topology.add_node(key(6), relative(2, 6)).unwrap();
@@ -150,10 +150,10 @@ fn a_rate_that_passes_usize_saturates_and_is_named() {
 /// the verifier's own pass reaches the same figure (the graph is the one a plan is verified against).
 #[test]
 fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
-    let mut d = Declaration::new();
-    let first = d.event_input();
-    let second = d.event_input();
-    d.event_output(
+    let mut declaration = Declaration::new();
+    let first = declaration.event_input();
+    let second = declaration.event_input();
+    declaration.event_output(
         RelativeRate::new(FixedRate::new(1).unwrap())
             .with_term(first, 2)
             .with_term(second, 3),
@@ -161,7 +161,7 @@ fn a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation() {
     let mut topology = Topology::new();
     topology.add_node(key(1), source(10)).unwrap();
     topology.add_node(key(2), source(100)).unwrap();
-    topology.add_node(key(3), d).unwrap();
+    topology.add_node(key(3), declaration).unwrap();
     topology.add_node(key(4), relative(2, 0)).unwrap();
     for (from, to) in [(1, first), (2, second)] {
         topology

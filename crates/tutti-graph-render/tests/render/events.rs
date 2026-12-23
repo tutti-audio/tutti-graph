@@ -18,11 +18,11 @@ fn tagged_event(offset: usize, tag: u32) -> Timed<Ump> {
 
 /// A source of rate `rate` that pushes `events` in its first block and counts what is refused.
 fn add_source(rig: &mut Rig, key: u64, rate: u32, events: Vec<(usize, u32)>) -> Port<EventOutput> {
-    let mut d = empty_declaration();
-    let out = d.event_output(FixedRate::new(rate).unwrap());
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(rate).unwrap());
     let node = rig.add(
         key,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             if io.output_frame().get() != 0 {
                 return;
@@ -39,12 +39,12 @@ fn add_source(rig: &mut Rig, key: u64, rate: u32, events: Vec<(usize, u32)>) -> 
 /// A sink that writes the tag of its `i`th event at frame `i` of channel 0 and its offset at frame
 /// `i` of channel 1, and zeros after the last.
 fn add_sink(rig: &mut Rig, key: u64) -> (Port<EventInput>, Port<tutti_graph_node::AudioOutput>) {
-    let mut d = empty_declaration();
-    let input = d.event_input();
-    let out = d.audio_output(ChannelMap::STEREO);
+    let mut declaration = empty_declaration();
+    let input = declaration.event_input();
+    let out = declaration.audio_output(ChannelMap::STEREO);
     let node = rig.add(
         key,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut seen = [(0.0f32, 0.0f32); BLOCK];
             for (slot, event) in seen.iter_mut().zip(io.event_input(input).iter()) {
@@ -82,12 +82,12 @@ fn events_of_two_wires_merge_by_offset_and_in_source_order_at_one_offset() {
 fn events_at_one_offset_from_two_ports_of_one_node_merge_in_the_order_of_the_ports_before_a_node_of_a_higher_key()
  {
     let mut rig = Rig::new(0);
-    let mut d = empty_declaration();
-    let first = d.event_output(FixedRate::new(4).unwrap());
-    let second = d.event_output(FixedRate::new(4).unwrap());
+    let mut declaration = empty_declaration();
+    let first = declaration.event_output(FixedRate::new(4).unwrap());
+    let second = declaration.event_output(FixedRate::new(4).unwrap());
     let two = rig.add(
         1,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             if io.output_frame().get() != 0 {
                 return;
@@ -146,11 +146,11 @@ fn add_repeating_source(
     tag: u32,
     panics: bool,
 ) -> Port<EventOutput> {
-    let mut d = empty_declaration();
-    let out = d.event_output(FixedRate::new(rate).unwrap());
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(rate).unwrap());
     let node = rig.add(
         key,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut writer = io.event_output(out);
             for &offset in &offsets {
@@ -229,11 +229,11 @@ fn a_refusal_before_a_panic_is_counted() {
 #[test]
 fn a_node_skipped_while_idle_holds_no_events_at_its_outputs() {
     let mut rig = Rig::new(0);
-    let mut d = empty_declaration();
-    let out = d.event_output(FixedRate::new(2).unwrap());
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(2).unwrap());
     let node = rig.add(
         1,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let _ = io.event_output(out).push(tagged_event(4, 9));
             io.report_idle();
@@ -255,12 +255,12 @@ fn a_node_skipped_while_idle_holds_no_events_at_its_outputs() {
 fn an_in_place_event_port_whose_input_another_node_reads_changes_a_copy() {
     let mut rig = Rig::new(0);
     let from = add_source(&mut rig, 1, 2, vec![(2, 7)]);
-    let mut d = empty_declaration();
-    let port = d.event_in_place(FixedRate::new(1).unwrap());
-    let audio = d.audio_output(ChannelMap::STEREO);
+    let mut declaration = empty_declaration();
+    let port = declaration.event_in_place(FixedRate::new(1).unwrap());
+    let audio = declaration.audio_output(ChannelMap::STEREO);
     let changer = rig.add(
         2,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let mut events = io.event_in_place(port);
             let _ = events.push(tagged_event(5, 8));
@@ -295,12 +295,12 @@ fn an_idle_in_place_event_port_and_merged_events_render_the_same_bits_at_any_par
         rig.connect_event(second, input);
         let output = rig.output(9, ChannelMap::STEREO);
         rig.connect_audio(out, output);
-        let mut d = empty_declaration();
-        let port = d.event_in_place(FixedRate::new(1).unwrap());
-        let audio = d.audio_output(ChannelMap::STEREO);
+        let mut declaration = empty_declaration();
+        let port = declaration.event_in_place(FixedRate::new(1).unwrap());
+        let audio = declaration.audio_output(ChannelMap::STEREO);
         let idling = rig.add(
             4,
-            d,
+            declaration,
             FnProcessor(move |io: &mut Io<'_, '_, f32>| {
                 let count = io.event_in_place(port).len() as f32;
                 let (_, mut outputs) = io.audio();

@@ -145,8 +145,8 @@ fn connect_refuses_a_missing_node_then_a_missing_port() {
         }
     );
     // An event wire onto a node with no event input.
-    let mut d = tutti_graph_node::Declaration::new();
-    let event_input = d.event_input();
+    let mut declaration = tutti_graph_node::Declaration::new();
+    let event_input = declaration.event_input();
     let event_wire = Wire::event(Port::new(key(3), event_out), Port::new(key(0), event_input));
     assert_eq!(
         refused(&mut topology, |s| s.connect(event_wire)),
@@ -206,14 +206,14 @@ fn connect_adds_no_node() {
 
 #[test]
 fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
-    let mut d = Declaration::new();
-    let o0 = d.audio_output(ChannelMap::STEREO);
-    let o1 = d.audio_output(ChannelMap::STEREO);
-    let i0 = d.audio_input(ChannelMap::STEREO);
-    let i1 = d.audio_input(ChannelMap::STEREO);
+    let mut declaration = Declaration::new();
+    let o0 = declaration.audio_output(ChannelMap::STEREO);
+    let o1 = declaration.audio_output(ChannelMap::STEREO);
+    let i0 = declaration.audio_input(ChannelMap::STEREO);
+    let i1 = declaration.audio_input(ChannelMap::STEREO);
     let mut topology = Topology::new();
-    topology.add_node(key(1), d.clone()).unwrap();
-    topology.add_node(key(2), d).unwrap();
+    topology.add_node(key(1), declaration.clone()).unwrap();
+    topology.add_node(key(2), declaration).unwrap();
     let first = wire(1, o0, 2, i0);
     topology.connect(first).unwrap();
     assert_eq!(
@@ -253,14 +253,14 @@ fn a_wire_from_a_node_to_itself_is_a_cycle() {
 
 #[test]
 fn an_event_wire_closes_a_cycle_with_wires() {
-    let mut d = Declaration::new();
-    let input = d.audio_input(ChannelMap::MONO);
-    let output = d.audio_output(ChannelMap::MONO);
-    let e_in = d.event_input();
-    let e_out = d.event_output(FixedRate::new(4).unwrap());
+    let mut declaration = Declaration::new();
+    let input = declaration.audio_input(ChannelMap::MONO);
+    let output = declaration.audio_output(ChannelMap::MONO);
+    let e_in = declaration.event_input();
+    let e_out = declaration.event_output(FixedRate::new(4).unwrap());
     let mut topology = Topology::new();
-    topology.add_node(key(1), d.clone()).unwrap();
-    topology.add_node(key(2), d).unwrap();
+    topology.add_node(key(1), declaration.clone()).unwrap();
+    topology.add_node(key(2), declaration).unwrap();
     topology.connect(wire(1, output, 2, input)).unwrap();
     let back = Wire::event(Port::new(key(2), e_out), Port::new(key(1), e_in));
     assert_eq!(
@@ -305,12 +305,12 @@ fn disconnect_names_a_missing_node_then_a_missing_port_and_changes_nothing() {
         EditError::UnknownNode(key(1))
     );
     // A port past the node's ports names the node, the kind, the position and the count.
-    let mut d = Declaration::new();
-    d.audio_output(ChannelMap::STEREO);
-    let second_out = d.audio_output(ChannelMap::STEREO);
-    d.audio_input(ChannelMap::STEREO);
-    let second_in = d.audio_input(ChannelMap::STEREO);
-    topology.add_node(key(3), d).unwrap();
+    let mut declaration = Declaration::new();
+    declaration.audio_output(ChannelMap::STEREO);
+    let second_out = declaration.audio_output(ChannelMap::STEREO);
+    declaration.audio_input(ChannelMap::STEREO);
+    let second_in = declaration.audio_input(ChannelMap::STEREO);
+    topology.add_node(key(3), declaration).unwrap();
     assert_eq!(
         refused(&mut topology, |s| s
             .disconnect(wire(0, second_out, 1, input))),
@@ -432,18 +432,18 @@ fn a_topology_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
 
 /// A node with one event output of `capacity` events.
 fn event_source(capacity: u32) -> (Declaration, tutti_graph_node::EventOutput) {
-    let mut d = Declaration::new();
-    let output = d.event_output(FixedRate::new(capacity).unwrap());
-    (d, output)
+    let mut declaration = Declaration::new();
+    let output = declaration.event_output(FixedRate::new(capacity).unwrap());
+    (declaration, output)
 }
 
 #[test]
 fn a_sum_of_event_wires_past_the_rate_of_one_output_is_accepted() {
     let mut topology = Topology::new();
-    let mut d = Declaration::new();
-    let first = d.event_input();
-    let second = d.event_input();
-    topology.add_node(key(100), d).unwrap();
+    let mut declaration = Declaration::new();
+    let first = declaration.event_input();
+    let second = declaration.event_input();
+    topology.add_node(key(100), declaration).unwrap();
     let big = FixedRate::MAX.get();
     // Three sources of the largest capacity into one port, and two into the other: the sums are plain slot counts.
     for n in 0..3u64 {
@@ -471,16 +471,16 @@ fn parallel() -> (
     EventInput,
     EventOutput,
 ) {
-    let mut d = Declaration::new();
-    let input = d.audio_input(ChannelMap::MONO);
-    d.audio_output(ChannelMap::MONO);
-    d.audio_output(ChannelMap::MONO);
-    d.event_input();
-    d.event_output(FixedRate::new(4).unwrap());
-    let outputs = d.audio_outputs().indices().unwrap();
-    let [event_input] = d.event_inputs().indices().unwrap();
-    let [event_output] = d.event_outputs().indices().unwrap();
-    (d, input, outputs, event_input, event_output)
+    let mut declaration = Declaration::new();
+    let input = declaration.audio_input(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
+    declaration.event_input();
+    declaration.event_output(FixedRate::new(4).unwrap());
+    let outputs = declaration.audio_outputs().indices().unwrap();
+    let [event_input] = declaration.event_inputs().indices().unwrap();
+    let [event_output] = declaration.event_outputs().indices().unwrap();
+    (declaration, input, outputs, event_input, event_output)
 }
 
 #[test]

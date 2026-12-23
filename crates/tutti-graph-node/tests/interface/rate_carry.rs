@@ -26,8 +26,8 @@ fn rate_limiter(rate: u64, capacity: u64) -> RateLimiter {
 /// Pushes one event at each of `offsets` in a block of 16 frames that starts at `start`, through
 /// an event output whose rate is `state`'s, and says which were taken.
 fn push(state: &mut EventPortState, start: u64, offsets: &[usize]) -> Vec<bool> {
-    let mut d = Declaration::new();
-    let port = d.event_output(FixedRate::new(1).unwrap());
+    let mut declaration = Declaration::new();
+    let port = declaration.event_output(FixedRate::new(1).unwrap());
     let mut slots = vec![
         Timed {
             offset: Samples::ZERO,

@@ -14,12 +14,12 @@ use tutti_units::Samples;
 /// first frame of every later block: frames 15 and 16 are one frame apart, so the second pair is
 /// past the rate in any window that holds the first.
 fn add_source(rig: &mut Rig) -> NodeKey {
-    let mut d = empty_declaration();
-    let out = d.event_output(FixedRate::new(2).unwrap());
+    let mut declaration = empty_declaration();
+    let out = declaration.event_output(FixedRate::new(2).unwrap());
     // A key above the sink's, so the order of tasks is not the order of keys.
     rig.add(
         7,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let offset = if io.output_frame().get() == 0 {
                 BLOCK - 1
@@ -39,12 +39,12 @@ fn add_source(rig: &mut Rig) -> NodeKey {
 
 /// A sink for the source's events, so the plan has a value to place them in.
 fn add_sink(rig: &mut Rig, from: NodeKey) {
-    let mut d = empty_declaration();
-    let input = d.event_input();
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = empty_declaration();
+    let input = declaration.event_input();
+    let out = declaration.audio_output(ChannelMap::MONO);
     let node = rig.add(
         2,
-        d,
+        declaration,
         FnProcessor(move |io: &mut Io<'_, '_, f32>| {
             let (_, mut outputs) = io.audio();
             outputs.get_mut(out).plane_mut(0).fill(0.0);

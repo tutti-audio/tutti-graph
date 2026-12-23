@@ -52,10 +52,10 @@
 //!         &mut self,
 //!         config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::new();
-//!         let out = d.audio_output(ChannelMap::MONO);
+//!         let mut declaration = Declaration::new();
+//!         let out = declaration.audio_output(ChannelMap::MONO);
 //!         let step = self.0 / config.sample_rate().get() as f32;
-//!         Ok((d, Box::new(SineProcessor { out, phase: 0.0, step })))
+//!         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //!     }
 //! }
 //!
@@ -82,10 +82,10 @@
 //! # struct SineProcessor { out: AudioOutput, phase: f32, step: f32 }
 //! # impl Node<f32> for Sine {
 //! #     fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//! #         let mut d = Declaration::new();
-//! #         let out = d.audio_output(ChannelMap::MONO);
+//! #         let mut declaration = Declaration::new();
+//! #         let out = declaration.audio_output(ChannelMap::MONO);
 //! #         let step = self.0 / config.sample_rate().get() as f32;
-//! #         Ok((d, Box::new(SineProcessor { out, phase: 0.0, step })))
+//! #         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //! #     }
 //! # }
 //! # impl Processor<f32> for SineProcessor {
@@ -150,9 +150,9 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::new();
-//!         let out = d.event_output(FixedRate::new(1).unwrap());
-//!         Ok((d, Box::new(NotesProcessor(out))))
+//!         let mut declaration = Declaration::new();
+//!         let out = declaration.event_output(FixedRate::new(1).unwrap());
+//!         Ok((declaration, Box::new(NotesProcessor(out))))
 //!     }
 //! }
 //!
@@ -173,10 +173,10 @@
 //!         &mut self,
 //!         _: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut d = Declaration::new();
-//!         let input = d.event_input();
-//!         let out = d.audio_output(ChannelMap::MONO);
-//!         Ok((d, Box::new(ClicksProcessor(input, out))))
+//!         let mut declaration = Declaration::new();
+//!         let input = declaration.event_input();
+//!         let out = declaration.audio_output(ChannelMap::MONO);
+//!         Ok((declaration, Box::new(ClicksProcessor(input, out))))
 //!     }
 //! }
 //!

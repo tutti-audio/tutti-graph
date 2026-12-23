@@ -64,15 +64,18 @@ fn the_latency_is_the_alignment_of_the_plan_last_committed_before_it_is_adopted(
 #[test]
 fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     let (mut graph, _renderer, _log) = graph();
-    let mut d = declaration_with_latency(0);
-    d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(0);
+    declaration.audio_output(ChannelMap::MONO);
     graph
-        .add(NodeKey::new(1), PremadeNode::new(d.clone(), |_| {}))
+        .add(
+            NodeKey::new(1),
+            PremadeNode::new(declaration.clone(), |_| {}),
+        )
         .unwrap();
     let before = graph.topology().clone();
 
     // A key already taken: the node is never prepared, so it comes back ready to prepare.
-    let taken = graph.add(NodeKey::new(1), PremadeNode::new(d, |_| {}));
+    let taken = graph.add(NodeKey::new(1), PremadeNode::new(declaration, |_| {}));
     let Err(AddError::Edit(EditError::DuplicateNode(key), mut node)) = taken else {
         panic!("a taken key is refused by name: {taken:?}");
     };
@@ -165,13 +168,13 @@ fn add_busy_nodes(graph: &mut Graph<f32>) {
         .add_output(NodeKey::new(99), ChannelMap::MONO)
         .unwrap();
     for key in 1..=6u64 {
-        let mut d = declaration_with_latency(0);
-        let input = d.audio_input(ChannelMap::MONO);
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = declaration_with_latency(0);
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let out = declaration.audio_output(ChannelMap::MONO);
         graph
             .add(
                 NodeKey::new(key),
-                PremadeNode::new(d, move |io| {
+                PremadeNode::new(declaration, move |io| {
                     let frame = io.output_frame().get();
                     let (inputs, mut outputs) = io.audio();
                     let source = inputs.get(input);
@@ -293,11 +296,12 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
         .unwrap();
     let mut from = Port::new(NodeKey::new(2), out);
     for key in [3, 4] {
-        let mut d = declaration_with_latency(0);
-        let input = d.event_input();
-        let next = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, u32::MAX));
+        let mut declaration = declaration_with_latency(0);
+        let input = declaration.event_input();
+        let next =
+            declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, u32::MAX));
         graph
-            .add(NodeKey::new(key), PremadeNode::new(d, |_| {}))
+            .add(NodeKey::new(key), PremadeNode::new(declaration, |_| {}))
             .unwrap();
         graph
             .connect(Wire::event(from, Port::new(NodeKey::new(key), input)))

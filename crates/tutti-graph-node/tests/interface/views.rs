@@ -52,14 +52,14 @@ fn port_number(port: tutti_graph_node::AudioOutput) -> f64 {
 
 #[test]
 fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block() {
-    let mut d = Declaration::new();
-    d.audio_input(ChannelMap::MONO);
-    d.audio_input(six_channel_map());
-    d.audio_output(ChannelMap::STEREO);
-    d.audio_output(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(ChannelMap::MONO);
+    declaration.audio_input(six_channel_map());
+    declaration.audio_output(ChannelMap::STEREO);
+    declaration.audio_output(ChannelMap::MONO);
     let seen = Seen::default();
     let mut rig = NodeRig::<f32>::new(
-        d,
+        declaration,
         Box::new(Shapes(seen.clone())),
         config(RenderMode::Realtime),
     )
@@ -76,12 +76,12 @@ fn every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block()
 
 #[test]
 fn a_port_with_no_channels_is_an_empty_view() {
-    let mut d = Declaration::new();
-    d.audio_input(ChannelMap::EMPTY);
-    d.audio_output(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(ChannelMap::EMPTY);
+    declaration.audio_output(ChannelMap::MONO);
     let seen = Seen::default();
     let mut rig = NodeRig::<f64>::new(
-        d,
+        declaration,
         Box::new(Shapes(seen.clone())),
         config(RenderMode::Realtime),
     )
@@ -93,11 +93,11 @@ fn a_port_with_no_channels_is_an_empty_view() {
 
 #[test]
 fn each_output_is_as_long_as_the_block_and_carries_its_ports_number() {
-    let mut d = Declaration::new();
-    let first = d.audio_output(ChannelMap::MONO);
-    let second = d.audio_output(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    let first = declaration.audio_output(ChannelMap::MONO);
+    let second = declaration.audio_output(ChannelMap::MONO);
     let mut rig = NodeRig::<f32>::new(
-        d,
+        declaration,
         Box::new(Shapes(Seen::default())),
         config(RenderMode::Realtime),
     )
@@ -140,9 +140,14 @@ impl<F: Float> Processor<F> for Fill {
 }
 
 fn fill_node_rig(mode: Mode) -> NodeRig<f32> {
-    let mut d = Declaration::new();
-    d.audio_output(ChannelMap::STEREO);
-    NodeRig::new(d, Box::new(Fill(mode)), config(RenderMode::Realtime)).unwrap()
+    let mut declaration = Declaration::new();
+    declaration.audio_output(ChannelMap::STEREO);
+    NodeRig::new(
+        declaration,
+        Box::new(Fill(mode)),
+        config(RenderMode::Realtime),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -233,10 +238,10 @@ impl<F: Float> Processor<F> for PanicsOn {
 
 #[test]
 fn a_panic_silences_the_node_from_that_block_on_and_counts_one_fault() {
-    let mut d = Declaration::new();
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    let out = declaration.audio_output(ChannelMap::MONO);
     let mut rig = NodeRig::<f32>::new(
-        d,
+        declaration,
         Box::new(PanicsOn {
             panicking_call: 3,
             calls: 0,
@@ -265,9 +270,9 @@ impl<F: Float> Node<F> for Counting {
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
         self.prepared.push(*config);
-        let mut d = Declaration::new();
-        d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(Fill(Mode::Writes))))
+        let mut declaration = Declaration::new();
+        declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(Fill(Mode::Writes))))
     }
 }
 
@@ -323,14 +328,14 @@ impl<F: Float> Processor<F> for Loops {
 
 #[test]
 fn the_audio_inputs_and_outputs_loop_by_reference_in_port_order() {
-    let mut d = Declaration::new();
-    d.audio_input(ChannelMap::MONO);
-    d.audio_input(ChannelMap::MONO);
-    d.audio_output(ChannelMap::MONO);
-    d.audio_output(ChannelMap::MONO);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(ChannelMap::MONO);
+    declaration.audio_input(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
     let seen = Seen::default();
     let mut rig = NodeRig::<f32>::new(
-        d,
+        declaration,
         Box::new(Loops(seen.clone())),
         config(RenderMode::Offline),
     )
@@ -431,13 +436,13 @@ impl Processor<f32> for OnePort {
 
 #[test]
 fn one_audio_port_at_a_time_reads_and_writes_that_port_and_push_at_places_an_event() {
-    let mut d = Declaration::new();
-    d.audio_input(ChannelMap::MONO);
-    let input = d.audio_input(ChannelMap::STEREO);
-    let output = d.audio_output(ChannelMap::STEREO);
-    let events = d.event_output(tutti_graph_node::FixedRate::new(2).unwrap());
+    let mut declaration = Declaration::new();
+    declaration.audio_input(ChannelMap::MONO);
+    let input = declaration.audio_input(ChannelMap::STEREO);
+    let output = declaration.audio_output(ChannelMap::STEREO);
+    let events = declaration.event_output(tutti_graph_node::FixedRate::new(2).unwrap());
     let mut rig = NodeRig::<f32>::new(
-        d,
+        declaration,
         Box::new(OnePort {
             input,
             output,

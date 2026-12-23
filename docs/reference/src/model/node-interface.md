@@ -1,8 +1,8 @@
 # The node interface
 
 <a id="d3"></a>**D3 Declaration.** The record `prepare` returns beside the processor, a plain mutable value:
-`let mut d = Declaration::new()`, then `d.set_latency(latency)` (default none), `d.audio_input(map)`, `d.audio_output(map)`, `d.event_input()`,
-`d.event_output(rate)`, `d.audio_in_place(map)` and `d.event_in_place(added)` once per port. Each port call
+`let mut declaration = Declaration::new()`, then `declaration.set_latency(latency)` (default none), `declaration.audio_input(map)`, `declaration.audio_output(map)`, `declaration.event_input()`,
+`declaration.event_output(rate)`, `declaration.audio_in_place(map)` and `declaration.event_in_place(added)` once per port. Each port call
 returns the index of the port it added, of the type of its kind. `rate` is a `FixedRate` or a `RelativeRate` ([D72](delay-lines.md#d72)) and
 `added` is the `b` of an in-place event port ([D71](boundary-types.md#d71)). Nothing refuses while the node fills the value in. The graph
 checks it when it accepts the node (`Graph::add`; `Declaration::check`) and refuses, with `PrepareError::Declaration` carrying a

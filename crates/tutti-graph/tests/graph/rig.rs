@@ -38,9 +38,9 @@ pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
 
 /// A declaration of `latency` frames, to be given ports.
 pub(crate) fn declaration_with_latency(latency: usize) -> Declaration {
-    let mut d = Declaration::new();
-    d.set_latency(Latency::new(Samples::new(latency)).unwrap());
-    d
+    let mut declaration = Declaration::new();
+    declaration.set_latency(Latency::new(Samples::new(latency)).unwrap());
+    declaration
 }
 
 /// A processor made of a closure.
@@ -82,13 +82,13 @@ pub(crate) fn add_constant(
     latency: usize,
     value: f32,
 ) -> Port<AudioOutput> {
-    let mut d = declaration_with_latency(latency);
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(latency);
+    let out = declaration.audio_output(ChannelMap::MONO);
     let key = NodeKey::new(key);
     graph
         .add(
             key,
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(value);
             }),

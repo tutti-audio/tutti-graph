@@ -10,12 +10,12 @@ use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Renderer, Wire};
 
 /// Adds under `key` a source that pushes `count` events per block, at its last frames.
 fn add_source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
-    let mut d = declaration_with_latency(0);
-    let out = d.event_output(FixedRate::new(count as u32).unwrap());
+    let mut declaration = declaration_with_latency(0);
+    let out = declaration.event_output(FixedRate::new(count as u32).unwrap());
     graph
         .add(
             NodeKey::new(key),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 let frames = io.block_frames().get();
                 let mut writer = io.event_output(out);
                 for i in 0..count {
@@ -32,13 +32,13 @@ fn add_source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutpu
 
 /// Adds the relay, key 2, whose output's rate is its input's, and which forwards every event.
 fn add_relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
-    let mut d = declaration_with_latency(0);
-    let input = d.event_input();
-    let out = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
+    let mut declaration = declaration_with_latency(0);
+    let input = declaration.event_input();
+    let out = declaration.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
     graph
         .add(
             NodeKey::new(2),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 let mut events = [Timed {
                     offset: Samples::ZERO,
                     value: Ump::masked([0; 4]),
@@ -79,15 +79,15 @@ fn add_sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
             }),
         )
         .unwrap();
-    let mut d = declaration_with_latency(0);
-    let audio = d.audio_input(ChannelMap::MONO);
-    let input = d.event_input();
-    d.audio_output(ChannelMap::MONO);
-    let [out]: [AudioOutput; 1] = d.audio_outputs().indices().unwrap();
+    let mut declaration = declaration_with_latency(0);
+    let audio = declaration.audio_input(ChannelMap::MONO);
+    let input = declaration.event_input();
+    declaration.audio_output(ChannelMap::MONO);
+    let [out]: [AudioOutput; 1] = declaration.audio_outputs().indices().unwrap();
     graph
         .add(
             NodeKey::new(3),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 let count = io.event_input(input).iter().count() as f32;
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(count);

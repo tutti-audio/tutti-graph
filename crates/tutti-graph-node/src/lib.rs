@@ -48,10 +48,10 @@
 //!         &mut self,
 //!         _config: &RenderConfig,
 //!     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
-//!         let mut d = Declaration::new();
-//!         d.audio_input(ChannelMap::STEREO);
-//!         d.audio_output(ChannelMap::STEREO);
-//!         Ok((d, Box::new(GainProcessor { gain: F::from_design(self.0) })))
+//!         let mut declaration = Declaration::new();
+//!         declaration.audio_input(ChannelMap::STEREO);
+//!         declaration.audio_output(ChannelMap::STEREO);
+//!         Ok((declaration, Box::new(GainProcessor { gain: F::from_design(self.0) })))
 //!     }
 //! }
 //!

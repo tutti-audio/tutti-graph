@@ -10,12 +10,12 @@ fn add_warning_source(
     graph: &mut tutti_graph::Graph<f32>,
     key: u64,
 ) -> Port<tutti_graph::AudioOutput> {
-    let mut d = declaration_with_latency(0);
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(0);
+    let out = declaration.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(key),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "a warning");
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(0.0);
@@ -48,12 +48,12 @@ fn recorded_levels(set: Option<LevelFilter>) -> Vec<Level> {
     if let Some(level) = set {
         log.set_max_level(level);
     }
-    let mut d = declaration_with_latency(0);
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(0);
+    let out = declaration.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(1),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 tutti_rt_log::error!("an error");
                 tutti_rt_log::warn!("a warning");
                 tutti_rt_log::info!("a note");
@@ -107,12 +107,12 @@ fn add_five_warnings_source(
     key: u64,
 ) -> Port<tutti_graph::AudioOutput> {
     assert_eq!(tutti_rt_log::BATCH_CAPACITY, 4);
-    let mut d = declaration_with_latency(0);
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(0);
+    let out = declaration.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(key),
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "first");
                 tutti_rt_log::warn!(channel = 1u32, "second");
                 tutti_rt_log::warn!(channel = 2u32, "third");

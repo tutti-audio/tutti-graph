@@ -942,16 +942,16 @@ fn a_task_head_must_be_a_vertex_of_the_graph_and_have_one_task() {
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
 fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
     let source = |capacity: u32| {
-        let mut d = tutti_graph_node::Declaration::new();
-        d.event_output(FixedRate::new(capacity).unwrap());
-        d
+        let mut declaration = tutti_graph_node::Declaration::new();
+        declaration.event_output(FixedRate::new(capacity).unwrap());
+        declaration
     };
-    let mut d = tutti_graph_node::Declaration::new();
-    let input = d.event_input();
+    let mut declaration = tutti_graph_node::Declaration::new();
+    let input = declaration.event_input();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source(8)).unwrap();
     topology.add_node(NodeKey::new(2), source(4)).unwrap();
-    topology.add_node(NodeKey::new(3), d).unwrap();
+    topology.add_node(NodeKey::new(3), declaration).unwrap();
     for key in [1, 2] {
         let [out] = topology
             .declaration(NodeKey::new(key))

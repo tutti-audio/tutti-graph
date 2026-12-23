@@ -466,16 +466,16 @@ fn two_wires_between_the_same_two_nodes_do_not_cut_a_chain() {
     let mut a = Declaration::new();
     a.audio_output(map);
     a.audio_output(map);
-    let mut d = Declaration::new();
-    d.audio_input(map);
-    d.audio_input(map);
-    d.audio_output(map);
+    let mut declaration = Declaration::new();
+    declaration.audio_input(map);
+    declaration.audio_input(map);
+    declaration.audio_output(map);
     let [a_first, a_second] = a.audio_outputs().indices().unwrap();
-    let [b_first, b_second] = d.audio_inputs().indices().unwrap();
-    let [b_out] = d.audio_outputs().indices().unwrap();
+    let [b_first, b_second] = declaration.audio_inputs().indices().unwrap();
+    let [b_out] = declaration.audio_outputs().indices().unwrap();
     let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), a).unwrap();
-    topology.add_node(NodeKey::new(2), d).unwrap();
+    topology.add_node(NodeKey::new(2), declaration).unwrap();
     let out = topology.add_output(NodeKey::new(3), map).unwrap();
     let key = NodeKey::new;
     for wire in [

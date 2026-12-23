@@ -19,9 +19,9 @@ impl Node<f64> for Fixed {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
-        Ok((d, Box::new(FixedProcessor(self.0, out))))
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(FixedProcessor(self.0, out))))
     }
 }
 impl Processor<f64> for FixedProcessor {
@@ -39,11 +39,11 @@ impl Node<f64> for TwoOutputs {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let first = d.audio_output(ChannelMap::MONO);
-        let second = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let first = declaration.audio_output(ChannelMap::MONO);
+        let second = declaration.audio_output(ChannelMap::MONO);
         Ok((
-            d,
+            declaration,
             Box::new(TwoOutputsProcessor(self.0, self.1, first, second)),
         ))
     }
@@ -82,14 +82,17 @@ impl Node<f64> for PatternSource {
         &mut self,
         _: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        let mut d = Declaration::new();
-        let out = d.audio_output(ChannelMap::MONO);
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
         let pattern = Self {
             values: self.values.clone(),
             until: self.until,
             after: self.after,
         };
-        Ok((d, Box::new(PatternProcessor { pattern, n: 0, out })))
+        Ok((
+            declaration,
+            Box::new(PatternProcessor { pattern, n: 0, out }),
+        ))
     }
 }
 impl Processor<f64> for PatternProcessor {

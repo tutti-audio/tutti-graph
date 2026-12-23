@@ -9,11 +9,11 @@ use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, FixedRate};
 use tutti_units::Latency;
 
-let mut d = Declaration::new();
-let input = d.audio_input(ChannelMap::STEREO);
-let output = d.audio_output(ChannelMap::STEREO);
-d.event_input();
-d.event_output(FixedRate::new(256).unwrap());
+let mut declaration = Declaration::new();
+let input = declaration.audio_input(ChannelMap::STEREO);
+let output = declaration.audio_output(ChannelMap::STEREO);
+declaration.event_input();
+declaration.event_output(FixedRate::new(256).unwrap());
 ```
 
 A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.

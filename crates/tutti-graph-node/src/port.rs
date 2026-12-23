@@ -121,9 +121,9 @@ port_index!(
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::{AudioSource, Declaration};
 ///
-/// let mut d = Declaration::new();
-/// let output = d.audio_output(ChannelMap::MONO);
-/// let both = d.audio_in_place(ChannelMap::MONO);
+/// let mut declaration = Declaration::new();
+/// let output = declaration.audio_output(ChannelMap::MONO);
+/// let both = declaration.audio_in_place(ChannelMap::MONO);
 /// assert_eq!(AudioSource::from(output), AudioSource::Output(output));
 /// assert_eq!(AudioSource::from(both), AudioSource::InPlace(both));
 /// ```

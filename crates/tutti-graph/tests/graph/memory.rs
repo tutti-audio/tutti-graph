@@ -16,14 +16,14 @@ fn add_relay(
     key: u64,
     latency: usize,
 ) -> (Port<AudioInput>, Port<AudioOutput>) {
-    let mut d = declaration_with_latency(latency);
-    let input = d.audio_input(ChannelMap::MONO);
-    let out = d.audio_output(ChannelMap::MONO);
+    let mut declaration = declaration_with_latency(latency);
+    let input = declaration.audio_input(ChannelMap::MONO);
+    let out = declaration.audio_output(ChannelMap::MONO);
     let key = NodeKey::new(key);
     graph
         .add(
             key,
-            PremadeNode::new(d, move |io| {
+            PremadeNode::new(declaration, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(0.0);
             }),

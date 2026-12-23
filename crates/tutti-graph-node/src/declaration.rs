@@ -91,13 +91,13 @@ pub struct WrongPortCount {
 /// use tutti_buffers::ChannelMap;
 /// use tutti_graph_node::Declaration;
 ///
-/// let mut d = Declaration::new();
-/// let dry = d.audio_input(ChannelMap::MONO);
-/// let wet = d.audio_input(ChannelMap::STEREO);
-/// assert_eq!(d.audio_inputs().indices()?, [dry, wet]);
-/// assert_eq!(d.audio_inputs().get(dry), Some(&ChannelMap::MONO));
-/// assert_eq!(d.audio_inputs().get(wet), Some(&ChannelMap::STEREO));
-/// assert_eq!(d.audio_inputs().iter().count(), 2);
+/// let mut declaration = Declaration::new();
+/// let dry = declaration.audio_input(ChannelMap::MONO);
+/// let wet = declaration.audio_input(ChannelMap::STEREO);
+/// assert_eq!(declaration.audio_inputs().indices()?, [dry, wet]);
+/// assert_eq!(declaration.audio_inputs().get(dry), Some(&ChannelMap::MONO));
+/// assert_eq!(declaration.audio_inputs().get(wet), Some(&ChannelMap::STEREO));
+/// assert_eq!(declaration.audio_inputs().iter().count(), 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,10 +148,10 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// use tutti_buffers::ChannelMap;
     /// use tutti_graph_node::Declaration;
     ///
-    /// let mut d = Declaration::new();
-    /// let (first, second) = (d.audio_output(ChannelMap::MONO), d.audio_output(ChannelMap::STEREO));
+    /// let mut declaration = Declaration::new();
+    /// let (first, second) = (declaration.audio_output(ChannelMap::MONO), declaration.audio_output(ChannelMap::STEREO));
     /// let mut widths = Vec::new();
-    /// for (port, map) in d.audio_outputs().iter() {
+    /// for (port, map) in declaration.audio_outputs().iter() {
     ///     widths.push((port, map.channels().count()));
     /// }
     /// assert_eq!(widths, [(first, 1), (second, 2)]);
@@ -209,19 +209,19 @@ impl<P: PortIndex, V> Ports<P, V> {
 /// use tutti_graph_node::{Declaration, FixedRate, OutputRate};
 /// use tutti_units::{Latency, Samples};
 ///
-/// let mut d = Declaration::new();
-/// d.set_latency(Latency::new(Samples::new(64)).unwrap());
-/// let input = d.audio_input(ChannelMap::STEREO);
-/// d.audio_output(ChannelMap::STEREO);
-/// d.event_input();
-/// let events = d.event_output(FixedRate::new(256).unwrap());
-/// d.check()?;
-/// assert_eq!(d.audio_inputs().get(input), Some(&ChannelMap::STEREO));
+/// let mut declaration = Declaration::new();
+/// declaration.set_latency(Latency::new(Samples::new(64)).unwrap());
+/// let input = declaration.audio_input(ChannelMap::STEREO);
+/// declaration.audio_output(ChannelMap::STEREO);
+/// declaration.event_input();
+/// let events = declaration.event_output(FixedRate::new(256).unwrap());
+/// declaration.check()?;
+/// assert_eq!(declaration.audio_inputs().get(input), Some(&ChannelMap::STEREO));
 /// assert_eq!(
-///     d.event_outputs().get(events),
+///     declaration.event_outputs().get(events),
 ///     Some(&OutputRate::Fixed(FixedRate::new(256).unwrap())),
 /// );
-/// assert_eq!(d.latency().get(), Samples::new(64));
+/// assert_eq!(declaration.latency().get(), Samples::new(64));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,9 +380,9 @@ impl Declaration {
     /// ```
     /// use tutti_graph_node::{Declaration, EventSink, EventSource, FixedRate, Rate};
     ///
-    /// let mut d = Declaration::new();
-    /// let port = d.event_in_place(FixedRate::new(2).unwrap());
-    /// let rate = d.event_rate(EventSource::InPlace(port), |sink| {
+    /// let mut declaration = Declaration::new();
+    /// let port = declaration.event_in_place(FixedRate::new(2).unwrap());
+    /// let rate = declaration.event_rate(EventSource::InPlace(port), |sink| {
     ///     assert_eq!(sink, EventSink::InPlace(port));
     ///     Rate::new(10)
     /// });
