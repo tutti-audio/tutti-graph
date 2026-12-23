@@ -25,8 +25,8 @@ pub(super) fn check(
     check_arena::<AudioSignal>(draft)?;
     check_arena::<EventSignal>(draft)?;
     let call_operations = check_calls(topology, draft)?;
-    let audio = accesses::<AudioSignal>(draft)?;
-    let events = accesses::<EventSignal>(draft)?;
+    let audio = collect_accesses::<AudioSignal>(draft)?;
+    let events = collect_accesses::<EventSignal>(draft)?;
     check_call_ports(topology, draft, derived)?;
     let audio_sums = check_sums::<AudioSignal>(draft)?;
     let event_sums = check_sums::<EventSignal>(draft)?;
@@ -163,7 +163,7 @@ fn check_calls(
 }
 
 /// The writer and readers of every value: every id is in range and every value has one writer.
-fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> {
+fn collect_accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> {
     let count = K::sizes(draft).len();
     let mut writer: Vec<Option<OperationId>> = vec![None; count];
     let mut readers: Vec<Vec<OperationId>> = vec![Vec::new(); count];
@@ -351,13 +351,13 @@ fn check_ports<K: PerSignal>(
             needs.outputs.kind,
             position,
             expected,
-            K::size(draft, value),
+            K::value_size(draft, value),
         )?;
     }
     for (position, (&expected, port)) in
         needs.in_place.sizes.iter().zip(&ports.in_place).enumerate()
     {
-        let output = K::size(draft, port.output);
+        let output = K::value_size(draft, port.output);
         size(needs.in_place.kind, position, expected, output)?;
         check_in_place_fit::<K>(
             draft,
@@ -387,8 +387,8 @@ fn check_in_place_fit<K: PerSignal>(
     which: InPlacePort,
     port: &InPlace<K>,
 ) -> Result<(), VerifyError> {
-    let input = K::size(draft, port.input);
-    let output = K::size(draft, port.output);
+    let input = K::value_size(draft, port.input);
+    let output = K::value_size(draft, port.output);
     let fits = match K::SIGNAL {
         Signal::Audio => input == output,
         Signal::Event => input <= output,
@@ -407,7 +407,7 @@ fn check_in_place_fit<K: PerSignal>(
     }
 }
 
-fn operation_size<K: PerSignal>(
+fn check_operation_size<K: PerSignal>(
     operation_id: OperationId,
     expected: u64,
     found: u64,
@@ -433,18 +433,18 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
         let Some(sum) = operation.as_sum::<K>() else {
             continue;
         };
-        let found = K::size(draft, sum.output);
+        let found = K::value_size(draft, sum.output);
         match K::SIGNAL {
             Signal::Audio => {
                 for &input in &sum.inputs {
-                    operation_size::<K>(operation_id, found, K::size(draft, input))?;
+                    check_operation_size::<K>(operation_id, found, K::value_size(draft, input))?;
                 }
             }
             Signal::Event => {
                 let total = sum.inputs.iter().fold(0u64, |total, &input| {
-                    total.saturating_add(K::size(draft, input))
+                    total.saturating_add(K::value_size(draft, input))
                 });
-                operation_size::<K>(operation_id, total, found)?;
+                check_operation_size::<K>(operation_id, total, found)?;
             }
         }
         if let Some(first) = sums.insert(sum.port, operation_id) {
@@ -488,10 +488,10 @@ fn check_delay_form<K: PerSignal>(
             length: delay.length.get(),
             generations: delay.generations,
         };
-        operation_size::<K>(
+        check_operation_size::<K>(
             operation_id,
             K::delay_size(derived, key),
-            K::size(draft, delay.output),
+            K::value_size(draft, delay.output),
         )?;
         let record = DelayRecord {
             operation_id,
@@ -518,10 +518,10 @@ fn check_copies<K: PerSignal>(
         let Some(copy) = operation.as_copy::<K>() else {
             continue;
         };
-        operation_size::<K>(
+        check_operation_size::<K>(
             operation_id,
             K::input_size(draft, copy.input),
-            K::size(draft, copy.output),
+            K::value_size(draft, copy.output),
         )?;
         copies.insert(copy.output, operation_id);
     }

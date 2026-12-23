@@ -142,8 +142,8 @@ pub struct NodeRig<F: Float> {
     event_outputs: Vec<EventSlots>,
     event_in_place: Vec<EventSlots>,
     /// The rate of each event output, then of each in-place event port, kept across blocks.
-    output_rates: Vec<EventPortState>,
-    in_place_rates: Vec<EventPortState>,
+    output_states: Vec<EventPortState>,
+    in_place_states: Vec<EventPortState>,
     /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     idle: bool,
@@ -153,16 +153,16 @@ pub struct NodeRig<F: Float> {
     honour_idle: bool,
     skipped: bool,
     fuse: Fuse,
-    payload: Option<Payload>,
+    panic_payload: Option<Payload>,
     /// The frames of the last block: the part of each buffer a call wrote.
-    last: Samples,
+    last_block_frames: Samples,
 }
 
 impl<F: Float> std::fmt::Debug for NodeRig<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeRig")
             .field("declaration", &self.declaration)
-            .field("fused", &self.payload.is_some())
+            .field("fused", &self.panic_payload.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -253,11 +253,11 @@ impl<F: Float> NodeRig<F> {
             .iter()
             .map(|&rate| EventSlots::with_capacity(slot_count(rate)))
             .collect();
-        let output_rates = output_sources
+        let output_states = output_sources
             .iter()
             .map(|&rate| EventPortState::new(rate_limiter(rate, config.max_block())))
             .collect();
-        let in_place_rates = in_place_sources
+        let in_place_states = in_place_sources
             .iter()
             .map(|&rate| EventPortState::new(rate_limiter(rate, config.max_block())))
             .collect();
@@ -270,8 +270,8 @@ impl<F: Float> NodeRig<F> {
             event_inputs,
             event_outputs,
             event_in_place,
-            output_rates,
-            in_place_rates,
+            output_states,
+            in_place_states,
             marked_silent: ArrayVec::new(),
             idle: false,
             silent_inputs: declaration.audio_inputs().iter().map(|_| false).collect(),
@@ -283,8 +283,8 @@ impl<F: Float> NodeRig<F> {
             honour_idle: false,
             skipped: false,
             fuse: Fuse::new(),
-            payload: None,
-            last: longest,
+            panic_payload: None,
+            last_block_frames: longest,
             declaration,
         })
     }
@@ -401,7 +401,7 @@ impl<F: Float> NodeRig<F> {
         if buffer.channels() == ChannelCount::EMPTY {
             return buffer;
         }
-        buffer.slice(..self.last.get())
+        buffer.slice(..self.last_block_frames.get())
     }
 
     /// The events at event output `port`, as the last call left them.
@@ -433,9 +433,9 @@ impl<F: Float> NodeRig<F> {
     /// The events every event port of the node refused past its rate since the rig was made.
     #[must_use]
     pub fn refused_events(&self) -> u64 {
-        self.output_rates
+        self.output_states
             .iter()
-            .chain(&self.in_place_rates)
+            .chain(&self.in_place_states)
             .map(|state| state.limiter().refused_count())
             .sum()
     }
@@ -468,7 +468,7 @@ impl<F: Float> NodeRig<F> {
                 max: max.get(),
             });
         }
-        self.last = frames;
+        self.last_block_frames = frames;
         let silent_inputs = self.silent_inputs.clone();
         let silent_in_place = self.silent_in_place.clone();
         self.silent_inputs.iter_mut().for_each(|s| *s = false);
@@ -511,8 +511,8 @@ impl<F: Float> NodeRig<F> {
             event_inputs,
             event_outputs,
             event_in_place,
-            output_rates,
-            in_place_rates,
+            output_states,
+            in_place_states,
             fuse,
             ..
         } = self;
@@ -532,7 +532,7 @@ impl<F: Float> NodeRig<F> {
                 .push_event_input(buffer.stored())
                 .expect("the declaration bounds the ports");
         }
-        for (buffer, state) in event_outputs.iter_mut().zip(output_rates.iter_mut()) {
+        for (buffer, state) in event_outputs.iter_mut().zip(output_states.iter_mut()) {
             state.set_len(buffer.len);
             views
                 .push_event_output(&mut buffer.slots, state)
@@ -543,7 +543,7 @@ impl<F: Float> NodeRig<F> {
                 .push_audio_in_place(buffer.as_planes_mut(), silent)
                 .expect("the declaration bounds the ports");
         }
-        for (buffer, state) in event_in_place.iter_mut().zip(in_place_rates.iter_mut()) {
+        for (buffer, state) in event_in_place.iter_mut().zip(in_place_states.iter_mut()) {
             state.set_len(buffer.len);
             views
                 .push_event_in_place(&mut buffer.slots, state)
@@ -556,10 +556,10 @@ impl<F: Float> NodeRig<F> {
             views.audio_output_silent_flags().collect();
         let idle = views.has_reported_idle();
         drop(views);
-        for (buffer, state) in self.event_outputs.iter_mut().zip(&self.output_rates) {
+        for (buffer, state) in self.event_outputs.iter_mut().zip(&self.output_states) {
             buffer.len = state.len();
         }
-        for (buffer, state) in self.event_in_place.iter_mut().zip(&self.in_place_rates) {
+        for (buffer, state) in self.event_in_place.iter_mut().zip(&self.in_place_states) {
             buffer.len = state.len();
         }
         for (out, _) in self
@@ -575,7 +575,7 @@ impl<F: Float> NodeRig<F> {
         match ran {
             Fused::Ran(()) => {}
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
-                self.payload = Some(payload);
+                self.panic_payload = Some(payload);
                 self.silence();
             }
             Fused::Skipped => self.silence(),
@@ -584,14 +584,14 @@ impl<F: Float> NodeRig<F> {
     }
 
     /// Asks the node whether it wakes, under its fuse. A panic fuses the node and counts as a
-    /// wake, so the run is not skipped and, the fuse being blown, the node is not called.
+    /// wake, so the call is not skipped and, the fuse being blown, the node is not called.
     fn ask_wakes(&mut self) -> bool {
         let processor = &mut self.processor;
         match self.fuse.run(|| processor.wakes()) {
             Fused::Ran(wakes) => wakes,
             Fused::Skipped => false,
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {
-                self.payload = Some(payload);
+                self.panic_payload = Some(payload);
                 true
             }
         }
@@ -625,7 +625,7 @@ impl<F: Float> NodeRig<F> {
             let buffer = buffer.as_planes();
             buffer.channels() == ChannelCount::EMPTY
                 || buffer
-                    .slice(..self.last.get())
+                    .slice(..self.last_block_frames.get())
                     .iter()
                     .all(|plane| plane.iter().all(|x| Into::<f64>::into(*x).is_finite()))
         })
@@ -634,7 +634,7 @@ impl<F: Float> NodeRig<F> {
     /// The message of the panic that fused the node, if one did.
     #[must_use]
     pub fn panic_message(&self) -> Option<&str> {
-        self.payload.as_ref().map(Payload::message)
+        self.panic_payload.as_ref().map(Payload::message)
     }
 }
 

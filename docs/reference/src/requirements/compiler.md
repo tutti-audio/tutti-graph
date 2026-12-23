@@ -8,7 +8,7 @@ delay, meter or recorder) and a node whose outputs nobody read run every block. 
 out is the one a wire with one source and no slack would otherwise need. A value with no reader keeps its place for
 its writer's task.
 
-*Test* (`spec` verify): `a_node_with_no_outputs_has_exactly_one_process`.
+*Test* (`spec` verify): `a_node_with_no_outputs_has_exactly_one_node_call`.
 
 <a id="r64"></a>**R64.** The dataflow strategy shall build the task graph only by three steps, each one pass: (1) contract each edge of the dataflow
 DAG between two vertices of `N` where `u` has one edge out and `v` one edge in ([D51](../model/tasks.md#d51)), dropping an empty chain;
@@ -27,7 +27,7 @@ refused (`EmptyTask`); a task's head is a vertex of `G` and no two tasks share o
 reduced, or that the priorities are b-levels; any of these changes only the speed of a render. The renderer builds the pool's
 `Schedule` from the task graph once, on the control side.
 
-*Test* (`spec`): `a_task_with_no_operation_is_refused`; `a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task`;
+*Test* (`spec`): `a_task_with_no_operation_is_refused`; `a_task_head_must_be_a_vertex_of_the_graph_and_have_one_task`;
 `edges_that_a_transitive_reduction_would_drop_are_accepted`; `the_priority_is_a_hint_and_any_ranks_are_accepted`;
 (`render`): `a_node_runs_after_every_node_wired_into_it_has_finished_the_block_at_any_participant_count`.
 

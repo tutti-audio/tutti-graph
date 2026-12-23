@@ -25,7 +25,7 @@ fn check_delays_of<K: PerSignal>(
     derived: &GraphFacts,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
-    let needed = K::needed(derived);
+    let needed = K::needed_delays(derived);
     let delays = K::delays(dataflow);
     if let Some(&DelayKey { line, length, .. }) =
         needed.iter().find(|key| !delays.contains_key(*key))

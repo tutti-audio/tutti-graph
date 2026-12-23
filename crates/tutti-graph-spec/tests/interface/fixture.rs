@@ -36,7 +36,7 @@ pub(crate) const OUT: NodeKey = NodeKey::new(5);
 /// priority that lists the tasks in order.
 pub(crate) fn task_graph(tasks: Vec<Task>, edges: &[(u32, u32)]) -> TaskGraph {
     let count = tasks.len();
-    TaskGraph::build(|topology| {
+    TaskGraph::build(|builder| {
         let mut placed = Vec::new();
         for (position, task) in tasks.into_iter().enumerate() {
             let after: Vec<_> = edges
@@ -45,13 +45,13 @@ pub(crate) fn task_graph(tasks: Vec<Task>, edges: &[(u32, u32)]) -> TaskGraph {
                 .map(|&(from, _)| placed[from as usize])
                 .collect();
             let priority = Priority::new((count - position) as u32);
-            placed.push(topology.push(task, priority, after));
+            placed.push(builder.push(task, priority, after));
         }
     })
 }
 
 /// The task graph of tasks in `stages`, level by level: every task of a stage precedes every task of the next.
-pub(crate) fn layered(stages: Vec<Vec<Task>>) -> TaskGraph {
+pub(crate) fn layered_task_graph(stages: Vec<Vec<Task>>) -> TaskGraph {
     let mut edges = Vec::new();
     let mut first = 0u32;
     let mut tasks = Vec::new();
@@ -88,11 +88,6 @@ pub(crate) fn event_value(id: u32) -> ValueId<EventSignal> {
 
 fn stereo() -> ChannelCount {
     ChannelCount::STEREO
-}
-
-/// An empty graph: structure only.
-pub(crate) fn new_graph() -> Topology {
-    Topology::new()
 }
 
 /// The ports of the diamond's nodes.
@@ -151,7 +146,7 @@ pub(crate) fn diamond_graph() -> (Topology, Ports) {
     let [m_in] = d.audio_inputs().indices().unwrap();
     let [m_out] = d.audio_outputs().indices().unwrap();
     let [m_events] = d.event_inputs().indices().unwrap();
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(S, source).unwrap();
     topology.add_node(A, a).unwrap();
     topology.add_node(B, b).unwrap();
@@ -197,7 +192,7 @@ fn node_call(
 pub(crate) fn diamond() -> (Topology, Draft) {
     let (topology, ports) = diamond_graph();
     let v = |id| Input::Value(audio_value(id));
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![Task::new(
             S,
             [node_call(S, vec![], vec![0], vec![], vec![0])],
@@ -258,7 +253,7 @@ pub(crate) type Layers = Vec<Vec<(NodeKey, Vec<Operation>)>>;
 
 /// The tasks of `draft` as `layers` of the stages `stages_of_tasks` gives: stage by stage, every task of a
 /// stage before every task of the next. A draft built by [`layered`] is read back as it was made.
-pub(crate) fn operations_of(draft: &Draft) -> Layers {
+pub(crate) fn stages_of(draft: &Draft) -> Layers {
     let tasks = &draft.tasks;
     let mut level = vec![0usize; tasks.len()];
     for (task, _) in tasks.tasks() {
@@ -275,8 +270,8 @@ pub(crate) fn operations_of(draft: &Draft) -> Layers {
 }
 
 /// The task graph that holds `layers`, stage by stage.
-pub(crate) fn stages_of(layers: Layers) -> TaskGraph {
-    layered(
+pub(crate) fn task_graph_of_stages(layers: Layers) -> TaskGraph {
+    layered_task_graph(
         layers
             .into_iter()
             .filter(|stage| !stage.is_empty())
@@ -292,9 +287,9 @@ pub(crate) fn stages_of(layers: Layers) -> TaskGraph {
 
 /// Edits the tasks of `draft` through `edit`, which sees them as stages of lists of operations.
 pub(crate) fn edit_stages(draft: &mut Draft, edit: impl FnOnce(&mut Layers)) {
-    let mut layers = operations_of(draft);
+    let mut layers = stages_of(draft);
     edit(&mut layers);
-    draft.tasks = stages_of(layers);
+    draft.tasks = task_graph_of_stages(layers);
 }
 
 /// Puts `layers` in the tasks of `draft`, as [`edit_stages`] does.
@@ -354,7 +349,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let [q_out] = source().audio_outputs().indices().unwrap();
     let [l_in] = d.audio_inputs().indices().unwrap();
     let [l_out] = d.audio_outputs().indices().unwrap();
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(P, source()).unwrap();
     topology.add_node(Q, source()).unwrap();
     topology.add_node(L, d).unwrap();
@@ -383,7 +378,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
         let (event_inputs, event_outputs) = no_events();
         node_call(node, inputs, outputs, event_inputs, event_outputs)
     };
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![
             Task::new(P, [node_call(P, vec![], vec![0])]),
             Task::new(Q, [node_call(Q, vec![], vec![1])]),
@@ -448,7 +443,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
 /// A source `X` whose latency is the whole budget and a source `Y` with none, both into a mixer `M`
 /// and an output: the wire from `Y` waits `length` frames on a line of `Y`. With `length` the budget
 /// the draft is a plan.
-pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
+pub(crate) fn long_wait_draft(length: usize) -> (Topology, Draft) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
     let (x, y, m, o) = (
@@ -471,7 +466,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     let [y_out] = source(Latency::ZERO).audio_outputs().indices().unwrap();
     let [m_in] = d.audio_inputs().indices().unwrap();
     let [m_out] = d.audio_outputs().indices().unwrap();
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(x, source(latency)).unwrap();
     topology.add_node(y, source(Latency::ZERO)).unwrap();
     topology.add_node(m, d).unwrap();
@@ -489,7 +484,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     let node_call = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
         node_call(node, inputs, outputs, vec![], vec![])
     };
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![
             Task::new(x, [node_call(x, vec![], vec![0])]),
             Task::new(y, [node_call(y, vec![], vec![1])]),
@@ -553,7 +548,7 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
     let [x_out] = source().audio_outputs().indices().unwrap();
     let [y_out] = source().audio_outputs().indices().unwrap();
     let [first, second] = d.audio_inputs().indices().unwrap();
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(X, source()).unwrap();
     topology.add_node(Y, source()).unwrap();
     topology.add_node(TWIN, d).unwrap();
@@ -572,7 +567,7 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
             output: audio_value(output),
         })
     };
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![
             Task::new(X, [node_call(X, vec![], vec![0], vec![], vec![])]),
             Task::new(Y, [node_call(Y, vec![], vec![1], vec![], vec![])]),

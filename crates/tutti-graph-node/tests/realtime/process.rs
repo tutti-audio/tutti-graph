@@ -15,8 +15,8 @@ use tutti_units::{Frame, Samples};
 struct Everything {
     input: AudioInput,
     output: AudioOutput,
-    event_inputs: EventInput,
-    event_outputs: EventOutput,
+    event_input: EventInput,
+    event_output: EventOutput,
 }
 
 impl<F: Float> Processor<F> for Everything {
@@ -47,13 +47,13 @@ impl<F: Float> Processor<F> for Everything {
             let _ = outputs.get_mut(self.output);
         }
         let events: [Option<Timed<Ump>>; 2] = {
-            let mut iter = io.event_input(self.event_inputs).iter().map(|e| Timed {
+            let mut iter = io.event_input(self.event_input).iter().map(|e| Timed {
                 offset: e.offset,
                 value: *e.value,
             });
             [iter.next(), iter.next()]
         };
-        let mut out = io.event_output(self.event_outputs);
+        let mut out = io.event_output(self.event_output);
         for event in events.into_iter().flatten() {
             let _ = out.push(event);
         }
@@ -74,17 +74,17 @@ fn rig<F: Float>(mode: RenderMode) -> (NodeRig<F>, EventInput) {
     let mut d = Declaration::new();
     let input = d.audio_input(ChannelMap::STEREO);
     let output = d.audio_output(ChannelMap::STEREO);
-    let event_inputs = d.event_input();
-    let event_outputs = d.event_output(FixedRate::new(8).unwrap());
+    let event_input = d.event_input();
+    let event_output = d.event_output(FixedRate::new(8).unwrap());
     let node = Everything {
         input,
         output,
-        event_inputs,
-        event_outputs,
+        event_input,
+        event_output,
     };
     (
         NodeRig::new(d, Box::new(node), config).unwrap(),
-        event_inputs,
+        event_input,
     )
 }
 

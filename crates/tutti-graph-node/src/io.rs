@@ -237,7 +237,7 @@ impl<F: Float> PortViews<'_, F> {
             (channels != ChannelCount::EMPTY).then_some(view_frames)
         };
         // The first port of a kind whose view holds fewer than `frames`, as the error.
-        let short = |kind: PortKind, port: usize, view: (Samples, ChannelCount)| {
+        let short_buffer_error = |kind: PortKind, port: usize, view: (Samples, ChannelCount)| {
             counted_frames(view.0, view.1)
                 .filter(|&len| len < frames)
                 .map(|len| IoError::ShortBuffer {
@@ -248,17 +248,17 @@ impl<F: Float> PortViews<'_, F> {
                 })
         };
         let inputs = self.audio_inputs.iter().enumerate().map(|(port, view)| {
-            short(PortKind::AudioInput, port, (view.frames(), view.channels()))
+            short_buffer_error(PortKind::AudioInput, port, (view.frames(), view.channels()))
         });
         let outputs = self.audio_outputs.iter().enumerate().map(|(port, view)| {
-            short(
+            short_buffer_error(
                 PortKind::AudioOutput,
                 port,
                 (view.frames(), view.channels()),
             )
         });
         let in_place = self.audio_in_place.iter().enumerate().map(|(port, view)| {
-            short(
+            short_buffer_error(
                 PortKind::AudioInPlace,
                 port,
                 (view.frames(), view.channels()),
@@ -267,11 +267,11 @@ impl<F: Float> PortViews<'_, F> {
         if let Some(error) = inputs.chain(outputs).chain(in_place).flatten().next() {
             return Err(error);
         }
-        let events =
+        let events_error =
             |kind: PortKind, port: usize, error: EventsError| IoError::Events { kind, port, error };
         for (port, stored) in self.event_inputs.iter().enumerate() {
             Events::new(stored, frames)
-                .map_err(|error| events(PortKind::EventInput, port, error))?;
+                .map_err(|error| events_error(PortKind::EventInput, port, error))?;
         }
         for (kind, ports) in [
             (PortKind::EventOutput, &self.event_outputs),
@@ -285,7 +285,7 @@ impl<F: Float> PortViews<'_, F> {
                 });
                 stored
                     .and_then(|stored| Events::new(stored, frames).map(|_| ()))
-                    .map_err(|error| events(kind, port, error))?;
+                    .map_err(|error| events_error(kind, port, error))?;
             }
         }
         Ok(())

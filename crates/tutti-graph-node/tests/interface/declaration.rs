@@ -11,11 +11,11 @@ use tutti_graph_node::{
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Latency, Samples};
 
-fn capacity() -> FixedRate {
+fn output_rate() -> FixedRate {
     FixedRate::new(16).unwrap()
 }
 
-fn too_many(port_kind: PortKind, count: usize) -> Result<(), DeclarationError> {
+fn too_many_ports_error(port_kind: PortKind, count: usize) -> Result<(), DeclarationError> {
     Err(DeclarationError::TooManyPorts(TooManyPorts {
         port_kind,
         count,
@@ -39,7 +39,7 @@ fn add_ports(declaration: &mut Declaration, kind: PortKind, count: usize) {
                 declaration.event_input();
             }
             PortKind::EventOutput => {
-                declaration.event_output(capacity());
+                declaration.event_output(output_rate());
             }
             PortKind::EventInPlace => {
                 declaration.event_in_place(FixedRate::ZERO);
@@ -71,12 +71,12 @@ fn max_ports_per_kind_pass_the_check_and_one_more_is_refused() {
         assert_eq!(len, MAX_PORTS_PER_KIND, "{kind}");
         assert_eq!(
             with_ports(kind, MAX_PORTS_PER_KIND + 1).check(),
-            too_many(kind, MAX_PORTS_PER_KIND + 1),
+            too_many_ports_error(kind, MAX_PORTS_PER_KIND + 1),
             "{kind}"
         );
         assert_eq!(
             with_ports(kind, 3 * MAX_PORTS_PER_KIND).check(),
-            too_many(kind, 3 * MAX_PORTS_PER_KIND),
+            too_many_ports_error(kind, 3 * MAX_PORTS_PER_KIND),
             "{kind}"
         );
     }
@@ -88,7 +88,7 @@ fn adding_a_port_never_refuses_before_the_check() {
     let declaration = with_ports(PortKind::AudioInput, MAX_PORTS_PER_KIND + 10);
     assert_eq!(
         declaration.check(),
-        too_many(PortKind::AudioInput, MAX_PORTS_PER_KIND + 10)
+        too_many_ports_error(PortKind::AudioInput, MAX_PORTS_PER_KIND + 10)
     );
 }
 
@@ -102,7 +102,7 @@ fn when_several_kinds_are_over_the_first_in_kind_order_is_named() {
     );
     assert_eq!(
         declaration.check(),
-        too_many(PortKind::AudioOutput, MAX_PORTS_PER_KIND + 1)
+        too_many_ports_error(PortKind::AudioOutput, MAX_PORTS_PER_KIND + 1)
     );
 }
 
@@ -274,7 +274,7 @@ fn the_declaration_states_what_it_was_given() {
     d.audio_input(ChannelMap::STEREO);
     d.event_input();
     d.event_input();
-    d.event_output(capacity());
+    d.event_output(output_rate());
     assert_eq!(d.latency(), Latency::new(Samples::new(128)).unwrap());
     assert_eq!(d.audio_inputs().len(), 1);
     assert!(d.audio_outputs().is_empty());
@@ -282,7 +282,7 @@ fn the_declaration_states_what_it_was_given() {
     let [out] = d.event_outputs().indices().unwrap();
     assert_eq!(
         d.event_outputs().get(out),
-        Some(&OutputRate::Fixed(capacity()))
+        Some(&OutputRate::Fixed(output_rate()))
     );
 }
 
@@ -314,7 +314,7 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
     let a = d.audio_input(ChannelMap::MONO);
     let b = d.audio_input(ChannelMap::STEREO);
     let c = d.audio_input(ChannelMap::MONO);
-    d.event_output(capacity());
+    d.event_output(output_rate());
     let mut seen = Vec::new();
     for (port, map) in d.audio_inputs().iter() {
         seen.push((port, *map));
@@ -341,7 +341,7 @@ fn a_ports_list_iterates_by_reference_in_order_with_the_index_of_each_port() {
     let [only] = d.event_outputs().indices().unwrap();
     assert_eq!(
         d.event_outputs().iter().collect::<Vec<_>>(),
-        [(only, &OutputRate::Fixed(capacity()))]
+        [(only, &OutputRate::Fixed(output_rate()))]
     );
 }
 
@@ -368,7 +368,7 @@ fn a_port_index_prints_its_kind_and_position() {
     d.audio_output(ChannelMap::MONO);
     let output = d.audio_output(ChannelMap::MONO);
     let event_input = d.event_input();
-    let event_output = d.event_output(capacity());
+    let event_output = d.event_output(output_rate());
     assert_eq!(input.to_string(), "audio input 0");
     assert_eq!(output.to_string(), "audio output 1");
     assert_eq!(event_input.to_string(), "event input 0");
@@ -390,13 +390,13 @@ fn the_port_past_the_bound_gets_an_index_but_the_check_refuses_every_kind() {
             PortKind::AudioOutput => declaration.audio_output(ChannelMap::MONO).position(),
             PortKind::AudioInPlace => declaration.audio_in_place(ChannelMap::MONO).position(),
             PortKind::EventInput => declaration.event_input().position(),
-            PortKind::EventOutput => declaration.event_output(capacity()).position(),
+            PortKind::EventOutput => declaration.event_output(output_rate()).position(),
             PortKind::EventInPlace => declaration.event_in_place(FixedRate::ZERO).position(),
         };
         assert_eq!(past, MAX_PORTS_PER_KIND, "{kind}");
         assert_eq!(
             declaration.check(),
-            too_many(kind, MAX_PORTS_PER_KIND + 1),
+            too_many_ports_error(kind, MAX_PORTS_PER_KIND + 1),
             "{kind}"
         );
     }
@@ -415,7 +415,7 @@ fn the_index_a_port_gets_when_added_is_the_one_the_finished_declaration_lists() 
         d.audio_in_place(ChannelMap::STEREO),
     ];
     let event_inputs = [d.event_input()];
-    let event_outputs = [d.event_output(capacity()), d.event_output(capacity())];
+    let event_outputs = [d.event_output(output_rate()), d.event_output(output_rate())];
     let event_in_place = [d.event_in_place(FixedRate::ZERO)];
     assert_eq!(d.audio_inputs().indices(), Ok(inputs));
     assert_eq!(d.audio_outputs().indices(), Ok(outputs));

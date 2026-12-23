@@ -20,7 +20,7 @@ fn event_at(offset: usize) -> Timed<Ump> {
     }
 }
 
-fn block_at(start: u64) -> OutputFrame {
+fn output_frame_at(start: u64) -> OutputFrame {
     OutputFrame::new(
         Frame::new(start),
         Alignment::new(Samples::ZERO),
@@ -71,7 +71,7 @@ fn pusher(rate: u32, offsets: Vec<usize>) -> (NodeRig<f32>, Answers) {
 fn a_push_past_the_rate_of_the_source_is_refused_at_the_push_and_returned() {
     // A rate of 2 in any 64 frames: the third event of a block is refused.
     let (mut rig, taken) = pusher(2, vec![0, 10, 20]);
-    rig.run(Samples::new(32), block_at(0)).unwrap();
+    rig.run(Samples::new(32), output_frame_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [true, true, false]);
     assert_eq!(rig.refused_events(), 1);
 }
@@ -83,7 +83,7 @@ fn the_window_slides_across_blocks_and_counts_by_frame() {
     // and 10. Block 2 (64..96) takes 64, a whole window after 0, and 74, a whole window after 10.
     let (mut rig, taken) = pusher(2, vec![0, 10]);
     for start in [0, 32, 64] {
-        rig.run(Samples::new(32), block_at(start)).unwrap();
+        rig.run(Samples::new(32), output_frame_at(start)).unwrap();
     }
     assert_eq!(
         *taken.lock().unwrap(),
@@ -95,7 +95,7 @@ fn the_window_slides_across_blocks_and_counts_by_frame() {
 #[test]
 fn a_rate_of_zero_refuses_every_event() {
     let (mut rig, taken) = pusher(0, vec![0, 5]);
-    rig.run(Samples::new(8), block_at(0)).unwrap();
+    rig.run(Samples::new(8), output_frame_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [false, false]);
     assert_eq!(rig.refused_events(), 2);
 }
@@ -104,8 +104,8 @@ fn a_rate_of_zero_refuses_every_event() {
 fn an_event_a_whole_window_after_the_oldest_is_taken_and_one_frame_less_is_not() {
     // Rate 1 in any 64 frames: 0 is taken, 63 refused; then 64 is taken and 127 refused.
     let (mut rig, taken) = pusher(1, vec![0, 63]);
-    rig.run(Samples::new(64), block_at(0)).unwrap();
-    rig.run(Samples::new(64), block_at(64)).unwrap();
+    rig.run(Samples::new(64), output_frame_at(0)).unwrap();
+    rig.run(Samples::new(64), output_frame_at(64)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [true, false, true, false]);
 }
 
@@ -146,7 +146,7 @@ fn the_events_an_in_place_port_holds_count_against_its_rate() {
             events.push(event_at(offset)).unwrap();
         }
     }
-    rig.run(Samples::new(64), block_at(0)).unwrap();
+    rig.run(Samples::new(64), output_frame_at(0)).unwrap();
     assert_eq!(*taken.lock().unwrap(), [true, false]);
     assert_eq!(
         rig.refused_events(),
@@ -172,9 +172,9 @@ fn a_second_io_over_one_table_does_not_count_the_stored_events_again() {
     let mut slots = vec![event_at(0); 3];
     let mut views = tutti_graph_node::PortViews::<f32>::new();
     views.push_event_in_place(&mut slots, &mut state).unwrap();
-    let first = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
+    let first = Io::new(&mut views, Samples::new(8), output_frame_at(0)).unwrap();
     let _ = first.block_frames();
-    let mut io = Io::new(&mut views, Samples::new(8), block_at(0)).unwrap();
+    let mut io = Io::new(&mut views, Samples::new(8), output_frame_at(0)).unwrap();
     let mut events = io.event_in_place(port);
     assert!(events.push(event_at(1)).is_ok());
     assert!(matches!(events.push(event_at(2)), Err(PushError::Full(_))));

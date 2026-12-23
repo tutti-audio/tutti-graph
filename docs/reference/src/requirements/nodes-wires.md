@@ -65,12 +65,12 @@ wires. It has no field for a gain, range, fade, mode, mix, smoothing, driver, de
 Its wires are one ordered set; a private index derives from it the sources of each input port in sum
 order and each node's successors and predecessors, and the edits change both together.
 
-*Test* (`spec`): `a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits`; fields are private (by construction).
+*Test* (`spec`): `a_topology_is_a_value_of_its_structure_not_of_the_order_of_its_edits`; fields are private (by construction).
 
 <a id="r14"></a>**R14.** A wire shall never close a cycle: `connect` refuses it at the call with `Cycle`, naming the wire, and leaves the
 `Topology` unchanged. A loop in a sound is two nodes around a carrier outside the graph ([R59](nodes-wires.md#r59)).
 
-*Test* (`spec`): `a_cycle_is_refused_and_the_spec_is_unchanged`; `a_wire_from_a_node_to_itself_is_a_cycle`;
+*Test* (`spec`): `a_cycle_is_refused_and_the_topology_is_unchanged`; `a_wire_from_a_node_to_itself_is_a_cycle`;
 `an_event_wire_closes_a_cycle_with_wires`.
 
 <a id="r16"></a>**R16.** The events of an event input port are ordered by `(offset, source)`, with sources in the order of [R12](nodes-wires.md#r12): events at
@@ -99,4 +99,4 @@ construction and no `Topology::check` exists. A deserializer replays the edits. 
 the new wire's target for its source, `O(V + E)`, over the wires ordered by `(from, to)`; a refusal is at the call
 that caused it.
 
-*Test* (`spec`): `a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits`; `the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone`.
+*Test* (`spec`): `a_topology_is_a_value_of_its_structure_not_of_the_order_of_its_edits`; `the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone`.

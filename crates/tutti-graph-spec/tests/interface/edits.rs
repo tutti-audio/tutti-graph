@@ -13,7 +13,7 @@ fn key(n: u64) -> NodeKey {
 
 /// A graph of `count` pass-through stereo nodes keyed `0..count`, unwired.
 fn nodes(count: u64) -> (Topology, AudioInput, AudioOutput) {
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     let (_, input, output) = pass_through(ChannelMap::STEREO);
     for n in 0..count {
         topology
@@ -170,7 +170,7 @@ fn only_equal_channel_maps_join() {
     ];
     for (i, from) in maps.iter().enumerate() {
         for (j, to) in maps.iter().enumerate() {
-            let mut topology = crate::fixture::new_graph();
+            let mut topology = Topology::new();
             let (a, _, a_out) = pass_through(*from);
             let (b, b_in, _) = pass_through(*to);
             topology.add_node(key(1), a).unwrap();
@@ -211,7 +211,7 @@ fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
     let o1 = d.audio_output(ChannelMap::STEREO);
     let i0 = d.audio_input(ChannelMap::STEREO);
     let i1 = d.audio_input(ChannelMap::STEREO);
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(key(1), d.clone()).unwrap();
     topology.add_node(key(2), d).unwrap();
     let first = wire(1, o0, 2, i0);
@@ -226,7 +226,7 @@ fn a_duplicate_wire_is_refused_and_a_second_wire_between_other_ports_is_not() {
 }
 
 #[test]
-fn a_cycle_is_refused_and_the_spec_is_unchanged() {
+fn a_cycle_is_refused_and_the_topology_is_unchanged() {
     for length in [1_u64, 2, 3, 50] {
         let (mut topology, input, output) = nodes(length);
         for n in 0..length - 1 {
@@ -258,7 +258,7 @@ fn an_event_wire_closes_a_cycle_with_wires() {
     let output = d.audio_output(ChannelMap::MONO);
     let e_in = d.event_input();
     let e_out = d.event_output(FixedRate::new(4).unwrap());
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(key(1), d.clone()).unwrap();
     topology.add_node(key(2), d).unwrap();
     topology.connect(wire(1, output, 2, input)).unwrap();
@@ -384,7 +384,7 @@ fn removing_an_output_removes_its_wires() {
 #[test]
 fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
     for order in [[10, 9, 100], [100, 10, 9], [9, 100, 10]] {
-        let mut topology = crate::fixture::new_graph();
+        let mut topology = Topology::new();
         for n in order {
             topology
                 .add_node(key(n), pass_through(ChannelMap::MONO).0)
@@ -398,10 +398,10 @@ fn the_order_of_keys_is_numeric_whatever_the_order_of_adds() {
 }
 
 #[test]
-fn a_spec_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
+fn a_topology_is_a_value_of_its_structure_not_of_the_order_of_its_edits() {
     let (_, input, output) = nodes(0);
     let build = |order: &[usize]| {
-        let mut topology = crate::fixture::new_graph();
+        let mut topology = Topology::new();
         for n in 0..3 {
             topology
                 .add_node(key(n), pass_through(ChannelMap::STEREO).0)
@@ -438,8 +438,8 @@ fn event_source(capacity: u32) -> (Declaration, tutti_graph_node::EventOutput) {
 }
 
 #[test]
-fn a_sum_of_event_wires_past_the_capacity_of_one_output_is_accepted() {
-    let mut topology = crate::fixture::new_graph();
+fn a_sum_of_event_wires_past_the_rate_of_one_output_is_accepted() {
+    let mut topology = Topology::new();
     let mut d = Declaration::new();
     let first = d.event_input();
     let second = d.event_input();
@@ -486,7 +486,7 @@ fn parallel() -> (
 #[test]
 fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(key(1), declaration.clone()).unwrap();
     topology.add_node(key(2), declaration).unwrap();
     let audio =
@@ -516,7 +516,7 @@ fn the_reverse_wire_stays_a_cycle_until_the_last_of_the_parallel_wires_is_gone()
 #[test]
 fn removing_a_node_drops_every_parallel_wire_to_it_at_once() {
     let (declaration, input, [first, second], event_input, event_output) = parallel();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(key(1), declaration.clone()).unwrap();
     topology.add_node(key(2), declaration.clone()).unwrap();
     for out in [first, second] {
@@ -573,7 +573,7 @@ fn ports_and_wires_print_for_a_reader_and_so_do_the_errors_that_name_them() {
 #[test]
 fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_order_of_connects() {
     let (declaration, input, [first, second], _, _) = parallel();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     for n in [5, 1, 9, 3] {
         topology.add_node(key(n), declaration.clone()).unwrap();
     }
@@ -613,7 +613,7 @@ fn the_wires_into_a_port_come_in_the_order_of_their_source_ports_whatever_the_or
 #[test]
 fn the_event_wires_into_a_port_come_in_the_order_of_their_source_ports() {
     let (declaration, _, _, event_input, event_output) = parallel();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     for n in 0..4 {
         topology.add_node(key(n), declaration.clone()).unwrap();
     }
@@ -664,7 +664,7 @@ fn node_keys_merge_the_nodes_and_the_outputs_in_key_order() {
         topology.node_keys().map(NodeKey::get).collect::<Vec<_>>(),
         [5, 10, 30, 40]
     );
-    assert_eq!(crate::fixture::new_graph().node_keys().count(), 0);
+    assert_eq!(Topology::new().node_keys().count(), 0);
 }
 
 #[test]

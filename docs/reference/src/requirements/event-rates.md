@@ -9,7 +9,7 @@ and line from these rates. The verifier shall derive them again by its own pass,
 graph's, and hold the sizes of the draft to them.
 
 *Test* (`spec`): `rates_follow_the_wires_through_sums_chains_and_in_place_ports`; `a_weighted_pair_of_inputs_matches_its_hand_figure_through_propagation`;
-`a_sum_of_event_wires_past_the_capacity_of_one_output_is_accepted`; (`spec` verify): `an_event_output_of_the_wrong_capacity_is_refused`;
+`a_sum_of_event_wires_past_the_rate_of_one_output_is_accepted`; (`spec` verify): `an_event_output_of_the_wrong_rate_is_refused`;
 `a_sum_of_events_holds_the_sum_of_its_inputs`; (`node`): `a_relative_rate_is_its_constant_plus_each_factor_times_the_rate_of_its_input`;
 `the_rate_of_an_output_is_computed_from_the_rates_of_the_ports_it_names`;
 `a_rate_that_names_a_port_the_node_lacks_is_refused_by_the_check_by_name`; `a_rate_that_names_one_port_twice_is_refused_by_the_check_by_name`;

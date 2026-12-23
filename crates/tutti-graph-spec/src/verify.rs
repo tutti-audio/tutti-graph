@@ -41,12 +41,12 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         audio_lines: derived.audio_lines,
         event_lines: derived.event_lines,
-        event_rates: by_node(&derived.source_rates),
+        event_rates: group_by_node(&derived.source_rates),
     })
 }
 
 /// `rates` grouped by node, each node's sources in port order.
-fn by_node(
+fn group_by_node(
     rates: &BTreeMap<Port<EventSource>, Rate>,
 ) -> BTreeMap<NodeKey, Vec<(EventSource, Rate)>> {
     let mut grouped: BTreeMap<NodeKey, Vec<(EventSource, Rate)>> = BTreeMap::new();
@@ -145,7 +145,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn sums(dataflow: &Dataflow) -> &BTreeMap<Self::Sink, OperationId>;
     fn copies(dataflow: &Dataflow) -> &BTreeMap<ValueId<Self>, OperationId>;
     fn lines(derived: &GraphFacts) -> &DelayLines<Self>;
-    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>>;
+    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>>;
     /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
     /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
     /// draining one, since it delivers only that wire's events.
@@ -178,14 +178,14 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn silence(declaration: &tutti_graph_node::Declaration, sink: Self::SinkEnd) -> Self::Silence;
 
     /// The size of `value` in units, or 0 for a value the program does not have.
-    fn size(draft: &Draft, value: ValueId<Self>) -> u64 {
+    fn value_size(draft: &Draft, value: ValueId<Self>) -> u64 {
         Self::sizes(draft).get(value).map_or(0, Self::units)
     }
 
     /// The size of what `input` reads, in units.
     fn input_size(draft: &Draft, input: Input<Self>) -> u64 {
         match input {
-            Input::Value(value) => Self::size(draft, value),
+            Input::Value(value) => Self::value_size(draft, value),
             Input::Silence(silence) => Self::silence_units(silence),
         }
     }
@@ -223,7 +223,7 @@ impl PerSignal for AudioSignal {
     fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
         &derived.audio_lines
     }
-    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
+    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
         &derived.audio_delays
     }
     fn delay_size(derived: &GraphFacts, key: DelayKey<Self>) -> u64 {
@@ -281,7 +281,7 @@ impl PerSignal for EventSignal {
     fn lines(derived: &GraphFacts) -> &DelayLines<Self> {
         &derived.event_lines
     }
-    fn needed(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
+    fn needed_delays(derived: &GraphFacts) -> &std::collections::BTreeSet<DelayKey<Self>> {
         &derived.event_delays
     }
     fn delay_size(
@@ -316,7 +316,7 @@ impl PerSignal for EventSignal {
         derived: &GraphFacts,
         sink: Port<EventSink>,
     ) -> Vec<DelayKey<Self>> {
-        derive::delivering(topology, &derived.lifetimes)
+        derive::delivering_wires(topology, &derived.lifetimes)
             .filter(|wire| wire.sink() == sink)
             .map(|wire| DelayKey {
                 line: wire.source(),

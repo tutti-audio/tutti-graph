@@ -5,10 +5,10 @@
 //! deterministic function of its input values and feeds the line of each output port that has one,
 //! `Sum` wraps-adds, a delay is a function of its line's cell and its length. It runs the tasks in every order
 //! the task graph allows (every linear extension, for a graph this small) over an arena that starts as
-//! garbage, and compares what every operation read and what the outputs hold with the serial run, which
+//! garbage, and compares what every operation read and what the outputs hold with a serial execution, which
 //! gives every value a place of its own.
 
-use crate::fixture::{diamond, edit_stages, operations_of, set_stages};
+use crate::fixture::{diamond, edit_stages, set_stages, stages_of};
 use std::collections::BTreeMap;
 use tutti_graph_node::{AudioSource, PortIndex};
 use tutti_graph_spec::{
@@ -198,7 +198,7 @@ fn linear_extensions(draft: &Draft, limit: usize) -> Vec<Order> {
 }
 
 /// Every value in a cell range of its own, every line starting at zero, the tasks in the first order.
-fn serial(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
+fn serial_trace(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
     let mut start = 0;
     let range: Vec<(usize, usize)> = draft
         .program
@@ -226,7 +226,7 @@ fn serial(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
 }
 
 /// Values in the draft's arena, garbage in every cell and every line, the tasks in `order`.
-fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
+fn shared_arena_trace(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trace {
     let mut memory = Memory {
         cells: (0..draft.storage.audio.len as u64)
             .map(|i| mix(0xDEAD, i))
@@ -261,7 +261,7 @@ fn shared(draft: &Draft, lines: &DelayLines<AudioSignal>, order: &Order) -> Trac
 }
 
 /// The audio delay lines of the graph, which the plan derives: the same for every mutant of `draft`.
-fn lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<AudioSignal> {
+fn audio_lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<AudioSignal> {
     Plan::verify(topology, &tutti_graph_spec::Lifetimes::new(), draft.clone())
         .unwrap()
         .audio_lines()
@@ -269,12 +269,12 @@ fn lines_of(topology: &tutti_graph_spec::Topology, draft: &Draft) -> DelayLines<
 }
 
 /// Whether the shared-arena simulation gives the serial result under every order the task graph allows.
-fn agrees(draft: &Draft, lines: &DelayLines<AudioSignal>) -> bool {
+fn agrees_with_serial(draft: &Draft, lines: &DelayLines<AudioSignal>) -> bool {
     let orders = linear_extensions(draft, 500);
-    let expected = serial(draft, lines, &orders[0]);
+    let expected = serial_trace(draft, lines, &orders[0]);
     orders
         .iter()
-        .all(|order| shared(draft, lines, order) == expected)
+        .all(|order| shared_arena_trace(draft, lines, order) == expected)
 }
 
 fn mutate(draft: &mut Draft, rng: &mut Rng) {
@@ -285,14 +285,14 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
         }
         1 => {
             // Move a task to another place in the order of execution, across a stage boundary or not.
-            let mut tasks: Vec<_> = operations_of(draft).into_iter().flatten().collect();
+            let mut tasks: Vec<_> = stages_of(draft).into_iter().flatten().collect();
             let from = rng.below(tasks.len());
             let task = tasks.remove(from);
             tasks.insert(rng.below(tasks.len() + 1), task);
             set_stages(draft, tasks.into_iter().map(|task| vec![task]).collect());
             // Each task alone in its stage: a serial program, then re-cut below by another mutation.
             let mut left = draft.tasks.len();
-            let mut flat: Vec<_> = operations_of(draft).into_iter().flatten().collect();
+            let mut flat: Vec<_> = stages_of(draft).into_iter().flatten().collect();
             let mut cut = Vec::new();
             while left > 0 {
                 let len = 1 + rng.below(left);
@@ -310,7 +310,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
         }),
         _ => {
             // Cut the tasks into other stages: random stage lengths with the same total.
-            let mut flat: Vec<_> = operations_of(draft).into_iter().flatten().collect();
+            let mut flat: Vec<_> = stages_of(draft).into_iter().flatten().collect();
             let mut left = flat.len();
             let mut cut = Vec::new();
             while left > 0 {
@@ -326,7 +326,7 @@ fn mutate(draft: &mut Draft, rng: &mut Rng) {
 #[test]
 fn what_verify_accepts_simulates_like_the_serial_order() {
     let (topology, base) = diamond();
-    let lines = lines_of(&topology, &base);
+    let lines = audio_lines_of(&topology, &base);
     let mut rng = Rng(0x7_7357);
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..4000 {
@@ -342,7 +342,7 @@ fn what_verify_accepts_simulates_like_the_serial_order() {
             Ok(_) => {
                 accepted += 1;
                 assert!(
-                    agrees(&draft, &lines),
+                    agrees_with_serial(&draft, &lines),
                     "verify accepted a draft the simulator disagrees with: {draft:#?}"
                 );
             }
@@ -358,7 +358,7 @@ fn what_verify_accepts_simulates_like_the_serial_order() {
 fn the_simulator_sees_a_clobber() {
     // a1 and a2 are written by two tasks no edge orders; in one execution, whichever writes second wins.
     let (topology, mut draft) = diamond();
-    let lines = lines_of(&topology, &draft);
+    let lines = audio_lines_of(&topology, &draft);
     draft.storage.audio.offsets[2] = draft.storage.audio.offsets[1];
     assert!(
         Plan::verify(
@@ -368,14 +368,14 @@ fn the_simulator_sees_a_clobber() {
         )
         .is_err()
     );
-    assert!(!agrees(&draft, &lines));
+    assert!(!agrees_with_serial(&draft, &lines));
 }
 
 #[test]
 fn the_simulator_sees_a_delay_that_runs_before_its_line_is_fed() {
     // The delay on the line of A moves into the task of S, before A's `NodeCall` feeds the line.
     let (topology, mut draft) = diamond();
-    let lines = lines_of(&topology, &draft);
+    let lines = audio_lines_of(&topology, &draft);
     edit_stages(&mut draft, |stages| {
         let delay = stages[2][0].1.remove(0);
         stages[0][0].1.push(delay);
@@ -388,5 +388,5 @@ fn the_simulator_sees_a_delay_that_runs_before_its_line_is_fed() {
         )
         .is_err()
     );
-    assert!(!agrees(&draft, &lines));
+    assert!(!agrees_with_serial(&draft, &lines));
 }

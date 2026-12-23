@@ -5,7 +5,7 @@
 //! changes both in place (audio `a0 -> a1` at one offset, events `e0 -> e1`, adding 2), and the
 //! output reads `a1`.
 
-use crate::fixture::{any_audio, audio_value, event_value, layered};
+use crate::fixture::{any_audio, audio_value, event_value, layered_task_graph};
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioInPlace, AudioOutput, AudioSource, Declaration, EventInPlace, EventOutput, FixedRate,
@@ -30,7 +30,7 @@ fn source() -> (Declaration, AudioOutput, EventOutput) {
 }
 
 /// A node with one in-place stereo port and one in-place event port that adds 2 events.
-fn changer() -> (Declaration, AudioInPlace, EventInPlace) {
+fn in_place_node() -> (Declaration, AudioInPlace, EventInPlace) {
     let mut d = Declaration::new();
     let audio = d.audio_in_place(ChannelMap::STEREO);
     let events = d.event_in_place(FixedRate::new(2).unwrap());
@@ -39,7 +39,7 @@ fn changer() -> (Declaration, AudioInPlace, EventInPlace) {
 
 fn chain_graph() -> Topology {
     let (s, s_audio, s_events) = source();
-    let (n, n_audio, n_events) = changer();
+    let (n, n_audio, n_events) = in_place_node();
     let mut topology = Topology::new();
     topology.add_node(S, s).unwrap();
     topology.add_node(N, n).unwrap();
@@ -84,7 +84,7 @@ fn chain() -> (Topology, Draft) {
         PortValues::new([], [], [in_place(0, 1)]),
         PortValues::new([], [], [in_place(0, 1)]),
     );
-    let tasks = layered(vec![vec![Task::new(S, [s])], vec![Task::new(N, [n])]]);
+    let tasks = layered_task_graph(vec![vec![Task::new(S, [s])], vec![Task::new(N, [n])]]);
     let program = Program::new(
         ValueSizes::new([ChannelCount::STEREO; 2]),
         ValueSizes::new([Rate::new(4), Rate::new(6)]),
@@ -113,7 +113,7 @@ fn operation_id_of(draft: &Draft, node: NodeKey, index: usize) -> OperationId {
 }
 
 /// Edits the operations of the task headed by `node`.
-fn edit(draft: &mut Draft, node: NodeKey, change: impl FnOnce(&mut Vec<Operation>)) {
+fn edit_task(draft: &mut Draft, node: NodeKey, change: impl FnOnce(&mut Vec<Operation>)) {
     let mut change = Some(change);
     draft.tasks = crate::fixture::rebuild(&draft.tasks, |_, mut task, priority| {
         if task.head == node {
@@ -137,7 +137,7 @@ fn node_call_mut(list: &mut [Operation]) -> &mut NodeCall {
 #[test]
 fn a_wire_runs_into_and_out_of_an_in_place_port() {
     let topology = chain_graph();
-    let (_, n_audio, n_events) = changer();
+    let (_, n_audio, n_events) = in_place_node();
     let sources: Vec<_> = topology.audio_sources(Port::new(N, n_audio)).collect();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].node, S);
@@ -160,7 +160,7 @@ fn a_wire_runs_into_and_out_of_an_in_place_port() {
 #[test]
 fn a_wire_from_an_in_place_port_to_itself_is_a_cycle_and_its_map_must_match() {
     let mut topology = chain_graph();
-    let (_, n_audio, n_events) = changer();
+    let (_, n_audio, n_events) = in_place_node();
     let back = Wire::audio(Port::new(N, n_audio), Port::new(N, n_audio));
     assert_eq!(topology.connect(back), Err(EditError::Cycle(back)));
     let events_back = Wire::event(Port::new(N, n_events), Port::new(N, n_events));
@@ -277,9 +277,9 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         let n = draft.tasks.task_list()[1].clone();
         let t_task = Task::new(t_key, [t_op]);
         draft.tasks = if before_n {
-            layered(vec![vec![s], vec![t_task], vec![n]])
+            layered_task_graph(vec![vec![s], vec![t_task], vec![n]])
         } else {
-            layered(vec![vec![s], vec![n, t_task]])
+            layered_task_graph(vec![vec![s], vec![n, t_task]])
         };
         draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
         draft.storage.audio = ValueLayout::new(4, [0, 0, 2]);
@@ -309,7 +309,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     let mut copied = with_t(&draft, false);
     copied.program.audio = ValueSizes::new([ChannelCount::STEREO; 4]);
     copied.storage.audio = ValueLayout::new(6, [0, 4, 2, 4]);
-    edit(&mut copied, N, |list| {
+    edit_task(&mut copied, N, |list| {
         node_call_mut(list).audio.in_place = [in_place(3, 1)].into();
         list.insert(
             0,
@@ -324,7 +324,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
 
 #[test]
 fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
-    let (n, _, _) = changer();
+    let (n, _, _) = in_place_node();
     let mut topology = Topology::new();
     topology.add_node(N, n).unwrap();
     let n_op = node_call(
@@ -351,7 +351,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
                 ValueSizes::new([Rate::ZERO, Rate::new(2)]),
                 [],
             ),
-            layered(vec![vec![Task::new(N, list)]]),
+            layered_task_graph(vec![vec![Task::new(N, list)]]),
             Storage::new(ValueLayout::new(2, [0, 0]), ValueLayout::new(2, [0, 0])),
         )
     };
@@ -388,7 +388,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     let mut wrong = draft(copies.to_vec(), ChannelCount::STEREO);
     wrong.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
     wrong.storage.audio = ValueLayout::new(4, [0, 0, 2]);
-    edit(&mut wrong, N, |list| {
+    edit_task(&mut wrong, N, |list| {
         list.insert(
             0,
             Operation::CopyAudio(ValueCopy {
@@ -424,7 +424,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
     let (topology, mut draft) = chain();
     draft.program.audio = ValueSizes::new([ChannelCount::STEREO; 3]);
     draft.storage.audio = ValueLayout::new(4, [0, 0, 2]);
-    edit(&mut draft, N, |list| {
+    edit_task(&mut draft, N, |list| {
         list.push(Operation::CopyAudio(ValueCopy {
             input: Input::Value(audio_value(1)),
             output: audio_value(2),
@@ -449,7 +449,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
 fn an_in_place_input_that_feeds_a_line_is_refused() {
     let (l_key, m_key) = (NodeKey::new(4), NodeKey::new(5));
     let (s, s_audio, _) = source();
-    let (n, n_audio, _) = changer();
+    let (n, n_audio, _) = in_place_node();
     let mut l = Declaration::new();
     l.set_latency(Latency::new(Samples::new(64)).unwrap());
     let l_in = l.audio_input(ChannelMap::STEREO);
@@ -480,7 +480,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     // Values: a0 S, a1 L, a2 N's output, a3 and a4 the delays on the lines of S and N, a5 the sum into
     // M (of S, N and L, in key order), a6 the copy N changes. N's chain a6 -> a2 is at offset 10. N's event port has no wire: it
     // changes e1, a copy of silence, into e2.
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![Task::new(
             S,
             [node_call(
@@ -557,7 +557,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     );
     // S's events have no wire and no reader; its event output still has a value.
     let mut draft = draft;
-    edit(&mut draft, S, |list| {
+    edit_task(&mut draft, S, |list| {
         node_call_mut(list).events = PortValues::new([], [event_value(0)], [])
     });
     Plan::verify(
@@ -568,7 +568,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     .unwrap();
     // Changing a0 itself in place would change what S's line holds.
     let mut direct = draft.clone();
-    edit(&mut direct, N, |list| {
+    edit_task(&mut direct, N, |list| {
         node_call_mut(list).audio.in_place = [in_place(0, 2)].into()
     });
     assert_eq!(
@@ -618,7 +618,7 @@ fn in_place_beside_a_source(added: u32) -> (Topology, Draft) {
             ValueSizes::new([Rate::new(4), Rate::ZERO, Rate::new(u64::from(added))]),
             [],
         ),
-        layered(vec![vec![Task::new(S, [s_op]), Task::new(z_key, z_ops)]]),
+        layered_task_graph(vec![vec![Task::new(S, [s_op]), Task::new(z_key, z_ops)]]),
         Storage::new(ValueLayout::new(2, [0]), ValueLayout::new(4, [0, 0, 0])),
     );
     (topology, draft)

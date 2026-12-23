@@ -24,7 +24,7 @@ workspace = true
 testing = ["dep:tutti-rt-panic"]
 
 [dependencies]
-# `Samples`, `Frame`, `Latency` and `SampleRate`, and `#[derive(Unit)]` of `EventCapacity`.
+# `Samples`, `Frame`, `Latency` and `SampleRate`, and `#[derive(Unit)]` of `FixedRate`.
 tutti-units.workspace = true
 # `ChannelMap`, `MaxBlock`, `Planes`, `PlanesMut`, `Block` and `Float`: the widths of the ports and the views of one call.
 tutti-buffers.workspace = true
@@ -32,7 +32,7 @@ tutti-buffers.workspace = true
 tutti-events.workspace = true
 # `Ump`, the payload of every event of a node.
 tutti-ump.workspace = true
-# A kept set of ports: an `ArrayVec` of at most `MAX_PORTS`.
+# A kept set of ports: an `ArrayVec` of at most `MAX_PORTS_PER_KIND`.
 arrayvec.workspace = true
 # The `Error` derive of the crate's errors.
 thiserror.workspace = true
@@ -40,7 +40,7 @@ thiserror.workspace = true
 tutti-rt-panic = { workspace = true, optional = true }
 
 [dev-dependencies]
-# `check_range_contract`, the check of `EventCapacity`.
+# `check_range_contract`, the check of `FixedRate`.
 tutti-test-support.workspace = true
 # The allocation gate of the audio half: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true

@@ -62,8 +62,8 @@ impl Walk {
             add_source_rates(topology, lifetimes, node, &mut source_rates);
             let after = arrival_after(arrival[&node], latency[&node]);
             for &target in targets.get(&node).into_iter().flatten() {
-                let at = arrival.entry(target).or_default();
-                *at = (*at).max(after);
+                let latest = arrival.entry(target).or_default();
+                *latest = (*latest).max(after);
                 let count = waiting.entry(target).or_default();
                 *count -= 1;
                 if *count == 0 {
@@ -131,7 +131,7 @@ impl GraphFacts {
                 }
             };
         }
-        for wire in delivering(topology, &self.lifetimes) {
+        for wire in delivering_wires(topology, &self.lifetimes) {
             self.event_delays.insert(DelayKey {
                 line: wire.source(),
                 length: wire.length().get(),
@@ -255,7 +255,7 @@ fn add_source_rates(
 
 /// The draining wires of `lifetimes` that deliver events: those with a line, into a sink the graph
 /// has. A wire with no line delivers nothing more; it only counts its rate.
-pub(super) fn delivering<'a>(
+pub(super) fn delivering_wires<'a>(
     topology: &'a Topology,
     lifetimes: &'a Lifetimes,
 ) -> impl Iterator<Item = &'a DrainingWire> + 'a {

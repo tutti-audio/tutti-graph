@@ -494,7 +494,7 @@ impl Processor<f32> for Waking {
     }
 }
 
-fn waking(
+fn waking_rig(
     panics: bool,
 ) -> (
     NodeRig<f32>,
@@ -517,7 +517,7 @@ fn waking(
 
 #[test]
 fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
-    let (mut rig, out, wakes) = waking(false);
+    let (mut rig, out, wakes) = waking_rig(false);
     let run = |rig: &mut NodeRig<f32>| {
         rig.run(Samples::new(4), output_frame_zero()).unwrap();
         (rig.is_skipped(), rig.audio_output(out).plane(0)[0])
@@ -530,7 +530,7 @@ fn the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not() {
 
 #[test]
 fn a_panic_in_wakes_fuses_the_node_in_the_rig() {
-    let (mut rig, out, _) = waking(true);
+    let (mut rig, out, _) = waking_rig(true);
     rig.run(Samples::new(4), output_frame_zero()).unwrap();
     for _ in 0..2 {
         rig.run(Samples::new(4), output_frame_zero()).unwrap();

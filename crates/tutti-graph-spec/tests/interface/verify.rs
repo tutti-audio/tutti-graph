@@ -1,8 +1,8 @@
 //! The verifier over plans built by hand: one accepted draft and one seeded break for each check, V1 to V5.
 
 use crate::fixture::{
-    A, B, M, O1, O2, O4, OUT, S, any_audio, any_event, audio_value, budget_draft, diamond,
-    diamond_graph, edit_stages, event_value, layered, operations_of, outputs, refuse,
+    A, B, M, O1, O2, O4, OUT, S, any_audio, any_event, audio_value, diamond, diamond_graph,
+    edit_stages, event_value, layered_task_graph, long_wait_draft, outputs, refuse, stages_of,
 };
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{FixedRate, PortKind, Rate};
@@ -16,7 +16,7 @@ use tutti_units::Samples;
 /// The id of the operation at `(stage, task, index)` of the stages of `draft`: the tasks are numbered stage by
 /// stage, as a layered task graph lists them.
 fn operation_id_in_stage(draft: &Draft, stage: u32, task: u32, index: usize) -> OperationId {
-    let layers = operations_of(draft);
+    let layers = stages_of(draft);
     let first: usize = layers[..stage as usize].iter().map(Vec::len).sum();
     let wanted = TaskId::new((first + task as usize) as u32);
     draft
@@ -108,12 +108,7 @@ fn an_empty_graph_has_the_empty_plan() {
         TaskGraph::default(),
         tutti_graph_spec::Storage::new(ValueLayout::new(0, []), ValueLayout::new(0, [])),
     );
-    Plan::verify(
-        &crate::fixture::new_graph(),
-        &tutti_graph_spec::Lifetimes::new(),
-        draft,
-    )
-    .unwrap();
+    Plan::verify(&Topology::new(), &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
 }
 
 // V2, order: a read after its write.
@@ -201,7 +196,7 @@ fn an_operation_that_reads_its_own_output_is_refused() {
 }
 
 #[test]
-fn a_delay_before_the_process_that_feeds_its_line_is_refused() {
+fn a_delay_before_the_node_call_that_feeds_its_line_is_refused() {
     // The delay on the line of A moves into the task of S, in the stage before A's `NodeCall`.
     let (topology, mut draft) = diamond();
     edit_stages(&mut draft, |stages| {
@@ -606,7 +601,7 @@ fn a_value_that_reaches_past_its_arena_is_refused() {
 }
 
 #[test]
-fn an_event_value_is_as_long_as_its_capacity() {
+fn an_event_value_is_as_long_as_its_rate() {
     let error = refuse(|draft| draft.storage.events.offsets[1] = 17);
     assert_eq!(
         error,
@@ -672,7 +667,7 @@ fn the_silence_width_is_the_widest_port_or_value_of_the_graph() {
 // V1, form: ids, writers and processes.
 
 #[test]
-fn a_node_with_no_process_operation_is_refused() {
+fn a_node_with_no_node_call_is_refused() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             stages[2][0].1.pop();
@@ -682,7 +677,7 @@ fn a_node_with_no_process_operation_is_refused() {
 }
 
 #[test]
-fn a_second_process_of_a_node_is_refused() {
+fn a_second_node_call_of_a_node_is_refused() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             let again = stages[1][1].1[0].clone();
@@ -791,7 +786,7 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
 }
 
 #[test]
-fn an_event_output_of_the_wrong_capacity_is_refused() {
+fn an_event_output_of_the_wrong_rate_is_refused() {
     let error = refuse(|draft| {
         let mut sizes: Vec<_> = draft.program.events.iter().collect();
         sizes[0] = Rate::new(8);
@@ -838,7 +833,7 @@ fn silence_of_the_wrong_width_is_refused() {
 }
 
 #[test]
-fn a_process_with_the_wrong_number_of_ports_is_refused() {
+fn a_node_call_with_the_wrong_number_of_ports_is_refused() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
             let Operation::Call(call) = &mut stages[1][0].1[0] else {
@@ -862,7 +857,7 @@ fn a_process_with_the_wrong_number_of_ports_is_refused() {
 }
 
 #[test]
-fn a_process_for_an_output_or_an_absent_key_is_refused() {
+fn a_node_call_for_an_output_or_an_absent_key_is_refused() {
     for node in [OUT, NodeKey::new(99)] {
         let error = refuse(|draft| {
             edit_stages(draft, |stages| {
@@ -929,7 +924,7 @@ fn an_output_that_reads_a_missing_value_is_refused() {
 }
 
 #[test]
-fn a_task_source_must_be_a_vertex_of_the_graph_and_have_one_task() {
+fn a_task_head_must_be_a_vertex_of_the_graph_and_have_one_task() {
     let error = refuse(|draft| edit_stages(draft, |stages| stages[1][0].0 = NodeKey::new(99)));
     assert!(
         matches!(error, VerifyError::UnknownTaskHead { node, .. } if node == NodeKey::new(99)),
@@ -953,7 +948,7 @@ fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
     };
     let mut d = tutti_graph_node::Declaration::new();
     let input = d.event_input();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source(8)).unwrap();
     topology.add_node(NodeKey::new(2), source(4)).unwrap();
     topology.add_node(NodeKey::new(3), d).unwrap();
@@ -984,7 +979,7 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
             tutti_graph_spec::PortValues::new(inputs, outputs.into_iter().map(event_value), []),
         ))
     };
-    let tasks = layered(vec![
+    let tasks = layered_task_graph(vec![
         vec![
             Task::new(NodeKey::new(1), [call(1, vec![0], vec![])]),
             Task::new(NodeKey::new(2), [call(2, vec![1], vec![])]),
@@ -1281,9 +1276,9 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
 #[test]
 fn a_delay_of_the_slack_of_ten_seconds_is_accepted_and_one_frame_more_is_past_its_line() {
     let budget = crate::fixture::LONG;
-    let (topology, draft) = budget_draft(budget);
+    let (topology, draft) = long_wait_draft(budget);
     Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
-    let (topology, draft) = budget_draft(budget + 1);
+    let (topology, draft) = long_wait_draft(budget + 1);
     assert!(
         matches!(Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(), VerifyError::DelayPastLine { length, line_length, .. } if length == Samples::new(budget + 1) && line_length == Samples::new(budget))
     );
@@ -1553,7 +1548,7 @@ fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
 }
 
 #[test]
-fn two_sums_of_one_port_are_refused_and_a_sum_of_a_port_with_one_wire_has_no_port_to_serve() {
+fn two_sums_of_one_port_are_refused_and_a_port_with_one_wire_takes_no_sum() {
     let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
         let first_port = match &stages[1][0].1[0] {
@@ -1720,7 +1715,7 @@ fn a_wide_sum_of_events_passes_the_form_check() {
 
 /// A node with one input and no output runs, and runs once: a draft with two operations for it is refused.
 #[test]
-fn a_node_with_no_outputs_has_exactly_one_process() {
+fn a_node_with_no_outputs_has_exactly_one_node_call() {
     let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
         let again = stages[1][0].1[2].clone();

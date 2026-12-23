@@ -174,13 +174,13 @@ impl Topology {
         };
         let mut arrival: BTreeMap<NodeKey, u64> = BTreeMap::new();
         for &node in self.topological_order() {
-            let at = self
+            let arrival_frames = self
                 .index
                 .predecessors(node)
                 .map(|source| crate::timing::arrival_after(arrival[&source], latency_of(source)))
                 .max()
                 .unwrap_or(0);
-            arrival.insert(node, at);
+            arrival.insert(node, arrival_frames);
         }
         let latency = self
             .nodes

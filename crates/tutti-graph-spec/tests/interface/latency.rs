@@ -48,7 +48,7 @@ fn link(topology: &mut Topology, from: u64, to: u64) -> Result<(), EditError> {
 
 /// A `Topology` of the nodes `1..=latencies.len()` with those latencies and the output `100`.
 fn nodes(latencies: &[usize]) -> Topology {
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     for (i, &frames) in latencies.iter().enumerate() {
         topology
             .add_node(key(i as u64 + 1), pass_through(frames))
@@ -128,7 +128,7 @@ fn an_event_wire_counts_in_the_arrival() {
     d.audio_output(ChannelMap::MONO);
     let [events_out] = events.event_outputs().indices().unwrap();
     let [events_in] = d.event_inputs().indices().unwrap();
-    let mut topology = crate::fixture::new_graph();
+    let mut topology = Topology::new();
     topology.add_node(key(1), events).unwrap();
     topology.add_node(key(2), d).unwrap();
     let out = topology.add_output(key(100), ChannelMap::MONO).unwrap();

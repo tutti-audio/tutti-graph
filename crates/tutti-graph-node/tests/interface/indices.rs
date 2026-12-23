@@ -21,7 +21,7 @@ fn output_frame_zero() -> OutputFrame {
 }
 
 /// A node with one port of each kind.
-fn narrow() -> Declaration {
+fn narrow_declaration() -> Declaration {
     let mut d = Declaration::new();
     d.audio_input(ChannelMap::MONO);
     d.audio_output(ChannelMap::MONO);
@@ -31,7 +31,7 @@ fn narrow() -> Declaration {
 }
 
 /// A node with two ports of each kind, whose second index is out of range for a node of one.
-fn wide() -> Declaration {
+fn wide_declaration() -> Declaration {
     let mut d = Declaration::new();
     for _ in 0..2 {
         d.audio_input(ChannelMap::MONO);
@@ -57,8 +57,8 @@ struct Stale {
     call: Call,
     input: AudioInput,
     output: AudioOutput,
-    event_inputs: EventInput,
-    event_outputs: EventOutput,
+    event_input: EventInput,
+    event_output: EventOutput,
     own_input: AudioInput,
     own_output: AudioOutput,
 }
@@ -77,8 +77,8 @@ impl<F: Float> Processor<F> for Stale {
             Call::GetMut => drop(io.audio().1.get_mut(self.output)),
             Call::BlockInput => drop(io.audio_block(self.input, self.own_output)),
             Call::BlockOutput => drop(io.audio_block(self.own_input, self.output)),
-            Call::EventsIn => drop(io.event_input(self.event_inputs)),
-            Call::EventsOut => drop(io.event_output(self.event_outputs)),
+            Call::EventsIn => drop(io.event_input(self.event_input)),
+            Call::EventsOut => drop(io.event_output(self.event_output)),
         }
     }
 }
@@ -97,12 +97,12 @@ impl<F: Float> Processor<F> for Constant {
 
 #[test]
 fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alone() {
-    let [_, input] = wide().audio_inputs().indices().unwrap();
-    let [_, output] = wide().audio_outputs().indices().unwrap();
-    let [_, event_inputs] = wide().event_inputs().indices().unwrap();
-    let [_, event_outputs] = wide().event_outputs().indices().unwrap();
-    let [own_input] = narrow().audio_inputs().indices().unwrap();
-    let [own_output] = narrow().audio_outputs().indices().unwrap();
+    let [_, input] = wide_declaration().audio_inputs().indices().unwrap();
+    let [_, output] = wide_declaration().audio_outputs().indices().unwrap();
+    let [_, event_input] = wide_declaration().event_inputs().indices().unwrap();
+    let [_, event_output] = wide_declaration().event_outputs().indices().unwrap();
+    let [own_input] = narrow_declaration().audio_inputs().indices().unwrap();
+    let [own_output] = narrow_declaration().audio_outputs().indices().unwrap();
     for call in [
         Call::Get,
         Call::GetMut,
@@ -115,16 +115,20 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
             call,
             input,
             output,
-            event_inputs,
-            event_outputs,
+            event_input,
+            event_output,
             own_input,
             own_output,
         };
-        let mut rig =
-            NodeRig::<f32>::new(narrow(), Box::new(stale), config(RenderMode::Realtime)).unwrap();
+        let mut rig = NodeRig::<f32>::new(
+            narrow_declaration(),
+            Box::new(stale),
+            config(RenderMode::Realtime),
+        )
+        .unwrap();
         // A bystander of the same shape renders its analytic figure every block.
         let mut bystander = NodeRig::<f32>::new(
-            narrow(),
+            narrow_declaration(),
             Box::new(Constant(0.25)),
             config(RenderMode::Realtime),
         )
@@ -150,7 +154,7 @@ fn an_out_of_range_index_panics_in_that_call_and_the_fuse_silences_the_node_alon
 #[test]
 fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
     // Node A's second output, named by an index of B's declaration, is A's own port 1.
-    let [_, second] = wide().audio_outputs().indices().unwrap();
+    let [_, second] = wide_declaration().audio_outputs().indices().unwrap();
     struct WritesSecond(AudioOutput);
     impl<F: Float> Processor<F> for WritesSecond {
         fn process(&mut self, io: &mut Io<'_, '_, F>) {
@@ -165,13 +169,13 @@ fn an_index_that_is_in_range_names_this_nodes_own_port_at_that_position() {
         }
     }
     let mut a = NodeRig::<f32>::new(
-        wide(),
+        wide_declaration(),
         Box::new(WritesSecond(second)),
         config(RenderMode::Realtime),
     )
     .unwrap();
     let mut b = NodeRig::<f32>::new(
-        wide(),
+        wide_declaration(),
         Box::new(Constant(7.0)),
         config(RenderMode::Realtime),
     )

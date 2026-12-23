@@ -40,7 +40,7 @@ fn public_fns(source: &str) -> BTreeMap<&str, BTreeSet<&str>> {
 }
 
 /// The public functions of the one `impl` block of `source` whose header is `header`.
-fn fns_of<'s>(source: &'s str, header: &str) -> BTreeSet<&'s str> {
+fn impl_public_fns<'s>(source: &'s str, header: &str) -> BTreeSet<&'s str> {
     public_fns(source)
         .into_iter()
         .find(|(h, _)| *h == header)
@@ -48,16 +48,16 @@ fn fns_of<'s>(source: &'s str, header: &str) -> BTreeSet<&'s str> {
         .1
 }
 
-fn set<const N: usize>(names: [&'static str; N]) -> BTreeSet<&'static str> {
+fn name_set<const N: usize>(names: [&'static str; N]) -> BTreeSet<&'static str> {
     names.into()
 }
 
 #[test]
 fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
-    let io = fns_of(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
+    let io = impl_public_fns(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
     assert_eq!(
         io,
-        set([
+        name_set([
             "new",
             "block_frames",
             "output_frame",
@@ -80,16 +80,16 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
 #[test]
 fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_the_renderer_need() {
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> AudioInputs<'_, 'b, F> {"),
-        set(["len", "is_empty", "get", "is_silent", "iter"])
+        impl_public_fns(IO, "impl<'b, F: Float> AudioInputs<'_, 'b, F> {"),
+        name_set(["len", "is_empty", "get", "is_silent", "iter"])
     );
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> AudioOutputs<'_, 'b, F> {"),
-        set(["len", "is_empty", "get_mut", "iter_mut"])
+        impl_public_fns(IO, "impl<'b, F: Float> AudioOutputs<'_, 'b, F> {"),
+        name_set(["len", "is_empty", "get_mut", "iter_mut"])
     );
     assert_eq!(
-        fns_of(IO, "impl<'b, F: Float> PortViews<'b, F> {"),
-        set([
+        impl_public_fns(IO, "impl<'b, F: Float> PortViews<'b, F> {"),
+        name_set([
             "new",
             "push_audio_input",
             "push_audio_output",
@@ -102,8 +102,8 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
         ])
     );
     assert_eq!(
-        fns_of(IO, "impl OutputFrame {"),
-        set(["new", "block_start", "frame"])
+        impl_public_fns(IO, "impl OutputFrame {"),
+        name_set(["new", "block_start", "frame"])
     );
 }
 

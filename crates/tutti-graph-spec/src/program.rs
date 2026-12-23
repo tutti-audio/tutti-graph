@@ -382,8 +382,8 @@ impl<K: SignalKind> DelayLines<K> {
     /// The line fed by `source`, or `None`.
     #[must_use]
     pub fn get(&self, source: K::LineSource) -> Option<&DelayLine<K>> {
-        let at = self.0.partition_point(|line| line.source < source);
-        self.0.get(at).filter(|line| line.source == source)
+        let position = self.0.partition_point(|line| line.source < source);
+        self.0.get(position).filter(|line| line.source == source)
     }
 
     /// The lines, ordered by source.

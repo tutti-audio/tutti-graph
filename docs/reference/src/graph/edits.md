@@ -34,7 +34,7 @@ no dying wire, no leaving node and no fade.
 <a id="r55"></a>**R55.** A refusal at a call shall leave the `Topology` equal as a value, no instance in flight changed and the running graph's
 output unchanged.
 
-*Test* (`spec`): `a_cycle_is_refused_and_the_spec_is_unchanged`; (`tutti-graph`):
+*Test* (`spec`): `a_cycle_is_refused_and_the_topology_is_unchanged`; (`tutti-graph`):
 `a_refused_edit_leaves_the_graph_and_nothing_to_commit`.
 
 <a id="r76"></a>**R76.** All edits made between two commits shall take effect together at one block boundary: every edit changes the
