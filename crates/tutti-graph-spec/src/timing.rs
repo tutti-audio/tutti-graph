@@ -13,12 +13,6 @@ pub(crate) const fn arrival_after(arrival: u64, latency: Latency) -> u64 {
     arrival + latency.get().get() as u64
 }
 
-/// A count of frames as a length, stopping at the largest `usize` on a target whose `usize` is
-/// narrower than `u64`.
-pub(crate) fn frames_to_samples(frames: u64) -> Samples {
-    Samples::new(usize::try_from(frames).unwrap_or(usize::MAX))
-}
-
 /// Where a graph may need a delay: on a wire, or before an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Site {
@@ -57,20 +51,20 @@ impl Timing {
     pub fn arrival(&self, node: NodeKey) -> Option<Arrival> {
         self.arrival
             .get(&node)
-            .map(|&frames| Arrival::new(frames_to_samples(frames)))
+            .map(|&frames| Arrival::new(Samples::saturating_from(frames)))
     }
 
     /// The arrival of every node and output, in key order.
     pub fn arrivals(&self) -> impl ExactSizeIterator<Item = (NodeKey, Arrival)> + '_ {
         self.arrival
             .iter()
-            .map(|(&node, &frames)| (node, Arrival::new(frames_to_samples(frames))))
+            .map(|(&node, &frames)| (node, Arrival::new(Samples::saturating_from(frames))))
     }
 
     /// The largest arrival of an output: when every output lines up. Zero with no output.
     #[must_use]
     pub fn alignment(&self) -> Alignment {
-        Alignment::new(frames_to_samples(self.alignment))
+        Alignment::new(Samples::saturating_from(self.alignment))
     }
 
     /// The delay `site` needs, or `None` if it names a node the graph lacks.
@@ -88,6 +82,6 @@ impl Timing {
             }
             Site::Output(output) => self.alignment.saturating_sub(*self.arrival.get(&output)?),
         };
-        Some(frames_to_samples(frames))
+        Some(Samples::saturating_from(frames))
     }
 }

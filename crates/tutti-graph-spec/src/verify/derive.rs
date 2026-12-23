@@ -5,7 +5,7 @@ use super::DelayKey;
 use crate::lifetime::{DrainingWire, Lifetimes};
 use crate::program::{DelayLine, DelayLines};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
-use crate::timing::{arrival_after, frames_to_samples};
+use crate::timing::arrival_after;
 use crate::topology::Topology;
 use crate::topology::ends;
 use crate::wire::{NodeKey, Port, Wire};
@@ -210,16 +210,16 @@ impl GraphFacts {
         let (source, target) = wire.endpoints();
         let arrival = &self.walk.arrival;
         let after = arrival_after(arrival[&source], self.walk.latency[&source]);
-        frames_to_samples(arrival[&target].saturating_sub(after)).get()
+        Samples::saturating_from(arrival[&target].saturating_sub(after)).get()
     }
 
     /// The delay the output `output` needs, in frames.
     pub(super) fn output_slack(&self, output: NodeKey) -> usize {
-        frames_to_samples(self.alignment.saturating_sub(self.walk.arrival[&output])).get()
+        Samples::saturating_from(self.alignment.saturating_sub(self.walk.arrival[&output])).get()
     }
 
     pub(super) fn alignment(&self) -> Alignment {
-        Alignment::new(frames_to_samples(self.alignment))
+        Alignment::new(Samples::saturating_from(self.alignment))
     }
 
     /// The rate of each event source the walk reached.
@@ -231,7 +231,7 @@ impl GraphFacts {
         self.walk
             .arrival
             .iter()
-            .map(|(&node, &frames)| (node, Arrival::new(frames_to_samples(frames))))
+            .map(|(&node, &frames)| (node, Arrival::new(Samples::saturating_from(frames))))
             .collect()
     }
 }

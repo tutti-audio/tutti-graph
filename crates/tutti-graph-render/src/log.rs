@@ -54,13 +54,6 @@ impl LogDrain {
     /// The records lost so far, summed over the participants: cumulative, never reset on read.
     #[must_use]
     pub fn lost(&self) -> Lost {
-        self.receivers
-            .iter()
-            .map(Receiver::lost)
-            .fold(Lost::default(), |sum, lost| Lost {
-                batch_full: sum.batch_full.saturating_add(lost.batch_full),
-                ring_full: sum.ring_full.saturating_add(lost.ring_full),
-                too_long: sum.too_long.saturating_add(lost.too_long),
-            })
+        self.receivers.iter().map(Receiver::lost).sum()
     }
 }

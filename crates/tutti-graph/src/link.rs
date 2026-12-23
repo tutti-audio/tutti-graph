@@ -86,7 +86,7 @@ impl<F: Float> Link<F> {
         topology: &Topology,
         add_of: impl Fn(NodeKey) -> Option<u64>,
     ) -> (Generation, PendingWires) {
-        let generation = Generation::new(self.sent.generation.get().wrapping_add(1));
+        let generation = self.sent.generation.next();
         let pending = self.wires.prepare(
             topology,
             &add_of,

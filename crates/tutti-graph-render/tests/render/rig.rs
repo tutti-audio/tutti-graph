@@ -36,7 +36,7 @@ pub(crate) struct Rig {
     pub(crate) renderer: Renderer<f32>,
     pub(crate) control: Control<f32>,
     log: LogDrain,
-    generation: u32,
+    generation: Generation,
 }
 
 pub(crate) fn config() -> RenderConfig {
@@ -77,7 +77,7 @@ impl Rig {
             renderer,
             control,
             log,
-            generation: 0,
+            generation: Generation::new(0),
         }
     }
 
@@ -134,8 +134,8 @@ impl Rig {
 
     /// Compiles the topology with the wires `lifetimes` states and builds its instance, unsent.
     pub(crate) fn build(&mut self, lifetimes: &tutti_graph_spec::Lifetimes) -> Instance<f32> {
-        self.generation += 1;
-        let generation = Generation::new(self.generation);
+        self.generation = self.generation.next();
+        let generation = self.generation;
         let plan = compile(&self.topology, lifetimes, &Weights::default()).unwrap();
         Instance::new(
             plan,
