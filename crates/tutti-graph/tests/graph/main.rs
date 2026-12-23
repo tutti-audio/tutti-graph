@@ -1,11 +1,12 @@
 //! The graph's tests through the public API: commits, the memory, draining wires, the log, silence and idling, in-place
-//! ports, random graphs and the figures of whole graphs. The binary installs `AllocDisabler`, so an allocation or a
+//! ports, random graphs and the figures of whole graphs. The binary installs `AllocGate`, so an allocation or a
 //! free inside an `assert_no_alloc` closure aborts.
 
-use assert_no_alloc::AllocDisabler;
+#[path = "../../../tutti-graph-node/tests/support/alloc_gate.rs"]
+mod alloc_gate;
 
 #[global_allocator]
-static ALLOC: AllocDisabler = AllocDisabler;
+static ALLOC: alloc_gate::AllocGate = alloc_gate::AllocGate;
 
 mod commit;
 mod concurrent;

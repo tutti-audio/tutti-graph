@@ -42,7 +42,7 @@ tutti-rt-panic = { workspace = true, optional = true }
 [dev-dependencies]
 # `check_range_contract`, the check of `FixedRate`.
 tutti-test-support.workspace = true
-# The allocation gate of the audio half: the test binary installs `AllocDisabler`.
+# The allocation gate of the audio half: the test binary installs `AllocGate`, over `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The rig of the `testing` module, for the crate's own tests.
 tutti-graph-node = { path = ".", features = ["testing"] }

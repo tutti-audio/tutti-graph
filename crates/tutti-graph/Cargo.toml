@@ -59,7 +59,7 @@ thread-priority.workspace = true
 [dev-dependencies]
 # The node rig: a node called every block, as a test's reference.
 tutti-graph-node = { workspace = true, features = ["testing"] }
-# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+# The allocation gate of the per-block paths: the test binary installs `AllocGate`, over `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The benches in `benches/`.
 criterion.workspace = true

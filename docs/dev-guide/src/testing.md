@@ -32,9 +32,12 @@ bash docs/check-tests.sh                      # every test the reference names e
 ## The allocation gate
 
 A render on the audio thread allocates and frees nothing ([R1](../../reference/src/introduction/minimality.md#r1), [R34](../../reference/src/requirements/audio-thread.md#r34)). The renderer's integration tests share one binary
-(`crates/tutti-graph-render/tests/render`) that installs `assert_no_alloc`'s `AllocDisabler` as the global allocator, so an
-allocation or a free inside an `assert_no_alloc` closure aborts the test. The pool (`tests/realtime`) and the node crate
-(`tests/realtime`) install an allocator that counts the allocations and frees of the threads that opted in while a window is open.
+(`crates/tutti-graph-render/tests/render`) that installs `AllocGate` as the global allocator, so an
+allocation or a free inside an `assert_no_alloc` closure aborts the test. `AllocGate`
+(`crates/tutti-graph-node/tests/support/alloc_gate.rs`) is `assert_no_alloc`'s `AllocDisabler`, which lets a panicking thread
+allocate: a panic under the gate then fails the test with its message, where a refusal during libtest's panic hook can hang it.
+The graph tests of `tutti-graph` and the node crate's `tests/realtime` install it too. The pool and the memory
+crate (each in `tests/realtime`) install an allocator that counts the allocations and frees of the threads that opted in while a window is open.
 A test that renders gates the call; a render prepared `Offline` may block and allocate.
 
 ## Loom
