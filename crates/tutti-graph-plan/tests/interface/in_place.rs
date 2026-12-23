@@ -1,6 +1,6 @@
 //! In-place ports: a port changes its input itself when nothing else needs it, and a copy otherwise.
 
-use crate::support::{Rng, new_graph};
+use crate::support::Rng;
 use tutti_buffers::{ChannelCount, ChannelMap};
 use tutti_graph_node::{
     AudioSink, AudioSource, Declaration, EventSink, EventSource, FixedRate, RelativeRate,
@@ -18,7 +18,7 @@ struct Ends {
 }
 
 /// A node of one of three shapes: plain ports, in-place ports, or both; mono audio.
-fn node(rng: &mut Rng) -> (Declaration, Ends) {
+fn random_node(rng: &mut Rng) -> (Declaration, Ends) {
     let latency = if rng.below(3) == 0 {
         1 + rng.below(100) as usize
     } else {
@@ -101,10 +101,10 @@ fn node(rng: &mut Rng) -> (Declaration, Ends) {
 /// from up to three earlier sources, and `outputs` outputs (keys 1000..).
 fn in_place_graph(seed: u64, nodes: u64, outputs: u64) -> Topology {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let mut all: Vec<Ends> = Vec::new();
     for key in 1..=nodes {
-        let (declaration, ends) = node(&mut rng);
+        let (declaration, ends) = random_node(&mut rng);
         topology.add_node(NodeKey::new(key), declaration).unwrap();
         if key > 1 {
             for &sink in &ends.audio_sinks {
@@ -159,17 +159,10 @@ fn in_place_counts(plan: &Plan) -> (usize, usize) {
             Operation::CopyEvents(copy) => {
                 copies.insert((1, copy.output.get()));
             }
-            Operation::Call(process) => {
+            Operation::Call(call) => {
+                ports.extend(call.audio.in_place.iter().map(|port| (0, port.input.get())));
                 ports.extend(
-                    process
-                        .audio
-                        .in_place
-                        .iter()
-                        .map(|port| (0, port.input.get())),
-                );
-                ports.extend(
-                    process
-                        .events
+                    call.events
                         .in_place
                         .iter()
                         .map(|port| (1, port.input.get())),
@@ -220,7 +213,7 @@ fn source_into_changer(extra: impl FnOnce(&mut Topology, Port<AudioSource>)) -> 
     let out = source.audio_output(ChannelMap::MONO);
     let mut d = Declaration::new();
     let both = d.audio_in_place(ChannelMap::MONO);
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), source).unwrap();
     topology.add_node(NodeKey::new(2), d).unwrap();
     let from = Port::new(NodeKey::new(1), AudioSource::from(out));
@@ -269,7 +262,7 @@ fn a_port_with_no_wire_changes_a_copy_of_silence() {
     let mut d = Declaration::new();
     d.audio_in_place(ChannelMap::STEREO);
     d.event_in_place(FixedRate::new(3).unwrap());
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     topology.add_node(NodeKey::new(1), d).unwrap();
     let plan = compile(
         &topology,

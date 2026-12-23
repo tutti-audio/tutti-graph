@@ -18,7 +18,7 @@ fn random_weights(topology: &Topology, seed: u64) -> Weights {
 }
 
 /// The tasks, the edges `E` induces between them and the data edges between operations, from the draft alone.
-struct Data {
+struct DataGraph {
     /// Each operation's weight in nanoseconds: a `NodeCall` weighs its node, the rest nothing.
     weight: Vec<u128>,
     /// The successors of each operation in `D`.
@@ -27,7 +27,7 @@ struct Data {
     task_of: Vec<usize>,
 }
 
-fn data_of(plan: &Plan, weights: &Weights) -> Data {
+fn data_graph(plan: &Plan, weights: &Weights) -> DataGraph {
     let tasks = &plan.draft().tasks;
     let ids: Vec<(OperationId, &Operation)> = tasks.operations().collect();
     let index_of: BTreeMap<OperationId, usize> = ids
@@ -37,7 +37,7 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
         .collect();
     let mut writer_audio = BTreeMap::new();
     let mut writer_event = BTreeMap::new();
-    let mut process_of = BTreeMap::new();
+    let mut call_operations = BTreeMap::new();
     let mut sum_of = BTreeMap::new();
     for (i, (_, operation)) in ids.iter().enumerate() {
         for value in operation.writes::<tutti_graph_spec::AudioSignal>() {
@@ -47,8 +47,8 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
             writer_event.insert(value, i);
         }
         match operation {
-            Operation::Call(process) => {
-                process_of.insert(process.node, i);
+            Operation::Call(call) => {
+                call_operations.insert(call.node, i);
             }
             Operation::SumAudio(sum) => {
                 sum_of.insert(sum.port.node, i);
@@ -68,25 +68,25 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
             Operation::DelayAudio(delay) => {
                 // A source's line is fed by its node's call, an output's line by the sum into it.
                 let feeder = match delay.line {
-                    AudioLineSource::Source(port) => process_of[&port.node],
+                    AudioLineSource::Source(port) => call_operations[&port.node],
                     AudioLineSource::Output(output) => sum_of[&output],
                 };
                 edges[feeder].push(i);
             }
-            Operation::DelayEvents(delay) => edges[process_of[&delay.line.node]].push(i),
+            Operation::DelayEvents(delay) => edges[call_operations[&delay.line.node]].push(i),
             _ => {}
         }
     }
     let weight = ids
         .iter()
         .map(|(_, operation)| match operation {
-            Operation::Call(process) => weights.get(process.node).as_nanos(),
+            Operation::Call(call) => weights.get(call.node).as_nanos(),
             _ => 0,
         })
         .collect();
     let task_of = ids.iter().map(|(id, _)| id.task.index()).collect();
     let _ = index_of;
-    Data {
+    DataGraph {
         weight,
         edges,
         task_of,
@@ -95,13 +95,18 @@ fn data_of(plan: &Plan, weights: &Weights) -> Data {
 
 /// The weight of the heaviest path of a DAG given its successor lists and node weights.
 fn heaviest_path(weight: &[u128], edges: &[Vec<usize>]) -> u128 {
-    fn from(node: usize, weight: &[u128], edges: &[Vec<usize>], memo: &mut [Option<u128>]) -> u128 {
+    fn path_weight_from(
+        node: usize,
+        weight: &[u128],
+        edges: &[Vec<usize>],
+        memo: &mut [Option<u128>],
+    ) -> u128 {
         if let Some(known) = memo[node] {
             return known;
         }
         let after = edges[node]
             .iter()
-            .map(|&next| from(next, weight, edges, memo))
+            .map(|&next| path_weight_from(next, weight, edges, memo))
             .max()
             .unwrap_or(0);
         memo[node] = Some(weight[node] + after);
@@ -109,12 +114,12 @@ fn heaviest_path(weight: &[u128], edges: &[Vec<usize>]) -> u128 {
     }
     let mut memo = vec![None; weight.len()];
     (0..weight.len())
-        .map(|node| from(node, weight, edges, &mut memo))
+        .map(|node| path_weight_from(node, weight, edges, &mut memo))
         .max()
         .unwrap_or(0)
 }
 
-fn task_lists(tasks: &TaskGraph) -> Vec<Vec<usize>> {
+fn successor_indices(tasks: &TaskGraph) -> Vec<Vec<usize>> {
     tasks
         .tasks()
         .map(|(id, _)| tasks.successors(id).iter().map(|t| t.index()).collect())
@@ -129,7 +134,7 @@ fn task_weights(plan: &Plan, weights: &Weights) -> Vec<u128> {
             task.operations
                 .iter()
                 .map(|operation| match operation {
-                    Operation::Call(process) => weights.get(process.node).as_nanos(),
+                    Operation::Call(call) => weights.get(call.node).as_nanos(),
                     _ => 0,
                 })
                 .sum()
@@ -138,7 +143,7 @@ fn task_weights(plan: &Plan, weights: &Weights) -> Vec<u128> {
 }
 
 /// The edges the data induces between the tasks of `plan`: one for each pair of tasks with a data edge between them.
-fn induced_task_edges(plan: &Plan, data: &Data) -> Vec<Vec<usize>> {
+fn induced_task_edges(plan: &Plan, data: &DataGraph) -> Vec<Vec<usize>> {
     let mut induced = vec![Vec::new(); plan.draft().tasks.len()];
     for (from, list) in data.edges.iter().enumerate() {
         for &to in list {
@@ -161,10 +166,10 @@ fn the_critical_path_of_dataflow_is_the_critical_path_of_the_operations() {
         let topology = random_graph(seed, 3 + seed % 40, 1 + seed % 3);
         let weights = random_weights(&topology, seed);
         let dataflow = compile(&topology, &tutti_graph_spec::Lifetimes::new(), &weights).unwrap();
-        let data = data_of(&dataflow, &weights);
+        let data = data_graph(&dataflow, &weights);
         let of_tasks = heaviest_path(
             &task_weights(&dataflow, &weights),
-            &task_lists(&dataflow.draft().tasks),
+            &successor_indices(&dataflow.draft().tasks),
         );
         let between_tasks = heaviest_path(
             &task_weights(&dataflow, &weights),
@@ -205,7 +210,7 @@ fn the_task_edges_of_dataflow_are_the_transitive_reduction_of_the_edges_the_data
             &Weights::default(),
         )
         .unwrap();
-        let data = data_of(&plan, &Weights::default());
+        let data = data_graph(&plan, &Weights::default());
         let tasks = plan.draft().tasks.len();
         // The edges the data induces between tasks.
         let mut induced = vec![Vec::new(); tasks];
@@ -217,7 +222,7 @@ fn the_task_edges_of_dataflow_are_the_transitive_reduction_of_the_edges_the_data
                 }
             }
         }
-        let lists = task_lists(&plan.draft().tasks);
+        let lists = successor_indices(&plan.draft().tasks);
         for task in 0..tasks {
             // Every induced edge is a path of the task graph.
             for &to in &induced[task] {
@@ -249,9 +254,9 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
         let plan = compile(&topology, &tutti_graph_spec::Lifetimes::new(), &weights).unwrap();
         let tasks = &plan.draft().tasks;
         let own = task_weights(&plan, &weights);
-        let lists = task_lists(tasks);
+        let lists = successor_indices(tasks);
         let mut b_level = vec![None; lists.len()];
-        fn level(
+        fn b_level_of(
             node: usize,
             own: &[u128],
             lists: &[Vec<usize>],
@@ -262,14 +267,14 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
             }
             let after = lists[node]
                 .iter()
-                .map(|&next| level(next, own, lists, memo))
+                .map(|&next| b_level_of(next, own, lists, memo))
                 .max()
                 .unwrap_or(0);
             memo[node] = Some(own[node] + after);
             own[node] + after
         }
         let levels: Vec<u128> = (0..lists.len())
-            .map(|node| level(node, &own, &lists, &mut b_level))
+            .map(|node| b_level_of(node, &own, &lists, &mut b_level))
             .collect();
         for a in 0..levels.len() {
             for b in 0..levels.len() {
@@ -309,20 +314,20 @@ fn the_placement_is_offsets_in_one_arena() {
 }
 
 /// The audio values of a plan, each with the places its writer and readers are at, and whether an output reads it.
-struct Live {
+struct LiveValue {
     len: usize,
     writer: (usize, usize),
     uses: Vec<(usize, usize)>,
     pinned: bool,
 }
 
-fn live_values(plan: &Plan) -> Vec<Live> {
+fn live_values(plan: &Plan) -> Vec<LiveValue> {
     let draft = plan.draft();
-    let mut values: Vec<Live> = draft
+    let mut values: Vec<LiveValue> = draft
         .program
         .audio
         .iter()
-        .map(|width| Live {
+        .map(|width| LiveValue {
             len: width.count(),
             writer: (0, 0),
             uses: Vec::new(),
@@ -348,7 +353,7 @@ fn live_values(plan: &Plan) -> Vec<Live> {
 }
 
 /// The tasks each task leads to, transitively, as a matrix.
-fn closure(lists: &[Vec<usize>]) -> Vec<Vec<bool>> {
+fn transitive_closure(lists: &[Vec<usize>]) -> Vec<Vec<bool>> {
     let count = lists.len();
     let mut reach = vec![vec![false; count]; count];
     for (from, row) in reach.iter_mut().enumerate() {
@@ -369,7 +374,7 @@ fn closure(lists: &[Vec<usize>]) -> Vec<Vec<bool>> {
 /// task graph of `plan`. Exact, by branch and bound over the conflict graph: for small graphs.
 fn heaviest_antichain(plan: &Plan) -> usize {
     let values = live_values(plan);
-    let reach = closure(&task_lists(&plan.draft().tasks));
+    let reach = transitive_closure(&successor_indices(&plan.draft().tasks));
     let before = |(task, position): (usize, usize), (other, at): (usize, usize)| {
         if task == other {
             position < at
@@ -377,7 +382,9 @@ fn heaviest_antichain(plan: &Plan) -> usize {
             reach[task][other]
         }
     };
-    let freed = |x: &Live, y: &Live| !x.pinned && x.uses.iter().all(|&use_| before(use_, y.writer));
+    let freed = |x: &LiveValue, y: &LiveValue| {
+        !x.pinned && x.uses.iter().all(|&use_| before(use_, y.writer))
+    };
     let n = values.len();
     let conflict: Vec<Vec<bool>> = (0..n)
         .map(|a| {
@@ -386,10 +393,10 @@ fn heaviest_antichain(plan: &Plan) -> usize {
                 .collect()
         })
         .collect();
-    fn grow(
+    fn extend_clique(
         current: usize,
         candidates: Vec<usize>,
-        values: &[Live],
+        values: &[LiveValue],
         conflict: &[Vec<bool>],
         best: &mut usize,
     ) {
@@ -404,11 +411,11 @@ fn heaviest_antichain(plan: &Plan) -> usize {
                 .copied()
                 .filter(|&o| conflict[c][o])
                 .collect();
-            grow(current + values[c].len, rest, values, conflict, best);
+            extend_clique(current + values[c].len, rest, values, conflict, best);
         }
     }
     let mut best = 0;
-    grow(0, (0..n).collect(), &values, &conflict, &mut best);
+    extend_clique(0, (0..n).collect(), &values, &conflict, &mut best);
     best
 }
 
@@ -470,11 +477,11 @@ fn two_wires_between_the_same_two_nodes_do_not_cut_a_chain() {
     topology.add_node(NodeKey::new(1), a).unwrap();
     topology.add_node(NodeKey::new(2), d).unwrap();
     let out = topology.add_output(NodeKey::new(3), map).unwrap();
-    let k = NodeKey::new;
+    let key = NodeKey::new;
     for wire in [
-        Wire::audio(Port::new(k(1), a_first), Port::new(k(2), b_first)),
-        Wire::audio(Port::new(k(1), a_second), Port::new(k(2), b_second)),
-        Wire::audio(Port::new(k(2), b_out), out),
+        Wire::audio(Port::new(key(1), a_first), Port::new(key(2), b_first)),
+        Wire::audio(Port::new(key(1), a_second), Port::new(key(2), b_second)),
+        Wire::audio(Port::new(key(2), b_out), out),
     ] {
         topology.connect(wire).unwrap();
     }

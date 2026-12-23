@@ -21,7 +21,7 @@ const M: NodeKey = NodeKey::new(4);
 /// all stereo, S's event output of capacity 16 wired to M.
 fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
-    let build = |latency: usize, event_in: bool, event_out: bool| {
+    let declare_node = |latency: usize, event_in: bool, event_out: bool| {
         let mut builder = Declaration::new();
         builder.set_latency(Latency::new(Samples::new(latency)).unwrap());
         builder.audio_output(map);
@@ -37,10 +37,10 @@ fn diamond() -> Topology {
         builder
     };
     let (s, a, b, m) = (
-        build(0, false, true),
-        build(64, false, false),
-        build(256, false, false),
-        build(0, true, false),
+        declare_node(0, false, true),
+        declare_node(64, false, false),
+        declare_node(256, false, false),
+        declare_node(0, true, false),
     );
     let [s_audio] = s.audio_outputs().indices().unwrap();
     let [s_events] = s.event_outputs().indices().unwrap();
@@ -56,14 +56,14 @@ fn diamond() -> Topology {
         topology.add_node(NodeKey::new(key), declaration).unwrap();
     }
     let out = topology.add_output(NodeKey::new(5), map).unwrap();
-    let k = NodeKey::new;
+    let key = NodeKey::new;
     for wire in [
-        Wire::audio(Port::new(k(1), s_audio), Port::new(k(2), a_in)),
-        Wire::audio(Port::new(k(1), s_audio), Port::new(k(3), b_in)),
-        Wire::audio(Port::new(k(2), a_out), Port::new(k(4), m_in)),
-        Wire::audio(Port::new(k(3), b_out), Port::new(k(4), m_in)),
-        Wire::audio(Port::new(k(4), m_out), out),
-        Wire::event(Port::new(k(1), s_events), Port::new(k(4), m_events)),
+        Wire::audio(Port::new(key(1), s_audio), Port::new(key(2), a_in)),
+        Wire::audio(Port::new(key(1), s_audio), Port::new(key(3), b_in)),
+        Wire::audio(Port::new(key(2), a_out), Port::new(key(4), m_in)),
+        Wire::audio(Port::new(key(3), b_out), Port::new(key(4), m_in)),
+        Wire::audio(Port::new(key(4), m_out), out),
+        Wire::event(Port::new(key(1), s_events), Port::new(key(4), m_events)),
     ] {
         topology.connect(wire).unwrap();
     }
@@ -71,7 +71,7 @@ fn diamond() -> Topology {
 }
 
 /// The task with the head `head` of the diamond's plan.
-fn task_of(head: NodeKey) -> Task {
+fn task_headed_by(head: NodeKey) -> Task {
     let plan = compile(&diamond(), &Lifetimes::new(), &Weights::default()).unwrap();
     plan.draft()
         .tasks
@@ -83,13 +83,13 @@ fn task_of(head: NodeKey) -> Task {
 }
 
 #[test]
-fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operations() {
+fn only_a_node_call_has_a_weight_and_a_task_weighs_the_sum_of_its_operations() {
     let weights = Weights::from_iter([
         (S, Duration::from_micros(10)),
         (A, Duration::from_micros(20)),
         (M, Duration::from_micros(40)),
     ]);
-    let task = task_of(M);
+    let task = task_headed_by(M);
     let delays_and_sum: Vec<Operation> = task
         .operations
         .iter()
@@ -101,7 +101,7 @@ fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operat
     assert_eq!(weights.task_weight_nanos(&task), micros(40));
     // B was never measured, so its task is unmeasured.
     assert_eq!(
-        weights.task_weight_nanos(&task_of(B)),
+        weights.task_weight_nanos(&task_headed_by(B)),
         Weights::UNMEASURED.as_nanos()
     );
     let weights = Weights::from_iter([
@@ -110,17 +110,17 @@ fn only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operat
         (M, Duration::from_micros(40)),
         (B, Duration::from_micros(7)),
     ]);
-    assert_eq!(weights.task_weight_nanos(&task_of(B)), micros(7));
+    assert_eq!(weights.task_weight_nanos(&task_headed_by(B)), micros(7));
 }
 
 #[test]
 fn a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add() {
     let chain = Task::new(
         S,
-        task_of(S)
+        task_headed_by(S)
             .operations
             .iter()
-            .chain(task_of(A).operations.iter())
+            .chain(task_headed_by(A).operations.iter())
             .cloned(),
     );
     let weights = Weights::from_iter([

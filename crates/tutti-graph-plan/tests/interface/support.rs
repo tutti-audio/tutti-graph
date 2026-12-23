@@ -19,11 +19,6 @@ impl Rng {
     }
 }
 
-/// An empty graph: structure only.
-pub(crate) fn new_graph() -> Topology {
-    Topology::new()
-}
-
 /// The ports of a node every random graph uses: one audio input and output, one event input and output.
 #[derive(Clone, Copy)]
 pub(crate) struct Ports {
@@ -55,7 +50,7 @@ pub(crate) fn declaration(latency: usize, map: ChannelMap, events: u32) -> (Decl
 /// all stereo, S's event output of capacity 16 wired to M.
 pub(crate) fn diamond() -> Topology {
     let map = ChannelMap::STEREO;
-    let build = |latency: usize, event_in: bool, event_out: bool| {
+    let declare_node = |latency: usize, event_in: bool, event_out: bool| {
         let mut builder = Declaration::new();
         builder.set_latency(Latency::new(Samples::new(latency)).unwrap());
         builder.audio_output(map);
@@ -71,10 +66,10 @@ pub(crate) fn diamond() -> Topology {
         builder
     };
     let (s, a, b, m) = (
-        build(0, false, true),
-        build(64, false, false),
-        build(256, false, false),
-        build(0, true, false),
+        declare_node(0, false, true),
+        declare_node(64, false, false),
+        declare_node(256, false, false),
+        declare_node(0, true, false),
     );
     let [s_audio] = s.audio_outputs().indices().unwrap();
     let [s_events] = s.event_outputs().indices().unwrap();
@@ -85,20 +80,20 @@ pub(crate) fn diamond() -> Topology {
     let [m_in] = m.audio_inputs().indices().unwrap();
     let [m_out] = m.audio_outputs().indices().unwrap();
     let [m_events] = m.event_inputs().indices().unwrap();
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     for (key, declaration) in [(1u64, s), (2, a), (3, b), (4, m)] {
         topology.add_node(NodeKey::new(key), declaration).unwrap();
     }
     let out = topology.add_output(NodeKey::new(5), map).unwrap();
-    let k = NodeKey::new;
+    let key = NodeKey::new;
     let audio = |from: Port<AudioOutput>, to: Port<AudioInput>| Wire::audio(from, to);
     for wire in [
-        audio(Port::new(k(1), s_audio), Port::new(k(2), a_in)),
-        audio(Port::new(k(1), s_audio), Port::new(k(3), b_in)),
-        audio(Port::new(k(2), a_out), Port::new(k(4), m_in)),
-        audio(Port::new(k(3), b_out), Port::new(k(4), m_in)),
-        audio(Port::new(k(4), m_out), out),
-        Wire::event(Port::new(k(1), s_events), Port::new(k(4), m_events)),
+        audio(Port::new(key(1), s_audio), Port::new(key(2), a_in)),
+        audio(Port::new(key(1), s_audio), Port::new(key(3), b_in)),
+        audio(Port::new(key(2), a_out), Port::new(key(4), m_in)),
+        audio(Port::new(key(3), b_out), Port::new(key(4), m_in)),
+        audio(Port::new(key(4), m_out), out),
+        Wire::event(Port::new(key(1), s_events), Port::new(key(4), m_events)),
     ] {
         topology.connect(wire).unwrap();
     }
@@ -110,7 +105,7 @@ pub(crate) fn diamond() -> Topology {
 pub(crate) fn random_graph(seed: u64, nodes: u64, outputs: u64) -> Topology {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let map = ChannelMap::MONO;
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let mut ports = Vec::new();
     for key in 1..=nodes {
         let latency = if rng.below(3) == 0 {
@@ -157,7 +152,6 @@ pub(crate) fn random_graph(seed: u64, nodes: u64, outputs: u64) -> Topology {
 /// hop (mono, stereo or quad, by the seed) and return to `width`, summed into one mixer and an output. Keys: the
 /// source 1, the mixer 2, the nodes of pipeline `p` from `10 * (p + 1)`, the output 1000.
 pub(crate) fn mixed_graph(seed: u64, pipelines: u64, hops: u64) -> Topology {
-    use tutti_graph_node::Declaration as D;
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let maps = [
         ChannelMap::MONO,
@@ -166,12 +160,12 @@ pub(crate) fn mixed_graph(seed: u64, pipelines: u64, hops: u64) -> Topology {
     ];
     let width = ChannelMap::STEREO;
     let node = |input: Option<ChannelMap>, output: ChannelMap| {
-        let mut builder = D::new();
+        let mut builder = Declaration::new();
         let output_index = builder.audio_output(output);
         let input_index = input.map(|input| builder.audio_input(input));
         (builder, input_index, output_index)
     };
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let (source, _, source_out) = node(None, width);
     topology.add_node(NodeKey::new(1), source).unwrap();
     let (mixer, mixer_in, mixer_out) = node(Some(width), width);

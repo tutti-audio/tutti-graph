@@ -50,7 +50,7 @@ fn delayed_events() -> (Topology, Port<EventSource>, Port<EventSink>) {
 }
 
 /// The size and the plans of every event delay in `plan`, in task order.
-fn delays(plan: &Plan) -> Vec<(Rate, GenerationRange)> {
+fn event_delays(plan: &Plan) -> Vec<(Rate, GenerationRange)> {
     let draft = plan.draft();
     draft
         .tasks
@@ -100,10 +100,10 @@ fn a_draining_wire_has_a_delay_of_its_own_and_sizes_the_line_but_not_the_push_li
  {
     let (topology, from, to) = delayed_events();
     let plain = compiled(&topology, &Lifetimes::new());
-    assert_eq!(delays(&plain), [(Rate::new(2), GenerationRange::ALL)]);
+    assert_eq!(event_delays(&plain), [(Rate::new(2), GenerationRange::ALL)]);
 
     let plan = compiled(&topology, &reconnected(from, to));
-    let mut found = delays(&plan);
+    let mut found = event_delays(&plan);
     found.sort();
     let since = GenerationRange::starting_at(Generation::new(2));
     let before = draining(from, to, 64, 5).generations();
@@ -155,7 +155,7 @@ fn a_delay_into_an_in_place_port_is_as_large_as_its_wire_while_a_draining_wire_w
         10,
     ));
     let plan = compiled(&topology, &lifetimes);
-    let mut found = delays(&plan);
+    let mut found = event_delays(&plan);
     found.sort();
     let mut expected = [
         (Rate::new(2), GenerationRange::ALL),
@@ -197,7 +197,7 @@ fn a_draining_wire_from_a_removed_node_reads_a_line_nothing_feeds() {
     let plan = compiled(&topology, &lifetimes);
     assert_eq!(plan.event_lines().get(gone).unwrap().size, Rate::new(3));
     assert_eq!(plan.event_rate(gone), None);
-    assert_eq!(delays(&plan).len(), 2);
+    assert_eq!(event_delays(&plan).len(), 2);
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn a_draining_wire_with_no_line_has_no_delay() {
     let mut lifetimes = Lifetimes::new();
     lifetimes.add_draining(draining(gone, to, 0, 3));
     let plan = compiled(&topology, &lifetimes);
-    assert_eq!(delays(&plan), [(Rate::new(2), GenerationRange::ALL)]);
+    assert_eq!(event_delays(&plan), [(Rate::new(2), GenerationRange::ALL)]);
     assert!(plan.event_lines().get(gone).is_none());
 }
 
@@ -239,7 +239,7 @@ fn a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_it
     let (topology, lifetimes) = later_feeder();
     // The verifier refuses a delay of a draining wire that may run beside its line's feed.
     let plan = compile(&topology, &lifetimes, &Weights::default()).unwrap();
-    assert_eq!(delays(&plan).len(), 1);
+    assert_eq!(event_delays(&plan).len(), 1);
 }
 
 /// The draft of `a_draining_wire_from_a_node_later_in_the_order_runs_before_that_node_feeds_its_line`
@@ -249,7 +249,7 @@ fn reordered(edges: &[(usize, usize)]) -> Result<Plan, VerifyError> {
     let (topology, lifetimes) = later_feeder();
     let mut draft = draft(&topology, &lifetimes, &Weights::default()).unwrap();
     // Every operation but the call of node 2 goes in task 0, that call in task 1.
-    let feeds = |operation: &Operation| matches!(operation, Operation::Call(process) if process.node == NodeKey::new(2));
+    let feeds = |operation: &Operation| matches!(operation, Operation::Call(call) if call.node == NodeKey::new(2));
     let operations: Vec<Operation> = draft
         .tasks
         .operations()

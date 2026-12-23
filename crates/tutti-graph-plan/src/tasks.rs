@@ -1,4 +1,4 @@
-//! The tasks of a lowered program: the edges between groups, the clusters they are cut into, and the
+//! The tasks of a lowered program: the edges between groups, the chains they are cut into, and the
 //! dependencies between the tasks that result.
 
 use crate::lower::{GroupId, Lowering, NodeGroup};
@@ -6,7 +6,7 @@ use crate::reach::topological_order;
 use std::collections::BTreeMap;
 use tutti_graph_spec::{AudioSignal, EventSignal, Input, NodeKey, Task, TaskId, ValueId};
 
-/// The edges between the groups of a lowered program: what the clustering cuts.
+/// The edges between the groups of a lowered program: what the chains are cut from.
 ///
 /// An edge joins a group to another that reads a value it writes, reads an output's value from it, or delays a line
 /// it feeds. Two groups have at most one edge between them: a group that reads two values of one writer has one.
@@ -148,7 +148,7 @@ pub(crate) struct Dependencies {
 
 impl Dependencies {
     /// The tasks of `chains`, which partition the groups of `lowering`, and the edges `edges` induces between them.
-    /// A cluster that holds no operation (an output with no delay and no sum) is dropped.
+    /// A chain that holds no operation (an output with no delay and no sum) is dropped.
     #[must_use]
     pub(crate) fn new(lowering: &Lowering, edges: &GroupEdges, chains: &[Vec<GroupId>]) -> Self {
         let mut task_of_group: Vec<Option<usize>> = vec![None; lowering.groups.len()];

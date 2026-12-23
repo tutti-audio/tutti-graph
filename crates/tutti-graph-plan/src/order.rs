@@ -86,7 +86,7 @@ fn heaviest_paths(tasks: &[Task], successors: &[Vec<usize>], weights: &Weights) 
 /// `dependencies`, which the reduction reaches too.
 ///
 /// No edge is added for the sake of memory, so the critical path of the task graph is the critical path of the data.
-pub(crate) fn critical_path(
+pub(crate) fn prioritized_task_graph(
     dependencies: Dependencies,
     reach: &Reach,
     weights: &Weights,

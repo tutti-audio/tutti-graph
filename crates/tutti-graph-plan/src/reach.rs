@@ -70,7 +70,7 @@ impl Reach {
 
     /// The number of tasks.
     #[must_use]
-    pub(crate) fn rows(&self) -> usize {
+    pub(crate) fn task_count(&self) -> usize {
         self.leads_to.rows()
     }
 

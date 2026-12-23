@@ -3,7 +3,7 @@
 use crate::support::{Rng, diamond, random_graph};
 use tutti_graph_node::Rate;
 use tutti_graph_plan::{Weights, compile, draft};
-use tutti_graph_spec::{AudioLineSource, Operation, Plan};
+use tutti_graph_spec::{AudioLineSource, Operation, Plan, Topology};
 
 #[test]
 fn the_diamond_compiles_to_the_numbers_of_the_model() {
@@ -128,7 +128,7 @@ fn any_sequence_of_accepted_edits_compiles_to_a_plan() {
     let mut compiled = 0;
     for seed in 1..=30u64 {
         let mut rng = Rng(seed * 7919 + 1);
-        let mut topology = crate::support::new_graph();
+        let mut topology = Topology::new();
         let mut ports = std::collections::BTreeMap::new();
         for key in 1..=12u64 {
             let latency = if rng.below(2) == 0 {

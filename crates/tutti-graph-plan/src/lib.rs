@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod cluster;
+mod chains;
 mod error;
 mod lower;
 mod order;
@@ -14,9 +14,9 @@ mod weights;
 pub use error::CompileError;
 pub use weights::Weights;
 
-use cluster::maximal_chains;
+use chains::maximal_chains;
 use lower::lower;
-use order::critical_path;
+use order::prioritized_task_graph;
 use place::place;
 use reach::Reach;
 use tasks::{Dependencies, GroupEdges};
@@ -79,7 +79,7 @@ pub fn draft(
     let chains = maximal_chains(&edges);
     let dependencies = Dependencies::new(&lowering, &edges, &chains);
     let reach = Reach::new(&dependencies.successors_by_index());
-    let tasks = critical_path(dependencies, &reach, weights);
+    let tasks = prioritized_task_graph(dependencies, &reach, weights);
     // The task graph's edges reach what the dependencies reach, so `reach` is the reachability of `tasks`.
     let storage = place(&lowering, &tasks, &reach);
     let program = Program::new(

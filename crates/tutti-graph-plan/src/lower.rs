@@ -53,7 +53,7 @@ pub(crate) struct GroupOperation {
     pub waits_for: Vec<GroupId>,
 }
 
-/// The operations that serve one node or output, in the order they run: the delays, sums and copies
+/// The operations that are of one node or output, in the order they run: the delays, sums and copies
 /// of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeGroup {
@@ -196,7 +196,7 @@ impl Lowerer<'_> {
             self.outputs.push(GraphOutput { node, value });
             return;
         }
-        let process = self.process(group, node, declaration);
+        let call = self.node_call(group, node, declaration);
         let mut waited = self
             .readers_waiting_on_feeder
             .remove(&node)
@@ -204,11 +204,11 @@ impl Lowerer<'_> {
         waited.retain(|&reader| reader != group);
         waited.sort_unstable();
         waited.dedup();
-        self.push(group, Operation::Call(process), waited);
+        self.push(group, Operation::Call(call), waited);
     }
 
     /// The `NodeCall` of `node`: what each port reads, and a new value for each port it writes.
-    fn process(&mut self, group: usize, node: NodeKey, declaration: &Declaration) -> NodeCall {
+    fn node_call(&mut self, group: usize, node: NodeKey, declaration: &Declaration) -> NodeCall {
         let audio = self.audio_port_values(group, node, declaration);
         let events = self.event_port_values(group, node, declaration);
         NodeCall::new(node, audio, events)
@@ -494,7 +494,7 @@ impl Lowerer<'_> {
         self.event_delay(group, line, rate)
     }
 
-    /// The delay on the event line `line`, as large as `rate`, the rate of the wire it serves; made in
+    /// The delay on the event line `line`, as large as `rate`, the rate of the wire it delays; made in
     /// `group`, the first reader's, if there is none yet. It runs after the group that feeds the
     /// line.
     fn event_delay(&mut self, group: usize, line: EventLine, rate: Rate) -> ValueId<EventSignal> {
@@ -520,7 +520,7 @@ impl Lowerer<'_> {
     fn event_delay_dependencies(&mut self, group: usize, from: Port<EventSource>) -> Vec<usize> {
         if let Some(&value) = self.event_source.get(&from) {
             self.event_line_feeds.insert(value);
-            return wait_for(self.group_of[&from.node], group);
+            return feeder_dependencies(self.group_of[&from.node], group);
         }
         if let Some(&feeder) = self.group_of.get(&from.node)
             && feeder > group
@@ -556,7 +556,7 @@ impl Lowerer<'_> {
             generations: (),
             output,
         });
-        self.push(group, operation, wait_for(feeder, group));
+        self.push(group, operation, feeder_dependencies(feeder, group));
         output
     }
 
@@ -594,15 +594,15 @@ impl Lowerer<'_> {
         for index in 0..self.groups.len() {
             let operations = std::mem::take(&mut self.groups[index].operations);
             let mut kept = Vec::with_capacity(operations.len());
-            for call in operations {
-                match call.waits_for[..] {
-                    [feeder] if readers.delay_reader_count(&call.operation) > 1 => {
+            for grouped in operations {
+                match grouped.waits_for[..] {
+                    [feeder] if readers.delay_reader_count(&grouped.operation) > 1 => {
                         self.groups[feeder.index()].operations.push(GroupOperation {
-                            operation: call.operation,
+                            operation: grouped.operation,
                             waits_for: Vec::new(),
                         });
                     }
-                    _ => kept.push(call),
+                    _ => kept.push(grouped),
                 }
             }
             self.groups[index].operations = kept;
@@ -676,12 +676,11 @@ impl Lowerer<'_> {
         else {
             return;
         };
-        let Operation::Call(mut process) = self.groups[index].operations[at].operation.clone()
-        else {
+        let Operation::Call(mut call) = self.groups[index].operations[at].operation.clone() else {
             unreachable!("found as a NodeCall");
         };
         let mut copies = Vec::new();
-        for port in process.audio.in_place.iter_mut() {
+        for port in call.audio.in_place.iter_mut() {
             let value = port.input;
             if reads.audio[value.get() as usize] > 1 || self.audio_line_feeds.contains(&value) {
                 let copy = self.add_audio_value(self.audio[value.get() as usize]);
@@ -692,7 +691,7 @@ impl Lowerer<'_> {
                 port.input = copy;
             }
         }
-        for port in process.events.in_place.iter_mut() {
+        for port in call.events.in_place.iter_mut() {
             let value = port.input;
             if reads.events[value.get() as usize] > 1 || self.event_line_feeds.contains(&value) {
                 let copy = self.add_event_value(self.events[value.get() as usize]);
@@ -703,7 +702,7 @@ impl Lowerer<'_> {
                 port.input = copy;
             }
         }
-        self.groups[index].operations[at].operation = Operation::Call(process);
+        self.groups[index].operations[at].operation = Operation::Call(call);
         for (offset, operation) in copies.into_iter().enumerate() {
             self.groups[index].operations.insert(
                 at + offset,
@@ -757,7 +756,7 @@ struct EventLine {
 
 /// The groups a delay in `group` waits for: the group `feeder` that feeds its line, unless it is the
 /// same group.
-fn wait_for(feeder: usize, group: usize) -> Vec<usize> {
+fn feeder_dependencies(feeder: usize, group: usize) -> Vec<usize> {
     if feeder == group {
         Vec::new()
     } else {

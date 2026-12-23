@@ -55,7 +55,7 @@ says why none can fail. The table repeats the *Test* line of each item; the rule
 | [R67](../requirements/verifier.md#r67) | (`spec`): `a_correct_plan_is_accepted`; `the_first_failing_check_is_the_error`; the type is by construction. |
 | [R68](../requirements/nodes-wires.md#r68) | (`spec`): `a_duplicate_node_is_refused_across_nodes_and_outputs`; `the_order_of_keys_is_numeric_whatever_the_order_of_adds`. |
 | [R69](../renderer/failure.md#r69) | (`render`): `every_block_publishes_a_call_time_of_at_least_the_time_the_call_lasted` (a lower bound only, never a speed); `a_block_that_skips_a_node_adds_no_sample_to_its_call_time`. |
-| [R70](../requirements/compiler.md#r70) | (`plan`): `a_node_that_was_never_measured_weighs_more_than_every_measured_time`; `only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operations`; `a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add`. |
+| [R70](../requirements/compiler.md#r70) | (`plan`): `a_node_that_was_never_measured_weighs_more_than_every_measured_time`; `only_a_node_call_has_a_weight_and_a_task_weighs_the_sum_of_its_operations`; `a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add`. |
 | [R71](../requirements/compiler.md#r71) | (`plan`): `two_plans_of_one_graph_under_different_weights_have_equal_programs`; `a_weight_changes_the_priorities_and_no_task_edge_or_offset`. (`tutti-graph`): `a_rebalance_sends_a_new_plan_that_renders_the_same_bits` (renders non-zero audio before and after, with no worker and with two). |
 | [R72](../introduction/minimality.md#r72) | none; a rule on the design, checked in review. |
 | [R74](../requirements/compiler.md#r74) | (`spec` verify): `a_node_with_no_outputs_has_exactly_one_node_call`. |

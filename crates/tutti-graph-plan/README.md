@@ -22,7 +22,7 @@ assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`compile(&graph, &lifetimes, &weights)` runs these steps, and `draft` stops before the last. `lifetimes` (`Lifetimes`) states the plan each event wire entered at and the draining wires whose events may still be on a line or inside the nodes after it: each has a delay of its own and its rate counts at its sink.
+`compile(&topology, &lifetimes, &weights)` runs these steps, and `draft` stops before the last. `lifetimes` (`Lifetimes`) states the plan each event wire entered at and the draining wires whose events may still be on a line or inside the nodes after it: each has a delay of its own and its rate counts at its sink.
 
 1. `lower`: one group of operations for each node and output, in `Topology::topological_order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum, and the delays of its draining wires come after its wires. A delay several groups read sits at the end of the group that feeds its line; a draining wire's delay that comes before the group feeding its line makes that group wait for it. An in-place port changes its input when nothing else reads it, and a copy otherwise.
 2. The groups are cut into tasks: maximal chains join `u` to `v` where `u` has one edge out and `v` one edge in.

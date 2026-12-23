@@ -41,7 +41,7 @@ impl Weights {
         task.operations
             .iter()
             .map(|operation| match operation {
-                Operation::Call(process) => self.get(process.node).as_nanos(),
+                Operation::Call(call) => self.get(call.node).as_nanos(),
                 _ => 0,
             })
             .sum()

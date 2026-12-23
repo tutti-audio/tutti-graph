@@ -83,10 +83,10 @@ impl Chains {
             in_place_output: vec![false; count],
         };
         for (_, operation) in tasks.operations() {
-            let Operation::Call(process) = operation else {
+            let Operation::Call(call) = operation else {
                 continue;
             };
-            for port in process.ports::<K>().in_place.iter() {
+            for port in call.ports::<K>().in_place.iter() {
                 let (input, output) = (port.input.get() as usize, port.output.get() as usize);
                 chains.in_place_output[output] = true;
                 chains.sets.join(input, output);
@@ -204,7 +204,7 @@ impl Sharing {
     fn new(values: &[PlacedValue], reach: &Reach) -> Self {
         let count = values.len();
         let mut may_share = BitMatrix::new(count, count);
-        let tasks = reach.rows();
+        let tasks = reach.task_count();
         let mut written_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
         let mut used_in: Vec<Vec<usize>> = vec![Vec::new(); tasks];
         for (index, value) in values.iter().enumerate() {
@@ -369,8 +369,8 @@ pub(crate) fn place(lowering: &Lowering, tasks: &TaskGraph, reach: &Reach) -> St
         reach,
     );
     Storage::new(
-        arena(audio_len, audio_offsets),
-        arena(event_len, event_offsets),
+        value_layout(audio_len, audio_offsets),
+        value_layout(event_len, event_offsets),
     )
 }
 
@@ -380,7 +380,7 @@ pub(crate) fn place(lowering: &Lowering, tasks: &TaskGraph, reach: &Reach) -> St
 ///
 /// If `len` passes `u32::MAX`: draft checked that the values fit an arena side by side, and no placement
 /// is longer than that.
-fn arena<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
+fn value_layout<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
     let unit =
         |count: usize| u32::try_from(count).expect("draft checked that the arena fits a u32");
     ValueLayout::new(unit(len), offsets.into_iter().map(unit))
@@ -403,7 +403,7 @@ mod tests {
     }
 
     /// The rule in plain words, over the units of the arena: a unit is taken when a placed value that the new value
-    /// may not share with covers it. A gap is a run of free units with a taken unit after it; the value takes the
+    /// may not share with covers it. A gap is a stretch of free units with a taken unit after it; the value takes the
     /// start of the shortest gap that is long enough, the lowest of equals, else the unit after the last taken one.
     fn plain_offsets(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
         let mut offsets = vec![0usize; lengths.len()];

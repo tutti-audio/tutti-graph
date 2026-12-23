@@ -1,14 +1,14 @@
 //! The decided paths of the compiler, counted: the diamond's buffers, a shared line, the delay memory, the feeder of a
 //! line, and what a removal can do to an event sum.
 
-use crate::support::{Readings, declaration, diamond, new_graph, random_graph};
+use crate::support::{Readings, declaration, diamond, random_graph};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{Declaration, Rate};
 use tutti_graph_plan::{Weights, compile};
 use tutti_graph_spec::{AudioLineSource, NodeKey, Plan, Port, Site, Topology, Wire};
 use tutti_units::{Latency, Samples};
 
-fn stats(topology: &Topology) -> Readings {
+fn compiled_readings(topology: &Topology) -> Readings {
     Readings::new(
         &compile(
             topology,
@@ -23,7 +23,7 @@ fn stats(topology: &Topology) -> Readings {
 /// has run. The compiler places its six stereo values in three places (six planes).
 #[test]
 fn the_diamond_needs_three_places_for_its_audio_values() {
-    let s = stats(&diamond());
+    let s = compiled_readings(&diamond());
     assert_eq!(s.audio_arena_planes, 3 * 2);
     assert_eq!((s.lines, s.audio_line_frames, s.delays), (2, 384, 2));
 }
@@ -34,7 +34,7 @@ fn the_diamond_needs_three_places_for_its_audio_values() {
 /// `L`, so the wire `S -> M1` and the wire `S -> M2` each wait `slow`, in two tasks.
 fn fan_out_graph(slow: usize) -> Topology {
     let map = ChannelMap::MONO;
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let mut ports = Vec::new();
     for (key, latency) in [(1u64, 0usize), (2, slow), (3, 0), (4, 0)] {
         let (declaration, p) = declaration(latency, map, 1);
@@ -65,7 +65,7 @@ fn fan_out_graph(slow: usize) -> Topology {
 #[test]
 fn a_line_that_two_tasks_delay_is_one_line_and_one_delay() {
     let topology = fan_out_graph(1000);
-    let s = stats(&topology);
+    let s = compiled_readings(&topology);
     assert_eq!(
         (s.lines, s.audio_line_frames, s.delays, s.depth),
         (1, 1000, 1, 3)
@@ -77,7 +77,7 @@ fn a_line_that_two_tasks_delay_is_one_line_and_one_delay() {
 fn an_output_after_a_sum_costs_one_line() {
     let (wires, slack) = (16u64, 1000usize);
     let topology = wide_output_graph(wires, slack);
-    let s = stats(&topology);
+    let s = compiled_readings(&topology);
     assert_eq!((s.lines, s.audio_line_frames, s.delays), (1, slack, 1));
 }
 
@@ -85,7 +85,7 @@ fn an_output_after_a_sum_costs_one_line() {
 /// `slack`. The first output waits `slack` frames. One line after its sum, or a longer line on each source.
 fn wide_output_graph(wires: u64, slack: usize) -> Topology {
     let map = ChannelMap::MONO;
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let mut ports = Vec::new();
     let source = |latency: usize| -> (Declaration, tutti_graph_node::AudioOutput) {
         let mut d = Declaration::new();
@@ -159,7 +159,7 @@ const SLOW: usize = 10 * 192_000;
 /// the sources waits the whole of it.
 fn worst_case_graph(ports: u64) -> Topology {
     let map = ChannelMap::STEREO;
-    let mut topology = new_graph();
+    let mut topology = Topology::new();
     let mut outs = Vec::new();
     let source = |latency: Latency| {
         let mut d = Declaration::new();
@@ -204,7 +204,7 @@ fn worst_case_graph(ports: u64) -> Topology {
 fn the_delay_memory_is_one_line_per_source_port() {
     let ports = 100u64;
     let topology = worst_case_graph(ports);
-    let new = stats(&topology);
+    let new = compiled_readings(&topology);
     // One line of the slow path's length and two channels for each of the 100 ports, though 200 wires wait.
     assert_eq!(new.lines, ports as usize);
     assert_eq!(new.audio_line_frames, ports as usize * SLOW * 2);
@@ -265,7 +265,7 @@ fn a_shared_delay_is_at_the_end_of_the_task_of_its_feeder() {
         .collect();
     // One delay, in the task headed by the source 1 that feeds the line, as its last operation.
     assert_eq!(delays, [(1, true)]);
-    let task_of = |source: u64| -> TaskId {
+    let task_headed_by = |source: u64| -> TaskId {
         tasks
             .tasks()
             .find(|(_, task)| task.head.get() == source)
@@ -283,8 +283,14 @@ fn a_shared_delay_is_at_the_end_of_the_task_of_its_feeder() {
         seen.contains(&to)
     };
     // Mixers 3 and 4 both follow the feeder's task, and neither follows the other.
-    assert!(reaches(task_of(1), task_of(3)) && reaches(task_of(1), task_of(4)));
-    assert!(!reaches(task_of(3), task_of(4)) && !reaches(task_of(4), task_of(3)));
+    assert!(
+        reaches(task_headed_by(1), task_headed_by(3))
+            && reaches(task_headed_by(1), task_headed_by(4))
+    );
+    assert!(
+        !reaches(task_headed_by(3), task_headed_by(4))
+            && !reaches(task_headed_by(4), task_headed_by(3))
+    );
 }
 
 /// A line is fed by the operation its source names, so the draft records no feeder and two plans of one graph compiled
@@ -324,8 +330,8 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
 #[test]
 fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     use tutti_graph_node::FixedRate;
-    let mut g = new_graph();
-    let k = NodeKey::new;
+    let mut g = Topology::new();
+    let key = NodeKey::new;
     let m = ChannelMap::MONO;
     let declare_node = |latency: usize, audio_in: bool, event_in: bool, event_out: Option<u32>| {
         let mut b = Declaration::new();
@@ -356,22 +362,28 @@ fn a_removal_that_gives_an_event_wire_a_slack_still_compiles() {
     let [m_in] = mixer.audio_inputs().indices().unwrap();
     let [mixer_input] = mixer.event_inputs().indices().unwrap();
     for (n, d) in [(1u64, q), (2, x), (3, y), (4, r), (5, mixer)] {
-        g.add_node(k(n), d).unwrap();
+        g.add_node(key(n), d).unwrap();
     }
-    let q_to_x = Wire::audio(Port::new(k(1), q_out), Port::new(k(2), x_in));
+    let q_to_x = Wire::audio(Port::new(key(1), q_out), Port::new(key(2), x_in));
     g.connect(q_to_x).unwrap();
-    g.connect(Wire::audio(Port::new(k(4), r_out), Port::new(k(3), y_in)))
-        .unwrap();
-    g.connect(Wire::audio(Port::new(k(4), r_out), Port::new(k(5), m_in)))
-        .unwrap();
-    g.connect(Wire::event(
-        Port::new(k(2), x_output),
-        Port::new(k(5), mixer_input),
+    g.connect(Wire::audio(
+        Port::new(key(4), r_out),
+        Port::new(key(3), y_in),
+    ))
+    .unwrap();
+    g.connect(Wire::audio(
+        Port::new(key(4), r_out),
+        Port::new(key(5), m_in),
     ))
     .unwrap();
     g.connect(Wire::event(
-        Port::new(k(3), y_output),
-        Port::new(k(5), mixer_input),
+        Port::new(key(2), x_output),
+        Port::new(key(5), mixer_input),
+    ))
+    .unwrap();
+    g.connect(Wire::event(
+        Port::new(key(3), y_output),
+        Port::new(key(5), mixer_input),
     ))
     .unwrap();
     assert!(compile(&g, &tutti_graph_spec::Lifetimes::new(), &Weights::default(),).is_ok());

@@ -74,7 +74,7 @@ else `Weights::UNMEASURED`. It reads the readings at every commit. The compiler 
 reads no gauge. Reading the readings changes no `Topology`.
 
 *Test* (`plan`): `a_node_that_was_never_measured_weighs_more_than_every_measured_time`;
-`only_a_process_operation_has_a_weight_and_a_task_weighs_the_sum_of_its_operations`;
+`only_a_node_call_has_a_weight_and_a_task_weighs_the_sum_of_its_operations`;
 `a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add`.
 
 <a id="r71"></a>**R71.** Weights shall affect the speed of a render and never its output: a plan built under any weights has the same
