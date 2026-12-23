@@ -4,8 +4,8 @@
 #[cfg(debug_assertions)]
 use crate::nodes::Sloppy;
 use crate::nodes::{
-    AlwaysSilent, Calls, CountedSource, EventAt, Gain, Gated, IdleDelayEffect, IdleGain, IdlePole,
-    IdleSynth, LatencyDelay, NegativeZero, RAMP,
+    AlwaysSilent, Calls, CountedSource, Gain, Gated, IdleDelayEffect, IdleGain, IdlePole,
+    IdleSynth, LatencyDelay, NegativeZero, PatternedEventSource, RAMP,
 };
 use crate::rig::{Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
 use std::collections::BTreeMap;
@@ -34,12 +34,14 @@ impl Harness {
         }
     }
 
-    fn add(&mut self, n: u64, node: impl tutti_graph::Node<f64> + 'static) {
-        self.graph.add(key(n), node).unwrap();
+    fn add(&mut self, number: u64, node: impl tutti_graph::Node<f64> + 'static) {
+        self.graph.add(key(number), node).unwrap();
     }
 
-    fn output(&mut self, n: u64) {
-        self.graph.add_output(key(n), ChannelMap::MONO).unwrap();
+    fn add_output(&mut self, number: u64) {
+        self.graph
+            .add_output(key(number), ChannelMap::MONO)
+            .unwrap();
     }
 
     fn wire(&mut self, from: u64, to: u64) {
@@ -80,7 +82,7 @@ fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend
         let mut h = Harness::new(0, 32);
         h.add(silent_key, AlwaysSilent(Calls::new()));
         h.add(sound_key, NegativeZero);
-        h.output(10);
+        h.add_output(10);
         h.wire(1, 10);
         h.wire(2, 10);
         h.commit();
@@ -92,7 +94,7 @@ fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend
     let mut h = Harness::new(0, 32);
     h.add(1, NegativeZero);
     h.add(2, NegativeZero);
-    h.output(10);
+    h.add_output(10);
     h.wire(1, 10);
     h.wire(2, 10);
     h.commit();
@@ -104,17 +106,17 @@ fn the_sum_of_a_sound_and_a_silent_input_is_the_sound_one_bit_for_bit() {
     let mut h = Harness::new(0, 64);
     h.add(1, gated(3.0, u64::MAX));
     h.add(2, AlwaysSilent(Calls::new()));
-    h.output(10);
+    h.add_output(10);
     h.wire(1, 10);
     h.wire(2, 10);
     h.commit();
-    let mut at = 0u64;
+    let mut frame = 0u64;
     for _ in 0..4 {
         let want: Vec<u64> = (0..64)
-            .map(|i| (3.0 * ((at + i) as f64 + 1.0)).to_bits())
+            .map(|i| (3.0 * ((frame + i) as f64 + 1.0)).to_bits())
             .collect();
         assert_eq!(h.render(64)[&10], want);
-        at += 64;
+        frame += 64;
     }
 }
 
@@ -127,7 +129,7 @@ fn a_marked_output_is_read_as_zeros_by_every_reader() {
     h.add(3, LatencyDelay(40));
     h.add(4, gated(1.0, u64::MAX));
     for key in [10, 11, 12, 13] {
-        h.output(key);
+        h.add_output(key);
     }
     h.wire(1, 2);
     h.wire(2, 10); // through a node that is called: it reads zeros and writes zeros
@@ -137,7 +139,7 @@ fn a_marked_output_is_read_as_zeros_by_every_reader() {
     h.wire(1, 13);
     h.wire(4, 13); // a sum with a sound input
     h.commit();
-    let mut at = 0u64;
+    let mut frame = 0u64;
     for _ in 0..6 {
         let got = h.render(64);
         for key in [10, 11, 12] {
@@ -147,12 +149,12 @@ fn a_marked_output_is_read_as_zeros_by_every_reader() {
         // which is its own frame plus the alignment.
         let want: Vec<u64> = (0..64)
             .map(|i| {
-                let u = (at + i) as i64 - 40;
+                let u = (frame + i) as i64 - 40;
                 if u < 0 { 0.0f64 } else { u as f64 + 41.0 }.to_bits()
             })
             .collect();
         assert_eq!(got[&13], want);
-        at += 64;
+        frame += 64;
     }
 }
 
@@ -177,7 +179,7 @@ fn a_node_that_never_reports_rest_is_never_skipped() {
             calls: sometimes.clone(),
         },
     );
-    h.output(10);
+    h.add_output(10);
     h.wire(1, 10);
     h.wire(2, 10);
     h.commit();
@@ -196,7 +198,7 @@ fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly(
     // One event at offset 5 of block 3, one at offset 5 of block 8.
     h.add(
         1,
-        EventAt {
+        PatternedEventSource {
             pattern: (1 << 3) | (1 << 8),
             offset: 5,
             calls: Calls::new(),
@@ -209,7 +211,7 @@ fn an_idle_synth_is_called_on_the_block_an_event_arrives_and_renders_it_exactly(
             reports_idle: true,
         },
     );
-    h.output(10);
+    h.add_output(10);
     h.event_wire(1, 2);
     h.wire(2, 10);
     h.commit();
@@ -242,8 +244,8 @@ fn ring_graph() -> Harness {
     let mut h = Harness::new(0, 64);
     h.add(1, gated(2.0, 0b1111));
     h.add(2, LatencyDelay(100));
-    h.output(10);
-    h.output(11);
+    h.add_output(10);
+    h.add_output(11);
     h.wire(1, 10); // the delay
     h.wire(1, 2);
     h.wire(2, 11);
@@ -260,7 +262,7 @@ fn a_commit_that_lengthens_a_delay_keeps_reading_the_older_samples_and_calls_non
         h.render(64);
     }
     h.add(3, LatencyDelay(150));
-    h.output(12);
+    h.add_output(12);
     h.wire(1, 3);
     h.wire(3, 12);
     h.commit();
@@ -288,7 +290,7 @@ fn a_node_that_skips_frames_shows_the_nan_pattern_and_one_that_writes_them_all_d
     let render_one = |node: Box<dyn Node<f64>>| {
         let mut h = Harness::new(0, 128);
         h.add(1, BoxedNode(node));
-        h.output(2);
+        h.add_output(2);
         h.wire(1, 2);
         h.commit();
         let mut seen = Vec::new();
@@ -339,13 +341,13 @@ mod payoff {
         let mut h = Harness::new(workers, 64);
         h.add(
             1,
-            EventAt {
+            PatternedEventSource {
                 pattern: u64::MAX,
                 offset: 0,
                 calls: events.clone(),
             },
         );
-        h.output(10);
+        h.add_output(10);
         for i in 0..CHAINS {
             h.add(
                 100 + i,
@@ -444,7 +446,7 @@ mod random {
     }
 
     /// A pattern with a share of zeros, so that silence comes in stretches of blocks.
-    fn pattern(rng: &mut Rng) -> u64 {
+    fn random_pattern(rng: &mut Rng) -> u64 {
         let mut bits = 0u64;
         let mut on = rng.below(2) == 0;
         for i in 0..64 {
@@ -463,15 +465,18 @@ mod random {
         let n = 4 + rng.below(28);
         let mut kinds = BTreeMap::new();
         let mut sources = BTreeMap::new();
-        for at in 1..=n {
-            if at <= 2 || rng.below(4) == 0 {
+        for node in 1..=n {
+            if node <= 2 || rng.below(4) == 0 {
                 let kind = match rng.below(4) {
                     0 => Kind::Counter([1.0, 2.0][rng.below(2) as usize]),
-                    1 | 2 => Kind::Gated([1.0, 2.0, 4.0][rng.below(3) as usize], pattern(&mut rng)),
-                    _ => Kind::Synth(pattern(&mut rng)),
+                    1 | 2 => Kind::Gated(
+                        [1.0, 2.0, 4.0][rng.below(3) as usize],
+                        random_pattern(&mut rng),
+                    ),
+                    _ => Kind::Synth(random_pattern(&mut rng)),
                 };
-                kinds.insert(at, kind);
-                sources.insert(at, vec![]);
+                kinds.insert(node, kind);
+                sources.insert(node, vec![]);
             } else {
                 let kind = match rng.below(6) {
                     0 => Kind::Gain([1.0, 2.0, 0.5, -1.5][rng.below(4) as usize]),
@@ -480,23 +485,23 @@ mod random {
                     4 => Kind::IdlePole([0.25, 0.5, 0.0625][rng.below(3) as usize]),
                     _ => Kind::IdleDelay(1 + rng.below(150) as usize),
                 };
-                kinds.insert(at, kind);
+                kinds.insert(node, kind);
                 let count = 1 + rng.below(3);
-                let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(at - 1)).collect();
+                let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(node - 1)).collect();
                 s.sort();
                 s.dedup();
-                sources.insert(at, s);
+                sources.insert(node, s);
             }
         }
         let mut outputs = Vec::new();
         for o in 0..1 + rng.below(3) {
-            let at = 1000 + o;
+            let node = 1000 + o;
             let count = 1 + rng.below(4);
             let mut s: Vec<u64> = (0..count).map(|_| 1 + rng.below(n)).collect();
             s.sort();
             s.dedup();
-            sources.insert(at, s);
-            outputs.push(at);
+            sources.insert(node, s);
+            outputs.push(node);
         }
         Spec {
             kinds,
@@ -506,41 +511,41 @@ mod random {
     }
 
     /// The graph of `spec`. With `reports_idle` false no node tells the graph it idles, so none is skipped.
-    fn build(spec: &Spec, workers: usize, reports_idle: bool) -> Harness {
+    fn harness_for(spec: &Spec, workers: usize, reports_idle: bool) -> Harness {
         let mut h = Harness::new(workers, 128);
-        for (at, kind) in &spec.kinds {
-            let at = *at;
+        for (node, kind) in &spec.kinds {
+            let node = *node;
             match kind {
                 Kind::Counter(s) => h.add(
-                    at,
+                    node,
                     CountedSource {
                         scale: *s,
                         calls: Calls::new(),
                     },
                 ),
-                Kind::Gated(s, p) => h.add(at, gated(*s, *p)),
+                Kind::Gated(s, p) => h.add(node, gated(*s, *p)),
                 Kind::Synth(p) => {
                     h.add(
-                        at,
+                        node,
                         IdleSynth {
                             calls: Calls::new(),
                             reports_idle,
                         },
                     );
                     h.add(
-                        at + 5000,
-                        EventAt {
+                        node + 5000,
+                        PatternedEventSource {
                             pattern: *p,
                             offset: 3,
                             calls: Calls::new(),
                         },
                     );
-                    h.event_wire(at + 5000, at);
+                    h.event_wire(node + 5000, node);
                 }
-                Kind::Gain(g) => h.add(at, Gain(*g)),
-                Kind::Latency(l) => h.add(at, LatencyDelay(*l)),
+                Kind::Gain(g) => h.add(node, Gain(*g)),
+                Kind::Latency(l) => h.add(node, LatencyDelay(*l)),
                 Kind::IdleGain(g) => h.add(
-                    at,
+                    node,
                     IdleGain {
                         gain: *g,
                         work: 0,
@@ -550,7 +555,7 @@ mod random {
                     },
                 ),
                 Kind::IdlePole(a) => h.add(
-                    at,
+                    node,
                     IdlePole {
                         a: *a,
                         b: 0.5,
@@ -559,7 +564,7 @@ mod random {
                     },
                 ),
                 Kind::IdleDelay(l) => h.add(
-                    at,
+                    node,
                     IdleDelayEffect {
                         len: *l,
                         calls: Calls::new(),
@@ -569,7 +574,7 @@ mod random {
             }
         }
         for o in &spec.outputs {
-            h.output(*o);
+            h.add_output(*o);
         }
         for (to, sources) in &spec.sources {
             for from in sources {
@@ -580,7 +585,7 @@ mod random {
         h
     }
 
-    fn sizes(seed: u64) -> Vec<usize> {
+    fn block_sizes(seed: u64) -> Vec<usize> {
         let mut rng = Rng(seed + 77);
         let mut sizes = Vec::new();
         let mut total = 0;
@@ -598,10 +603,10 @@ mod random {
         let mut skipped_total = 0u64;
         for seed in 1..=60u64 {
             let spec = random_spec(seed);
-            let sizes = sizes(seed);
+            let sizes = block_sizes(seed);
             let mut reference: Option<(Vec<Bits>, u64)> = None;
             for workers in [0usize, 1, 3, 7] {
-                let mut h = build(&spec, workers, true);
+                let mut h = harness_for(&spec, workers, true);
                 let got: Vec<Bits> = sizes.iter().map(|&n| h.render(n)).collect();
                 let skipped = h.skipped();
                 match &reference {
@@ -619,7 +624,7 @@ mod random {
             }
             // Idling is invisible: the nodes that never report it are called in every block, skip nothing and render the
             // same bits as the nodes that do.
-            let mut called = build(&spec, 0, false);
+            let mut called = harness_for(&spec, 0, false);
             let got: Vec<Bits> = sizes.iter().map(|&n| called.render(n)).collect();
             assert_eq!(called.skipped(), 0, "seed {seed}: nothing is skipped");
             let (bits, _) = reference.unwrap();

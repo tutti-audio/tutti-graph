@@ -37,7 +37,7 @@ pub(crate) fn graph() -> (Graph<f32>, Renderer<f32>, LogDrain) {
 }
 
 /// A declaration of `latency` frames, to be given ports.
-pub(crate) fn declare(latency: usize) -> Declaration {
+pub(crate) fn declaration_with_latency(latency: usize) -> Declaration {
     let mut d = Declaration::new();
     d.set_latency(Latency::new(Samples::new(latency)).unwrap());
     d
@@ -53,9 +53,9 @@ impl<P: FnMut(&mut Io<'_, '_, f32>) + Send> Processor<f32> for FnProcessor<P> {
 }
 
 /// A node whose `prepare` returns a declaration and a processor made before it, once.
-pub(crate) struct Prepared(Option<(Declaration, Box<dyn Processor<f32>>)>);
+pub(crate) struct PremadeNode(Option<(Declaration, Box<dyn Processor<f32>>)>);
 
-impl Prepared {
+impl PremadeNode {
     pub(crate) fn new(
         declaration: Declaration,
         processor: impl FnMut(&mut Io<'_, '_, f32>) + Send + 'static,
@@ -64,7 +64,7 @@ impl Prepared {
     }
 }
 
-impl Node<f32> for Prepared {
+impl Node<f32> for PremadeNode {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -76,19 +76,19 @@ impl Node<f32> for Prepared {
 }
 
 /// Adds under `key` a mono source of `latency` frames that writes `value` on every frame.
-pub(crate) fn constant(
+pub(crate) fn add_constant(
     graph: &mut Graph<f32>,
     key: u64,
     latency: usize,
     value: f32,
 ) -> Port<AudioOutput> {
-    let mut d = declare(latency);
+    let mut d = declaration_with_latency(latency);
     let out = d.audio_output(ChannelMap::MONO);
     let key = NodeKey::new(key);
     graph
         .add(
             key,
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(value);
             }),
@@ -98,7 +98,7 @@ pub(crate) fn constant(
 }
 
 /// Wires `from` to a new mono output under `key`, and returns the output's port.
-pub(crate) fn speaker<F: Float>(
+pub(crate) fn add_speaker<F: Float>(
     graph: &mut Graph<F>,
     key: u64,
     from: Port<impl Into<AudioSource>>,
@@ -133,8 +133,8 @@ pub(crate) fn graph_f64(workers: usize, max_block: usize) -> (Graph<f64>, Render
 }
 
 /// The key a test names node `n` by.
-pub(crate) fn key(n: u64) -> NodeKey {
-    NodeKey::new(n)
+pub(crate) fn key(number: u64) -> NodeKey {
+    NodeKey::new(number)
 }
 
 /// The bits of channel 0 of every output after one render call, by output key.
@@ -153,8 +153,8 @@ pub(crate) fn render_bits(renderer: &mut Renderer<f64>, frames: usize) -> Bits {
 }
 
 /// The declaration of the node or output `n`.
-pub(crate) fn declaration_of<F: Float>(graph: &Graph<F>, n: u64) -> &Declaration {
-    graph.topology().declaration(key(n)).unwrap()
+pub(crate) fn declaration_of<F: Float>(graph: &Graph<F>, number: u64) -> &Declaration {
+    graph.topology().declaration(key(number)).unwrap()
 }
 
 /// The port an audio wire leaves `key` by: its one output, else its one in-place port.

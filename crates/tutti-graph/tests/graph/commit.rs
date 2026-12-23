@@ -1,6 +1,8 @@
 //! Commits: tickets, adoption, the latency, refusals and the order of the tasks.
 
-use crate::rig::{BLOCK, Prepared, config, constant, declare, graph, render, speaker};
+use crate::rig::{
+    BLOCK, PremadeNode, add_constant, add_speaker, config, declaration_with_latency, graph, render,
+};
 use tutti_graph::GraphParts;
 use tutti_graph::Samples;
 use tutti_graph::{
@@ -13,8 +15,8 @@ use tutti_graph_node::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 #[test]
 fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_from_then() {
     let (mut graph, mut renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
     assert!(!graph.is_running(ticket));
     let heard = render(&mut renderer, BLOCK, 9);
@@ -25,8 +27,8 @@ fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_
 #[test]
 fn a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket() {
     let (mut graph, _renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
     // Not adopted yet, so a send would be refused: none is made.
     assert_eq!(graph.commit().unwrap(), ticket);
@@ -36,11 +38,11 @@ fn a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket() {
 fn a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_next() {
     let (mut graph, mut renderer, _log) = graph();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
-    let first = constant(&mut graph, 1, 0, 0.5);
+    let first = add_constant(&mut graph, 1, 0, 0.5);
     graph.connect(Wire::audio(first, output)).unwrap();
     let ticket = graph.commit().unwrap();
     graph.remove(NodeKey::new(1)).unwrap();
-    let second = constant(&mut graph, 2, 0, 0.25);
+    let second = add_constant(&mut graph, 2, 0, 0.25);
     graph.connect(Wire::audio(second, output)).unwrap();
     assert!(matches!(graph.commit(), Err(CommitError::InFlight)));
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
@@ -52,8 +54,8 @@ fn a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_
 #[test]
 fn the_latency_is_the_alignment_of_the_plan_last_committed_before_it_is_adopted() {
     let (mut graph, _renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 24, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 24, 0.5);
+    add_speaker(&mut graph, 9, source);
     assert_eq!(graph.output_latency().get(), Samples::ZERO);
     graph.commit().unwrap();
     assert_eq!(graph.output_latency().get(), Samples::new(24));
@@ -62,15 +64,15 @@ fn the_latency_is_the_alignment_of_the_plan_last_committed_before_it_is_adopted(
 #[test]
 fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     let (mut graph, _renderer, _log) = graph();
-    let mut d = declare(0);
+    let mut d = declaration_with_latency(0);
     d.audio_output(ChannelMap::MONO);
     graph
-        .add(NodeKey::new(1), Prepared::new(d.clone(), |_| {}))
+        .add(NodeKey::new(1), PremadeNode::new(d.clone(), |_| {}))
         .unwrap();
     let before = graph.topology().clone();
 
     // A key already taken: the node is never prepared, so it comes back ready to prepare.
-    let taken = graph.add(NodeKey::new(1), Prepared::new(d, |_| {}));
+    let taken = graph.add(NodeKey::new(1), PremadeNode::new(d, |_| {}));
     let Err(AddError::Edit(EditError::DuplicateNode(key), mut node)) = taken else {
         panic!("a taken key is refused by name: {taken:?}");
     };
@@ -111,11 +113,11 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
     let (mut graph, _renderer, _log) = graph();
     let before = graph.topology().clone();
 
-    let mut crowded = declare(0);
+    let mut crowded = declaration_with_latency(0);
     for _ in 0..=MAX_PORTS_PER_KIND {
         crowded.audio_output(ChannelMap::MONO);
     }
-    let refused = graph.add(NodeKey::new(1), Prepared::new(crowded.clone(), |_| {}));
+    let refused = graph.add(NodeKey::new(1), PremadeNode::new(crowded.clone(), |_| {}));
     let Err(AddError::Prepare(error, mut node)) = refused else {
         panic!("too many ports are refused: {refused:?}");
     };
@@ -133,10 +135,10 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
     assert!(node.prepare(&config()).is_err());
 
     // A relative rate that names a port the node lacks.
-    let mut lacking = declare(0);
+    let mut lacking = declaration_with_latency(0);
     let ghost = Declaration::new().event_input();
     let out = lacking.event_output(RelativeRate::new(FixedRate::ZERO).with_term(ghost, 1));
-    let refused = graph.add(NodeKey::new(1), Prepared::new(lacking, |_| {}));
+    let refused = graph.add(NodeKey::new(1), PremadeNode::new(lacking, |_| {}));
     assert!(
         matches!(
             refused,
@@ -150,10 +152,10 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
 
     // Nothing was added, so the key is free and the graph is as it was.
     assert_eq!(*graph.topology(), before);
-    let mut fine = declare(0);
+    let mut fine = declaration_with_latency(0);
     fine.audio_output(ChannelMap::MONO);
     graph
-        .add(NodeKey::new(1), Prepared::new(fine, |_| {}))
+        .add(NodeKey::new(1), PremadeNode::new(fine, |_| {}))
         .unwrap();
 }
 
@@ -163,13 +165,13 @@ fn add_busy_nodes(graph: &mut Graph<f32>) {
         .add_output(NodeKey::new(99), ChannelMap::MONO)
         .unwrap();
     for key in 1..=6u64 {
-        let mut d = declare(0);
+        let mut d = declaration_with_latency(0);
         let input = d.audio_input(ChannelMap::MONO);
         let out = d.audio_output(ChannelMap::MONO);
         graph
             .add(
                 NodeKey::new(key),
-                Prepared::new(d, move |io| {
+                PremadeNode::new(d, move |io| {
                     let frame = io.output_frame().get();
                     let (inputs, mut outputs) = io.audio();
                     let source = inputs.get(input);
@@ -227,11 +229,11 @@ fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
 #[test]
 fn a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit() {
     let (mut graph, mut renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    let output = speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    let output = add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
-    let other = constant(&mut graph, 2, 0, 0.25);
+    let other = add_constant(&mut graph, 2, 0, 0.25);
     let ticket = {
         let added = graph.commit().unwrap();
         assert_ne!(added, ticket);
@@ -248,8 +250,8 @@ fn a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit() {
 #[test]
 fn a_refused_edit_leaves_the_graph_and_nothing_to_commit() {
     let (mut graph, mut renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    let output = speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    let output = add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     let before = graph.topology().clone();
@@ -269,8 +271,8 @@ fn a_refused_edit_leaves_the_graph_and_nothing_to_commit() {
 #[test]
 fn a_commit_once_the_renderer_is_dropped_is_refused_by_name_and_frees_what_it_built() {
     let (mut graph, renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
     drop(renderer);
     assert!(matches!(graph.commit(), Err(CommitError::Disconnected)));
     assert_eq!(graph.memory().allocated(), 0);
@@ -279,23 +281,23 @@ fn a_commit_once_the_renderer_is_dropped_is_refused_by_name_and_frees_what_it_bu
 #[test]
 fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     let (mut graph, mut renderer, _log) = graph();
-    let source = constant(&mut graph, 1, 0, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
-    let mut declaration = declare(0);
+    let mut declaration = declaration_with_latency(0);
     let out = declaration.event_output(FixedRate::new(1 << 20).unwrap());
     graph
-        .add(NodeKey::new(2), Prepared::new(declaration, |_| {}))
+        .add(NodeKey::new(2), PremadeNode::new(declaration, |_| {}))
         .unwrap();
     let mut from = Port::new(NodeKey::new(2), out);
     for key in [3, 4] {
-        let mut d = declare(0);
+        let mut d = declaration_with_latency(0);
         let input = d.event_input();
         let next = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, u32::MAX));
         graph
-            .add(NodeKey::new(key), Prepared::new(d, |_| {}))
+            .add(NodeKey::new(key), PremadeNode::new(d, |_| {}))
             .unwrap();
         graph
             .connect(Wire::event(from, Port::new(NodeKey::new(key), input)))
@@ -340,8 +342,8 @@ fn a_spawn_handler_starts_every_worker_and_the_graph_starts_none() {
         .build()
         .unwrap();
     assert_eq!(started.load(Ordering::Relaxed), 3);
-    let source = constant(&mut graph, 1, 0, 0.5);
-    speaker(&mut graph, 9, source);
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
     graph.commit().unwrap();
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
     // The graph started no thread, so it asked for no priority.

@@ -1,7 +1,7 @@
 //! Edits made while another thread renders, and the workers that join a block.
 
 use crate::nodes::{Counter, Gain, Meeting, Threads};
-use crate::rig::{audio_wire, declaration_of, graph_f64, key, speaker};
+use crate::rig::{add_speaker, audio_wire, declaration_of, graph_f64, key};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tutti_graph::{ChannelMap, CommitError, Generation, Graph, Node, Port, Renderer, Samples};
@@ -10,9 +10,9 @@ use tutti_graph::{ChannelMap, CommitError, Generation, Graph, Node, Port, Render
 const TURNS: usize = 10_000_000;
 
 /// Adds `node` under `at` and wires its one output to the output `to`.
-fn add_to_output(graph: &mut Graph<f64>, at: u64, node: Box<dyn Node<f64>>, to: u64) {
-    graph.add(key(at), node).unwrap();
-    let wire = audio_wire(graph, at, to);
+fn add_to_output(graph: &mut Graph<f64>, node_key: u64, node: Box<dyn Node<f64>>, to: u64) {
+    graph.add(key(node_key), node).unwrap();
+    let wire = audio_wire(graph, node_key, to);
     graph.connect(wire).unwrap();
 }
 
@@ -47,7 +47,7 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
     let wire = audio_wire(&graph, 1, 2);
     graph.connect(wire).unwrap();
     let [gain_out] = declaration_of(&graph, 2).audio_outputs().indices().unwrap();
-    speaker(&mut graph, 901, Port::new(key(2), gain_out));
+    add_speaker(&mut graph, 901, Port::new(key(2), gain_out));
     let done = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&done);
     let audio = std::thread::spawn(move || {
@@ -67,12 +67,12 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
     // Each round adds a node to the other output and removes it, so each is a commit.
     let mut last = commit_when_adopted(&mut graph, &audio);
     for round in 0..ROUNDS as u64 {
-        let at = 100 + round;
-        add_to_output(&mut graph, at, Box::new(Counter(3.0)), 900);
+        let node_key = 100 + round;
+        add_to_output(&mut graph, node_key, Box::new(Counter(3.0)), 900);
         let ticket = commit_when_adopted(&mut graph, &audio);
         assert!(ticket != last && ticket.has_reached(last));
         last = ticket;
-        graph.remove(key(at)).unwrap();
+        graph.remove(key(node_key)).unwrap();
         graph.reclaim();
     }
     let ticket = commit_when_adopted(&mut graph, &audio);
@@ -126,8 +126,13 @@ fn workers_really_join_a_block() {
     let threads: Threads = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let (mut graph, mut renderer, _log) = graph_f64(3, 128);
     graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    for at in 1..=16 {
-        add_to_output(&mut graph, at, Box::new(Meeting(Arc::clone(&threads))), 100);
+    for node_key in 1..=16 {
+        add_to_output(
+            &mut graph,
+            node_key,
+            Box::new(Meeting(Arc::clone(&threads))),
+            100,
+        );
     }
     graph.commit().unwrap();
     renderer.render(Samples::new(64), |_, _, _| {});
@@ -141,7 +146,7 @@ fn workers_really_join_a_block() {
 fn bytes_after_each_commit(rounds: usize) -> (usize, Vec<usize>) {
     let (mut graph, mut renderer, _log) = crate::rig::graph();
     let output = graph.add_output(key(9), ChannelMap::MONO).unwrap();
-    let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+    let source = crate::rig::add_constant(&mut graph, 1, 0, 0.5);
     graph
         .connect(tutti_graph::Wire::audio(source, output))
         .unwrap();
@@ -152,7 +157,7 @@ fn bytes_after_each_commit(rounds: usize) -> (usize, Vec<usize>) {
     let mut after = Vec::new();
     for _ in 0..rounds {
         graph.remove(key(1)).unwrap();
-        let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+        let source = crate::rig::add_constant(&mut graph, 1, 0, 0.5);
         graph
             .connect(tutti_graph::Wire::audio(source, output))
             .unwrap();
@@ -178,7 +183,7 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
     const ROUNDS: usize = 300;
     let (mut graph, mut renderer, _log) = crate::rig::graph();
     let output = graph.add_output(key(9), ChannelMap::MONO).unwrap();
-    let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+    let source = crate::rig::add_constant(&mut graph, 1, 0, 0.5);
     graph
         .connect(tutti_graph::Wire::audio(source, output))
         .unwrap();
@@ -198,7 +203,7 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
     let mut last = graph.commit().unwrap();
     for _ in 0..ROUNDS {
         graph.remove(key(1)).unwrap();
-        let source = crate::rig::constant(&mut graph, 1, 0, 0.5);
+        let source = crate::rig::add_constant(&mut graph, 1, 0, 0.5);
         graph
             .connect(tutti_graph::Wire::audio(source, output))
             .unwrap();

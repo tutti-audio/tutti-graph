@@ -11,21 +11,21 @@ use tutti_units::Samples;
 
 /// A node as the graph added it: its key and the number of its add. A node removed and added again
 /// under its key is another node.
-pub(crate) type AddCounts = BTreeMap<NodeKey, u64>;
+pub(crate) type AddNumbers = BTreeMap<NodeKey, u64>;
 
-/// The adds of the two nodes of a wire.
+/// The add numbers of the two nodes of a wire.
 #[derive(Clone, Copy, Debug)]
-struct WireAddCounts {
+struct WireAddNumbers {
     source: u64,
     sink: u64,
 }
 
 /// A connected event wire of the plan last sent.
 #[derive(Clone, Copy, Debug)]
-struct Connected {
+struct ConnectedWire {
     from: Port<EventSource>,
     to: Port<EventSink>,
-    adds: WireAddCounts,
+    add_numbers: WireAddNumbers,
     length: Samples,
     /// The rate of its source in that plan: the most events its sink got over it in a window.
     rate: Rate,
@@ -43,16 +43,16 @@ enum WireFate {
     Drop,
 }
 
-impl Connected {
+impl ConnectedWire {
     /// What the plan `plan` does with this wire.
     fn fate(&self, plan: &NextPlan) -> WireFate {
         let now = Wire::Event {
             from: self.from,
             to: self.to,
         };
-        let sink_unchanged = plan.added.get(&self.to.node) == Some(&self.adds.sink);
+        let sink_unchanged = plan.added.get(&self.to.node) == Some(&self.add_numbers.sink);
         let nodes_unchanged =
-            sink_unchanged && plan.added.get(&self.from.node) == Some(&self.adds.source);
+            sink_unchanged && plan.added.get(&self.from.node) == Some(&self.add_numbers.source);
         if plan.topology.contains_wire(now) && nodes_unchanged && plan.length(now) == self.length {
             WireFate::Keep
         } else if sink_unchanged {
@@ -65,7 +65,7 @@ impl Connected {
 
 /// A draining wire, with the frame from which none of its events can be in the graph.
 #[derive(Clone, Copy, Debug)]
-struct Draining {
+struct DrainingEntry {
     wire: DrainingWire,
     /// The add of its sink's node: once that node goes, so does the wire.
     sink: u64,
@@ -92,8 +92,8 @@ struct Draining {
 /// and the largest block. A wire whose sink is removed leaves at once: nothing reads it.
 #[derive(Debug, Default)]
 pub(crate) struct WireHistory {
-    connected: Vec<Connected>,
-    draining: Vec<Draining>,
+    connected: Vec<ConnectedWire>,
+    draining: Vec<DrainingEntry>,
     /// The longest path after each node in the plan last sent.
     downstream_frames: BTreeMap<NodeKey, usize>,
 }
@@ -101,8 +101,8 @@ pub(crate) struct WireHistory {
 /// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is sent.
 pub(crate) struct PendingWires {
     lifetimes: Lifetimes,
-    connected: Vec<Connected>,
-    draining: Vec<Draining>,
+    connected: Vec<ConnectedWire>,
+    draining: Vec<DrainingEntry>,
     downstream_frames: BTreeMap<NodeKey, usize>,
 }
 
@@ -134,11 +134,11 @@ impl WireHistory {
     pub(crate) fn prepare(
         &self,
         topology: &Topology,
-        added: &AddCounts,
+        added: &AddNumbers,
         last: Generation,
         generation: Generation,
         frames: u64,
-        largest: Samples,
+        max_block: Samples,
     ) -> PendingWires {
         let timing = topology.timing();
         let plan = NextPlan {
@@ -147,7 +147,7 @@ impl WireHistory {
             downstream_frames: downstream_frames_by_node(topology, &timing),
             timing,
         };
-        let mut draining = self.still_draining(&plan, frames, largest);
+        let mut draining = self.still_draining(&plan, frames, max_block);
         let kept = self.drain_changed(&plan, last, generation, &mut draining);
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
         PendingWires {
@@ -163,7 +163,12 @@ impl WireHistory {
     ///
     /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
     /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever grows.
-    fn still_draining(&self, plan: &NextPlan, frames: u64, largest: Samples) -> Vec<Draining> {
+    fn still_draining(
+        &self,
+        plan: &NextPlan,
+        frames: u64,
+        max_block: Samples,
+    ) -> Vec<DrainingEntry> {
         let mut draining = Vec::new();
         for old in &self.draining {
             let mut old = *old;
@@ -178,7 +183,7 @@ impl WireHistory {
                     plan.latency(node),
                     old.wire.length().get(),
                     old.downstream_frames,
-                    largest.get(),
+                    max_block.get(),
                 );
                 old.last_frame = old.last_frame.max(last_frame);
                 if frames >= old.last_frame {
@@ -199,7 +204,7 @@ impl WireHistory {
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-        draining: &mut Vec<Draining>,
+        draining: &mut Vec<DrainingEntry>,
     ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
         let mut kept = BTreeMap::new();
         for wire in &self.connected {
@@ -220,14 +225,14 @@ impl WireHistory {
     /// is the longer of its path in the plan last sent and in the new one.
     fn start_draining(
         &self,
-        wire: &Connected,
+        wire: &ConnectedWire,
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-    ) -> Draining {
+    ) -> DrainingEntry {
         let node = wire.to.node;
         let before = self.downstream_frames.get(&node).copied().unwrap_or(0);
-        Draining {
+        DrainingEntry {
             wire: DrainingWire::new(
                 wire.from,
                 wire.to,
@@ -236,7 +241,7 @@ impl WireHistory {
                 Some(wire.since),
                 last,
             ),
-            sink: wire.adds.sink,
+            sink: wire.add_numbers.sink,
             replaced_by: generation,
             adopted_at: None,
             downstream_frames: before.max(plan.downstream_frames_of(node)),
@@ -267,17 +272,17 @@ fn last_frame(
     largest_block: usize,
 ) -> u64 {
     adopted_at
-        .saturating_add(as_u64(sink_latency))
-        .saturating_add(as_u64(wire_length))
-        .saturating_add(as_u64(downstream_frames))
-        .saturating_add(as_u64(largest_block))
+        .saturating_add(saturating_u64(sink_latency))
+        .saturating_add(saturating_u64(wire_length))
+        .saturating_add(saturating_u64(downstream_frames))
+        .saturating_add(saturating_u64(largest_block))
 }
 
-/// The plan being made by [`WireHistory::prepare`]: its topology, the adds of its nodes and the longest path
+/// The plan being made by [`WireHistory::prepare`]: its topology, the add numbers of its nodes and the longest path
 /// after each node.
 struct NextPlan<'a> {
     topology: &'a Topology,
-    added: &'a AddCounts,
+    added: &'a AddNumbers,
     /// The timing of `topology`, made once for the commit.
     timing: Timing,
     downstream_frames: BTreeMap<NodeKey, usize>,
@@ -306,8 +311,8 @@ fn connect_wires(
     plan: &NextPlan,
     kept: &BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
     generation: Generation,
-    draining: &[Draining],
-) -> (Lifetimes, Vec<Connected>) {
+    draining: &[DrainingEntry],
+) -> (Lifetimes, Vec<ConnectedWire>) {
     let add = |node: NodeKey| plan.added.get(&node).copied().unwrap_or(0);
     let mut lifetimes = Lifetimes::new();
     let mut connected = Vec::new();
@@ -317,10 +322,10 @@ fn connect_wires(
         };
         let since = kept.get(&(from, to)).copied().unwrap_or(generation);
         lifetimes.record_connection(from, to, since);
-        connected.push(Connected {
+        connected.push(ConnectedWire {
             from,
             to,
-            adds: WireAddCounts {
+            add_numbers: WireAddNumbers {
                 source: add(from.node),
                 sink: add(to.node),
             },
@@ -385,6 +390,6 @@ fn downstream_frames_by_node(topology: &Topology, timing: &Timing) -> BTreeMap<N
 }
 
 /// A frame count as a `u64`; one past `u64::MAX` frames is never rendered.
-fn as_u64(frames: usize) -> u64 {
+fn saturating_u64(frames: usize) -> u64 {
     u64::try_from(frames).unwrap_or(u64::MAX)
 }

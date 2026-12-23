@@ -1,7 +1,7 @@
 //! A wire that leaves the plans keeps delivering what was sent over it, and its rate counts at
 //! its sink, until its events have left every line and window after it.
 
-use crate::rig::{BLOCK, Prepared, declare, graph};
+use crate::rig::{BLOCK, PremadeNode, declaration_with_latency, graph};
 use tutti_graph::Samples;
 use tutti_graph::Timed;
 use tutti_graph::Ump;
@@ -9,13 +9,13 @@ use tutti_graph::{AudioOutput, EventInput, EventOutput, FixedRate, RelativeRate}
 use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Renderer, Wire};
 
 /// Adds under `key` a source that pushes `count` events per block, at its last frames.
-fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
-    let mut d = declare(0);
+fn add_source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
+    let mut d = declaration_with_latency(0);
     let out = d.event_output(FixedRate::new(count as u32).unwrap());
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 let frames = io.block_frames().get();
                 let mut writer = io.event_output(out);
                 for i in 0..count {
@@ -31,14 +31,14 @@ fn source(graph: &mut Graph<f32>, key: u64, count: usize) -> Port<EventOutput> {
 }
 
 /// Adds the relay, key 2, whose output's rate is its input's, and which forwards every event.
-fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
-    let mut d = declare(0);
+fn add_relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
+    let mut d = declaration_with_latency(0);
     let input = d.event_input();
     let out = d.event_output(RelativeRate::new(FixedRate::ZERO).with_term(input, 1));
     graph
         .add(
             NodeKey::new(2),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 let mut events = [Timed {
                     offset: Samples::ZERO,
                     value: Ump::masked([0; 4]),
@@ -67,19 +67,19 @@ fn relay(graph: &mut Graph<f32>) -> (Port<EventInput>, Port<EventOutput>) {
 /// Adds the sink, key 3, which writes the count of events it was given in a block on every frame,
 /// and the late node, key 4, of 32 frames, whose audio the sink also reads, so the relay's wire
 /// into the sink is a line of 32 frames.
-fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
-    let mut late = declare(2 * BLOCK);
+fn add_sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
+    let mut late = declaration_with_latency(2 * BLOCK);
     let late_out = late.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(4),
-            Prepared::new(late, move |io| {
+            PremadeNode::new(late, move |io| {
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(late_out).plane_mut(0).fill(0.0);
             }),
         )
         .unwrap();
-    let mut d = declare(0);
+    let mut d = declaration_with_latency(0);
     let audio = d.audio_input(ChannelMap::MONO);
     let input = d.event_input();
     d.audio_output(ChannelMap::MONO);
@@ -87,7 +87,7 @@ fn sink(graph: &mut Graph<f32>, from: Port<EventOutput>) {
     graph
         .add(
             NodeKey::new(3),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 let count = io.event_input(input).iter().count() as f32;
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(count);
@@ -125,15 +125,15 @@ fn counts(renderer: &mut Renderer<f32>, blocks: usize) -> Vec<f32> {
 #[test]
 fn a_lowered_rate_loses_no_event_on_a_line_across_the_swap() {
     let (mut graph, mut renderer, _log) = graph();
-    let fast = source(&mut graph, 1, 4);
-    let (input, out) = relay(&mut graph);
+    let fast = add_source(&mut graph, 1, 4);
+    let (input, out) = add_relay(&mut graph);
     graph.connect(Wire::event(fast, input)).unwrap();
-    sink(&mut graph, out);
+    add_sink(&mut graph, out);
     graph.commit().unwrap();
     let mut heard = counts(&mut renderer, 4);
     // The relay keeps its state; its rate falls from 4 to 1 with its new source.
     graph.remove(NodeKey::new(1)).unwrap();
-    let slow = source(&mut graph, 5, 1);
+    let slow = add_source(&mut graph, 5, 1);
     graph.connect(Wire::event(slow, input)).unwrap();
     graph.commit().unwrap();
     heard.extend(counts(&mut renderer, 4));
@@ -152,14 +152,14 @@ fn a_lowered_rate_loses_no_event_on_a_line_across_the_swap() {
 #[test]
 fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_sizes_down() {
     let (mut graph, mut renderer, _log) = graph();
-    let fast = source(&mut graph, 1, 4);
-    let (input, out) = relay(&mut graph);
+    let fast = add_source(&mut graph, 1, 4);
+    let (input, out) = add_relay(&mut graph);
     graph.connect(Wire::event(fast, input)).unwrap();
-    sink(&mut graph, out);
+    add_sink(&mut graph, out);
     graph.commit().unwrap();
     counts(&mut renderer, 4);
     graph.remove(NodeKey::new(1)).unwrap();
-    let slow = source(&mut graph, 5, 1);
+    let slow = add_source(&mut graph, 5, 1);
     graph.connect(Wire::event(slow, input)).unwrap();
     graph.commit().unwrap();
     counts(&mut renderer, 1);
@@ -182,14 +182,14 @@ fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_
 #[test]
 fn a_commit_while_the_old_events_are_on_the_line_keeps_their_wire() {
     let (mut graph, mut renderer, _log) = graph();
-    let fast = source(&mut graph, 1, 4);
-    let (input, out) = relay(&mut graph);
+    let fast = add_source(&mut graph, 1, 4);
+    let (input, out) = add_relay(&mut graph);
     graph.connect(Wire::event(fast, input)).unwrap();
-    sink(&mut graph, out);
+    add_sink(&mut graph, out);
     graph.commit().unwrap();
     let mut heard = counts(&mut renderer, 4);
     graph.remove(NodeKey::new(1)).unwrap();
-    let slow = source(&mut graph, 5, 1);
+    let slow = add_source(&mut graph, 5, 1);
     graph.connect(Wire::event(slow, input)).unwrap();
     graph.commit().unwrap();
     heard.extend(counts(&mut renderer, 1));

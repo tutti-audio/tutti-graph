@@ -58,26 +58,26 @@ impl Processor<f64> for TwoOutputsProcessor {
 
 /// A source whose sample `n` (counting the samples it wrote) is `values[n % values.len()]` before `until` and `after` from
 /// `until` on.
-struct Pattern {
+struct PatternSource {
     values: Vec<f64>,
     until: u64,
     after: f64,
 }
 struct PatternProcessor {
-    pattern: Pattern,
+    pattern: PatternSource,
     n: u64,
     out: AudioOutput,
 }
-impl Pattern {
-    fn value_at(&self, n: u64) -> f64 {
-        if n < self.until {
-            self.values[(n % self.values.len() as u64) as usize]
+impl PatternSource {
+    fn value_at(&self, frame: u64) -> f64 {
+        if frame < self.until {
+            self.values[(frame % self.values.len() as u64) as usize]
         } else {
             self.after
         }
     }
 }
-impl Node<f64> for Pattern {
+impl Node<f64> for PatternSource {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -103,7 +103,7 @@ impl Processor<f64> for PatternProcessor {
 }
 
 /// Renders `frames` frames and returns the bits of channel 0 of every output, all the blocks of the call end to end.
-fn render_bits(renderer: &mut Renderer<f64>, frames: usize) -> Bits {
+fn render_all_bits(renderer: &mut Renderer<f64>, frames: usize) -> Bits {
     let mut outputs = Bits::new();
     renderer.render(Samples::new(frames), |_, output, planes| {
         outputs
@@ -119,7 +119,7 @@ fn harness(workers: usize) -> (Graph<f64>, Renderer<f64>, tutti_graph::LogDrain)
 }
 
 /// A mono graph output under `n`.
-fn output(graph: &mut Graph<f64>, n: u64) -> Port<tutti_graph::AudioInput> {
+fn add_output(graph: &mut Graph<f64>, n: u64) -> Port<tutti_graph::AudioInput> {
     graph.add_output(key(n), ChannelMap::MONO).unwrap()
 }
 
@@ -179,7 +179,7 @@ fn a_hundred_sources_into_one_port_sum_as_one_left_fold_in_key_order_whatever_th
         for &k in &order {
             graph.add(key(k as u64 + 1), Fixed(values[k])).unwrap();
         }
-        let sink = output(&mut graph, 1000);
+        let sink = add_output(&mut graph, 1000);
         for &k in &order {
             let wire = Wire::audio(
                 crate::rig::audio_source(
@@ -191,7 +191,7 @@ fn a_hundred_sources_into_one_port_sum_as_one_left_fold_in_key_order_whatever_th
             graph.connect(wire).unwrap();
         }
         graph.commit().unwrap();
-        let got = render_bits(&mut renderer, BLOCK * 2);
+        let got = render_all_bits(&mut renderer, BLOCK * 2);
         assert!(
             got[&1000].iter().all(|&bits| bits == folded.to_bits()),
             "{workers} workers: {:?}",
@@ -211,7 +211,7 @@ fn the_ports_of_one_node_sum_in_the_order_of_their_indices_after_the_node_of_a_l
     graph.add(key(1), Fixed(x)).unwrap();
     let two = graph.add(key(2), TwoOutputs(p0, p1)).unwrap();
     let [first, second] = two.audio_outputs().indices().unwrap();
-    let sink = output(&mut graph, 9);
+    let sink = add_output(&mut graph, 9);
     // The later port is connected first, and the lower key last.
     graph
         .connect(Wire::audio(Port::new(key(2), second), sink))
@@ -222,7 +222,7 @@ fn the_ports_of_one_node_sum_in_the_order_of_their_indices_after_the_node_of_a_l
     let wire = audio_wire(&graph, 1, 9);
     graph.connect(wire).unwrap();
     graph.commit().unwrap();
-    let got = render_bits(&mut renderer, BLOCK);
+    let got = render_all_bits(&mut renderer, BLOCK);
     assert!(got[&9].iter().all(|&bits| bits == wanted.to_bits()));
 }
 
@@ -232,13 +232,13 @@ fn a_sum_of_a_positive_and_a_negative_zero_is_positive_in_either_order() {
         let (mut graph, mut renderer, _log) = harness(0);
         graph.add(key(1), Fixed(a)).unwrap();
         graph.add(key(2), Fixed(b)).unwrap();
-        output(&mut graph, 9);
+        add_output(&mut graph, 9);
         for from in [1, 2] {
             let wire = audio_wire(&graph, from, 9);
             graph.connect(wire).unwrap();
         }
         graph.commit().unwrap();
-        let got = render_bits(&mut renderer, BLOCK);
+        let got = render_all_bits(&mut renderer, BLOCK);
         assert!(
             got[&9].iter().all(|&bits| bits == 0.0f64.to_bits()),
             "{a:?} + {b:?}"
@@ -283,12 +283,12 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
     let (first_after, second_after) = (3.0, 0.25);
     // The latency of the longest path, which every output waits for.
     let delay = 40u64;
-    let a = Pattern {
+    let a = PatternSource {
         values: first_pattern(),
         until,
         after: first_after,
     };
-    let b = Pattern {
+    let b = PatternSource {
         values: second_pattern(),
         until,
         after: second_after,
@@ -298,7 +298,7 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         graph
             .add(
                 key(1),
-                Pattern {
+                PatternSource {
                     values: a.values.clone(),
                     until,
                     after: first_after,
@@ -308,7 +308,7 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         graph
             .add(
                 key(2),
-                Pattern {
+                PatternSource {
                     values: b.values.clone(),
                     until,
                     after: second_after,
@@ -321,8 +321,8 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         graph.add(key(3), InPlaceGain(0.5)).unwrap();
         graph.add(key(4), Gain(2.0)).unwrap();
         graph.add(key(5), LatencyDelay(40)).unwrap();
-        output(&mut graph, 100);
-        output(&mut graph, 101);
+        add_output(&mut graph, 100);
+        add_output(&mut graph, 101);
         for (from, to) in [(1, 3), (2, 3), (1, 4), (2, 5), (3, 100), (4, 101), (5, 101)] {
             let wire = audio_wire(&graph, from, to);
             graph.connect(wire).unwrap();
@@ -330,7 +330,7 @@ fn nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_la
         graph.commit().unwrap();
         // The patterns end at frame `until + delay` of the output; the rest of the render reads the finite values.
         let frames = (until + delay) as usize + BLOCK * 6;
-        let got = render_bits(&mut renderer, frames);
+        let got = render_all_bits(&mut renderer, frames);
         let sample = |t: u64| (t >= delay).then(|| (a.value_at(t - delay), b.value_at(t - delay)));
         // The figures are the arithmetic of the render's mode: a subnormal operand reads as a zero of
         // its sign and a subnormal result is a zero, so the oracle computes with denormals flushed.
@@ -380,7 +380,7 @@ fn a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_fra
             graph
                 .add(
                     key(k),
-                    Pattern {
+                    PatternSource {
                         values,
                         until: u64::MAX,
                         after: 0.0,
@@ -388,13 +388,13 @@ fn a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_fra
                 )
                 .unwrap();
         }
-        output(&mut graph, 9);
+        add_output(&mut graph, 9);
         for from in 1..=3 {
             let wire = audio_wire(&graph, from, 9);
             graph.connect(wire).unwrap();
         }
         graph.commit().unwrap();
-        let got = render_bits(&mut renderer, BLOCK * 2);
+        let got = render_all_bits(&mut renderer, BLOCK * 2);
         for (t, &bits) in got[&9].iter().enumerate() {
             let sum: f64 = (1..=3u64)
                 .map(|k| if k == nan_at { 1.0 } else { k as f64 })
@@ -417,13 +417,13 @@ fn a_sum_of_opposite_infinities_is_nan_and_of_one_infinity_and_a_finite_value_is
         let (mut graph, mut renderer, _log) = harness(0);
         graph.add(key(1), Fixed(a)).unwrap();
         graph.add(key(2), Fixed(b)).unwrap();
-        output(&mut graph, 9);
+        add_output(&mut graph, 9);
         for from in [1, 2] {
             let wire = audio_wire(&graph, from, 9);
             graph.connect(wire).unwrap();
         }
         graph.commit().unwrap();
-        let got = render_bits(&mut renderer, BLOCK);
+        let got = render_all_bits(&mut renderer, BLOCK);
         assert!(
             got[&9].iter().all(|&bits| is_same_bits(want, bits)),
             "{a:e} + {b:e}"

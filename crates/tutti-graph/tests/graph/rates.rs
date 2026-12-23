@@ -5,11 +5,12 @@
 //! nothing for an honest source.
 
 use crate::nodes::{
-    Adder, Burst, Bursts, Chord, Counter, EventLatency, Gain, Greedy, LatencyDelay, Log, Merge,
-    Overadd, Pattern, RateSource, Recorder, RenderedRecorder, Transpose, log, note_on_word,
+    Adder, Burst, Chord, Counter, EventLatency, EventLog, Gain, Greedy, LatencyDelay, Merge,
+    Overadd, Pattern, RateSource, Recorder, RenderedRecorder, StartBursts, Transpose, event_log,
+    note_on_word,
 };
 use crate::rig::{
-    Rng, audio_wire, declaration_of, event_source, event_wire, graph_f64, key, speaker,
+    Rng, add_speaker, audio_wire, declaration_of, event_source, event_wire, graph_f64, key,
 };
 use std::sync::{Arc, Mutex};
 use tutti_graph::port::{EventSink, EventSource};
@@ -26,27 +27,27 @@ fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {
 }
 
 /// The event source port of node `n`: its output, or the output side of its in-place port.
-fn source_of(graph: &Graph<f64>, n: u64) -> Port<EventSource> {
-    event_source(key(n), declaration_of(graph, n))
+fn source_of(graph: &Graph<f64>, number: u64) -> Port<EventSource> {
+    event_source(key(number), declaration_of(graph, number))
 }
 
 /// The event sink port of node `n`: its input, or the input side of its in-place port.
-fn sink_of(graph: &Graph<f64>, n: u64) -> Port<EventSink> {
-    crate::rig::event_sink(key(n), declaration_of(graph, n))
+fn sink_of(graph: &Graph<f64>, number: u64) -> Port<EventSink> {
+    crate::rig::event_sink(key(number), declaration_of(graph, number))
 }
 
-fn refused(graph: &Graph<f64>, node: u64) -> u64 {
+fn refused_events(graph: &Graph<f64>, node: u64) -> u64 {
     graph.node_metrics(key(node)).unwrap().refused_events()
 }
 
 /// The events a sink saw: the frame each arrived at and its tag.
-type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
+type SeenEvents = Arc<Mutex<Vec<(u64, u64)>>>;
 
 /// Records the frame (counted from the first block) and tag of each event, and writes silence. Its audio input gives it
 /// the arrival of the audio path that feeds it, so the frames it counts are the render's.
-struct Sink(Seen);
+struct Sink(SeenEvents);
 struct SinkProcessor {
-    seen: Seen,
+    seen: SeenEvents,
     frame: u64,
     events: EventInput,
     out: AudioOutput,
@@ -100,7 +101,7 @@ enum Blocks {
 }
 
 /// The block lengths that cover `total` frames, the last one cut to fit.
-fn plan_blocks(blocks: Blocks, mu: usize, total: usize) -> Vec<usize> {
+fn block_lengths(blocks: Blocks, mu: usize, total: usize) -> Vec<usize> {
     let mut rng = Rng(match blocks {
         Blocks::Random(seed) => seed | 1,
         Blocks::Fixed(_) => 1,
@@ -130,7 +131,7 @@ struct Rendered {
 /// `Counter -> LatencyDelay(length)`), rendered over `plan`.
 fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[usize]) -> Rendered {
     let (mut graph, mut renderer, _log) = graph_f64(0, mu);
-    let seen: Seen = Arc::new(Mutex::new(Vec::with_capacity(1 << 14)));
+    let seen: SeenEvents = Arc::new(Mutex::new(Vec::with_capacity(1 << 14)));
     graph.add(key(1), source).unwrap();
     graph.add(key(2), Counter(1.0)).unwrap();
     graph.add(key(3), LatencyDelay(length)).unwrap();
@@ -143,14 +144,14 @@ fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[us
         graph.connect(wire).unwrap();
     }
     let [sink_out] = declaration_of(&graph, 4).audio_outputs().indices().unwrap();
-    speaker(&mut graph, 5, Port::new(key(4), sink_out));
+    add_speaker(&mut graph, 5, Port::new(key(4), sink_out));
     graph.commit().unwrap();
     render_blocks(&mut renderer, plan);
     let mut seen = seen.lock().unwrap().clone();
     seen.sort_unstable();
     Rendered {
         seen,
-        refused: refused(&graph, 1),
+        refused: refused_events(&graph, 1),
         lost_line_events: graph.metrics().lost_line_events(),
         panicked: graph.node_metrics(key(1)).unwrap().has_panicked(),
     }
@@ -158,7 +159,7 @@ fn render_graph(source: Box<dyn Node<f64>>, mu: usize, length: usize, plan: &[us
 
 /// What a source of `pattern` emits at frames before `end - length`, each arriving `length` frames
 /// later, as `(arrival, tag)`.
-fn expected(
+fn expected_arrivals(
     pattern: Pattern,
     kappa: usize,
     mu: usize,
@@ -206,14 +207,14 @@ fn an_honest_source_loses_nothing_on_a_delayed_wire_at_any_block_size() {
             for pattern in patterns {
                 let end = length + 5 * mu;
                 for &b in &blocks {
-                    let plan = plan_blocks(b, mu, end);
+                    let plan = block_lengths(b, mu, end);
                     let got =
                         render_graph(Box::new(RateSource { kappa, pattern }), mu, length, &plan);
                     let context =
                         format!("mu {mu} kappa {kappa} length {length} {pattern:?} {b:?}");
                     assert_eq!(
                         got.seen,
-                        expected(pattern, kappa, mu, length, end),
+                        expected_arrivals(pattern, kappa, mu, length, end),
                         "{context}"
                     );
                     assert_eq!(got.refused, 0, "an honest source was refused: {context}");
@@ -236,14 +237,14 @@ fn a_bunched_source_at_every_phase_and_block_length_loses_nothing_on_a_delayed_w
         for phase in 0..mu {
             let pattern = Pattern::Bunched(phase);
             for n in 1..=mu {
-                let plan = plan_blocks(Blocks::Fixed(n), mu, end);
+                let plan = block_lengths(Blocks::Fixed(n), mu, end);
                 let got = render_graph(Box::new(RateSource { kappa, pattern }), mu, length, &plan);
                 let context = format!("length {length} phase {phase} block {n}");
                 assert_eq!(got.refused, 0, "{context}");
                 assert_eq!(got.lost_line_events, 0, "{context}");
                 assert_eq!(
                     got.seen,
-                    expected(pattern, kappa, mu, length, end),
+                    expected_arrivals(pattern, kappa, mu, length, end),
                     "{context}"
                 );
             }
@@ -259,7 +260,7 @@ fn events_past_the_rate_are_refused_and_counted_in_the_nodes_metrics() {
     let (mu, kappa, length) = (64, 4, 40);
     let plan = vec![16; 12];
     let got = render_graph(
-        Box::new(Bursts {
+        Box::new(StartBursts {
             kappa,
             bursts: Some(2),
         }),
@@ -283,7 +284,7 @@ fn events_past_the_rate_are_refused_and_counted_in_the_nodes_metrics() {
 
     // The same burst alone is honest.
     let got = render_graph(
-        Box::new(Bursts {
+        Box::new(StartBursts {
             kappa,
             bursts: Some(1),
         }),
@@ -296,7 +297,7 @@ fn events_past_the_rate_are_refused_and_counted_in_the_nodes_metrics() {
     // A source that bursts in every block is cut to `kappa` events in each window of 64 frames:
     // four 16-frame blocks make a window, so of 16 blocks of 4 events, 4 windows admit 4 each.
     let got = render_graph(
-        Box::new(Bursts {
+        Box::new(StartBursts {
             kappa,
             bursts: None,
         }),
@@ -327,8 +328,8 @@ impl Rig {
         }
     }
 
-    fn add(&mut self, n: u64, node: impl Node<f64> + 'static) {
-        self.graph.add(key(n), node).unwrap();
+    fn add(&mut self, number: u64, node: impl Node<f64> + 'static) {
+        self.graph.add(key(number), node).unwrap();
     }
 
     fn event_wire(&mut self, from: u64, to: u64) {
@@ -336,8 +337,8 @@ impl Rig {
         self.graph.connect(wire).unwrap();
     }
 
-    fn remove(&mut self, n: u64) {
-        self.graph.remove(key(n)).unwrap();
+    fn remove(&mut self, number: u64) {
+        self.graph.remove(key(number)).unwrap();
     }
 
     fn unwire(&mut self, from: u64, to: u64) {
@@ -356,7 +357,7 @@ impl Rig {
             .audio_outputs()
             .indices()
             .unwrap();
-        speaker(&mut self.graph, 902, Port::new(key(901), out));
+        add_speaker(&mut self.graph, 902, Port::new(key(901), out));
     }
 
     fn commit(&mut self) {
@@ -372,8 +373,8 @@ impl Rig {
         rate_of(&self.graph, node)
     }
 
-    fn refused(&self, node: u64) -> u64 {
-        refused(&self.graph, node)
+    fn refused_events(&self, node: u64) -> u64 {
+        refused_events(&self.graph, node)
     }
 
     fn lost_line_events(&self) -> u64 {
@@ -391,7 +392,7 @@ fn rate_of(graph: &Graph<f64>, node: u64) -> Rate {
 
 /// The frame and word of every event a burst of `count` emits in block `block`, as `Burst` spreads
 /// them.
-fn burst(count: usize, block_frames: usize, block: u64) -> Vec<(u64, u32)> {
+fn burst_events(count: usize, block_frames: usize, block: u64) -> Vec<(u64, u32)> {
     (0..count)
         .map(|i| {
             (
@@ -407,7 +408,7 @@ fn sorted(mut events: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
     events
 }
 
-fn recorded_events(log: &Log) -> Vec<(u64, u32)> {
+fn recorded_events(log: &EventLog) -> Vec<(u64, u32)> {
     log.lock().unwrap().clone()
 }
 
@@ -417,7 +418,7 @@ fn recorded_events(log: &Log) -> Vec<(u64, u32)> {
 #[test]
 fn a_transposer_after_a_source_of_rate_256_loses_nothing() {
     let mut rig = Rig::new(64);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(256));
     rig.add(2, Transpose(1));
     rig.add(3, Recorder(seen.clone()));
@@ -432,12 +433,12 @@ fn a_transposer_after_a_source_of_rate_256_loses_nothing() {
     );
     rig.render(3);
     let want: Vec<(u64, u32)> = (0..3)
-        .flat_map(|block| burst(256, 64, block))
+        .flat_map(|block| burst_events(256, 64, block))
         .map(|(frame, word)| (frame, word + (1 << 8)))
         .collect();
     assert_eq!(want.len(), 3 * 256);
     assert_eq!(recorded_events(&seen), want);
-    assert_eq!((rig.refused(1), rig.refused(2)), (0, 0));
+    assert_eq!((rig.refused_events(1), rig.refused_events(2)), (0, 0));
 }
 
 /// The same events with the transposer's input also read by a recorder: the events the recorder
@@ -445,7 +446,7 @@ fn a_transposer_after_a_source_of_rate_256_loses_nothing() {
 #[test]
 fn an_event_input_read_by_two_nodes_gives_each_every_event() {
     let mut rig = Rig::new(64);
-    let (through, direct) = (log(), log());
+    let (through, direct) = (event_log(), event_log());
     rig.add(1, Burst(256));
     rig.add(2, Transpose(1));
     rig.add(3, Recorder(through.clone()));
@@ -455,11 +456,11 @@ fn an_event_input_read_by_two_nodes_gives_each_every_event() {
     rig.event_wire(1, 4);
     rig.commit();
     rig.render(2);
-    let plain: Vec<(u64, u32)> = (0..2).flat_map(|b| burst(256, 64, b)).collect();
+    let plain: Vec<(u64, u32)> = (0..2).flat_map(|b| burst_events(256, 64, b)).collect();
     assert_eq!(recorded_events(&direct), plain);
     let shifted: Vec<(u64, u32)> = plain.iter().map(|&(f, w)| (f, w + (1 << 8))).collect();
     assert_eq!(recorded_events(&through), shifted);
-    assert_eq!((rig.refused(1), rig.refused(2)), (0, 0));
+    assert_eq!((rig.refused_events(1), rig.refused_events(2)), (0, 0));
 }
 
 /// A chord generator (factor 3, constant 0) after a source of rate `rate` has rate `3 * rate`, a delay after it is
@@ -469,7 +470,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
  {
     let (mu, kappa, wait) = (32usize, 6usize, 40usize);
     let mut rig = Rig::new(mu);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(kappa));
     rig.add(2, Chord(3));
     rig.add(3, EventLatency(wait));
@@ -488,7 +489,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
     rig.render(blocks as usize);
     let mut want = Vec::new();
     for block in 0..blocks {
-        for (frame, word) in burst(kappa, mu, block) {
+        for (frame, word) in burst_events(kappa, mu, block) {
             for step in 0..3 {
                 // Twice: from the delay and through the latency node.
                 want.push((frame + wait as u64, word + step));
@@ -499,7 +500,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
     want.retain(|&(frame, _)| frame < blocks * mu as u64);
     assert!(want.len() > 4 * kappa);
     assert_eq!(sorted(recorded_events(&seen)), sorted(want));
-    assert_eq!(rig.refused(2), 0);
+    assert_eq!(rig.refused_events(2), 0);
     assert_eq!(rig.lost_line_events(), 0);
 }
 
@@ -510,7 +511,7 @@ fn a_chord_generator_after_a_source_of_rate_kappa_has_rate_3_kappa_and_its_delay
 fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_nothing() {
     let (mu, wait) = (32usize, 40usize);
     let mut rig = Rig::new(mu);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(5));
     rig.add(2, Burst(7));
     rig.add(3, Merge);
@@ -537,7 +538,10 @@ fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_
     rig.render(blocks as usize);
     let mut want = Vec::new();
     for block in 0..blocks {
-        for (frame, word) in burst(5, mu, block).into_iter().chain(burst(7, mu, block)) {
+        for (frame, word) in burst_events(5, mu, block)
+            .into_iter()
+            .chain(burst_events(7, mu, block))
+        {
             // Twice: from the delay and through the latency node.
             want.push((frame + wait as u64, word));
             want.push((frame + wait as u64, word));
@@ -546,7 +550,7 @@ fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_
     want.retain(|&(frame, _)| frame < blocks * mu as u64);
     assert!(want.len() > 2 * 12);
     assert_eq!(sorted(recorded_events(&seen)), sorted(want));
-    assert_eq!((rig.refused(3), rig.refused(4)), (0, 0));
+    assert_eq!((rig.refused_events(3), rig.refused_events(4)), (0, 0));
     assert_eq!(rig.lost_line_events(), 0);
 }
 
@@ -556,7 +560,7 @@ fn a_merger_of_two_inputs_has_the_sum_of_their_rates_and_its_delayed_wire_loses_
 #[test]
 fn rates_propagate_through_a_chain_and_a_sum_to_the_hand_figures() {
     let mut rig = Rig::new(64);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(5));
     rig.add(2, Burst(7));
     rig.add(3, Chord(2));
@@ -607,14 +611,14 @@ fn rates_propagate_through_a_chain_and_a_sum_to_the_hand_figures() {
 #[test]
 fn a_node_that_pushes_past_its_computed_rate_is_refused_at_the_push_and_counted_for_that_node() {
     let mut rig = Rig::new(64);
-    let (from_greedy, from_overadd) = (log(), log());
+    let (from_greedy, from_overadd) = (event_log(), event_log());
     rig.add(1, Burst(4));
     rig.add(2, Greedy);
     rig.add(3, Recorder(from_greedy.clone()));
     rig.add(4, Overadd);
     rig.add(5, Recorder(from_overadd.clone()));
     rig.add(6, Chord(2));
-    rig.add(7, Recorder(log()));
+    rig.add(7, Recorder(event_log()));
     rig.event_wire(1, 2);
     rig.event_wire(2, 3);
     rig.event_wire(1, 4);
@@ -632,14 +636,14 @@ fn a_node_that_pushes_past_its_computed_rate_is_refused_at_the_push_and_counted_
     rig.render(blocks as usize);
     // The greedy node pushes 8 and only the first 4 fit; the rest are refused in every block,
     // counted for it alone.
-    assert_eq!(rig.refused(2), 4 * blocks);
+    assert_eq!(rig.refused_events(2), 4 * blocks);
     assert_eq!(recorded_events(&from_greedy).len(), 4 * blocks as usize);
     // The adder keeps the 4 it carried and one of its three extra events; two are refused in
     // every block.
-    assert_eq!(rig.refused(4), 2 * blocks);
+    assert_eq!(rig.refused_events(4), 2 * blocks);
     assert_eq!(recorded_events(&from_overadd).len(), 5 * blocks as usize);
     // The honest nodes are refused nothing.
-    assert_eq!((rig.refused(1), rig.refused(6)), (0, 0));
+    assert_eq!((rig.refused_events(1), rig.refused_events(6)), (0, 0));
     assert!(!rig.graph.node_metrics(key(2)).unwrap().has_panicked());
 }
 
@@ -665,7 +669,7 @@ fn a_rate_below_saturation_is_exact() {
 fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_across_the_swap() {
     let (mu, kappa, wait) = (32usize, 6usize, 40usize);
     let mut rig = Rig::new(mu);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(kappa));
     rig.add(2, Chord(3));
     rig.add(3, EventLatency(wait));
@@ -695,9 +699,9 @@ fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_a
     let blocks = 8u64;
     let mut want = Vec::new();
     for block in 0..blocks {
-        let mut sources = burst(kappa, mu, block);
+        let mut sources = burst_events(kappa, mu, block);
         if block >= 3 {
-            sources.extend(burst(kappa, mu, block));
+            sources.extend(burst_events(kappa, mu, block));
         }
         for (frame, word) in sources {
             for step in 0..3 {
@@ -709,7 +713,7 @@ fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_a
     want.retain(|&(frame, _)| frame < blocks * mu as u64);
     assert!(want.len() > 4 * kappa);
     assert_eq!(sorted(recorded_events(&seen)), sorted(want));
-    assert_eq!(rig.refused(2), 0);
+    assert_eq!(rig.refused_events(2), 0);
     assert_eq!(rig.lost_line_events(), 0, "growing a rate loses nothing");
 }
 
@@ -717,7 +721,7 @@ fn an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_a
 fn an_edit_that_lowers_a_relative_rate_refuses_none_of_the_events_its_earlier_inputs_bring() {
     let (mu, kappa, wait) = (32usize, 6usize, 40usize);
     let mut rig = Rig::new(mu);
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(kappa));
     rig.add(2, Chord(3));
     rig.add(3, EventLatency(wait));
@@ -743,9 +747,9 @@ fn an_edit_that_lowers_a_relative_rate_refuses_none_of_the_events_its_earlier_in
     let blocks = 8u64;
     let mut want = Vec::new();
     for block in 0..blocks {
-        let mut sources = burst(kappa, mu, block);
+        let mut sources = burst_events(kappa, mu, block);
         if block < 3 {
-            sources.extend(burst(kappa, mu, block));
+            sources.extend(burst_events(kappa, mu, block));
         }
         for (frame, word) in sources {
             for step in 0..3 {
@@ -757,12 +761,12 @@ fn an_edit_that_lowers_a_relative_rate_refuses_none_of_the_events_its_earlier_in
     want.retain(|&(frame, _)| frame < blocks * mu as u64);
     assert_eq!(sorted(recorded_events(&seen)), sorted(want));
     assert_eq!(
-        rig.refused(2),
+        rig.refused_events(2),
         0,
         "the chord pushes what its earlier inputs brought"
     );
     assert_eq!(
-        rig.refused(3),
+        rig.refused_events(3),
         0,
         "the latency node pushes what it took in before the edit"
     );
@@ -772,14 +776,14 @@ fn an_edit_that_lowers_a_relative_rate_refuses_none_of_the_events_its_earlier_in
 // ---------------------------------------------------------------- wire lifetimes
 
 /// The block of the wire-lifetime tests.
-const LIFE_MU: usize = 32;
+const LIFETIME_MAX_BLOCK: usize = 32;
 
 /// A burst of 4 a block, node 1, into a recorder of the frames rendered, node 4, whose other input comes through an event
 /// latency of `length` frames, node 3, that nothing feeds: the wire from 1 to 4 is `length` frames
 /// long.
-fn delayed_burst(length: usize) -> (Rig, Log) {
-    let mut rig = Rig::new(LIFE_MU);
-    let seen = log();
+fn delayed_burst(length: usize) -> (Rig, EventLog) {
+    let mut rig = Rig::new(LIFETIME_MAX_BLOCK);
+    let seen = event_log();
     rig.add(1, Burst(4));
     rig.add(3, EventLatency(length));
     rig.add(4, RenderedRecorder(seen.clone(), 0));
@@ -805,7 +809,7 @@ fn heard_late(
     let mut want: Vec<(u64, u32)> = blocks
         .flat_map(|block| {
             let late = length(block) as u64;
-            burst(4, LIFE_MU, block)
+            burst_events(4, LIFETIME_MAX_BLOCK, block)
                 .into_iter()
                 .map(move |(frame, word)| (frame + late, word))
         })
@@ -825,7 +829,7 @@ fn a_wire_made_longer_delivers_each_event_once() {
     relengthen(&mut rig, 72);
     rig.commit();
     rig.render(6);
-    let end = 10 * LIFE_MU as u64;
+    let end = 10 * LIFETIME_MAX_BLOCK as u64;
     let want = heard_late(0..10, |block| if block < 4 { 40 } else { 72 }, end);
     assert_eq!(sorted(recorded_events(&seen)), want);
     assert_eq!(rig.lost_line_events(), 0);
@@ -841,7 +845,7 @@ fn a_wire_made_shorter_delivers_each_event_once() {
     relengthen(&mut rig, 40);
     rig.commit();
     rig.render(6);
-    let end = 10 * LIFE_MU as u64;
+    let end = 10 * LIFETIME_MAX_BLOCK as u64;
     let want = heard_late(0..10, |block| if block < 4 { 72 } else { 40 }, end);
     assert_eq!(sorted(recorded_events(&seen)), want);
     assert_eq!(rig.lost_line_events(), 0);
@@ -854,14 +858,17 @@ fn a_new_wire_on_a_line_delivers_none_of_the_events_sent_before_it() {
     let (mut rig, first) = delayed_burst(40);
     rig.commit();
     rig.render(4);
-    let second = log();
+    let second = event_log();
     rig.add(6, EventLatency(40));
-    rig.add(7, RenderedRecorder(second.clone(), 4 * LIFE_MU as u64));
+    rig.add(
+        7,
+        RenderedRecorder(second.clone(), 4 * LIFETIME_MAX_BLOCK as u64),
+    );
     rig.event_wire(1, 7);
     rig.event_wire(6, 7);
     rig.commit();
     rig.render(4);
-    let end = 8 * LIFE_MU as u64;
+    let end = 8 * LIFETIME_MAX_BLOCK as u64;
     assert_eq!(
         sorted(recorded_events(&first)),
         heard_late(0..8, |_| 40, end)
@@ -883,7 +890,7 @@ fn a_disconnected_wire_delivers_the_events_already_on_its_line() {
     rig.render(4);
     assert_eq!(
         sorted(recorded_events(&seen)),
-        heard_late(0..4, |_| 40, 8 * LIFE_MU as u64)
+        heard_late(0..4, |_| 40, 8 * LIFETIME_MAX_BLOCK as u64)
     );
     assert_eq!(rig.lost_line_events(), 0);
 }
@@ -902,7 +909,7 @@ fn a_source_added_again_shares_its_line_and_each_event_is_heard_once() {
     rig.render(4);
     assert_eq!(
         sorted(recorded_events(&seen)),
-        heard_late(0..8, |_| 40, 8 * LIFE_MU as u64)
+        heard_late(0..8, |_| 40, 8 * LIFETIME_MAX_BLOCK as u64)
     );
     assert_eq!(rig.lost_line_events(), 0);
 }
@@ -913,10 +920,10 @@ fn a_source_added_again_shares_its_line_and_each_event_is_heard_once() {
 /// new events, up to 52 at once over 400 frames, lose none.
 #[test]
 fn a_line_hands_down_only_the_events_a_wire_still_delivers() {
-    let mut rig = Rig::new(LIFE_MU);
+    let mut rig = Rig::new(LIFETIME_MAX_BLOCK);
     rig.add(1, Burst(16));
     rig.add(3, EventLatency(40));
-    rig.add(4, RenderedRecorder(log(), 0));
+    rig.add(4, RenderedRecorder(event_log(), 0));
     rig.event_wire(1, 4);
     rig.event_wire(3, 4);
     rig.commit();
@@ -924,17 +931,20 @@ fn a_line_hands_down_only_the_events_a_wire_still_delivers() {
     for n in [1, 3, 4] {
         rig.remove(n);
     }
-    let seen = log();
+    let seen = event_log();
     rig.add(1, Burst(4));
     rig.add(3, EventLatency(400));
-    rig.add(4, RenderedRecorder(seen.clone(), 4 * LIFE_MU as u64));
+    rig.add(
+        4,
+        RenderedRecorder(seen.clone(), 4 * LIFETIME_MAX_BLOCK as u64),
+    );
     rig.event_wire(1, 4);
     rig.event_wire(3, 4);
     rig.commit();
     rig.render(16);
     assert_eq!(
         sorted(recorded_events(&seen)),
-        heard_late(4..20, |_| 400, 20 * LIFE_MU as u64)
+        heard_late(4..20, |_| 400, 20 * LIFETIME_MAX_BLOCK as u64)
     );
     assert_eq!(rig.lost_line_events(), 0);
 }
@@ -945,8 +955,8 @@ fn a_line_hands_down_only_the_events_a_wire_still_delivers() {
 /// adopts the plan: it still reads every event the old list stored.
 #[test]
 fn a_draining_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_first_block() {
-    let mut rig = Rig::new(LIFE_MU);
-    let (first, second) = (log(), log());
+    let mut rig = Rig::new(LIFETIME_MAX_BLOCK);
+    let (first, second) = (event_log(), event_log());
     rig.add(9, Burst(4));
     rig.add(5, EventLatency(40));
     rig.add(1, RenderedRecorder(first.clone(), 0));
@@ -956,12 +966,15 @@ fn a_draining_wires_delay_before_its_lines_feed_reads_the_grown_list_from_the_fi
     rig.render(4);
     rig.unwire(9, 1);
     rig.add(6, EventLatency(200));
-    rig.add(3, RenderedRecorder(second.clone(), 4 * LIFE_MU as u64));
+    rig.add(
+        3,
+        RenderedRecorder(second.clone(), 4 * LIFETIME_MAX_BLOCK as u64),
+    );
     rig.event_wire(9, 3);
     rig.event_wire(6, 3);
     rig.commit();
     rig.render(6);
-    let end = 10 * LIFE_MU as u64;
+    let end = 10 * LIFETIME_MAX_BLOCK as u64;
     assert_eq!(
         sorted(recorded_events(&first)),
         heard_late(0..4, |_| 40, end)
@@ -984,8 +997,11 @@ fn a_draining_wire_goes_with_its_sink() {
     rig.commit();
     rig.render(1);
     rig.remove(4);
-    let seen = log();
-    rig.add(4, RenderedRecorder(seen.clone(), 5 * LIFE_MU as u64));
+    let seen = event_log();
+    rig.add(
+        4,
+        RenderedRecorder(seen.clone(), 5 * LIFETIME_MAX_BLOCK as u64),
+    );
     rig.event_wire(3, 4);
     rig.commit();
     rig.render(4);
@@ -996,7 +1012,7 @@ fn a_draining_wire_goes_with_its_sink() {
 // ---------------------------------------------------------------- the memory an edit takes
 
 /// The largest block of the memory tests.
-const MU: usize = 128;
+const MEMORY_MAX_BLOCK: usize = 128;
 
 /// `count` counters, chain `i` through a gain and a latency node of `latency(i)` frames into one output. With
 /// latencies `13 (i + 1)`, every chain but the longest waits for the longest and has a delay line of its own, read from
@@ -1015,8 +1031,8 @@ fn add_chains(graph: &mut Graph<f64>, count: u64, latency: impl Fn(u64) -> usize
     }
 }
 
-fn add_latency_node(graph: &mut Graph<f64>, n: u64, frames: usize) {
-    graph.add(key(n), LatencyDelay(frames)).unwrap();
+fn add_latency_node(graph: &mut Graph<f64>, number: u64, frames: usize) {
+    graph.add(key(number), LatencyDelay(frames)).unwrap();
 }
 
 fn wire_to_output(graph: &mut Graph<f64>, from: u64) {
@@ -1032,17 +1048,20 @@ fn staggered(i: u64) -> usize {
 /// Renders blocks until `frames` frames are fed, so every ring the swap linked to an older one has
 /// let it go, and frees what the renderer let go of.
 fn render_and_collect(graph: &mut Graph<f64>, renderer: &mut Renderer<f64>, frames: usize) {
-    render_blocks(renderer, &vec![MU; frames.div_ceil(MU)]);
+    render_blocks(
+        renderer,
+        &vec![MEMORY_MAX_BLOCK; frames.div_ceil(MEMORY_MAX_BLOCK)],
+    );
     graph.reclaim();
 }
 
 /// The bytes of one instance of eight chains: the memory of the same nodes with every latency node of 104 frames, which
 /// has no delay line.
 fn instance_bytes() -> usize {
-    let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
+    let (mut graph, mut renderer, _drain) = graph_f64(0, MEMORY_MAX_BLOCK);
     add_chains(&mut graph, 8, |_| 104);
     graph.commit().unwrap();
-    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    render_and_collect(&mut graph, &mut renderer, 2 * MEMORY_MAX_BLOCK);
     graph.memory().allocated()
 }
 
@@ -1051,10 +1070,10 @@ fn instance_bytes() -> usize {
 /// values, and once the old instance is freed it holds the old rings and nothing else.
 #[test]
 fn an_edit_takes_only_what_the_old_instance_cannot_give() {
-    let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
+    let (mut graph, mut renderer, _drain) = graph_f64(0, MEMORY_MAX_BLOCK);
     add_chains(&mut graph, 8, staggered);
     graph.commit().unwrap();
-    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    render_and_collect(&mut graph, &mut renderer, 2 * MEMORY_MAX_BLOCK);
     let before = graph.memory().allocated();
     // The seven shorter chains wait `length` = 91, 78, 65, 52, 39, 26 and 13 frames for the longest. A ring holds `length + max_block` frames
     // (`max_block` = 128) of 8 B, rounded up to 64 B:
@@ -1078,7 +1097,7 @@ fn an_edit_takes_only_what_the_old_instance_cannot_give() {
         instance,
         "the commit takes the values of a new instance and no ring"
     );
-    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    render_and_collect(&mut graph, &mut renderer, 2 * MEMORY_MAX_BLOCK);
     assert_eq!(graph.memory().allocated(), before);
 }
 
@@ -1087,10 +1106,10 @@ fn an_edit_takes_only_what_the_old_instance_cannot_give() {
 /// freed once the new ones no longer read them, and the memory holds the new rings and one instance.
 #[test]
 fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
-    let (mut graph, mut renderer, _drain) = graph_f64(0, MU);
+    let (mut graph, mut renderer, _drain) = graph_f64(0, MEMORY_MAX_BLOCK);
     add_chains(&mut graph, 8, staggered);
     graph.commit().unwrap();
-    render_and_collect(&mut graph, &mut renderer, 2 * MU);
+    render_and_collect(&mut graph, &mut renderer, 2 * MEMORY_MAX_BLOCK);
     let before = graph.memory().allocated();
     let instance = instance_bytes();
 
@@ -1113,6 +1132,6 @@ fn an_edit_that_raises_the_alignment_gives_every_line_a_new_ring() {
     );
     // The old rings stay while a delay of the new ones can reach the frames before the swap: up to
     // 104 + 128 = 232 frames past it, so through the second block and not the third.
-    render_and_collect(&mut graph, &mut renderer, 3 * MU);
+    render_and_collect(&mut graph, &mut renderer, 3 * MEMORY_MAX_BLOCK);
     assert_eq!(graph.memory().allocated(), instance + longer);
 }

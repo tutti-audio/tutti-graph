@@ -284,7 +284,7 @@ impl Rng {
 }
 
 /// What the builder remembers of a node it added.
-struct Added {
+struct AddedNode {
     audio_out: Option<Port<AudioOutput>>,
     audio_in: Option<Port<AudioInput>>,
     event_out: Option<Port<EventOutput>>,
@@ -292,7 +292,7 @@ struct Added {
 }
 
 /// The one port of a kind a declaration lists, if it lists exactly one.
-fn port<P, E>(key: NodeKey, indices: Result<[P; 1], E>) -> Option<Port<P>> {
+fn sole_port<P, E>(key: NodeKey, indices: Result<[P; 1], E>) -> Option<Port<P>> {
     indices.ok().map(|[index]| Port::new(key, index))
 }
 
@@ -368,22 +368,22 @@ impl Rig {
         self.connected = !self.connected;
     }
 
-    fn add(&mut self, key: u64, node: impl Node<f32> + 'static) -> Added {
+    fn add(&mut self, key: u64, node: impl Node<f32> + 'static) -> AddedNode {
         let key = NodeKey::new(key);
         let declaration = self
             .graph
             .add(key, node)
             .map_err(|e| e.to_string())
             .unwrap();
-        Added {
-            audio_out: port(key, declaration.audio_outputs().indices()),
-            audio_in: port(key, declaration.audio_inputs().indices()),
-            event_out: port(key, declaration.event_outputs().indices()),
-            event_in: port(key, declaration.event_inputs().indices()),
+        AddedNode {
+            audio_out: sole_port(key, declaration.audio_outputs().indices()),
+            audio_in: sole_port(key, declaration.audio_inputs().indices()),
+            event_out: sole_port(key, declaration.event_outputs().indices()),
+            event_in: sole_port(key, declaration.event_inputs().indices()),
         }
     }
 
-    fn output(&mut self, key: u64) -> Port<AudioInput> {
+    fn add_output(&mut self, key: u64) -> Port<AudioInput> {
         self.graph
             .add_output(NodeKey::new(key), ChannelMap::MONO)
             .unwrap()
@@ -396,7 +396,7 @@ impl Rig {
     }
 
     fn add_chain(&mut self, nodes: usize) {
-        let output = self.output(OUTPUT_KEY);
+        let output = self.add_output(OUTPUT_KEY);
         let mut last = self.add(0, Constant(0.5)).audio_out.unwrap();
         for key in 1..nodes as u64 {
             let node = self.add(
@@ -413,7 +413,7 @@ impl Rig {
     }
 
     fn add_mixer(&mut self, nodes: usize) {
-        let output = self.output(OUTPUT_KEY);
+        let output = self.add_output(OUTPUT_KEY);
         let mix = self.add(
             0,
             Gain {
@@ -429,7 +429,7 @@ impl Rig {
     }
 
     fn add_gated(&mut self, nodes: usize) {
-        let output = self.output(OUTPUT_KEY);
+        let output = self.add_output(OUTPUT_KEY);
         let mix = self.add(
             0,
             Gain {
@@ -459,7 +459,7 @@ impl Rig {
     }
 
     fn add_event_delay(&mut self, nodes: usize, short_taps: bool) {
-        let output = self.output(OUTPUT_KEY);
+        let output = self.add_output(OUTPUT_KEY);
         let mut key = 0;
         let mut next = || {
             key += 1;
@@ -504,9 +504,9 @@ impl Rig {
     fn add_dag(&mut self, nodes: usize, events: bool) {
         let mut rng = Rng(SEED);
         let outputs: Vec<_> = (0..OUTPUTS)
-            .map(|o| self.output(OUTPUT_KEY + o as u64))
+            .map(|o| self.add_output(OUTPUT_KEY + o as u64))
             .collect();
-        let mut added: Vec<Added> = Vec::with_capacity(nodes);
+        let mut added: Vec<AddedNode> = Vec::with_capacity(nodes);
         let mut consumed = vec![false; nodes];
         // Nodes with an audio output / an event output, by index into `added`.
         let mut audio: Vec<usize> = Vec::new();

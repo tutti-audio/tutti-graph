@@ -2,8 +2,8 @@
 //! events every recorder sees do not depend on the number of threads.
 
 use crate::nodes::{
-    Chord, Counter, EventList, Gain, InPlaceGain, KeepFrom, LatencyDelay, Log, Recorder, Transpose,
-    log, note_on_word,
+    Chord, Counter, EventList, EventLog, Gain, InPlaceGain, KeepNotesFrom, LatencyDelay, Recorder,
+    Transpose, event_log, note_on_word,
 };
 use crate::rig::{Rng, audio_sink, audio_source, event_sink, event_source, graph_f64};
 use std::collections::BTreeMap;
@@ -74,7 +74,7 @@ fn random_spec(seed: u64) -> Spec {
 }
 
 /// A committed graph of `spec` with `workers` workers, its renderer and its latency.
-fn build(spec: &Spec, workers: usize) -> (Graph<f64>, Renderer<f64>, i64) {
+fn commit_graph(spec: &Spec, workers: usize) -> (Graph<f64>, Renderer<f64>, i64) {
     let (mut graph, renderer, _log) = graph_f64(workers, 128);
     let mut declarations = BTreeMap::new();
     for (key, kind) in &spec.kinds {
@@ -110,14 +110,14 @@ fn build(spec: &Spec, workers: usize) -> (Graph<f64>, Renderer<f64>, i64) {
 }
 
 /// The signal of node `n` as a function of source time: a latency node is the identity in source time.
-fn ideal(spec: &Spec, n: u64, tau: i64) -> f64 {
+fn ideal_sample(spec: &Spec, n: u64, tau: i64) -> f64 {
     if tau < 0 {
         return 0.0;
     }
     let sum = || {
         spec.sources[&n]
             .iter()
-            .map(|s| ideal(spec, *s, tau))
+            .map(|s| ideal_sample(spec, *s, tau))
             .sum::<f64>()
     };
     match spec.kinds.get(&n) {
@@ -141,7 +141,7 @@ fn random_graphs_render_the_analytic_figure_on_any_thread_count() {
         }
         let mut results: Vec<Vec<Vec<u64>>> = Vec::new();
         for workers in WORKERS {
-            let (_graph, mut renderer, latency) = build(&spec, workers);
+            let (_graph, mut renderer, latency) = commit_graph(&spec, workers);
             let mut per_output: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
             for &n in &sizes {
                 renderer.render(Samples::new(n), |_, key, planes| {
@@ -153,7 +153,7 @@ fn random_graphs_render_the_analytic_figure_on_any_thread_count() {
             }
             for (key, got) in &per_output {
                 for (t, v) in got.iter().enumerate() {
-                    let want = ideal(&spec, *key, t as i64 - latency);
+                    let want = ideal_sample(&spec, *key, t as i64 - latency);
                     assert_eq!(
                         *v, want,
                         "seed {seed}, output {key}, frame {t}, latency {latency}"
@@ -245,11 +245,11 @@ fn random_event_spec(seed: u64) -> EventSpec {
 
 /// The events of node `n` in one block of 64 frames: the stable merge of its sources by offset, then its edit. Nothing is
 /// cut: a port's buffer is sized from the wiring to hold what its sources send.
-fn event_model(spec: &EventSpec, n: u64) -> Vec<(usize, u32)> {
+fn modelled_events(spec: &EventSpec, n: u64) -> Vec<(usize, u32)> {
     let merged = || {
         let mut all: Vec<(usize, u32)> = spec.sources[&n]
             .iter()
-            .flat_map(|source| event_model(spec, *source))
+            .flat_map(|source| modelled_events(spec, *source))
             .collect();
         all.sort_by_key(|&(offset, _)| offset);
         all
@@ -283,14 +283,14 @@ fn event_model(spec: &EventSpec, n: u64) -> Vec<(usize, u32)> {
 fn event_graph(
     spec: &EventSpec,
     workers: usize,
-) -> (Graph<f64>, Renderer<f64>, BTreeMap<u64, Log>) {
+) -> (Graph<f64>, Renderer<f64>, BTreeMap<u64, EventLog>) {
     let (mut graph, renderer, _log) = graph_f64(workers, 64);
     let mut declarations = BTreeMap::new();
     for (key, kind) in &spec.kinds {
         let node: Box<dyn Node<f64>> = match kind {
             EventKind::List(list) => Box::new(EventList(list.clone())),
             EventKind::Transpose(n) => Box::new(Transpose(*n)),
-            EventKind::Keep(min) => Box::new(KeepFrom(*min)),
+            EventKind::Keep(min) => Box::new(KeepNotesFrom(*min)),
             EventKind::Chord(copies) => Box::new(Chord(*copies)),
         };
         let declaration = graph.add(NodeKey::new(*key), node).unwrap();
@@ -298,7 +298,7 @@ fn event_graph(
     }
     let mut logs = BTreeMap::new();
     for key in &spec.recorders {
-        let recorded = log();
+        let recorded = event_log();
         logs.insert(*key, recorded.clone());
         let declaration = graph.add(NodeKey::new(*key), Recorder(recorded)).unwrap();
         declarations.insert(*key, declaration);
@@ -370,7 +370,7 @@ fn random_event_graphs_with_in_place_ports_give_the_modelled_events_on_any_threa
                 .map(|(key, recorded)| (*key, recorded.lock().unwrap().clone()))
                 .collect();
             for (key, got) in &seen {
-                let one = event_model(&spec, *key);
+                let one = modelled_events(&spec, *key);
                 let want: Vec<(u64, u32)> = (0..3u64)
                     .flat_map(|b| one.iter().map(move |&(o, w)| (64 * b + o as u64, w)))
                     .collect();
@@ -391,7 +391,7 @@ fn random_event_graphs_with_in_place_ports_give_the_modelled_events_on_any_threa
 
 /// The signal of node `n` at source time `tau` in the graph `sources` of the nodes `kinds`, a counter
 /// starting at the frame `born` holds.
-fn edited_ideal(
+fn ideal_sample_after_edits(
     kinds: &BTreeMap<u64, Kind>,
     sources: &BTreeMap<u64, Vec<u64>>,
     born: &BTreeMap<u64, usize>,
@@ -401,7 +401,7 @@ fn edited_ideal(
     let sum = || {
         sources[&n]
             .iter()
-            .map(|s| edited_ideal(kinds, sources, born, *s, tau))
+            .map(|s| ideal_sample_after_edits(kinds, sources, born, *s, tau))
             .sum::<f64>()
     };
     match kinds.get(&n) {
@@ -617,7 +617,8 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
         for (output, values) in seen {
             for (i, v) in values.iter().enumerate() {
                 let t = (first + i) as i64;
-                let want = edited_ideal(&kinds, &sources, &born, output, t - latency as i64);
+                let want =
+                    ideal_sample_after_edits(&kinds, &sources, &born, output, t - latency as i64);
                 assert_eq!(
                     *v, want,
                     "seed {seed}, output {output}, frame {t}, latency {latency}"

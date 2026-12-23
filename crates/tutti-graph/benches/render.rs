@@ -7,7 +7,7 @@ use rig::{Rig, Shape, WORKERS};
 
 const FRAMES: [usize; 2] = [64, 512];
 
-fn render(c: &mut Criterion) {
+fn render(criterion: &mut Criterion) {
     let cases = [
         (Shape::Chain, &[100, 1000, 5000][..]),
         (Shape::Mixer, &[100, 1000][..]),
@@ -18,7 +18,7 @@ fn render(c: &mut Criterion) {
         (Shape::EventTaps, &[60, 600][..]),
     ];
     for (shape, sizes) in cases {
-        let mut group = c.benchmark_group(format!("render/{}", shape.name()));
+        let mut group = criterion.benchmark_group(format!("render/{}", shape.name()));
         for &nodes in sizes {
             for frames in FRAMES {
                 for workers in WORKERS {

@@ -1,7 +1,7 @@
 //! [`Graph`], the control half of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::lifetime::{AddCounts, WireHistory};
+use crate::lifetime::{AddNumbers, WireHistory};
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,9 +48,9 @@ pub struct Graph<F: Float> {
     /// Whether an edit waits for a commit.
     edited: bool,
     /// The number of each node's add.
-    added: AddCounts,
+    add_numbers: AddNumbers,
     /// How many nodes were added.
-    adds: u64,
+    add_count: u64,
     wires: WireHistory,
     threads: Vec<JoinHandle<()>>,
     workers_without_priority: Arc<AtomicUsize>,
@@ -109,8 +109,8 @@ impl<F: Float> Graph<F> {
             },
             last_ticket: Generation::new(0),
             edited: false,
-            added: AddCounts::new(),
-            adds: 0,
+            add_numbers: AddNumbers::new(),
+            add_count: 0,
             wires: WireHistory::default(),
             threads,
             workers_without_priority,
@@ -152,8 +152,8 @@ impl<F: Float> Graph<F> {
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }
-        self.adds += 1;
-        self.added.insert(key, self.adds);
+        self.add_count += 1;
+        self.add_numbers.insert(key, self.add_count);
         let (state, metrics) = NodeState::new(processor);
         self.nodes.insert(
             key,
@@ -192,7 +192,7 @@ impl<F: Float> Graph<F> {
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
         self.nodes.remove(&key);
-        self.added.remove(&key);
+        self.add_numbers.remove(&key);
         self.edited = true;
         Ok(())
     }
@@ -264,7 +264,7 @@ impl<F: Float> Graph<F> {
     /// until it does, the memory stays taken and is not used again.
     pub fn reclaim(&mut self) {
         self.take_back();
-        self.observe();
+        self.record_adoption();
         // A line is given back only by the memory that made it, which is the graph's.
         let _ = self.lines.reclaim(&mut self.memory);
         self.memory.shrink_to(self.memory_capacity);
@@ -339,12 +339,12 @@ impl<F: Float> Graph<F> {
             return Err(CommitError::InFlight);
         }
         self.take_back();
-        self.observe();
+        self.record_adoption();
         let frames = self.control.metrics().frames_rendered();
         let generation = Generation::new(self.last_ticket.get().wrapping_add(1));
         let next = self.wires.prepare(
             &self.topology,
-            &self.added,
+            &self.add_numbers,
             self.committed.generation,
             generation,
             frames,
@@ -403,7 +403,7 @@ impl<F: Float> Graph<F> {
     }
 
     /// Fixes the adoption frame of each draining wire whose replacing plan is adopted.
-    fn observe(&mut self) {
+    fn record_adoption(&mut self) {
         let metrics = self.control.metrics();
         let adopted = metrics.running_generation();
         // Read after the generation: the frames are those of the adoption block or later.

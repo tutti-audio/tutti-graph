@@ -169,7 +169,7 @@ impl<F: Float> GraphBuilder<F> {
         let (started, threads) = mpsc::channel();
         let spawn = self.spawn.unwrap_or_else(|| {
             let refusals = Arc::clone(&refusals);
-            Box::new(move |worker: ThreadBuilder| start(worker, &refusals, &started))
+            Box::new(move |worker: ThreadBuilder| start_worker(worker, &refusals, &started))
         });
         let pool = ThreadPoolBuilder::new()
             .workers(workers)
@@ -217,7 +217,7 @@ pub struct GraphParts<F: Float> {
 
 /// Starts `worker` on a named thread that asks for real-time priority, counting a refusal in
 /// `refusals`, and sends the thread's handle on `started`.
-fn start(
+fn start_worker(
     worker: ThreadBuilder,
     refusals: &Arc<AtomicUsize>,
     started: &mpsc::Sender<JoinHandle<()>>,

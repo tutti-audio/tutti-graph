@@ -1,18 +1,21 @@
 //! The records nodes log, read from the drain.
 
-use crate::rig::{BLOCK, Prepared, declare, graph, render, speaker};
+use crate::rig::{BLOCK, PremadeNode, add_speaker, declaration_with_latency, graph, render};
 use tutti_graph::GraphParts;
 use tutti_graph::log::{Level, LevelFilter};
 use tutti_graph::{ChannelMap, NodeKey, Port};
 
 /// Adds under `key` a mono source that logs one warning per call.
-fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::AudioOutput> {
-    let mut d = declare(0);
+fn add_warning_source(
+    graph: &mut tutti_graph::Graph<f32>,
+    key: u64,
+) -> Port<tutti_graph::AudioOutput> {
+    let mut d = declaration_with_latency(0);
     let out = d.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "a warning");
                 let (_, mut outputs) = io.audio();
                 outputs.get_mut(out).plane_mut(0).fill(0.0);
@@ -25,8 +28,8 @@ fn warning(graph: &mut tutti_graph::Graph<f32>, key: u64) -> Port<tutti_graph::A
 #[test]
 fn the_drain_hands_over_each_record_a_node_logged_once() {
     let (mut graph, mut renderer, log) = graph();
-    let source = warning(&mut graph, 1);
-    speaker(&mut graph, 9, source);
+    let source = add_warning_source(&mut graph, 1);
+    add_speaker(&mut graph, 9, source);
     graph.commit().unwrap();
     render(&mut renderer, BLOCK * 3, 9);
     // What an iterator has not yielded stays for the next one.
@@ -45,12 +48,12 @@ fn recorded_levels(set: Option<LevelFilter>) -> Vec<Level> {
     if let Some(level) = set {
         log.set_max_level(level);
     }
-    let mut d = declare(0);
+    let mut d = declaration_with_latency(0);
     let out = d.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(1),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 tutti_rt_log::error!("an error");
                 tutti_rt_log::warn!("a warning");
                 tutti_rt_log::info!("a note");
@@ -59,7 +62,7 @@ fn recorded_levels(set: Option<LevelFilter>) -> Vec<Level> {
             }),
         )
         .unwrap();
-    speaker(&mut graph, 9, Port::new(NodeKey::new(1), out));
+    add_speaker(&mut graph, 9, Port::new(NodeKey::new(1), out));
     graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     log.try_iter().map(|record| record.severity()).collect()
@@ -90,8 +93,8 @@ fn a_ring_past_its_capacity_counts_what_it_refused() {
         .build()
         .unwrap();
     log.set_max_level(LevelFilter::WARN);
-    let source = warning(&mut graph, 1);
-    speaker(&mut graph, 9, source);
+    let source = add_warning_source(&mut graph, 1);
+    add_speaker(&mut graph, 9, source);
     graph.commit().unwrap();
     render(&mut renderer, BLOCK * 5, 9);
     assert_eq!(log.try_iter().count(), 2);
@@ -99,17 +102,17 @@ fn a_ring_past_its_capacity_counts_what_it_refused() {
 }
 
 /// Adds under `key` a mono source that logs five distinct warnings in each call: one more than a call's batch holds.
-fn five_distinct_warnings(
+fn add_five_warnings_source(
     graph: &mut tutti_graph::Graph<f32>,
     key: u64,
 ) -> Port<tutti_graph::AudioOutput> {
     assert_eq!(tutti_rt_log::BATCH_CAPACITY, 4);
-    let mut d = declare(0);
+    let mut d = declaration_with_latency(0);
     let out = d.audio_output(ChannelMap::MONO);
     graph
         .add(
             NodeKey::new(key),
-            Prepared::new(d, move |io| {
+            PremadeNode::new(d, move |io| {
                 tutti_rt_log::warn!(channel = 0u32, "first");
                 tutti_rt_log::warn!(channel = 1u32, "second");
                 tutti_rt_log::warn!(channel = 2u32, "third");
@@ -127,8 +130,8 @@ fn five_distinct_warnings(
 fn a_fifth_distinct_record_in_one_node_call_is_counted_lost() {
     let (mut graph, mut renderer, log) = graph();
     log.set_max_level(LevelFilter::WARN);
-    let source = five_distinct_warnings(&mut graph, 1);
-    speaker(&mut graph, 9, source);
+    let source = add_five_warnings_source(&mut graph, 1);
+    add_speaker(&mut graph, 9, source);
     graph.commit().unwrap();
     render(&mut renderer, BLOCK, 9);
     let channels: Vec<_> = log.try_iter().map(|record| record.fields()[0].1).collect();

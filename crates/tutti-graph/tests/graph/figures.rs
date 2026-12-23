@@ -2,15 +2,15 @@
 //! a panicking node, any worker count, and the render call's blocks.
 
 use crate::nodes::{
-    Counter, EventLatency, EventSource, EventToAudio, EveryTwentieth, FrameStamp, Gain,
-    LatencyDelay, Pair, PanicAt,
+    Counter, EventLatency, EventToAudio, EveryTwentieth, FrameStamp, Gain, LatencyDelay,
+    OncePerBlockSource, PanicAt, StereoSource,
 };
 use crate::rig::{audio_wire, event_wire, graph_f64, key};
 use std::collections::BTreeMap;
 use tutti_graph::{ChannelMap, Graph, Node, Renderer, Samples};
 
-fn add(graph: &mut Graph<f64>, n: u64, node: impl Node<f64> + 'static) {
-    graph.add(key(n), node).unwrap();
+fn add(graph: &mut Graph<f64>, number: u64, node: impl Node<f64> + 'static) {
+    graph.add(key(number), node).unwrap();
 }
 
 /// Wires the audio of node `from` to the input of node or output `to`.
@@ -19,25 +19,25 @@ fn wire(graph: &mut Graph<f64>, from: u64, to: u64) {
     graph.connect(wire).unwrap();
 }
 
-fn add_output(graph: &mut Graph<f64>, n: u64) {
-    graph.add_output(key(n), ChannelMap::MONO).unwrap();
+fn add_output(graph: &mut Graph<f64>, number: u64) {
+    graph.add_output(key(number), ChannelMap::MONO).unwrap();
 }
 
 /// Renders `frames` frames and returns channel 0 of the output `n`.
-fn render(renderer: &mut Renderer<f64>, frames: usize, n: u64) -> Vec<f64> {
+fn render(renderer: &mut Renderer<f64>, frames: usize, number: u64) -> Vec<f64> {
     let mut heard = Vec::new();
     renderer.render(Samples::new(frames), |_, output, planes| {
-        if output == key(n) {
+        if output == key(number) {
             heard.extend_from_slice(planes.plane(0));
         }
     });
     heard
 }
 
-fn render_many(renderer: &mut Renderer<f64>, sizes: &[usize], n: u64) -> Vec<f64> {
+fn render_many(renderer: &mut Renderer<f64>, sizes: &[usize], number: u64) -> Vec<f64> {
     sizes
         .iter()
-        .flat_map(|&frames| render(renderer, frames, n))
+        .flat_map(|&frames| render(renderer, frames, number))
         .collect()
 }
 
@@ -138,9 +138,9 @@ fn the_output_frame_follows_the_arrival() {
 
 #[test]
 fn events_are_compensated_and_carried_across_blocks() {
-    // 1 EventSource(5) -> 4 EventToAudio directly; 1 -> 2 EventLatency(64) -> 4
+    // 1 OncePerBlockSource(5) -> 4 EventToAudio directly; 1 -> 2 EventLatency(64) -> 4
     let (mut graph, mut renderer, _log) = graph_f64(0, 128);
-    add(&mut graph, 1, EventSource(5));
+    add(&mut graph, 1, OncePerBlockSource(5));
     add(&mut graph, 2, EventLatency(64));
     add(&mut graph, 4, EventToAudio);
     add_output(&mut graph, 3);
@@ -294,7 +294,7 @@ const LARGEST: usize = 16;
 
 /// A graph with an audio delay line, an event delay line, and two outputs of different widths: a
 /// mono output that sums three paths, and a stereo one.
-fn block_rig(largest: usize) -> (Graph<f64>, Renderer<f64>) {
+fn two_output_graph(largest: usize) -> (Graph<f64>, Renderer<f64>) {
     let (mut graph, renderer, _log) = graph_f64(0, largest);
     graph.add_output(key(901), ChannelMap::STEREO).unwrap();
     add_output(&mut graph, 900);
@@ -303,7 +303,7 @@ fn block_rig(largest: usize) -> (Graph<f64>, Renderer<f64>) {
     add(&mut graph, 4, EveryTwentieth);
     add(&mut graph, 5, EventLatency(7));
     add(&mut graph, 6, EventToAudio);
-    add(&mut graph, 7, Pair);
+    add(&mut graph, 7, StereoSource);
     wire(&mut graph, 1, 2);
     wire(&mut graph, 2, 900);
     wire(&mut graph, 1, 900);
@@ -319,12 +319,12 @@ fn block_rig(largest: usize) -> (Graph<f64>, Renderer<f64>) {
 
 /// The bits of every frame of every output, by output and channel, after rendering `total`
 /// frames in calls of the lengths `cuts` gives.
-fn rendered(
+fn render_in_cuts(
     largest: usize,
     total: usize,
     cuts: impl Iterator<Item = usize>,
 ) -> BTreeMap<(u64, usize), Vec<u64>> {
-    let (_graph, mut renderer) = block_rig(largest);
+    let (_graph, mut renderer) = two_output_graph(largest);
     let mut bits: BTreeMap<(u64, usize), Vec<u64>> = BTreeMap::new();
     let mut left = total;
     for cut in cuts {
@@ -359,7 +359,7 @@ fn a_call_of_any_length_renders_as_its_blocks_would() {
         // More than the longest wait, in calls of the length, so that what a call leaves is what
         // the next starts from.
         let total = 2 * length + 40;
-        let whole = rendered(LARGEST, total, std::iter::repeat(length));
+        let whole = render_in_cuts(LARGEST, total, std::iter::repeat(length));
         assert!(
             whole.values().all(|v| v.len() == total),
             "every output of length {length} has every frame"
@@ -379,12 +379,12 @@ fn a_call_of_any_length_renders_as_its_blocks_would() {
         );
         assert_eq!(
             whole,
-            rendered(LARGEST, total, std::iter::repeat(LARGEST)),
+            render_in_cuts(LARGEST, total, std::iter::repeat(LARGEST)),
             "calls of the largest block, length {length}"
         );
         assert_eq!(
             whole,
-            rendered(LARGEST, total, std::iter::repeat(1)),
+            render_in_cuts(LARGEST, total, std::iter::repeat(1)),
             "calls of 1, length {length}"
         );
     }
@@ -394,14 +394,14 @@ fn a_call_of_any_length_renders_as_its_blocks_would() {
 fn a_graph_renders_the_same_bits_for_any_largest_block() {
     let total = 300;
     assert_eq!(
-        rendered(LARGEST, total, std::iter::repeat(7)),
-        rendered(8 * LARGEST, total, std::iter::repeat(7)),
+        render_in_cuts(LARGEST, total, std::iter::repeat(7)),
+        render_in_cuts(8 * LARGEST, total, std::iter::repeat(7)),
     );
 }
 
 #[test]
 fn a_call_of_no_frames_renders_nothing() {
-    let (graph, mut renderer) = block_rig(LARGEST);
+    let (graph, mut renderer) = two_output_graph(LARGEST);
     let mut calls = 0;
     renderer.render(Samples::ZERO, |_, _, _| calls += 1);
     assert_eq!(calls, 0);

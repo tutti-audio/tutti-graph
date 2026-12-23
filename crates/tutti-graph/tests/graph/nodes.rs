@@ -9,7 +9,7 @@ use tutti_graph::{
 pub(crate) struct Counter(pub(crate) f64);
 struct CounterProcessor {
     scale: f64,
-    n: u64,
+    frames_rendered: u64,
     out: AudioOutput,
 }
 impl Node<f64> for Counter {
@@ -23,7 +23,7 @@ impl Node<f64> for Counter {
             d,
             Box::new(CounterProcessor {
                 scale: self.0,
-                n: 0,
+                frames_rendered: 0,
                 out,
             }),
         ))
@@ -34,8 +34,8 @@ impl Processor<f64> for CounterProcessor {
         let (_, mut outputs) = io.audio();
         let mut output = outputs.get_mut(self.out);
         for x in output.plane_mut(0) {
-            self.n += 1;
-            *x = self.scale * self.n as f64;
+            self.frames_rendered += 1;
+            *x = self.scale * self.frames_rendered as f64;
         }
     }
 }
@@ -143,7 +143,7 @@ impl Processor<f64> for LatencyProcessor {
 /// A node that panics on its `n`th call (0-based) and passes its input before that.
 pub(crate) struct PanicAt(pub(crate) u32);
 struct PanicProcessor {
-    at: u32,
+    panics_after: u32,
     calls: u32,
     input: AudioInput,
     output: AudioOutput,
@@ -159,7 +159,7 @@ impl Node<f64> for PanicAt {
         Ok((
             d,
             Box::new(PanicProcessor {
-                at: self.0,
+                panics_after: self.0,
                 calls: 0,
                 input,
                 output,
@@ -175,7 +175,7 @@ impl Processor<f64> for PanicProcessor {
             *y = *x;
         }
         self.calls += 1;
-        if self.calls > self.at {
+        if self.calls > self.panics_after {
             panic!("test node panics");
         }
     }
@@ -186,13 +186,13 @@ pub(crate) fn tagged_note_on(tag: u32) -> Ump {
 }
 
 /// Emits one event at `offset` in every block that has the frame.
-pub(crate) struct EventSource(pub(crate) usize);
+pub(crate) struct OncePerBlockSource(pub(crate) usize);
 struct EventSourceProcessor {
     offset: usize,
     block: u32,
     output: EventOutput,
 }
-impl Node<f64> for EventSource {
+impl Node<f64> for OncePerBlockSource {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -813,7 +813,7 @@ impl Processor<f64> for IdleSynthProcessor {
 }
 
 /// Emits one event at `offset` in the blocks whose bit of `pattern` is set, none in the others. It never idles.
-pub(crate) struct EventAt {
+pub(crate) struct PatternedEventSource {
     pub(crate) pattern: u64,
     pub(crate) offset: usize,
     pub(crate) calls: Calls,
@@ -825,7 +825,7 @@ struct EventAtProcessor {
     calls: Calls,
     output: EventOutput,
 }
-impl Node<f64> for EventAt {
+impl Node<f64> for PatternedEventSource {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -959,12 +959,12 @@ impl Processor<f64> for TransposeProcessor {
 }
 
 /// Keeps the events whose note is at least `min`, in place.
-pub(crate) struct KeepFrom(pub(crate) u32);
+pub(crate) struct KeepNotesFrom(pub(crate) u32);
 struct KeepFromProcessor {
     min: u32,
     port: tutti_graph::EventInPlace,
 }
-impl Node<f64> for KeepFrom {
+impl Node<f64> for KeepNotesFrom {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -1260,17 +1260,17 @@ impl Processor<f64> for OveraddProcessor {
 }
 
 /// What a recorder saw: the frame (the block's output frame and the offset) and the first word of each event.
-pub(crate) type Log = std::sync::Arc<std::sync::Mutex<Vec<(u64, u32)>>>;
+pub(crate) type EventLog = std::sync::Arc<std::sync::Mutex<Vec<(u64, u32)>>>;
 
 /// A new log with room for many events, so that recording allocates nothing.
-pub(crate) fn log() -> Log {
+pub(crate) fn event_log() -> EventLog {
     std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(1 << 16)))
 }
 
 /// Records every event at its event input.
-pub(crate) struct Recorder(pub(crate) Log);
+pub(crate) struct Recorder(pub(crate) EventLog);
 struct RecorderProcessor {
-    log: Log,
+    log: EventLog,
     input: EventInput,
 }
 impl Node<f64> for Recorder {
@@ -1303,9 +1303,9 @@ impl Processor<f64> for RecorderProcessor {
 
 /// Records every event at its event input with the frame rendered when it came: the node counts
 /// the frames of its blocks from `first`, the frame of its first block.
-pub(crate) struct RenderedRecorder(pub(crate) Log, pub(crate) u64);
+pub(crate) struct RenderedRecorder(pub(crate) EventLog, pub(crate) u64);
 struct RenderedRecorderProcessor {
-    log: Log,
+    log: EventLog,
     frame: u64,
     input: EventInput,
 }
@@ -1339,9 +1339,9 @@ impl Processor<f64> for RenderedRecorderProcessor {
 }
 
 /// An in-place event port that adds none and edits nothing.
-pub(crate) struct Narrow;
+pub(crate) struct PassThroughPort;
 struct NarrowProcessor;
-impl Node<f64> for Narrow {
+impl Node<f64> for PassThroughPort {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -1356,9 +1356,9 @@ impl Processor<f64> for NarrowProcessor {
 }
 
 /// A stereo source: channel 0 is the frame number, channel 1 its negative.
-pub(crate) struct Pair;
+pub(crate) struct StereoSource;
 struct PairProcessor(AudioOutput);
-impl Node<f64> for Pair {
+impl Node<f64> for StereoSource {
     fn prepare(
         &mut self,
         _: &RenderConfig,
@@ -1445,7 +1445,7 @@ pub(crate) struct RateSource {
 }
 struct RateSourceProcessor {
     kappa: usize,
-    mu: usize,
+    max_block: usize,
     pattern: Pattern,
     frame: u64,
     out: EventOutput,
@@ -1461,7 +1461,7 @@ impl Node<f64> for RateSource {
             d,
             Box::new(RateSourceProcessor {
                 kappa: self.kappa,
-                mu: config.max_block().get(),
+                max_block: config.max_block().get(),
                 pattern: self.pattern,
                 frame: 0,
                 out,
@@ -1475,7 +1475,7 @@ impl Processor<f64> for RateSourceProcessor {
         let mut out = io.event_output(self.out);
         for offset in 0..n {
             let t = self.frame + offset as u64;
-            for _ in 0..self.pattern.events_at(t, self.kappa, self.mu) {
+            for _ in 0..self.pattern.events_at(t, self.kappa, self.max_block) {
                 let _ = out.push(Timed {
                     offset: Samples::new(offset),
                     value: tagged_note_on(t as u32),
@@ -1488,7 +1488,7 @@ impl Processor<f64> for RateSourceProcessor {
 
 /// A source that pushes `kappa` events at the start of each block: of its first `bursts` blocks, or of every block when
 /// `bursts` is `None`.
-pub(crate) struct Bursts {
+pub(crate) struct StartBursts {
     pub(crate) kappa: usize,
     pub(crate) bursts: Option<u32>,
 }
@@ -1498,7 +1498,7 @@ struct BurstsProcessor {
     block: u32,
     out: EventOutput,
 }
-impl Node<f64> for Bursts {
+impl Node<f64> for StartBursts {
     fn prepare(
         &mut self,
         _: &RenderConfig,
