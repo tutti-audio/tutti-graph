@@ -214,7 +214,7 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
 /// [`SharedBuffer::region`]: a borrow of it searches nothing.
 ///
 /// It is of the buffer that made it, and a borrow of another buffer panics.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Region {
     buffer_id: u64,
     range: Range<usize>,
@@ -312,7 +312,7 @@ impl<T: Zeroable + Copy + fmt::Debug> fmt::Debug for RefMut<'_, T> {
 }
 
 /// Why [`SharedBuffer::try_borrow`] refused: a piece of the region is mutably borrowed.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("the range {range:?} meets a range that is mutably borrowed")]
 pub struct BorrowError {
     /// The range of the region asked for.
@@ -320,7 +320,7 @@ pub struct BorrowError {
 }
 
 /// Why [`SharedBuffer::try_borrow_mut`] refused: a piece of the region is borrowed.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("the range {range:?} meets a range that is borrowed")]
 pub struct BorrowMutError {
     /// The range of the region asked for.

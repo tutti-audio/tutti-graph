@@ -7,7 +7,9 @@
 /// shorter. The forest is built on the control side and never grows.
 ///
 /// A method that takes an integer panics when it is not below [`len`](Self::len).
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Two are equal when they are the same partition, whatever joins made them.
+#[derive(Clone, Debug)]
 pub struct DisjointSets {
     parent: Vec<usize>,
 }
@@ -42,9 +44,34 @@ impl DisjointSets {
         member
     }
 
+    /// The least member of each integer's set, by integer: the partition, without its forest.
+    fn least_members(&self) -> Vec<usize> {
+        let mut least = vec![usize::MAX; self.parent.len()];
+        let roots: Vec<usize> = (0..self.parent.len())
+            .map(|mut member| {
+                while self.parent[member] != member {
+                    member = self.parent[member];
+                }
+                member
+            })
+            .collect();
+        for (member, &root) in roots.iter().enumerate() {
+            least[root] = least[root].min(member);
+        }
+        roots.into_iter().map(|root| least[root]).collect()
+    }
+
     /// Merges the set `other` is in into the set `keep` is in, whose root stays the root.
     pub fn join(&mut self, keep: usize, other: usize) {
         let (keep, other) = (self.root(keep), self.root(other));
         self.parent[other] = keep;
     }
 }
+
+impl PartialEq for DisjointSets {
+    fn eq(&self, other: &Self) -> bool {
+        self.least_members() == other.least_members()
+    }
+}
+
+impl Eq for DisjointSets {}

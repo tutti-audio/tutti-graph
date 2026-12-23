@@ -318,7 +318,7 @@ impl<'a> EventWriter<'a> {
 
 /// Why [`RateLimiter::new`] made no rate: its ring of `slots` frames is more than a `usize` counts, or
 /// than memory gives.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 #[error("a rate ring of {slots} frames is larger than memory gives")]
 pub struct RingTooLarge {
     slots: u64,
@@ -335,7 +335,7 @@ impl RingTooLarge {
 }
 
 /// What refused a ring: its length past a `usize`, or the allocator.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 enum RingSizeError {
     #[error(transparent)]
     Count(#[from] core::num::TryFromIntError),

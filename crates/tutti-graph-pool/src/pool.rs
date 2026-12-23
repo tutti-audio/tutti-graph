@@ -508,7 +508,10 @@ pub struct PerThread<T> {
 
 impl<T> PerThread<T> {
     /// The values, between blocks.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+    pub fn iter_mut(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = &mut T> + DoubleEndedIterator + core::iter::FusedIterator
+    {
         self.cells.iter_mut().map(|cell| cell.0.get_mut())
     }
 
@@ -547,4 +550,8 @@ const _: () = {
     send_sync::<ThreadPool>();
     send::<ThreadPoolBuilder>();
     send::<ThreadBuilder>();
+    send_sync::<PerThread<u32>>();
+    send_sync::<crate::Schedule>();
+    send_sync::<crate::SpinBudget>();
+    send_sync::<crate::ExclusiveCell<u32>>();
 };

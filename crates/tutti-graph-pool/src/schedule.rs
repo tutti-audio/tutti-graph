@@ -33,7 +33,7 @@ impl fmt::Display for TaskIndex {
 }
 
 /// One task of [`Schedule::from_successors`]: its priority and the tasks that wait for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScheduledTask<S> {
     /// The priority: a higher number is more urgent.
     pub priority: u32,
@@ -42,7 +42,7 @@ pub struct ScheduledTask<S> {
 }
 
 /// A schedule that cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum ScheduleError {
     /// The schedule has more tasks than a `u32` counts.
@@ -405,6 +405,15 @@ impl Clone for Schedule {
         )
         // A schedule that was built rebuilds; the empty one stands in for a refusal that cannot happen.
         .unwrap_or_default()
+    }
+}
+
+// Hashes what `eq` compares: the counters of a block are no part of a schedule's value.
+impl core::hash::Hash for Schedule {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.offsets.hash(state);
+        self.targets.hash(state);
+        self.priorities.hash(state);
     }
 }
 

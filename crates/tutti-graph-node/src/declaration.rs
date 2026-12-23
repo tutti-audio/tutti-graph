@@ -61,7 +61,7 @@ impl core::fmt::Display for PortKind {
 ///
 /// [`Declaration::check`] (inside a [`DeclarationError`]) and the `push` methods of
 /// [`PortViews`](crate::PortViews) return it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("{count} {port_kind} ports asked for, at most {MAX_PORTS_PER_KIND} fit")]
 pub struct TooManyPorts {
     /// The kind of port that went past the bound.
@@ -71,7 +71,7 @@ pub struct TooManyPorts {
 }
 
 /// [`Ports::indices`] was asked for a count the list does not have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("the node has {found} ports of this kind, {expected} asked for")]
 pub struct WrongPortCount {
     /// The count the caller asked for.
@@ -100,7 +100,7 @@ pub struct WrongPortCount {
 /// assert_eq!(declaration.audio_inputs().iter().count(), 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ports<P, V> {
     values: Vec<V>,
     kind: PhantomData<fn() -> P>,
@@ -156,7 +156,10 @@ impl<P: PortIndex, V> Ports<P, V> {
     /// }
     /// assert_eq!(widths, [(first, 1), (second, 2)]);
     /// ```
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (P, &V)> + Clone {
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (P, &V)> + DoubleEndedIterator + core::iter::FusedIterator + Clone
+    {
         self.values
             .iter()
             .zip(0..u8::MAX)
@@ -219,7 +222,7 @@ impl<P: PortIndex, V> Ports<P, V> {
 /// assert_eq!(declaration.latency().get(), Samples::new(64));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Declaration {
     latency: Latency,
     audio_inputs: Ports<AudioInput, ChannelMap>,
@@ -428,7 +431,7 @@ impl Declaration {
 }
 
 /// [`Declaration::check`] refused the declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 pub enum DeclarationError {
     /// The declaration has more than [`MAX_PORTS_PER_KIND`] ports of one kind.
     #[error(transparent)]

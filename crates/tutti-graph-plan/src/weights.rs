@@ -12,7 +12,7 @@ use tutti_graph_spec::{NodeKey, Operation, Task};
 /// longest first starts with it. An operation that is not a `NodeCall` weighs zero, and a task weighs the
 /// sum of its operations in nanoseconds, so a task with an unmeasured operation weighs at least `UNMEASURED`. The
 /// head of a task is the tie-break when the compiler orders tasks of equal weight.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Weights {
     measured: BTreeMap<NodeKey, Duration>,
 }
@@ -53,6 +53,12 @@ impl FromIterator<(NodeKey, Duration)> for Weights {
         Self {
             measured: times.into_iter().collect(),
         }
+    }
+}
+
+impl Extend<(NodeKey, Duration)> for Weights {
+    fn extend<I: IntoIterator<Item = (NodeKey, Duration)>>(&mut self, times: I) {
+        self.measured.extend(times);
     }
 }
 

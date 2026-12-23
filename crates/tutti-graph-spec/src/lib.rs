@@ -30,3 +30,13 @@ pub use timing::{Site, Timing};
 pub use topology::{EditError, Topology};
 pub use verify::{AnyLineSource, AnyValueId, Reading, VerifyError};
 pub use wire::{NodeKey, Port, Wire};
+
+// A topology and its plan are made on one thread and handed to others.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Topology>();
+    send_sync::<Draft>();
+    send_sync::<Plan>();
+    send_sync::<EditError>();
+    send_sync::<VerifyError>();
+};

@@ -30,6 +30,13 @@ pub struct GenerationRange {
     until: Option<Generation>,
 }
 
+/// [`ALL`](GenerationRange::ALL).
+impl Default for GenerationRange {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 impl GenerationRange {
     /// Every plan: the wire of a graph that never had another plan.
     pub const ALL: Self = Self {
@@ -167,7 +174,7 @@ impl DrainingWire {
 ///
 /// The compiler's `compile` and [`Plan::verify`](crate::Plan::verify) take it.
 /// A graph that never had another plan has none: [`Lifetimes::new`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lifetimes {
     since: BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
     draining: Vec<DrainingWire>,

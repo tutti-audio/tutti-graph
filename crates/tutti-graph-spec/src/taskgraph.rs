@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 ///
 /// The `head` is the node or output at the head of the chain; it names the task in errors and breaks
 /// ties when a compiler orders tasks of equal weight.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Task {
     /// The node or output at the head of the chain.
     pub head: NodeKey,
@@ -89,7 +89,7 @@ impl Priority {
 ///
 /// The successors of task `t` are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry more than
 /// there are tasks. A table is made only by a [`TaskGraph`], which derives it from the edges, so it is consistent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Successors {
     offsets: Box<[u32]>,
     targets: Box<[TaskId]>,
@@ -183,7 +183,7 @@ impl fmt::Display for OperationId {
 ///     stale = Some(builder.push(Task::new(NodeKey::new(1), []), Priority::new(0), []));
 /// });
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TaskGraph {
     tasks: Box<[Task]>,
     successors: Successors,

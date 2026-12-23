@@ -105,3 +105,16 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+
+// A declaration and a configuration cross to the thread that prepares a node, and a port's state
+// lives on the audio thread.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Declaration>();
+    send_sync::<RenderConfig>();
+    send_sync::<EventPortState>();
+    send_sync::<PrepareError>();
+    send_sync::<IoError>();
+    send_sync::<DeclarationError>();
+    send_sync::<RingTooLarge>();
+};

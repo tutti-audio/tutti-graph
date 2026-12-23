@@ -83,6 +83,18 @@ impl<T> ExclusiveCell<T> {
     }
 }
 
+impl<T: Default> Default for ExclusiveCell<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> From<T> for ExclusiveCell<T> {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
 /// The use of an [`ExclusiveCell`]: it dereferences to the value and gives the cell up when dropped.
 ///
 /// It is `Sync` only for `T: Sync`, as std's `MutexGuard` is: a shared reference to the guard gives a

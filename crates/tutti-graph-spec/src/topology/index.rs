@@ -8,7 +8,7 @@ use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource};
 type Links = BTreeMap<NodeKey, BTreeMap<NodeKey, usize>>;
 
 /// The sources of each sink, and the links between nodes in both directions.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct TopologyIndex {
     audio_sources: BTreeMap<Port<AudioSink>, BTreeSet<Port<AudioSource>>>,
     event_sources: BTreeMap<Port<EventSink>, BTreeSet<Port<EventSource>>>,

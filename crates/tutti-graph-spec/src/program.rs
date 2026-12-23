@@ -88,7 +88,7 @@ impl<K> fmt::Display for ValueId<K> {
 }
 
 /// The size of every value of signal `K`, by position.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ValueSizes<K: SignalKind>(Box<[K::Size]>);
 
 impl<K: SignalKind> ValueSizes<K> {
@@ -117,7 +117,25 @@ impl<K: SignalKind> ValueSizes<K> {
     }
 
     /// The sizes in order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = K::Size> + '_ {
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = K::Size> + DoubleEndedIterator + core::iter::FusedIterator + '_
+    {
+        self.0.iter().copied()
+    }
+}
+
+impl<K: SignalKind> FromIterator<K::Size> for ValueSizes<K> {
+    fn from_iter<I: IntoIterator<Item = K::Size>>(sizes: I) -> Self {
+        Self::new(sizes)
+    }
+}
+
+impl<'a, K: SignalKind> IntoIterator for &'a ValueSizes<K> {
+    type Item = K::Size;
+    type IntoIter = core::iter::Copied<core::slice::Iter<'a, K::Size>>;
+
+    fn into_iter(self) -> Self::IntoIter {
         self.0.iter().copied()
     }
 }
@@ -145,7 +163,7 @@ pub struct InPlace<K: SignalKind> {
 }
 
 /// The values of a node call's ports of one signal, each list in the order of the node's declaration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PortValues<K: SignalKind> {
     /// What each input port reads.
     pub inputs: Box<[Input<K>]>,
@@ -172,7 +190,7 @@ impl<K: SignalKind> PortValues<K> {
 }
 
 /// A call of one node over the values of its ports.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeCall {
     /// The node called.
     pub node: NodeKey,
@@ -205,7 +223,7 @@ impl NodeCall {
 }
 
 /// The sum of the values that the wires bring into one sink: audio added, events merged in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sum<K: SignalKind> {
     /// The sink the wires end at.
     pub port: K::Sink,
@@ -229,7 +247,7 @@ pub struct Delay<K: SignalKind> {
 }
 
 /// A copy of a value, or of the silence, into a new value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ValueCopy<K: SignalKind> {
     /// What is copied.
     pub input: Input<K>,
@@ -238,7 +256,7 @@ pub struct ValueCopy<K: SignalKind> {
 }
 
 /// One operation of a block.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
     /// A call of a node.
     Call(NodeCall),
@@ -318,7 +336,7 @@ impl Operation {
 }
 
 /// The value a graph output reads after a block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GraphOutput {
     /// The output's key.
     pub node: NodeKey,
@@ -328,7 +346,7 @@ pub struct GraphOutput {
 
 /// The values of a block and what the graph outputs read: the program's data, apart from its
 /// operations, which a [`TaskGraph`](crate::TaskGraph) holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Program {
     /// The size of every audio value.
     pub audio: ValueSizes<AudioSignal>,
@@ -358,7 +376,7 @@ impl Program {
 ///
 /// A plan derives its lines from the graph ([`Plan::audio_lines`](crate::Plan::audio_lines)); a draft
 /// states none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DelayLine<K: SignalKind> {
     /// What feeds the line.
     pub source: K::LineSource,
@@ -369,8 +387,17 @@ pub struct DelayLine<K: SignalKind> {
 }
 
 /// The delay lines of one signal, ordered by source.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct DelayLines<K: SignalKind>(Box<[DelayLine<K>]>);
+
+impl<'a, K: SignalKind> IntoIterator for &'a DelayLines<K> {
+    type Item = &'a DelayLine<K>;
+    type IntoIter = core::slice::Iter<'a, DelayLine<K>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 impl<K: SignalKind> DelayLines<K> {
     pub(crate) fn new(lines: impl IntoIterator<Item = DelayLine<K>>) -> Self {
@@ -387,7 +414,10 @@ impl<K: SignalKind> DelayLines<K> {
     }
 
     /// The lines, ordered by source.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &DelayLine<K>> {
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &DelayLine<K>> + DoubleEndedIterator + core::iter::FusedIterator
+    {
         self.0.iter()
     }
 

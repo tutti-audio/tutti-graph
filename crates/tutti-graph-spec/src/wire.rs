@@ -31,6 +31,18 @@ impl NodeKey {
     }
 }
 
+impl From<u64> for NodeKey {
+    fn from(raw: u64) -> Self {
+        Self::new(raw)
+    }
+}
+
+impl From<NodeKey> for u64 {
+    fn from(key: NodeKey) -> Self {
+        key.get()
+    }
+}
+
 impl fmt::Display for NodeKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

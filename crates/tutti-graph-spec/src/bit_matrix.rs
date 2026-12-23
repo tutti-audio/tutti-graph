@@ -10,7 +10,7 @@ const WORD_BITS: usize = u64::BITS as usize;
 /// control side and never grows.
 ///
 /// A method that takes a `row` or a `column` panics when it is out of range.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BitMatrix {
     columns: usize,
     words_per_row: usize,

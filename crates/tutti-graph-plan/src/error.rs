@@ -3,7 +3,7 @@
 use tutti_graph_spec::{NodeKey, Signal, VerifyError};
 
 /// Why [`compile`](crate::compile) made no plan. The caller keeps the plan it has.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum CompileError {
     /// An event port's rate saturated: a chain of relative rates multiplied it past `u64`. No value

@@ -154,3 +154,16 @@ fn symmetrize_sets_each_bit_whose_mirror_is_set_across_the_word_boundaries() {
 fn symmetrize_refuses_a_table_that_is_not_square() {
     BitMatrix::new(2, 3).symmetrize();
 }
+
+#[test]
+fn two_partitions_are_equal_whatever_joins_made_them() {
+    let mut one = DisjointSets::new(4);
+    one.join(0, 1);
+    one.join(1, 2);
+    let mut other = DisjointSets::new(4);
+    other.join(2, 1);
+    other.join(2, 0);
+    assert_eq!(one, other);
+    other.join(2, 3);
+    assert_ne!(one, other);
+}

@@ -141,7 +141,7 @@ impl Arrival {
 ///     Alignment::new(Samples::new(256)),
 /// );
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OutputFrame {
     block_start: Frame,
     alignment: Alignment,
@@ -825,7 +825,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 }
 
 /// The audio inputs of one call, as [`Io::audio`] gives them.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct AudioInputs<'a, 'b, F: Float> {
     buffers: &'a [Planes<'b, F>],
     /// Whether each input is silent, as [`Io::audio_input_is_silent`] reads it.
@@ -875,7 +875,12 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
     }
 
     /// Every input in port order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)> + Clone {
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)>
+    + DoubleEndedIterator
+    + core::iter::FusedIterator
+    + Clone {
         let frames = self.frames;
         self.buffers
             .iter()

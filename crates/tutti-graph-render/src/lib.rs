@@ -26,3 +26,17 @@ pub use line::LineStorage;
 pub use log::LogDrain;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use renderer::{Control, Metrics, Renderer};
+
+// An instance is built on the control side and sent to the audio thread, and the metrics and the
+// log are read on any thread.
+const _: () = {
+    const fn send<T: Send>() {}
+    const fn send_sync<T: Send + Sync>() {}
+    send::<Instance<f32>>();
+    send::<LineStorage<f32>>();
+    send::<Renderer<f32>>();
+    send::<Control<f32>>();
+    send_sync::<LogDrain>();
+    send_sync::<Metrics>();
+    send_sync::<NodeMetrics>();
+};

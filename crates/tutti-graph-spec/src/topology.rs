@@ -46,7 +46,7 @@ pub use error::EditError;
 /// assert_eq!(topology.wires().count(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Topology {
     nodes: BTreeMap<NodeKey, Declaration>,
     /// The declaration of an output: one audio input of its map.
@@ -62,6 +62,8 @@ pub struct Topology {
 /// part in equality.
 #[derive(Clone, Debug, Default)]
 struct OrderCache(std::sync::OnceLock<std::sync::Arc<[NodeKey]>>);
+
+impl Eq for OrderCache {}
 
 impl PartialEq for OrderCache {
     fn eq(&self, _: &Self) -> bool {

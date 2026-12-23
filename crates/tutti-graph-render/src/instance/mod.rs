@@ -278,7 +278,7 @@ impl<F: Float> Instance<F> {
 }
 
 /// Why [`Instance::new`] made no instance. Nothing of the memory is taken then.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BuildError {
     /// The plan has a node whose state the caller did not give.

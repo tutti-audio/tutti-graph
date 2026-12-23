@@ -56,7 +56,7 @@ impl fmt::Display for AnyValueId {
 
 /// What a port or an output reads, as an error names it: a value, or silence of a number of units
 /// (channels for audio, none for events).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reading {
     /// The value.
     Value(AnyValueId),
@@ -78,7 +78,7 @@ impl fmt::Display for Reading {
 ///
 /// The variants are in the order of the checks: form, order, storage, timing and wiring. A size is
 /// counted in units of its signal: channels for audio, event slots for events.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum VerifyError {
     /// A task has no operation.

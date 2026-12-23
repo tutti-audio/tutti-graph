@@ -20,7 +20,7 @@ use tutti_graph_node::{Alignment, Arrival, EventSource, Rate};
 ///
 /// The counts are `u32` on every target, so a graph compiles to the same plan on a 32-bit and a 64-bit
 /// machine.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ValueLayout<K: SignalKind> {
     /// The length of the arena, in units.
     pub len: u32,
@@ -42,7 +42,7 @@ impl<K: SignalKind> ValueLayout<K> {
 }
 
 /// The arenas of a draft, one per signal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Storage {
     /// The audio arena.
     pub audio: ValueLayout<AudioSignal>,
@@ -63,7 +63,7 @@ impl Storage {
 /// A draft states only what a compiler chooses. What follows from the graph (the arrivals, the
 /// alignment, the delay lines and the width of the silence buffer) is not in it: the verifier derives
 /// it, and a [`Plan`] holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Draft {
     /// The values and what the outputs read.
     pub program: Program,

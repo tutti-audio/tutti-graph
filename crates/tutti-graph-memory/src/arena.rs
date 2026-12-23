@@ -368,7 +368,7 @@ impl BufferTooLong {
 }
 
 /// Why [`Arena::with_capacity`] made no arena.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum CapacityError {
     /// The capacity is more than `u32::MAX` units, or rounded up to whole units it is more than a
@@ -390,7 +390,7 @@ pub enum CapacityError {
 }
 
 /// Why [`Arena::allocate`] or [`Memory::allocate`](crate::Memory::allocate) gave no range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum AllocError {
     /// No free range was found for the size: none is that long, or none is longer by the bin step
