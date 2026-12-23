@@ -14,6 +14,27 @@ static WINDOW: AtomicBool = AtomicBool::new(false);
 /// The allocations and frees counted in the window.
 static COUNTED: AtomicUsize = AtomicUsize::new(0);
 
+/// Held by each test while it uses the window and the count, which are the binary's: `cargo test`
+/// runs the tests on threads of one process.
+static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A test's use of the window. Dropping it stops counting the test's thread, which frees memory as
+/// it ends, while another test's window may be open.
+struct Gate(#[expect(dead_code, reason = "held for its drop")] std::sync::MutexGuard<'static, ()>);
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        COUNTS.with(|counts| counts.set(false));
+    }
+}
+
+fn enter_gate() -> Gate {
+    Gate(
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
 thread_local! {
     /// Whether this thread is one the window counts. Const-initialised: reading it allocates nothing.
     static COUNTS: Cell<bool> = const { Cell::new(false) };
@@ -75,6 +96,7 @@ fn count_allocations(work: impl FnOnce()) -> usize {
 
 #[test]
 fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
+    let _gate = enter_gate();
     let mut arena = tutti_graph_memory::Arena::with_capacity(4096).unwrap();
     let allocation = arena.allocate(Layout::array::<f32>(256).unwrap()).unwrap();
     let shared = allocation
@@ -98,6 +120,7 @@ fn borrowing_a_shared_buffer_allocates_and_frees_nothing() {
 /// The counter sees an allocation made in the window: a passing test above is not a blind one.
 #[test]
 fn the_window_counts_an_allocation() {
+    let _gate = enter_gate();
     let made = count_allocations(|| drop(std::hint::black_box(Box::new(1u8))));
     assert_eq!(made, 2);
 }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tutti_graph_pool::testing::{staged_schedule, step_budget};
 use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
 
-use crate::{COUNTED, WINDOW, opt_in};
+use crate::{COUNTED, WINDOW, enter_gate, opt_in};
 
 fn schedule() -> Schedule {
     staged_schedule([4, 1, 8, 2, 6])
@@ -12,6 +12,7 @@ fn schedule() -> Schedule {
 
 #[test]
 fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
+    let _gate = enter_gate();
     for workers in [0usize, 1, 3] {
         let handles = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&handles);
@@ -64,6 +65,7 @@ fn for_each_allocates_and_frees_nothing_on_the_caller_or_the_workers() {
 
 #[test]
 fn the_counting_allocator_sees_an_allocation_on_an_opted_in_thread() {
+    let _gate = enter_gate();
     // The gate can fail: an allocation in the window is counted.
     opt_in();
     COUNTED.store(0, Ordering::Relaxed);
