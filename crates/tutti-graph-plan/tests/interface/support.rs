@@ -272,7 +272,7 @@ pub(crate) fn rebuild(tasks: &TaskGraph, mut change: impl FnMut(Task) -> Task) -
         let mut placed = Vec::new();
         for (id, task) in tasks.tasks() {
             let after: Vec<_> = before[id.index()].iter().map(|&at| placed[at]).collect();
-            placed.push(builder.push(change(task.clone()), tasks.priority()[id.index()], after));
+            placed.push(builder.push(change(task.clone()), tasks.priorities()[id.index()], after));
         }
     })
 }

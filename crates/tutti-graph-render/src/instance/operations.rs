@@ -314,7 +314,7 @@ impl<F: Float> OperationBuilder<'_, F> {
 /// The schedule of the draft's tasks: each task's priority and the tasks that wait for it.
 pub(super) fn schedule(draft: &Draft) -> Schedule {
     let tasks = draft.tasks.tasks().map(|(id, _)| {
-        let priority = expect_verified(draft.tasks.priority().get(id.index())).get();
+        let priority = expect_verified(draft.tasks.priorities().get(id.index())).get();
         let successors = draft
             .tasks
             .successors(id)

@@ -66,13 +66,13 @@ pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'st
     fn ports(call: &NodeCall) -> &PortValues<Self>;
 
     /// `operation` as a sum of this signal, if it is one.
-    fn sum(operation: &Operation) -> Option<&Sum<Self>>;
+    fn as_sum(operation: &Operation) -> Option<&Sum<Self>>;
 
     /// `operation` as a delay of this signal, if it is one.
-    fn delay(operation: &Operation) -> Option<&Delay<Self>>;
+    fn as_delay(operation: &Operation) -> Option<&Delay<Self>>;
 
     /// `operation` as a copy of this signal, if it is one.
-    fn copy(operation: &Operation) -> Option<&ValueCopy<Self>>;
+    fn as_copy(operation: &Operation) -> Option<&ValueCopy<Self>>;
 }
 
 /// What feeds an audio delay line: an audio source port, or the sum of the wires into a graph output.
@@ -129,21 +129,21 @@ impl SignalKind for AudioSignal {
         &call.audio
     }
 
-    fn sum(operation: &Operation) -> Option<&Sum<Self>> {
+    fn as_sum(operation: &Operation) -> Option<&Sum<Self>> {
         match operation {
             Operation::SumAudio(sum) => Some(sum),
             _ => None,
         }
     }
 
-    fn delay(operation: &Operation) -> Option<&Delay<Self>> {
+    fn as_delay(operation: &Operation) -> Option<&Delay<Self>> {
         match operation {
             Operation::DelayAudio(delay) => Some(delay),
             _ => None,
         }
     }
 
-    fn copy(operation: &Operation) -> Option<&ValueCopy<Self>> {
+    fn as_copy(operation: &Operation) -> Option<&ValueCopy<Self>> {
         match operation {
             Operation::CopyAudio(copy) => Some(copy),
             _ => None,
@@ -171,21 +171,21 @@ impl SignalKind for EventSignal {
         &call.events
     }
 
-    fn sum(operation: &Operation) -> Option<&Sum<Self>> {
+    fn as_sum(operation: &Operation) -> Option<&Sum<Self>> {
         match operation {
             Operation::SumEvents(sum) => Some(sum),
             _ => None,
         }
     }
 
-    fn delay(operation: &Operation) -> Option<&Delay<Self>> {
+    fn as_delay(operation: &Operation) -> Option<&Delay<Self>> {
         match operation {
             Operation::DelayEvents(delay) => Some(delay),
             _ => None,
         }
     }
 
-    fn copy(operation: &Operation) -> Option<&ValueCopy<Self>> {
+    fn as_copy(operation: &Operation) -> Option<&ValueCopy<Self>> {
         match operation {
             Operation::CopyEvents(copy) => Some(copy),
             _ => None,
@@ -193,7 +193,7 @@ impl SignalKind for EventSignal {
     }
 }
 
-/// The in-place ports of `process` of signal `K`: each with the value it holds on entry and after.
-pub(crate) fn in_place<K: SignalKind>(process: &NodeCall) -> &[InPlace<K>] {
-    &process.ports::<K>().in_place
+/// The in-place ports of `call` of signal `K`: each with the value it holds on entry and after.
+pub(crate) fn in_place<K: SignalKind>(call: &NodeCall) -> &[InPlace<K>] {
+    &call.ports::<K>().in_place
 }

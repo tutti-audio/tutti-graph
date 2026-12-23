@@ -16,7 +16,7 @@ use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot};
 pub enum ThreadPoolBuildError {
     /// More workers were asked for than the pool counts.
     #[error("{requested} workers requested, at most {max} are supported")]
-    TooManyThreads {
+    TooManyWorkers {
         /// The number asked for.
         requested: usize,
         /// The most the pool supports.
@@ -70,7 +70,7 @@ impl std::fmt::Debug for ThreadPoolBuilder {
 
 impl ThreadPoolBuilder {
     /// The most workers a pool supports.
-    pub const MAX_THREADS: usize = u16::MAX as usize;
+    pub const MAX_WORKERS: usize = u16::MAX as usize;
 
     /// A builder for a pool with no worker, whose caller and workers idle by the default
     /// [`SpinBudget`].
@@ -118,14 +118,14 @@ impl ThreadPoolBuilder {
     ///
     /// # Errors
     ///
-    /// [`ThreadPoolBuildError::TooManyThreads`] for more than [`MAX_THREADS`](Self::MAX_THREADS) workers,
+    /// [`ThreadPoolBuildError::TooManyWorkers`] for more than [`MAX_WORKERS`](Self::MAX_WORKERS) workers,
     /// [`ThreadPoolBuildError::NoSpawnHandler`] for workers with no handler, and [`ThreadPoolBuildError::SpawnFailure`] when
     /// the handler fails.
     pub fn build(self) -> Result<ThreadPool, ThreadPoolBuildError> {
-        if self.workers > Self::MAX_THREADS {
-            return Err(ThreadPoolBuildError::TooManyThreads {
+        if self.workers > Self::MAX_WORKERS {
+            return Err(ThreadPoolBuildError::TooManyWorkers {
                 requested: self.workers,
-                max: Self::MAX_THREADS,
+                max: Self::MAX_WORKERS,
             });
         }
         let mut spawn = match self.spawn {

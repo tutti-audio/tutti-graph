@@ -732,7 +732,7 @@ fn count_refused_events<F: Float>(node: &mut NodeState<F>, state: &mut CallState
     let refused: u64 = state
         .ports
         .iter()
-        .map(|port| port.rate().refused_count())
+        .map(|port| port.limiter().refused_count())
         .sum();
     if refused > state.refused_reported {
         node.writers

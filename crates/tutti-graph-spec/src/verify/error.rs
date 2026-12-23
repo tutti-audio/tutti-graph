@@ -131,10 +131,10 @@ pub enum VerifyError {
         arena_len: u32,
     },
     /// An operation names a value the program does not have.
-    #[error("{at} names {value}, which does not exist")]
+    #[error("{operation_id} names {value}, which does not exist")]
     UnknownValue {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The value.
         value: AnyValueId,
     },
@@ -163,10 +163,10 @@ pub enum VerifyError {
         second: OperationId,
     },
     /// A `NodeCall` calls a key that is not a node of the graph.
-    #[error("{at} calls {node}, which is not a node of the graph")]
+    #[error("{operation_id} calls {node}, which is not a node of the graph")]
     UnknownNode {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The key.
         node: NodeKey,
     },
@@ -187,10 +187,12 @@ pub enum VerifyError {
         node: NodeKey,
     },
     /// A `NodeCall` has a different number of ports of a kind than the node's declaration.
-    #[error("{at} has {found} {port_kind} ports for {node}, whose declaration has {expected}")]
+    #[error(
+        "{operation_id} has {found} {port_kind} ports for {node}, whose declaration has {expected}"
+    )]
     NodeCallPortCount {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The node.
         node: NodeKey,
         /// The kind of port.
@@ -201,10 +203,12 @@ pub enum VerifyError {
         found: usize,
     },
     /// A port's value has a different size than the port.
-    #[error("{at}: {port_kind} port {position} of {node} needs size {expected} and has {found}")]
-    ProcessPortSize {
+    #[error(
+        "{operation_id}: {port_kind} port {position} of {node} needs size {expected} and has {found}"
+    )]
+    NodeCallPortSize {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The node.
         node: NodeKey,
         /// The kind of port.
@@ -218,11 +222,11 @@ pub enum VerifyError {
     },
     /// An in-place port holds an input larger than its output: they share one buffer.
     #[error(
-        "{at}: {port_kind} port {position} of {node} holds an input of {input} and an output of {output}"
+        "{operation_id}: {port_kind} port {position} of {node} holds an input of {input} and an output of {output}"
     )]
     InPlaceSize {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The node.
         node: NodeKey,
         /// The kind of port.
@@ -249,10 +253,10 @@ pub enum VerifyError {
         found: ChannelCount,
     },
     /// A sum, delay or copy writes a value of the wrong size.
-    #[error("{at}: a {signal} operation needs size {expected} and finds {found}")]
+    #[error("{operation_id}: a {signal} operation needs size {expected} and finds {found}")]
     OperationSize {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The signal.
         signal: Signal,
         /// The size it needs.
@@ -261,18 +265,18 @@ pub enum VerifyError {
         found: u64,
     },
     /// A delay reads a line the graph does not need.
-    #[error("{at} reads {line}, which the graph does not need")]
+    #[error("{operation_id} reads {line}, which the graph does not need")]
     UnknownLine {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The line.
         line: AnyLineSource,
     },
     /// A delay reads further back than its line holds.
-    #[error("{at} reads {length} frames back on {line}, which holds {line_length}")]
+    #[error("{operation_id} reads {length} frames back on {line}, which holds {line_length}")]
     DelayPastLine {
         /// The operation.
-        at: OperationId,
+        operation_id: OperationId,
         /// The line.
         line: AnyLineSource,
         /// How far back it reads.
@@ -334,28 +338,30 @@ pub enum VerifyError {
         feeder: OperationId,
     },
     /// The input of an in-place port is read by an operation not ordered before the call.
-    #[error("{at} changes {value} in place, which {reader} reads and does not precede it")]
+    #[error(
+        "{operation_id} changes {value} in place, which {reader} reads and does not precede it"
+    )]
     InPlaceInputStillRead {
         /// The call.
-        at: OperationId,
+        operation_id: OperationId,
         /// The value.
         value: AnyValueId,
         /// The other reader.
         reader: OperationId,
     },
     /// The input of an in-place port is a value an output reads after the block.
-    #[error("{at} changes {value} in place, which an output reads after the block")]
+    #[error("{operation_id} changes {value} in place, which an output reads after the block")]
     InPlaceOnOutput {
         /// The call.
-        at: OperationId,
+        operation_id: OperationId,
         /// The value.
         value: ValueId<AudioSignal>,
     },
     /// The input of an in-place port is a value that feeds a delay line.
-    #[error("{at} changes {value} in place, which feeds {line}")]
+    #[error("{operation_id} changes {value} in place, which feeds {line}")]
     InPlaceOnLine {
         /// The call.
-        at: OperationId,
+        operation_id: OperationId,
         /// The value.
         value: AnyValueId,
         /// The line.
@@ -386,20 +392,22 @@ pub enum VerifyError {
         length: Samples,
     },
     /// A delay is in the draft where the timing needs none.
-    #[error("{at}: a delay of {length} frames on {line}, which no wire or output needs")]
+    #[error("{operation_id}: a delay of {length} frames on {line}, which no wire or output needs")]
     ExtraDelay {
         /// The delay.
-        at: OperationId,
+        operation_id: OperationId,
         /// The line.
         line: AnyLineSource,
         /// The length.
         length: Samples,
     },
     /// A port reads something other than what its wires give.
-    #[error("{at}: {port_kind} port {position} of {node} reads {found}, its wires give {expected}")]
+    #[error(
+        "{operation_id}: {port_kind} port {position} of {node} reads {found}, its wires give {expected}"
+    )]
     WrongInput {
         /// The call.
-        at: OperationId,
+        operation_id: OperationId,
         /// The node.
         node: NodeKey,
         /// The kind of port.
@@ -422,10 +430,10 @@ pub enum VerifyError {
         found: Reading,
     },
     /// A sum adds other values than its port's wires give, or in another order.
-    #[error("{at}: a sum adds {found:?}, its port's wires give {expected:?}")]
+    #[error("{operation_id}: a sum adds {found:?}, its port's wires give {expected:?}")]
     WrongSumInputs {
         /// The sum.
-        at: OperationId,
+        operation_id: OperationId,
         /// The values the wires give, in source order.
         expected: Vec<AnyValueId>,
         /// The values the sum adds.
@@ -442,15 +450,15 @@ pub enum VerifyError {
         position: usize,
     },
     /// A sum that no port reads.
-    #[error("{at} is a sum no port reads")]
+    #[error("{operation_id} is a sum no port reads")]
     UnclaimedSum {
         /// The sum.
-        at: OperationId,
+        operation_id: OperationId,
     },
     /// A copy that no in-place port reads.
-    #[error("{at} is a copy no in-place port reads")]
+    #[error("{operation_id} is a copy no in-place port reads")]
     UnclaimedCopy {
         /// The copy.
-        at: OperationId,
+        operation_id: OperationId,
     },
 }

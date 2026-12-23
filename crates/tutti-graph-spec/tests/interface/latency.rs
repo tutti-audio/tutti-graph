@@ -195,7 +195,8 @@ fn the_order_runs_every_wire_forward_and_takes_the_smallest_ready_key_first() {
     link(&mut topology, 2, 100).unwrap();
     let order: Vec<u64> = topology
         .topological_order()
-        .into_iter()
+        .iter()
+        .copied()
         .map(NodeKey::get)
         .collect();
     assert_eq!(order, [1, 3, 4, 5, 2, 100]);

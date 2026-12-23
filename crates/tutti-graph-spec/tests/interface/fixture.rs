@@ -175,7 +175,7 @@ pub(crate) fn diamond_graph() -> (Topology, Ports) {
     (topology, ports)
 }
 
-fn process(
+fn node_call(
     node: NodeKey,
     audio_inputs: Vec<Input<AudioSignal>>,
     audio_outputs: Vec<u32>,
@@ -198,10 +198,13 @@ pub(crate) fn diamond() -> (Topology, Draft) {
     let (topology, ports) = diamond_graph();
     let v = |id| Input::Value(audio_value(id));
     let tasks = layered(vec![
-        vec![Task::new(S, [process(S, vec![], vec![0], vec![], vec![0])])],
+        vec![Task::new(
+            S,
+            [node_call(S, vec![], vec![0], vec![], vec![0])],
+        )],
         vec![
-            Task::new(A, [process(A, vec![v(0)], vec![1], vec![], vec![])]),
-            Task::new(B, [process(B, vec![v(0)], vec![2], vec![], vec![])]),
+            Task::new(A, [node_call(A, vec![v(0)], vec![1], vec![], vec![])]),
+            Task::new(B, [node_call(B, vec![v(0)], vec![2], vec![], vec![])]),
         ],
         vec![Task::new(
             M,
@@ -223,7 +226,7 @@ pub(crate) fn diamond() -> (Topology, Draft) {
                     inputs: [audio_value(3), audio_value(2)].into(),
                     output: audio_value(4),
                 }),
-                process(
+                node_call(
                     M,
                     vec![v(4)],
                     vec![5],
@@ -376,17 +379,17 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     };
     let v = |id| Input::Value(audio_value(id));
     let no_events = || (Vec::<Input<EventSignal>>::new(), Vec::new());
-    let process = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
+    let node_call = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
         let (event_inputs, event_outputs) = no_events();
-        process(node, inputs, outputs, event_inputs, event_outputs)
+        node_call(node, inputs, outputs, event_inputs, event_outputs)
     };
     let tasks = layered(vec![
         vec![
-            Task::new(P, [process(P, vec![], vec![0])]),
-            Task::new(Q, [process(Q, vec![], vec![1])]),
+            Task::new(P, [node_call(P, vec![], vec![0])]),
+            Task::new(Q, [node_call(Q, vec![], vec![1])]),
         ],
         vec![
-            Task::new(L, [process(L, vec![v(0)], vec![2])]),
+            Task::new(L, [node_call(L, vec![v(0)], vec![2])]),
             Task::new(
                 O1,
                 [
@@ -483,13 +486,13 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
     topology.connect(audio(Port::new(m, m_out), o_in)).unwrap();
     let line = AudioLineSource::Source(Port::new(y, y_out).to_end());
     let v = |id| Input::Value(audio_value(id));
-    let process = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
-        process(node, inputs, outputs, vec![], vec![])
+    let node_call = |node, inputs: Vec<Input<AudioSignal>>, outputs: Vec<u32>| {
+        node_call(node, inputs, outputs, vec![], vec![])
     };
     let tasks = layered(vec![
         vec![
-            Task::new(x, [process(x, vec![], vec![0])]),
-            Task::new(y, [process(y, vec![], vec![1])]),
+            Task::new(x, [node_call(x, vec![], vec![0])]),
+            Task::new(y, [node_call(y, vec![], vec![1])]),
         ],
         vec![Task::new(
             m,
@@ -505,7 +508,7 @@ pub(crate) fn budget_draft(length: usize) -> (Topology, Draft) {
                     inputs: [audio_value(0), audio_value(2)].into(),
                     output: audio_value(3),
                 }),
-                process(m, vec![v(3)], vec![4]),
+                node_call(m, vec![v(3)], vec![4]),
             ],
         )],
     ]);
@@ -571,15 +574,15 @@ pub(crate) fn twin_sums() -> (Topology, Draft) {
     };
     let tasks = layered(vec![
         vec![
-            Task::new(X, [process(X, vec![], vec![0], vec![], vec![])]),
-            Task::new(Y, [process(Y, vec![], vec![1], vec![], vec![])]),
+            Task::new(X, [node_call(X, vec![], vec![0], vec![], vec![])]),
+            Task::new(Y, [node_call(Y, vec![], vec![1], vec![], vec![])]),
         ],
         vec![Task::new(
             TWIN,
             [
                 sum(Port::new(TWIN, first).to_end(), 2),
                 sum(Port::new(TWIN, second).to_end(), 3),
-                process(TWIN, vec![v(2), v(3)], vec![], vec![], vec![]),
+                node_call(TWIN, vec![v(2), v(3)], vec![], vec![], vec![]),
             ],
         )],
     ]);
@@ -602,7 +605,7 @@ pub(crate) fn rebuild(
     TaskGraph::build(|builder| {
         let mut placed = Vec::new();
         for (id, task) in tasks.tasks() {
-            let (task, priority) = change(id, task.clone(), tasks.priority()[id.index()]);
+            let (task, priority) = change(id, task.clone(), tasks.priorities()[id.index()]);
             let after: Vec<_> = before[id.index()].iter().map(|&at| placed[at]).collect();
             placed.push(builder.push(task, priority, after));
         }

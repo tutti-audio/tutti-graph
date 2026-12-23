@@ -75,7 +75,7 @@ fn the_tasks_edges_and_priorities_of_a_task_graph_rebuild_it() {
                 .filter(|&&(_, to)| to == id.get())
                 .map(|&(from, _)| placed[from as usize])
                 .collect();
-            let priority = tasks.priority()[id.index()];
+            let priority = tasks.priorities()[id.index()];
             placed.push(topology.push(
                 Task::new(task.head, task.operations.to_vec()),
                 priority,
@@ -111,7 +111,7 @@ fn the_tables_of_a_task_graph_are_derived_from_its_edges() {
         .collect();
     assert_eq!(successors, [vec![1, 2, 3], vec![3], vec![3], vec![]]);
     assert_eq!(topology.in_degrees(), [0, 1, 1, 3]);
-    assert_eq!(topology.priority().len(), topology.len());
+    assert_eq!(topology.priorities().len(), topology.len());
     assert_eq!(topology.roots().collect::<Vec<_>>(), [TaskId::new(0)]);
 }
 
@@ -126,5 +126,5 @@ fn a_task_graph_counts_each_edge_into_a_task() {
     // A chain with a shortcut edge: 0 to 1, 1 to 2 and 0 to 2.
     let topology = task_graph(tasks[..3].to_vec(), &[(0, 1), (1, 2), (0, 2)]);
     assert_eq!(topology.in_degrees(), [0, 1, 2]);
-    assert_eq!(topology.priority()[0], Priority::new(3));
+    assert_eq!(topology.priorities()[0], Priority::new(3));
 }

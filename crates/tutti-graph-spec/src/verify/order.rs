@@ -61,10 +61,22 @@ pub(super) fn check(
     let feeds = Feeds::new(topology, draft, derived, dataflow)?;
     check_audio_delays(dataflow, &feeds, &reach)?;
     check_event_delays(dataflow, &feeds, &reach)?;
-    for (at, operation) in draft.tasks.operations() {
-        if let Operation::Call(process) = operation {
-            check_in_place::<AudioSignal>(at, process, dataflow, &feeds.audio_values, &reach)?;
-            check_in_place::<EventSignal>(at, process, dataflow, &feeds.event_values, &reach)?;
+    for (operation_id, operation) in draft.tasks.operations() {
+        if let Operation::Call(call) = operation {
+            check_in_place::<AudioSignal>(
+                operation_id,
+                call,
+                dataflow,
+                &feeds.audio_values,
+                &reach,
+            )?;
+            check_in_place::<EventSignal>(
+                operation_id,
+                call,
+                dataflow,
+                &feeds.event_values,
+                &reach,
+            )?;
         }
     }
     Ok(reach)
@@ -78,7 +90,12 @@ fn check_audio_delays(
 ) -> Result<(), VerifyError> {
     for (&DelayKey { line, .. }, delay) in &dataflow.audio_delays {
         let feeder = feeds.audio[&line];
-        check_delay(AnyLineSource::Audio(line), delay.at, feeder, reach)?;
+        check_delay(
+            AnyLineSource::Audio(line),
+            delay.operation_id,
+            feeder,
+            reach,
+        )?;
     }
     Ok(())
 }
@@ -104,13 +121,19 @@ fn check_event_delays(
         let feeder = feeds.events.get(&line).copied();
         if generations.end().is_none() {
             let feeder = feeder.expect("the line of a connected wire is fed by its source's call");
-            check_delay(AnyLineSource::Event(line), delay.at, feeder, reach)?;
+            check_delay(
+                AnyLineSource::Event(line),
+                delay.operation_id,
+                feeder,
+                reach,
+            )?;
         } else if let Some(feeder) = feeder
-            && !(reach.is_before(feeder, delay.at) || reach.is_before(delay.at, feeder))
+            && !(reach.is_before(feeder, delay.operation_id)
+                || reach.is_before(delay.operation_id, feeder))
         {
             return Err(VerifyError::DrainingDelayUnordered {
                 line: AnyLineSource::Event(line),
-                delay: delay.at,
+                delay: delay.operation_id,
                 feeder,
             });
         }
@@ -177,7 +200,7 @@ impl Feeds {
         };
         for line in derived.audio_lines.iter() {
             let feed = audio_feed(topology, draft, dataflow, line.source)?;
-            feeds.audio.insert(line.source, feed.at);
+            feeds.audio.insert(line.source, feed.operation_id);
             feeds
                 .audio_values
                 .insert(feed.value, AnyLineSource::Audio(line.source));
@@ -186,7 +209,7 @@ impl Feeds {
             let Some(feed) = event_feed(draft, dataflow, line.source) else {
                 continue;
             };
-            feeds.events.insert(line.source, feed.at);
+            feeds.events.insert(line.source, feed.operation_id);
             feeds
                 .event_values
                 .insert(feed.value, AnyLineSource::Event(line.source));
@@ -197,7 +220,7 @@ impl Feeds {
 
 /// The operation that feeds a line, and the value it writes into it.
 struct Feed<K> {
-    at: OperationId,
+    operation_id: OperationId,
     value: ValueId<K>,
 }
 
@@ -211,20 +234,23 @@ fn audio_feed(
 ) -> Result<Feed<AudioSignal>, VerifyError> {
     match source {
         AudioLineSource::Source(port) => {
-            let (at, process) = process(draft, dataflow, port.node);
+            let (operation_id, call) = call(draft, dataflow, port.node);
             let value =
-                source_value(&process.audio, port.index).expect("the form check counted the ports");
-            Ok(Feed { at, value })
+                source_value(&call.audio, port.index).expect("the form check counted the ports");
+            Ok(Feed {
+                operation_id,
+                value,
+            })
         }
         AudioLineSource::Output(output) => {
             let sink: Port<tutti_graph_node::AudioSink> = output_port(topology, output).to_end();
-            let at = *dataflow
+            let operation_id = *dataflow
                 .audio_sums
                 .get(&sink)
                 .ok_or_else(|| missing_output_sum(topology, output))?;
-            match draft.tasks.operation(at) {
+            match draft.tasks.operation(operation_id) {
                 Some(Operation::SumAudio(sum)) => Ok(Feed {
-                    at,
+                    operation_id,
                     value: sum.output,
                 }),
                 _ => unreachable!("audio_sums names a SumAudio"),
@@ -240,42 +266,41 @@ fn event_feed(
     dataflow: &Dataflow,
     source: Port<EventSource>,
 ) -> Option<Feed<EventSignal>> {
-    if !dataflow.process_of.contains_key(&source.node) {
+    if !dataflow.call_operations.contains_key(&source.node) {
         return None;
     }
-    let (at, process) = process(draft, dataflow, source.node);
-    let value = source_value(&process.events, source.index)?;
-    Some(Feed { at, value })
+    let (operation_id, call) = call(draft, dataflow, source.node);
+    let value = source_value(&call.events, source.index)?;
+    Some(Feed {
+        operation_id,
+        value,
+    })
 }
 
-/// The process that calls `node`.
-fn process<'a>(
-    draft: &'a Draft,
-    dataflow: &Dataflow,
-    node: NodeKey,
-) -> (OperationId, &'a NodeCall) {
-    let at = dataflow.process_of[&node];
-    match draft.tasks.operation(at) {
-        Some(Operation::Call(process)) => (at, process),
-        _ => unreachable!("process_of names a NodeCall"),
+/// The node call of `node`, and its operation.
+fn call<'a>(draft: &'a Draft, dataflow: &Dataflow, node: NodeKey) -> (OperationId, &'a NodeCall) {
+    let operation_id = dataflow.call_operations[&node];
+    match draft.tasks.operation(operation_id) {
+        Some(Operation::Call(call)) => (operation_id, call),
+        _ => unreachable!("call_operations names a NodeCall"),
     }
 }
 
-/// The input of every in-place port of `process` is read by nothing after the call: not by another
+/// The input of every in-place port of `call` is read by nothing after the call: not by another
 /// operation that may run later, not twice by the call, not by an output, and not as a line's feed.
 fn check_in_place<K: PerSignal>(
-    at: OperationId,
-    process: &NodeCall,
+    operation_id: OperationId,
+    call: &NodeCall,
     dataflow: &Dataflow,
     feeds: &BTreeMap<ValueId<K>, AnyLineSource>,
     reach: &TaskReach,
 ) -> Result<(), VerifyError> {
-    for port in crate::signal::in_place::<K>(process) {
+    for port in crate::signal::in_place::<K>(call) {
         let value = port.input;
-        check_not_read_after(at, value, dataflow, reach)?;
+        check_not_read_after(operation_id, value, dataflow, reach)?;
         if let Some(&line) = feeds.get(&value) {
             return Err(VerifyError::InPlaceOnLine {
-                at,
+                operation_id,
                 value: AnyValueId::from(value),
                 line,
             });
@@ -287,7 +312,7 @@ fn check_in_place<K: PerSignal>(
                 .any(|output| output.get() == value.get())
         {
             return Err(VerifyError::InPlaceOnOutput {
-                at,
+                operation_id,
                 value: ValueId::new(value.get()),
             });
         }
@@ -298,22 +323,22 @@ fn check_in_place<K: PerSignal>(
 /// No operation reads `value`, the input of the call `at`, after the call: no other reader may run
 /// at or after it, and the call itself reads it once.
 fn check_not_read_after<K: PerSignal>(
-    at: OperationId,
+    operation_id: OperationId,
     value: ValueId<K>,
     dataflow: &Dataflow,
     reach: &TaskReach,
 ) -> Result<(), VerifyError> {
     let mut reads_by_call = 0;
     for &reader in K::access(dataflow).readers_of(value) {
-        reads_by_call += usize::from(reader == at);
-        let still_read = if reader == at {
+        reads_by_call += usize::from(reader == operation_id);
+        let still_read = if reader == operation_id {
             reads_by_call > 1
         } else {
-            !reach.is_before(reader, at)
+            !reach.is_before(reader, operation_id)
         };
         if still_read {
             return Err(VerifyError::InPlaceInputStillRead {
-                at,
+                operation_id,
                 value: AnyValueId::from(value),
                 reader,
             });

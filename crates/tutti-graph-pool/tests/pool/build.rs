@@ -10,14 +10,14 @@ use tutti_graph_pool::{ThreadPoolBuildError, ThreadPoolBuilder};
 fn more_workers_than_the_pool_counts_are_refused() {
     let error = ThreadPoolBuilder::new()
         .spin_budget(step_budget())
-        .workers(ThreadPoolBuilder::MAX_THREADS + 1)
+        .workers(ThreadPoolBuilder::MAX_WORKERS + 1)
         .spawn_handler(|_| Ok(()))
         .build()
         .unwrap_err();
     assert!(matches!(
         error,
-        ThreadPoolBuildError::TooManyThreads { requested, max }
-            if requested == ThreadPoolBuilder::MAX_THREADS + 1 && max == ThreadPoolBuilder::MAX_THREADS
+        ThreadPoolBuildError::TooManyWorkers { requested, max }
+            if requested == ThreadPoolBuilder::MAX_WORKERS + 1 && max == ThreadPoolBuilder::MAX_WORKERS
     ));
 }
 

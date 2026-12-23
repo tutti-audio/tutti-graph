@@ -51,7 +51,7 @@ fn a_weight_changes_the_priorities_and_no_task_edge_or_offset() {
     let ranks = |plan: &tutti_graph_spec::Plan| -> Vec<u32> {
         plan.draft()
             .tasks
-            .priority()
+            .priorities()
             .iter()
             .map(|p| p.get())
             .collect()

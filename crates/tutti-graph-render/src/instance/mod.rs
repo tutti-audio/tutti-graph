@@ -240,7 +240,7 @@ impl<F: Float> Instance<F> {
             let mut state = new.state.lock();
             let before = previous.state.lock();
             for (port, kept) in state.ports.iter_mut().zip(before.ports.iter()) {
-                port.rate_mut().copy_from(kept.rate());
+                port.limiter_mut().copy_from(kept.limiter());
             }
         }
     }

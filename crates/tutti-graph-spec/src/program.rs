@@ -144,7 +144,7 @@ pub struct InPlace<K: SignalKind> {
     pub output: ValueId<K>,
 }
 
-/// The values of a process's ports of one signal, each list in the order of the node's declaration.
+/// The values of a node call's ports of one signal, each list in the order of the node's declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortValues<K: SignalKind> {
     /// What each input port reads.
@@ -260,26 +260,26 @@ impl Operation {
     /// The operation as a sum of signal `K`, if it is one.
     #[must_use]
     pub fn as_sum<K: SignalKind>(&self) -> Option<&Sum<K>> {
-        K::sum(self)
+        K::as_sum(self)
     }
 
     /// The operation as a delay of signal `K`, if it is one.
     #[must_use]
     pub fn as_delay<K: SignalKind>(&self) -> Option<&Delay<K>> {
-        K::delay(self)
+        K::as_delay(self)
     }
 
     /// The operation as a copy of signal `K`, if it is one.
     #[must_use]
     pub fn as_copy<K: SignalKind>(&self) -> Option<&ValueCopy<K>> {
-        K::copy(self)
+        K::as_copy(self)
     }
 
     /// The values of signal `K` the operation reads, before it writes any. The input of an in-place
     /// port is read.
     pub fn reads<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Call(process) => Some(process.ports::<K>()),
+            Self::Call(call) => Some(call.ports::<K>()),
             _ => None,
         };
         let inputs = ports.into_iter().flat_map(|ports| {
@@ -303,7 +303,7 @@ impl Operation {
     /// The values of signal `K` the operation writes. The output of an in-place port is written.
     pub fn writes<K: SignalKind>(&self) -> impl Iterator<Item = ValueId<K>> + '_ {
         let ports = match self {
-            Self::Call(process) => Some(process.ports::<K>()),
+            Self::Call(call) => Some(call.ports::<K>()),
             _ => None,
         };
         let outputs = ports.into_iter().flat_map(|ports| {

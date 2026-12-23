@@ -169,12 +169,12 @@ impl<F: Float> std::fmt::Debug for NodeRig<F> {
 
 /// The slots of an event buffer of rate `rate`. A rate too large for memory cannot be allocated, so it
 /// is cut to what `usize` counts; the allocation then fails as any too-large one does.
-fn slots(rate: Rate) -> usize {
+fn slot_count(rate: Rate) -> usize {
     usize::try_from(rate.get()).unwrap_or(usize::MAX)
 }
 
-/// The rate of a port of the rig.
-fn ring(rate: Rate, window: tutti_buffers::MaxBlock) -> RateLimiter {
+/// The rate limiter of a port of the rig.
+fn rate_limiter(rate: Rate, window: tutti_buffers::MaxBlock) -> RateLimiter {
     RateLimiter::new(rate, window).expect("a test's event rate fits memory")
 }
 
@@ -228,7 +228,7 @@ impl<F: Float> NodeRig<F> {
         let event_inputs = declaration
             .event_inputs()
             .iter()
-            .map(|_| EventSlots::with_capacity(slots(input_rate)))
+            .map(|_| EventSlots::with_capacity(slot_count(input_rate)))
             .collect();
         let rate_of = |source: EventSource| {
             declaration
@@ -247,19 +247,19 @@ impl<F: Float> NodeRig<F> {
             .collect();
         let event_outputs = output_sources
             .iter()
-            .map(|&rate| EventSlots::with_capacity(slots(rate)))
+            .map(|&rate| EventSlots::with_capacity(slot_count(rate)))
             .collect();
         let event_in_place = in_place_sources
             .iter()
-            .map(|&rate| EventSlots::with_capacity(slots(rate)))
+            .map(|&rate| EventSlots::with_capacity(slot_count(rate)))
             .collect();
         let output_rates = output_sources
             .iter()
-            .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
+            .map(|&rate| EventPortState::new(rate_limiter(rate, config.max_block())))
             .collect();
         let in_place_rates = in_place_sources
             .iter()
-            .map(|&rate| EventPortState::new(ring(rate, config.max_block())))
+            .map(|&rate| EventPortState::new(rate_limiter(rate, config.max_block())))
             .collect();
         Ok(Self {
             config,
@@ -436,7 +436,7 @@ impl<F: Float> NodeRig<F> {
         self.output_rates
             .iter()
             .chain(&self.in_place_rates)
-            .map(|state| state.rate().refused_count())
+            .map(|state| state.limiter().refused_count())
             .sum()
     }
 

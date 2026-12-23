@@ -45,7 +45,7 @@ pub fn draft(
         &timing,
         &rates,
         lifetimes,
-        &topology.topological_order(),
+        topology.topological_order(),
     );
     // Ids of values and tasks are `u32`; a task holds one or more groups.
     for (signal, values) in [

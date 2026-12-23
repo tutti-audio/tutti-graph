@@ -211,7 +211,7 @@ pub struct PortViews<'b, F: Float> {
     stored_counted: bool,
 }
 
-/// A writable event port: its slots, and the count of events stored in them with its rate.
+/// A writable event port: its slots, and the count of events stored in them with its rate limiter.
 #[derive(Debug)]
 struct EventPort<'b> {
     slots: &'b mut [Timed<Ump>],
@@ -221,11 +221,11 @@ struct EventPort<'b> {
 impl EventPort<'_> {
     #[track_caller]
     fn writer(&mut self, frames: Samples, block_start: Frame) -> EventWriter<'_> {
-        let (len, rate) = self.state.parts();
+        let (len, limiter) = self.state.parts();
         let events = EventsMut::new(self.slots, len, frames).expect(
             "Io::new checked that a port's events are sorted, inside the block and its slots",
         );
-        EventWriter::new(events, rate, block_start)
+        EventWriter::new(events, limiter, block_start)
     }
 }
 
@@ -551,9 +551,9 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
             views.stored_counted = true;
             let start = output.block_start();
             for EventPort { slots, state } in &mut views.event_in_place {
-                let (len, rate) = state.parts();
+                let (len, limiter) = state.parts();
                 let stored = slots.get(..*len).unwrap_or(slots);
-                rate.count(stored.iter().map(|event| event.offset), start);
+                limiter.count(stored.iter().map(|event| event.offset), start);
             }
         }
         Ok(Self {

@@ -86,7 +86,7 @@ fn silence_width(topology: &Topology, draft: &Draft) -> ChannelCount {
 /// A delay of the draft, keyed by its line, its length and the events it delivers.
 #[derive(Clone, Copy)]
 struct DelayRecord<K: SignalKind> {
-    at: OperationId,
+    operation_id: OperationId,
     output: ValueId<K>,
 }
 
@@ -121,7 +121,7 @@ impl<K: SignalKind> ValueAccess<K> {
 struct Dataflow {
     audio: ValueAccess<AudioSignal>,
     events: ValueAccess<EventSignal>,
-    process_of: BTreeMap<NodeKey, OperationId>,
+    call_operations: BTreeMap<NodeKey, OperationId>,
     audio_delays: Delays<AudioSignal>,
     event_delays: Delays<EventSignal>,
     audio_sums: BTreeMap<Port<AudioSink>, OperationId>,
@@ -348,7 +348,7 @@ const fn is_in_place(kind: PortKind) -> bool {
     matches!(kind, PortKind::AudioInPlace | PortKind::EventInPlace)
 }
 
-/// The value the source `end` of a process writes.
+/// The value the source `end` of a node call writes.
 fn source_value<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<ValueId<K>> {
     let (kind, position) = end.port();
     if is_in_place(kind) {
@@ -358,7 +358,7 @@ fn source_value<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<V
     }
 }
 
-/// What the sink `end` of a process reads.
+/// What the sink `end` of a node call reads.
 fn sink_input<K: SignalKind>(ports: &PortValues<K>, end: impl End) -> Option<Input<K>> {
     let (kind, position) = end.port();
     if is_in_place(kind) {

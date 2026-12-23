@@ -312,8 +312,8 @@ fn two_plans_of_one_graph_under_different_weights_have_equal_programs() {
         crate::support::successor_lists(&b.draft().tasks)
     );
     assert_ne!(
-        a.draft().tasks.priority(),
-        b.draft().tasks.priority(),
+        a.draft().tasks.priorities(),
+        b.draft().tasks.priorities(),
         "the priorities differ"
     );
 }

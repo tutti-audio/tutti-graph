@@ -153,12 +153,7 @@ impl Topology {
     /// in it, and two graphs with the same structure give the same order. Kahn's algorithm over the
     /// links between nodes, O((V + E) log V).
     #[must_use]
-    pub fn topological_order(&self) -> Vec<NodeKey> {
-        self.ordered().to_vec()
-    }
-
-    /// The cached order, made on first use.
-    fn ordered(&self) -> &[NodeKey] {
+    pub fn topological_order(&self) -> &[NodeKey] {
         self.order
             .0
             .get_or_init(|| self.index.order(self.node_keys()).into())
@@ -178,7 +173,7 @@ impl Topology {
                 .map_or(Latency::ZERO, Declaration::latency)
         };
         let mut arrival: BTreeMap<NodeKey, u64> = BTreeMap::new();
-        for &node in self.ordered() {
+        for &node in self.topological_order() {
             let at = self
                 .index
                 .predecessors(node)
@@ -211,7 +206,7 @@ impl Topology {
     #[must_use]
     pub fn event_rates(&self, lifetimes: &Lifetimes) -> EventRates {
         let mut rates = EventRates::default();
-        for &node in self.ordered() {
+        for &node in self.topological_order() {
             let Some(declaration) = self.nodes.get(&node) else {
                 continue;
             };

@@ -39,7 +39,7 @@ fn check_delays_of<K: PerSignal>(
         delays.iter().find(|(key, _)| !needed.contains(*key))
     {
         return Err(VerifyError::ExtraDelay {
-            at: delay.at,
+            operation_id: delay.operation_id,
             line: K::any_line_source(line),
             length: Samples::new(length),
         });
@@ -83,30 +83,30 @@ struct Wiring<'a> {
 impl Wiring<'_> {
     /// Every sink of the node `node`, whose declaration is `declaration`, reads what its wires give.
     fn check_node(&mut self, node: NodeKey, declaration: &Declaration) -> Result<(), VerifyError> {
-        let at = self.dataflow.process_of[&node];
-        let Some(Operation::Call(process)) = self.draft.tasks.operation(at) else {
-            unreachable!("process_of names a NodeCall");
+        let operation_id = self.dataflow.call_operations[&node];
+        let Some(Operation::Call(call)) = self.draft.tasks.operation(operation_id) else {
+            unreachable!("call_operations names a NodeCall");
         };
         for sink in AudioSignal::sinks(declaration) {
             let silence = AudioSignal::silence(declaration, sink);
-            self.check_sink::<AudioSignal>(at, process, &process.audio, sink, silence)?;
+            self.check_sink::<AudioSignal>(operation_id, call, &call.audio, sink, silence)?;
         }
         for sink in EventSignal::sinks(declaration) {
-            self.check_sink::<EventSignal>(at, process, &process.events, sink, ())?;
+            self.check_sink::<EventSignal>(operation_id, call, &call.events, sink, ())?;
         }
         Ok(())
     }
 
     /// Every sum and copy is one that some port read.
     fn check_all_claimed(&self) -> Result<(), VerifyError> {
-        for (at, operation) in self.draft.tasks.operations() {
-            let unclaimed = !self.claimed.contains(&at);
+        for (operation_id, operation) in self.draft.tasks.operations() {
+            let unclaimed = !self.claimed.contains(&operation_id);
             match operation {
                 Operation::SumAudio(_) | Operation::SumEvents(_) if unclaimed => {
-                    return Err(VerifyError::UnclaimedSum { at });
+                    return Err(VerifyError::UnclaimedSum { operation_id });
                 }
                 Operation::CopyAudio(_) | Operation::CopyEvents(_) if unclaimed => {
-                    return Err(VerifyError::UnclaimedCopy { at });
+                    return Err(VerifyError::UnclaimedCopy { operation_id });
                 }
                 _ => {}
             }
@@ -123,11 +123,11 @@ impl Wiring<'_> {
     ) -> Result<ValueId<K>, VerifyError> {
         let slack = self.derived.wire_slack(K::wire_between(from, to));
         if slack == 0 {
-            let at = self.dataflow.process_of[&from.node];
-            let Some(Operation::Call(process)) = self.draft.tasks.operation(at) else {
-                unreachable!("process_of names a NodeCall");
+            let operation_id = self.dataflow.call_operations[&from.node];
+            let Some(Operation::Call(call)) = self.draft.tasks.operation(operation_id) else {
+                unreachable!("call_operations names a NodeCall");
             };
-            return Ok(source_value(process.ports::<K>(), from.index)
+            return Ok(source_value(call.ports::<K>(), from.index)
                 .expect("the form check counted the ports"));
         }
         self.delay_value::<K>(DelayKey {
@@ -155,7 +155,7 @@ impl Wiring<'_> {
         port: Port<K::SinkEnd>,
         expected: &[ValueId<K>],
     ) -> Result<ValueId<K>, VerifyError> {
-        let at = *K::sums(self.dataflow).get(&port).ok_or_else(|| {
+        let operation_id = *K::sums(self.dataflow).get(&port).ok_or_else(|| {
             let (port_kind, position) = port.index.port();
             VerifyError::MissingSum {
                 node: port.node,
@@ -166,17 +166,17 @@ impl Wiring<'_> {
         let sum = self
             .draft
             .tasks
-            .operation(at)
+            .operation(operation_id)
             .and_then(Operation::as_sum::<K>)
             .expect("sums names a sum of this signal");
         if *sum.inputs != *expected {
             return Err(VerifyError::WrongSumInputs {
-                at,
+                operation_id,
                 expected: expected.iter().copied().map(AnyValueId::from).collect(),
                 found: sum.inputs.iter().copied().map(AnyValueId::from).collect(),
             });
         }
-        self.claimed.insert(at);
+        self.claimed.insert(operation_id);
         Ok(sum.output)
     }
 
@@ -224,13 +224,13 @@ impl Wiring<'_> {
     /// copy when its input is the output of one.
     fn check_sink<K: PerSignal>(
         &mut self,
-        at: OperationId,
-        process: &NodeCall,
+        operation_id: OperationId,
+        call: &NodeCall,
         ports: &PortValues<K>,
         sink: K::SinkEnd,
         silence: K::Silence,
     ) -> Result<(), VerifyError> {
-        let port = Port::new(process.node, sink);
+        let port = Port::new(call.node, sink);
         let expected = self.expected::<K>(port, silence)?;
         let found = sink_input(ports, sink).expect("the form check counted the ports");
         let (port_kind, position) = sink.port();
@@ -243,8 +243,8 @@ impl Wiring<'_> {
             Ok(())
         } else {
             Err(VerifyError::WrongInput {
-                at,
-                node: process.node,
+                operation_id,
+                node: call.node,
                 port_kind,
                 position,
                 expected: K::reading(expected),

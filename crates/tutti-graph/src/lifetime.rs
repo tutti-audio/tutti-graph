@@ -366,7 +366,7 @@ fn downstream_frames_by_node(topology: &Topology, timing: &Timing) -> BTreeMap<N
         }
     }
     let mut downstream_frames: BTreeMap<NodeKey, usize> = BTreeMap::new();
-    for node in topology.topological_order().into_iter().rev() {
+    for &node in topology.topological_order().iter().rev() {
         let longest = out_of
             .get(&node)
             .into_iter()

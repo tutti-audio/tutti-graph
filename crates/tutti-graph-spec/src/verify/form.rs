@@ -24,10 +24,10 @@ pub(super) fn check(
     check_output_keys(topology, draft)?;
     check_arena::<AudioSignal>(draft)?;
     check_arena::<EventSignal>(draft)?;
-    let process_of = check_processes(topology, draft)?;
+    let call_operations = check_calls(topology, draft)?;
     let audio = accesses::<AudioSignal>(draft)?;
     let events = accesses::<EventSignal>(draft)?;
-    check_process_ports(topology, draft, derived)?;
+    check_call_ports(topology, draft, derived)?;
     let audio_sums = check_sums::<AudioSignal>(draft)?;
     let event_sums = check_sums::<EventSignal>(draft)?;
     let audio_delays = check_delay_form::<AudioSignal>(draft, derived)?;
@@ -38,7 +38,7 @@ pub(super) fn check(
     Ok(Dataflow {
         audio,
         events,
-        process_of,
+        call_operations,
         audio_delays,
         event_delays,
         audio_sums,
@@ -50,18 +50,18 @@ pub(super) fn check(
 }
 
 /// The ports of every `NodeCall` have the counts and sizes its node's declaration needs.
-fn check_process_ports(
+fn check_call_ports(
     topology: &Topology,
     draft: &Draft,
     derived: &GraphFacts,
 ) -> Result<(), VerifyError> {
-    for (at, operation) in draft.tasks.operations() {
-        if let Operation::Call(process) = operation {
+    for (operation_id, operation) in draft.tasks.operations() {
+        if let Operation::Call(call) = operation {
             let declaration = topology
-                .declaration(process.node)
+                .declaration(call.node)
                 .expect("a node, checked above");
-            check_audio_ports(draft, at, process, declaration)?;
-            check_event_ports(draft, at, process, declaration, derived)?;
+            check_audio_ports(draft, operation_id, call, declaration)?;
+            check_event_ports(draft, operation_id, call, declaration, derived)?;
         }
     }
     Ok(())
@@ -130,36 +130,36 @@ fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
 }
 
 /// Every node of the graph has one `NodeCall`, and no `NodeCall` calls anything else.
-fn check_processes(
+fn check_calls(
     topology: &Topology,
     draft: &Draft,
 ) -> Result<BTreeMap<NodeKey, OperationId>, VerifyError> {
-    let mut process_of = BTreeMap::new();
-    for (at, operation) in draft.tasks.operations() {
-        let Operation::Call(process) = operation else {
+    let mut call_operations = BTreeMap::new();
+    for (operation_id, operation) in draft.tasks.operations() {
+        let Operation::Call(call) = operation else {
             continue;
         };
-        if topology.declaration(process.node).is_none() || topology.is_output(process.node) {
+        if topology.declaration(call.node).is_none() || topology.is_output(call.node) {
             return Err(VerifyError::UnknownNode {
-                at,
-                node: process.node,
+                operation_id,
+                node: call.node,
             });
         }
-        if let Some(first) = process_of.insert(process.node, at) {
+        if let Some(first) = call_operations.insert(call.node, operation_id) {
             return Err(VerifyError::DuplicateNodeCall {
-                node: process.node,
+                node: call.node,
                 first,
-                second: at,
+                second: operation_id,
             });
         }
     }
     if let Some((node, _)) = topology
         .nodes()
-        .find(|(node, _)| !process_of.contains_key(node))
+        .find(|(node, _)| !call_operations.contains_key(node))
     {
         return Err(VerifyError::MissingNodeCall { node });
     }
-    Ok(process_of)
+    Ok(call_operations)
 }
 
 /// The writer and readers of every value: every id is in range and every value has one writer.
@@ -167,26 +167,26 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
     let count = K::sizes(draft).len();
     let mut writer: Vec<Option<OperationId>> = vec![None; count];
     let mut readers: Vec<Vec<OperationId>> = vec![Vec::new(); count];
-    let unknown = |at, value: ValueId<K>| VerifyError::UnknownValue {
-        at,
+    let unknown = |operation_id, value: ValueId<K>| VerifyError::UnknownValue {
+        operation_id,
         value: AnyValueId::from(value),
     };
-    for (at, operation) in draft.tasks.operations() {
+    for (operation_id, operation) in draft.tasks.operations() {
         for value in operation.reads::<K>() {
             readers
                 .get_mut(value.get() as usize)
-                .ok_or_else(|| unknown(at, value))?
-                .push(at);
+                .ok_or_else(|| unknown(operation_id, value))?
+                .push(operation_id);
         }
         for value in operation.writes::<K>() {
             let slot = writer
                 .get_mut(value.get() as usize)
-                .ok_or_else(|| unknown(at, value))?;
-            if let Some(first) = slot.replace(at) {
+                .ok_or_else(|| unknown(operation_id, value))?;
+            if let Some(first) = slot.replace(operation_id) {
                 return Err(VerifyError::DuplicateWriter {
                     value: AnyValueId::from(value),
                     first,
-                    second: at,
+                    second: operation_id,
                 });
             }
         }
@@ -194,8 +194,8 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
     let writer = writer
         .into_iter()
         .enumerate()
-        .map(|(value, at)| {
-            at.ok_or(VerifyError::MissingWriter {
+        .map(|(value, operation_id)| {
+            operation_id.ok_or(VerifyError::MissingWriter {
                 value: AnyValueId::from(ValueId::<K>::from_position(value)),
             })
         })
@@ -207,13 +207,13 @@ fn accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> 
     })
 }
 
-/// The size each port of one kind of a process needs, and the kind's name in errors.
+/// The size each port of one kind of a node call needs, and the kind's name in errors.
 struct Expected {
     kind: PortKind,
     sizes: Vec<u64>,
 }
 
-/// What a process's ports of one signal need: inputs (`None` where an input's size is its writer's),
+/// What a node call's ports of one signal need: inputs (`None` where an input's size is its writer's),
 /// outputs and in-place ports.
 struct Needs {
     inputs: Expected,
@@ -224,8 +224,8 @@ struct Needs {
 
 fn check_audio_ports(
     draft: &Draft,
-    at: OperationId,
-    process: &NodeCall,
+    operation_id: OperationId,
+    call: &NodeCall,
     declaration: &Declaration,
 ) -> Result<(), VerifyError> {
     let channels = |map: &tutti_buffers::ChannelMap| map.channels().count() as u64;
@@ -256,17 +256,17 @@ fn check_audio_ports(
                 .collect(),
         },
     };
-    check_ports(draft, at, process.node, &process.audio, &needs)
+    check_ports(draft, operation_id, call.node, &call.audio, &needs)
 }
 
 fn check_event_ports(
     draft: &Draft,
-    at: OperationId,
-    process: &NodeCall,
+    operation_id: OperationId,
+    call: &NodeCall,
     declaration: &Declaration,
     derived: &GraphFacts,
 ) -> Result<(), VerifyError> {
-    let rate = |source: EventSource| derived.source_rate(Port::new(process.node, source)).get();
+    let rate = |source: EventSource| derived.source_rate(Port::new(call.node, source)).get();
     let needs = Needs {
         inputs: Expected {
             kind: PortKind::EventInput,
@@ -290,14 +290,14 @@ fn check_event_ports(
                 .collect(),
         },
     };
-    check_ports(draft, at, process.node, &process.events, &needs)
+    check_ports(draft, operation_id, call.node, &call.events, &needs)
 }
 
-/// The ports of one signal of a process have the counts and sizes the declaration needs. The input
+/// The ports of one signal of a node call have the counts and sizes the declaration needs. The input
 /// of an in-place port is no larger than its output, and as large for audio.
 fn check_ports<K: PerSignal>(
     draft: &Draft,
-    at: OperationId,
+    operation_id: OperationId,
     node: NodeKey,
     ports: &PortValues<K>,
     needs: &Needs,
@@ -307,7 +307,7 @@ fn check_ports<K: PerSignal>(
             Ok(())
         } else {
             Err(VerifyError::NodeCallPortCount {
-                at,
+                operation_id,
                 node,
                 port_kind: expected.kind,
                 expected: expected.sizes.len(),
@@ -319,8 +319,8 @@ fn check_ports<K: PerSignal>(
         if expected == found {
             Ok(())
         } else {
-            Err(VerifyError::ProcessPortSize {
-                at,
+            Err(VerifyError::NodeCallPortSize {
+                operation_id,
                 node,
                 port_kind: kind,
                 position,
@@ -361,7 +361,7 @@ fn check_ports<K: PerSignal>(
         size(needs.in_place.kind, position, expected, output)?;
         check_in_place_fit::<K>(
             draft,
-            at,
+            operation_id,
             node,
             InPlacePort {
                 kind: needs.in_place.kind,
@@ -373,7 +373,7 @@ fn check_ports<K: PerSignal>(
     Ok(())
 }
 
-/// Which in-place port of a process: its kind and its position among the ports of that kind.
+/// Which in-place port of a node call: its kind and its position among the ports of that kind.
 struct InPlacePort {
     kind: PortKind,
     position: usize,
@@ -382,7 +382,7 @@ struct InPlacePort {
 /// The input of the in-place `port` is no larger than its output, and as large for audio.
 fn check_in_place_fit<K: PerSignal>(
     draft: &Draft,
-    at: OperationId,
+    operation_id: OperationId,
     node: NodeKey,
     which: InPlacePort,
     port: &InPlace<K>,
@@ -397,7 +397,7 @@ fn check_in_place_fit<K: PerSignal>(
         Ok(())
     } else {
         Err(VerifyError::InPlaceSize {
-            at,
+            operation_id,
             node,
             port_kind: which.kind,
             position: which.position,
@@ -408,7 +408,7 @@ fn check_in_place_fit<K: PerSignal>(
 }
 
 fn operation_size<K: PerSignal>(
-    at: OperationId,
+    operation_id: OperationId,
     expected: u64,
     found: u64,
 ) -> Result<(), VerifyError> {
@@ -416,7 +416,7 @@ fn operation_size<K: PerSignal>(
         Ok(())
     } else {
         Err(VerifyError::OperationSize {
-            at,
+            operation_id,
             signal: K::SIGNAL,
             expected,
             found,
@@ -429,7 +429,7 @@ fn operation_size<K: PerSignal>(
 /// An audio sum adds values of its own width; an event sum holds as many slots as its inputs together.
 fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, OperationId>, VerifyError> {
     let mut sums = BTreeMap::new();
-    for (at, operation) in draft.tasks.operations() {
+    for (operation_id, operation) in draft.tasks.operations() {
         let Some(sum) = operation.as_sum::<K>() else {
             continue;
         };
@@ -437,21 +437,21 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
         match K::SIGNAL {
             Signal::Audio => {
                 for &input in &sum.inputs {
-                    operation_size::<K>(at, found, K::size(draft, input))?;
+                    operation_size::<K>(operation_id, found, K::size(draft, input))?;
                 }
             }
             Signal::Event => {
                 let total = sum.inputs.iter().fold(0u64, |total, &input| {
                     total.saturating_add(K::size(draft, input))
                 });
-                operation_size::<K>(at, total, found)?;
+                operation_size::<K>(operation_id, total, found)?;
             }
         }
-        if let Some(first) = sums.insert(sum.port, at) {
+        if let Some(first) = sums.insert(sum.port, operation_id) {
             return Err(VerifyError::DuplicateSum {
                 signal: K::SIGNAL,
                 first,
-                second: at,
+                second: operation_id,
             });
         }
     }
@@ -465,19 +465,19 @@ fn check_delay_form<K: PerSignal>(
     derived: &GraphFacts,
 ) -> Result<Delays<K>, VerifyError> {
     let mut delays: Delays<K> = BTreeMap::new();
-    for (at, operation) in draft.tasks.operations() {
+    for (operation_id, operation) in draft.tasks.operations() {
         let Some(delay) = operation.as_delay::<K>() else {
             continue;
         };
         let line = K::lines(derived)
             .get(delay.line)
             .ok_or(VerifyError::UnknownLine {
-                at,
+                operation_id,
                 line: K::any_line_source(delay.line),
             })?;
         if delay.length > line.length {
             return Err(VerifyError::DelayPastLine {
-                at,
+                operation_id,
                 line: K::any_line_source(delay.line),
                 length: delay.length,
                 line_length: line.length,
@@ -489,20 +489,20 @@ fn check_delay_form<K: PerSignal>(
             generations: delay.generations,
         };
         operation_size::<K>(
-            at,
+            operation_id,
             K::delay_size(derived, key),
             K::size(draft, delay.output),
         )?;
         let record = DelayRecord {
-            at,
+            operation_id,
             output: delay.output,
         };
         if let Some(first) = delays.insert(key, record) {
             return Err(VerifyError::DuplicateDelay {
                 line: K::any_line_source(delay.line),
                 length: delay.length,
-                first: first.at,
-                second: at,
+                first: first.operation_id,
+                second: operation_id,
             });
         }
     }
@@ -514,16 +514,16 @@ fn check_copies<K: PerSignal>(
     draft: &Draft,
 ) -> Result<BTreeMap<ValueId<K>, OperationId>, VerifyError> {
     let mut copies = BTreeMap::new();
-    for (at, operation) in draft.tasks.operations() {
+    for (operation_id, operation) in draft.tasks.operations() {
         let Some(copy) = operation.as_copy::<K>() else {
             continue;
         };
         operation_size::<K>(
-            at,
+            operation_id,
             K::input_size(draft, copy.input),
             K::size(draft, copy.output),
         )?;
-        copies.insert(copy.output, at);
+        copies.insert(copy.output, operation_id);
     }
     Ok(copies)
 }

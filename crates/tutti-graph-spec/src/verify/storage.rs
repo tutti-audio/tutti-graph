@@ -54,7 +54,7 @@ struct Joined {
 }
 
 impl Joined {
-    /// Joins the input and output of every in-place port of every process, refusing a pair at two
+    /// Joins the input and output of every in-place port of every node call, refusing a pair at two
     /// offsets.
     fn from_draft<K: PerSignal>(draft: &Draft) -> Result<Self, VerifyError> {
         let arena = K::arena(draft);
@@ -64,10 +64,10 @@ impl Joined {
             is_output: vec![false; count],
         };
         for (_, operation) in draft.tasks.operations() {
-            let Operation::Call(process) = operation else {
+            let Operation::Call(call) = operation else {
                 continue;
             };
-            for port in crate::signal::in_place::<K>(process) {
+            for port in crate::signal::in_place::<K>(call) {
                 let (input, output) = (port.input.get() as usize, port.output.get() as usize);
                 if arena.offsets[input] != arena.offsets[output] {
                     return Err(VerifyError::InPlaceOffsets {

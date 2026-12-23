@@ -746,7 +746,7 @@ fn an_id_out_of_range_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownValue {
-            at: diamond_operation_id(2, 0, 2),
+            operation_id: diamond_operation_id(2, 0, 2),
             value: any_audio(9)
         }
     );
@@ -779,7 +779,7 @@ fn a_port_whose_value_is_not_of_the_declared_width_is_refused() {
     assert!(
         matches!(
             error,
-            VerifyError::ProcessPortSize {
+            VerifyError::NodeCallPortSize {
                 port_kind: PortKind::AudioOutput,
                 expected: 2,
                 found: 1,
@@ -800,7 +800,7 @@ fn an_event_output_of_the_wrong_capacity_is_refused() {
     assert!(
         matches!(
             error,
-            VerifyError::ProcessPortSize {
+            VerifyError::NodeCallPortSize {
                 port_kind: PortKind::EventOutput,
                 expected: 16,
                 found: 8,
@@ -817,16 +817,16 @@ fn silence_of_the_wrong_width_is_refused() {
     // silence is wrong in width and in kind.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Call(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(call) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
-            process.audio.inputs = [Input::Silence(ChannelCount::MONO)].into();
+            call.audio.inputs = [Input::Silence(ChannelCount::MONO)].into();
         });
     });
     assert!(
         matches!(
             error,
-            VerifyError::ProcessPortSize {
+            VerifyError::NodeCallPortSize {
                 port_kind: PortKind::AudioInput,
                 expected: 2,
                 found: 1,
@@ -841,10 +841,10 @@ fn silence_of_the_wrong_width_is_refused() {
 fn a_process_with_the_wrong_number_of_ports_is_refused() {
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Call(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(call) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
-            process.audio.inputs = [].into();
+            call.audio.inputs = [].into();
         });
     });
     assert!(
@@ -866,10 +866,10 @@ fn a_process_for_an_output_or_an_absent_key_is_refused() {
     for node in [OUT, NodeKey::new(99)] {
         let error = refuse(|draft| {
             edit_stages(draft, |stages| {
-                let Operation::Call(process) = &mut stages[1][0].1[0] else {
+                let Operation::Call(call) = &mut stages[1][0].1[0] else {
                     panic!("A")
                 };
-                process.node = node;
+                call.node = node;
             });
         });
         assert!(
@@ -977,7 +977,7 @@ fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
 /// The draft of [`event_sum_graph`], with the sum's output of `sum_capacity` events.
 fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
     let (topology, _) = event_sum_graph();
-    let process = |node: u64, outputs: Vec<u32>, inputs: Vec<Input<EventSignal>>| {
+    let call = |node: u64, outputs: Vec<u32>, inputs: Vec<Input<EventSignal>>| {
         Operation::Call(tutti_graph_spec::NodeCall::new(
             NodeKey::new(node),
             tutti_graph_spec::PortValues::new([], [], []),
@@ -986,8 +986,8 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
     };
     let tasks = layered(vec![
         vec![
-            Task::new(NodeKey::new(1), [process(1, vec![0], vec![])]),
-            Task::new(NodeKey::new(2), [process(2, vec![1], vec![])]),
+            Task::new(NodeKey::new(1), [call(1, vec![0], vec![])]),
+            Task::new(NodeKey::new(2), [call(2, vec![1], vec![])]),
         ],
         vec![Task::new(
             NodeKey::new(3),
@@ -997,7 +997,7 @@ fn event_sum_draft(sum_capacity: u64) -> (Topology, Draft) {
                     inputs: [event_value(0), event_value(1)].into(),
                     output: event_value(2),
                 }),
-                process(3, vec![], vec![Input::Value(event_value(2))]),
+                call(3, vec![], vec![Input::Value(event_value(2))]),
             ],
         )],
     ]);
@@ -1023,7 +1023,7 @@ fn a_sum_of_events_holds_the_sum_of_its_inputs() {
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::OperationSize {
-            at: operation,
+            operation_id: operation,
             signal: Signal::Event,
             expected: 12,
             found: 8
@@ -1039,7 +1039,7 @@ fn a_sum_of_audio_values_of_one_width_is_the_rule_for_audio() {
         draft.program.audio = tutti_graph_spec::ValueSizes::new(sizes);
     });
     assert!(
-        matches!(error, VerifyError::ProcessPortSize { .. }),
+        matches!(error, VerifyError::NodeCallPortSize { .. }),
         "{error}"
     );
 }
@@ -1059,7 +1059,7 @@ fn a_delay_on_a_line_the_graph_does_not_need_is_refused() {
     assert_eq!(
         error,
         VerifyError::UnknownLine {
-            at: diamond_operation_id(2, 0, 0),
+            operation_id: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(AudioLineSource::Source(
                 Port::new(S, ports.s_audio).to_end()
             ))
@@ -1081,7 +1081,7 @@ fn a_delay_longer_than_its_line_is_refused() {
     assert_eq!(
         error,
         VerifyError::DelayPastLine {
-            at: diamond_operation_id(2, 0, 0),
+            operation_id: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(200),
             line_length: Samples::new(192),
@@ -1182,7 +1182,7 @@ fn a_delay_on_a_wire_leaves_out_the_latency_of_its_source() {
     assert_eq!(
         error,
         VerifyError::DelayPastLine {
-            at: diamond_operation_id(2, 0, 0),
+            operation_id: diamond_operation_id(2, 0, 0),
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(256),
             line_length: Samples::new(192),
@@ -1209,7 +1209,7 @@ fn a_delay_nobody_needs_is_refused() {
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::ExtraDelay {
-            at: operation,
+            operation_id: operation,
             line: AnyLineSource::Audio(audio_line_a()),
             length: Samples::new(50)
         }
@@ -1296,16 +1296,16 @@ fn an_input_that_reads_another_value_than_its_wire_gives_is_refused() {
     // M's event input reads e0 (the events of S, in stage 0) and not the delay e1 its wire needs.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Call(process) = &mut stages[2][0].1[3] else {
+            let Operation::Call(call) = &mut stages[2][0].1[3] else {
                 panic!("M")
             };
-            process.events.inputs = [Input::Value(event_value(0))].into();
+            call.events.inputs = [Input::Value(event_value(0))].into();
         });
     });
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_operation_id(2, 0, 3),
+            operation_id: diamond_operation_id(2, 0, 3),
             node: M,
             port_kind: PortKind::EventInput,
             position: 0,
@@ -1330,7 +1330,7 @@ fn a_wire_that_waits_reads_the_delay_and_not_the_value_of_its_source() {
     assert_eq!(
         error,
         VerifyError::WrongSumInputs {
-            at: diamond_operation_id(2, 0, 2),
+            operation_id: diamond_operation_id(2, 0, 2),
             expected: [3, 2].map(any_audio).into(),
             found: [1, 2].map(any_audio).into(),
         }
@@ -1379,16 +1379,16 @@ fn a_port_with_several_wires_that_reads_no_sum_is_refused() {
     // M's audio input reads the delay a3 directly.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Call(process) = &mut stages[2][0].1[3] else {
+            let Operation::Call(call) = &mut stages[2][0].1[3] else {
                 panic!("M")
             };
-            process.audio.inputs = [Input::Value(audio_value(3))].into();
+            call.audio.inputs = [Input::Value(audio_value(3))].into();
         });
     });
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_operation_id(2, 0, 3),
+            operation_id: diamond_operation_id(2, 0, 3),
             node: M,
             port_kind: PortKind::AudioInput,
             position: 0,
@@ -1403,16 +1403,16 @@ fn a_port_with_no_wire_reads_silence_and_a_port_with_one_wire_reads_its_value() 
     // A's input has one wire, from S: reading silence is wrong, as is another value.
     let error = refuse(|draft| {
         edit_stages(draft, |stages| {
-            let Operation::Call(process) = &mut stages[1][0].1[0] else {
+            let Operation::Call(call) = &mut stages[1][0].1[0] else {
                 panic!("A")
             };
-            process.audio.inputs = [Input::Silence(ChannelCount::STEREO)].into();
+            call.audio.inputs = [Input::Silence(ChannelCount::STEREO)].into();
         });
     });
     assert_eq!(
         error,
         VerifyError::WrongInput {
-            at: diamond_operation_id(1, 0, 0),
+            operation_id: diamond_operation_id(1, 0, 0),
             node: A,
             port_kind: PortKind::AudioInput,
             position: 0,
@@ -1483,7 +1483,9 @@ fn a_sum_that_no_port_has_is_refused() {
     let operation = operation_id_in_stage(&draft, 2, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
-        VerifyError::UnclaimedSum { at: operation }
+        VerifyError::UnclaimedSum {
+            operation_id: operation
+        }
     );
 }
 
@@ -1523,7 +1525,7 @@ fn the_sum_that_feeds_a_line_is_the_sum_of_the_ports_wires() {
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::WrongSumInputs {
-            at: operation,
+            operation_id: operation,
             expected: [0, 1].map(any_audio).into(),
             found: [1, 1].map(any_audio).into(),
         }
@@ -1653,20 +1655,20 @@ fn a_port_that_reads_the_sum_of_another_port_is_refused() {
     // Both inputs of the node read the first sum; the second port reads a value that is not its sum.
     let (topology, mut draft) = crate::fixture::twin_sums();
     edit_stages(&mut draft, |stages| {
-        let Operation::Call(process) = &mut stages[1][0].1[2] else {
+        let Operation::Call(call) = &mut stages[1][0].1[2] else {
             panic!("the node")
         };
-        process.audio.inputs = [Input::Value(audio_value(2)), Input::Value(audio_value(2))].into();
+        call.audio.inputs = [Input::Value(audio_value(2)), Input::Value(audio_value(2))].into();
     });
-    let (at, _) = draft
+    let (operation_id, _) = draft
         .tasks
         .operations()
-        .find(|(_, operation)| matches!(operation, Operation::Call(process) if process.node == crate::fixture::TWIN))
+        .find(|(_, operation)| matches!(operation, Operation::Call(call) if call.node == crate::fixture::TWIN))
         .unwrap();
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::WrongInput {
-            at,
+            operation_id,
             node: crate::fixture::TWIN,
             port_kind: PortKind::AudioInput,
             position: 1,
@@ -1710,7 +1712,9 @@ fn a_wide_sum_of_events_passes_the_form_check() {
     let operation = operation_id_in_stage(&draft, 2, 0, 0);
     assert_eq!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
-        VerifyError::UnclaimedSum { at: operation }
+        VerifyError::UnclaimedSum {
+            operation_id: operation
+        }
     );
 }
 
@@ -1749,7 +1753,7 @@ fn a_delay_writes_a_value_of_the_size_of_its_line() {
     assert_eq!(
         error,
         VerifyError::OperationSize {
-            at: diamond_operation_id(2, 0, 1),
+            operation_id: diamond_operation_id(2, 0, 1),
             signal: Signal::Event,
             expected: 16,
             found: 8

@@ -56,7 +56,7 @@ fn chain_graph() -> Topology {
     topology
 }
 
-fn process(
+fn node_call(
     node: NodeKey,
     audio: PortValues<AudioSignal>,
     events: PortValues<EventSignal>,
@@ -74,12 +74,12 @@ fn in_place<K: tutti_graph_spec::SignalKind>(input: u32, output: u32) -> InPlace
 /// The draft of `chain`: `S` in the first stage, `N` in the second, each value of `N` at the offset
 /// of the value it changes.
 fn chain() -> (Topology, Draft) {
-    let s = process(
+    let s = node_call(
         S,
         PortValues::new([], [audio_value(0)], []),
         PortValues::new([], [event_value(0)], []),
     );
-    let n = process(
+    let n = node_call(
         N,
         PortValues::new([], [], [in_place(0, 1)]),
         PortValues::new([], [], [in_place(0, 1)]),
@@ -125,10 +125,10 @@ fn edit(draft: &mut Draft, node: NodeKey, change: impl FnOnce(&mut Vec<Operation
     });
 }
 
-fn process_of(list: &mut [Operation]) -> &mut NodeCall {
+fn node_call_mut(list: &mut [Operation]) -> &mut NodeCall {
     list.iter_mut()
         .find_map(|operation| match operation {
-            Operation::Call(process) => Some(process),
+            Operation::Call(call) => Some(call),
             _ => None,
         })
         .unwrap()
@@ -209,8 +209,8 @@ fn the_in_place_event_output_holds_the_added_events_and_its_input() {
             draft.clone()
         )
         .unwrap_err(),
-        VerifyError::ProcessPortSize {
-            at: operation_id_of(&draft, N, 0),
+        VerifyError::NodeCallPortSize {
+            operation_id: operation_id_of(&draft, N, 0),
             node: N,
             port_kind: PortKind::EventInPlace,
             position: 0,
@@ -236,7 +236,7 @@ fn an_in_place_input_an_output_reads_after_the_block_is_refused() {
         )
         .unwrap_err(),
         VerifyError::InPlaceOnOutput {
-            at: operation_id_of(&draft, N, 0),
+            operation_id: operation_id_of(&draft, N, 0),
             value: tutti_graph_spec::ValueId::new(0),
         }
     );
@@ -268,7 +268,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         .unwrap();
     let with_t = |draft: &Draft, before_n: bool| {
         let mut draft = draft.clone();
-        let t_op = process(
+        let t_op = node_call(
             t_key,
             PortValues::new([Input::Value(audio_value(0))], [audio_value(2)], []),
             PortValues::new([], [], []),
@@ -294,7 +294,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
         )
         .unwrap_err(),
         VerifyError::InPlaceInputStillRead {
-            at: operation_id_of(&unordered, N, 0),
+            operation_id: operation_id_of(&unordered, N, 0),
             value: any_audio(0),
             reader: operation_id_of(&unordered, t_key, 0),
         }
@@ -310,7 +310,7 @@ fn a_port_that_reads_the_value_another_port_changes_in_place_must_read_it_first(
     copied.program.audio = ValueSizes::new([ChannelCount::STEREO; 4]);
     copied.storage.audio = ValueLayout::new(6, [0, 4, 2, 4]);
     edit(&mut copied, N, |list| {
-        process_of(list).audio.in_place = [in_place(3, 1)].into();
+        node_call_mut(list).audio.in_place = [in_place(3, 1)].into();
         list.insert(
             0,
             Operation::CopyAudio(ValueCopy {
@@ -327,7 +327,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
     let (n, _, _) = changer();
     let mut topology = Topology::new();
     topology.add_node(N, n).unwrap();
-    let n_op = process(
+    let n_op = node_call(
         N,
         PortValues::new([], [], [in_place(0, 1)]),
         PortValues::new([], [], [in_place(0, 1)]),
@@ -376,7 +376,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         )
         .unwrap_err(),
         VerifyError::InPlaceSize {
-            at: operation_id_of(&narrow, N, 2),
+            operation_id: operation_id_of(&narrow, N, 2),
             node: N,
             port_kind: PortKind::AudioInPlace,
             position: 0,
@@ -409,7 +409,7 @@ fn an_in_place_port_with_no_wire_changes_a_copy_of_silence() {
         )
         .unwrap_err(),
         VerifyError::WrongInput {
-            at: operation_id_of(&wrong, N, 3),
+            operation_id: operation_id_of(&wrong, N, 3),
             node: N,
             port_kind: PortKind::AudioInPlace,
             position: 0,
@@ -438,7 +438,7 @@ fn a_copy_no_in_place_port_reads_is_refused() {
         )
         .unwrap_err(),
         VerifyError::UnclaimedCopy {
-            at: operation_id_of(&draft, N, 1)
+            operation_id: operation_id_of(&draft, N, 1)
         }
     );
 }
@@ -483,7 +483,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     let tasks = layered(vec![
         vec![Task::new(
             S,
-            [process(
+            [node_call(
                 S,
                 PortValues::new([], [audio_value(0)], []),
                 none(),
@@ -491,7 +491,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         )],
         vec![Task::new(
             l_key,
-            [process(
+            [node_call(
                 l_key,
                 PortValues::new([Input::Value(audio_value(0))], [audio_value(1)], []),
                 none(),
@@ -508,7 +508,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
                     input: Input::Silence(()),
                     output: event_value(1),
                 }),
-                process(
+                node_call(
                     N,
                     PortValues::new([], [], [in_place(6, 2)]),
                     PortValues::new([], [], [in_place(1, 2)]),
@@ -535,7 +535,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
                     inputs: [audio_value(3), audio_value(4), audio_value(1)].into(),
                     output: audio_value(5),
                 }),
-                process(
+                node_call(
                     m_key,
                     PortValues::new([Input::Value(audio_value(5))], [], []),
                     none(),
@@ -558,7 +558,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     // S's events have no wire and no reader; its event output still has a value.
     let mut draft = draft;
     edit(&mut draft, S, |list| {
-        process_of(list).events = PortValues::new([], [event_value(0)], [])
+        node_call_mut(list).events = PortValues::new([], [event_value(0)], [])
     });
     Plan::verify(
         &topology,
@@ -569,7 +569,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
     // Changing a0 itself in place would change what S's line holds.
     let mut direct = draft.clone();
     edit(&mut direct, N, |list| {
-        process_of(list).audio.in_place = [in_place(0, 2)].into()
+        node_call_mut(list).audio.in_place = [in_place(0, 2)].into()
     });
     assert_eq!(
         Plan::verify(
@@ -579,7 +579,7 @@ fn an_in_place_input_that_feeds_a_line_is_refused() {
         )
         .unwrap_err(),
         VerifyError::InPlaceOnLine {
-            at: operation_id_of(&direct, N, 2),
+            operation_id: operation_id_of(&direct, N, 2),
             value: any_audio(0),
             line: AnyLineSource::Audio(s_line),
         }
@@ -596,7 +596,7 @@ fn in_place_beside_a_source(added: u32) -> (Topology, Draft) {
     let mut topology = Topology::new();
     topology.add_node(S, s).unwrap();
     topology.add_node(z_key, d).unwrap();
-    let s_op = process(
+    let s_op = node_call(
         S,
         PortValues::new([], [audio_value(0)], []),
         PortValues::new([], [event_value(0)], []),
@@ -606,7 +606,7 @@ fn in_place_beside_a_source(added: u32) -> (Topology, Draft) {
             input: Input::Silence(()),
             output: event_value(1),
         }),
-        process(
+        node_call(
             z_key,
             PortValues::new([], [], []),
             PortValues::new([], [], [in_place(1, 2)]),

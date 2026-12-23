@@ -120,7 +120,7 @@ impl RateLimiter {
 
     /// Whether an event at `frame` stays within the rate: fewer than `rate` events are kept, or the
     /// `rate`th newest kept is a whole window before `frame`.
-    fn allows(&self, frame: u64) -> bool {
+    fn can_take(&self, frame: u64) -> bool {
         if self.rate == 0 {
             return false;
         }
@@ -157,18 +157,18 @@ impl RateLimiter {
 /// slots and the port's [`RateLimiter`].
 ///
 /// The renderer sets the count before a call (zero for an output, the input's count for an
-/// in-place port) and reads it after; the rate lives across blocks.
+/// in-place port) and reads it after; the limiter lives across blocks.
 #[derive(Clone, Debug)]
 pub struct EventPortState {
     len: usize,
-    rate: RateLimiter,
+    limiter: RateLimiter,
 }
 
 impl EventPortState {
-    /// A port with no event stored and the rate `rate`.
+    /// A port with no event stored, checked by `limiter`.
     #[must_use]
-    pub const fn new(rate: RateLimiter) -> Self {
-        Self { len: 0, rate }
+    pub const fn new(limiter: RateLimiter) -> Self {
+        Self { len: 0, limiter }
     }
 
     /// The number of events stored in the port's slots.
@@ -188,20 +188,20 @@ impl EventPortState {
         self.len = len;
     }
 
-    /// The port's rate.
+    /// The port's rate limiter.
     #[must_use]
-    pub const fn rate(&self) -> &RateLimiter {
-        &self.rate
+    pub const fn limiter(&self) -> &RateLimiter {
+        &self.limiter
     }
 
-    /// The port's rate, to change: the renderer copies a plan's frames into the next plan's with it.
-    pub const fn rate_mut(&mut self) -> &mut RateLimiter {
-        &mut self.rate
+    /// The port's rate limiter, to change: the renderer copies a plan's frames into the next plan's with it.
+    pub const fn limiter_mut(&mut self) -> &mut RateLimiter {
+        &mut self.limiter
     }
 
-    /// The count and the rate, borrowed apart.
+    /// The count and the rate limiter, borrowed apart.
     pub(crate) const fn parts(&mut self) -> (&mut usize, &mut RateLimiter) {
-        (&mut self.len, &mut self.rate)
+        (&mut self.len, &mut self.limiter)
     }
 }
 
@@ -212,20 +212,20 @@ impl EventPortState {
 #[derive(Debug)]
 pub struct EventWriter<'a> {
     events: EventsMut<'a, Ump>,
-    rate: &'a mut RateLimiter,
+    limiter: &'a mut RateLimiter,
     block_start: Frame,
 }
 
 impl<'a> EventWriter<'a> {
-    /// The writer over `events` of a block that starts at `block_start`, checked against `rate`.
+    /// The writer over `events` of a block that starts at `block_start`, checked against `limiter`.
     pub(crate) fn new(
         events: EventsMut<'a, Ump>,
-        rate: &'a mut RateLimiter,
+        limiter: &'a mut RateLimiter,
         block_start: Frame,
     ) -> Self {
         Self {
             events,
-            rate,
+            limiter,
             block_start,
         }
     }
@@ -247,7 +247,7 @@ impl<'a> EventWriter<'a> {
             .block_start
             .get()
             .saturating_add(item.offset.get() as u64);
-        if !self.rate.allows(frame) {
+        if !self.limiter.can_take(frame) {
             if item.offset >= self.events.frames() {
                 return Err(PushError::PastBlock(item));
             }
@@ -255,11 +255,11 @@ impl<'a> EventWriter<'a> {
             if last.is_some_and(|last| item.offset < last) {
                 return Err(PushError::OutOfOrder(item));
             }
-            self.rate.refused = self.rate.refused.saturating_add(1);
+            self.limiter.refused = self.limiter.refused.saturating_add(1);
             return Err(PushError::Full(item));
         }
         self.events.push(item)?;
-        self.rate.record(frame);
+        self.limiter.record(frame);
         Ok(())
     }
 

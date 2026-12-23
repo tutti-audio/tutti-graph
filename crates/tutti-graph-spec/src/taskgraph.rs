@@ -287,7 +287,7 @@ impl TaskGraph {
 
     /// The priority of each task.
     #[must_use]
-    pub fn priority(&self) -> &[Priority] {
+    pub fn priorities(&self) -> &[Priority] {
         &self.priority
     }
 

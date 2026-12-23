@@ -64,7 +64,7 @@ fn a_rate_copied_into_the_next_plan_keeps_counting_the_frames_of_the_last() {
     assert_eq!(push(&mut first, 0, &[3, 4, 5]), [true, true, false]);
     // The same rate in the next plan, from frame 16: the two events at 3 and 4 are in its window.
     let mut next = EventPortState::new(rate(2, 2));
-    next.rate_mut().copy_from(first.rate());
+    next.limiter_mut().copy_from(first.limiter());
     assert_eq!(push(&mut next, 16, &[0]), [false]);
     // The event at frame 3 leaves the window at 3 + 64, so one more is allowed there and not before.
     assert_eq!(push(&mut next, WINDOW + 2, &[0, 1]), [false, true]);
@@ -87,10 +87,10 @@ fn a_ring_keeps_counting_the_frames_it_was_given_at_a_capacity_above_its_rate() 
     let mut four = EventPortState::new(rate(4, 4));
     assert_eq!(push(&mut four, 0, &[0, 1, 2, 3]), [true; 4]);
     let mut one = EventPortState::new(rate(1, 4));
-    one.rate_mut().copy_from(four.rate());
+    one.limiter_mut().copy_from(four.limiter());
     assert_eq!(push(&mut one, 16, &[0]), [false]);
     let mut again = EventPortState::new(rate(4, 4));
-    again.rate_mut().copy_from(one.rate());
+    again.limiter_mut().copy_from(one.limiter());
     // The four frames are still in the window, so the raised rate takes nothing until frame 64.
     assert_eq!(push(&mut again, 32, &[0]), [false]);
     // At frame 64 the frame 0 has left the window and the frame 1 has not: one more, not two.
@@ -105,9 +105,9 @@ fn a_ring_only_as_large_as_a_lowered_rate_forgets_frames_a_raised_rate_then_admi
     let mut four = EventPortState::new(rate(4, 4));
     assert_eq!(push(&mut four, 0, &[0, 1, 2, 3]), [true; 4]);
     let mut one = EventPortState::new(rate(1, 1));
-    one.rate_mut().copy_from(four.rate());
+    one.limiter_mut().copy_from(four.limiter());
     let mut again = EventPortState::new(rate(4, 4));
-    again.rate_mut().copy_from(one.rate());
+    again.limiter_mut().copy_from(one.limiter());
     assert_eq!(
         push(&mut again, 32, &[0, 1, 2, 3]),
         [true, true, true, false]
@@ -122,7 +122,7 @@ fn a_lowered_rate_counts_its_newest_frames_not_its_oldest() {
     assert_eq!(push(&mut four, 0, &[0, 1, 2]), [true; 3]);
     assert_eq!(push(&mut four, 48, &[12]), [true]);
     let mut one = EventPortState::new(rate(1, 4));
-    one.rate_mut().copy_from(four.rate());
+    one.limiter_mut().copy_from(four.limiter());
     assert_eq!(push(&mut one, WINDOW, &[1]), [false]);
     assert_eq!(push(&mut one, 60 + WINDOW, &[0]), [true]);
 }
@@ -130,7 +130,7 @@ fn a_lowered_rate_counts_its_newest_frames_not_its_oldest() {
 #[test]
 fn a_ring_is_never_smaller_than_its_rate() {
     let mut two = EventPortState::new(rate(2, 1));
-    assert_eq!(two.rate().capacity(), 2);
+    assert_eq!(two.limiter().capacity(), 2);
     assert_eq!(push(&mut two, 0, &[0, 1, 2]), [true, true, false]);
 }
 

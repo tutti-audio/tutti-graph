@@ -275,7 +275,7 @@ fn the_priority_of_a_task_is_the_rank_of_its_b_level() {
             for b in 0..levels.len() {
                 assert_eq!(
                     levels[a].cmp(&levels[b]),
-                    tasks.priority()[a].cmp(&tasks.priority()[b]),
+                    tasks.priorities()[a].cmp(&tasks.priorities()[b]),
                     "seed {seed}: tasks {a} and {b}"
                 );
             }
