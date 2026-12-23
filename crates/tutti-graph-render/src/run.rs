@@ -8,6 +8,7 @@
 use crate::instance::{Arenas, Instance};
 use crate::line::{AudioRing, EventList};
 use crate::node::{NodeHandle, NodeState};
+use crate::renderer::Counters;
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue, Flags};
 use arrayvec::ArrayVec;
 use std::sync::Arc;
@@ -18,7 +19,6 @@ use tutti_graph_node::{Arrival, EventPortState, Io, MAX_PORTS_PER_KIND, OutputFr
 use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
 use tutti_rt_log::{Level, Record, Sender};
-use tutti_rt_metrics::SharedCounter;
 use tutti_rt_panic::{Fused, Payload};
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
@@ -130,7 +130,7 @@ pub(crate) struct CallState {
 }
 
 /// What one participant keeps across the tasks it runs: the channel its nodes' records go into, and
-/// the block it last set the thread's log level for.
+/// the start frame of the block it last set the thread's log level for.
 #[derive(Debug)]
 pub(crate) struct Participant {
     pub(crate) sender: Sender,
@@ -142,8 +142,7 @@ pub(crate) struct Participant {
 pub(crate) struct BlockContext<'a> {
     pub(crate) start: Frame,
     pub(crate) frames: Samples,
-    pub(crate) skipped: &'a SharedCounter<u64>,
-    pub(crate) lost_line_events: &'a SharedCounter<u64>,
+    pub(crate) counters: &'a Counters,
 }
 
 /// An audio input borrowed to read: a range of memory, or the silence buffer, at a width.
@@ -441,7 +440,7 @@ impl<F: Float> Arenas<F> {
         block: BlockContext<'_>,
     ) {
         let start = block.start.get();
-        let lost = block.lost_line_events;
+        let lost = &block.counters.lost_line_events;
         if value.len(&self.flags) == 0 {
             list.feed(start, generation, length, &[], lost);
         } else {
@@ -485,7 +484,7 @@ impl<F: Float> Arenas<F> {
             length,
             generations,
             &mut slots,
-            block.lost_line_events,
+            &block.counters.lost_line_events,
         );
         output.set_len(&self.flags, len);
     }
@@ -560,7 +559,7 @@ impl<F: Float> Instance<F> {
                 Fused::Ran(true) => {}
                 Fused::Ran(false) | Fused::Skipped => {
                     arenas.silence_outputs(call);
-                    block.skipped.add(1);
+                    block.counters.skipped.add(1);
                     return;
                 }
                 Fused::Panicked(payload) => {

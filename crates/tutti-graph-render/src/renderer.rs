@@ -22,24 +22,48 @@ use tutti_units::{Frame, Samples};
 /// back to the control side whole, through [`Control::take_back`].
 pub struct Renderer<F: Float> {
     receiver: SlotReceiver<Box<Instance<F>>>,
+    adopted_writer: GaugeWriter<Generation>,
+    config: RenderConfig,
+    clock: Clock,
+    threads: Threads,
+    counters: Counters,
+}
+
+/// The rendered frames and the gauge the control side reads them from.
+struct Clock {
+    /// The first frame of the next block.
+    frame: Frame,
+    published: GaugeWriter<u64>,
+}
+
+impl Clock {
+    /// Moves past a block of `frames` frames and publishes the new frame.
+    fn advance(&mut self, frames: Samples) {
+        self.frame = Frame::new(self.frame.get() + frames.get() as u64);
+        self.published.set(self.frame.get());
+    }
+}
+
+/// The pool a block is shared over, what each of its participants keeps, and the log level they
+/// set.
+struct Threads {
     pool: ThreadPool,
     participants: PerThread<Participant>,
     max_level: Arc<MaxLevel>,
-    config: RenderConfig,
-    /// The first frame of the next block.
-    frame: Frame,
-    /// The blocks rendered: a participant sets its thread's log level once per block.
-    blocks: u64,
-    frames_writer: GaugeWriter<u64>,
-    adopted_writer: GaugeWriter<Generation>,
-    skipped: SharedCounter<u64>,
-    lost_line_events: SharedCounter<u64>,
+}
+
+/// The counts the tasks of a block add to.
+pub(crate) struct Counters {
+    /// The calls of idle nodes skipped.
+    pub(crate) skipped: SharedCounter<u64>,
+    /// The events a delay line could not keep or a delay could not hold.
+    pub(crate) lost_line_events: SharedCounter<u64>,
 }
 
 impl<F: Float> core::fmt::Debug for Renderer<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Renderer")
-            .field("frame", &self.frame)
+            .field("frame", &self.clock.frame)
             .finish_non_exhaustive()
     }
 }
@@ -124,28 +148,32 @@ impl<F: Float> Renderer<F> {
                 log_level_block: u64::MAX,
             }
         });
-        let (frames_writer, frames) = gauge(0u64);
+        let (published, frames) = gauge(0u64);
         let (adopted_writer, adopted) = gauge(Generation::new(0));
-        let skipped = SharedCounter::new();
-        let lost_line_events = SharedCounter::new();
+        let counters = Counters {
+            skipped: SharedCounter::new(),
+            lost_line_events: SharedCounter::new(),
+        };
         let metrics = Metrics {
             frames,
             adopted,
-            skipped: skipped.clone(),
-            lost_line_events: lost_line_events.clone(),
+            skipped: counters.skipped.clone(),
+            lost_line_events: counters.lost_line_events.clone(),
         };
         let renderer = Self {
             receiver,
-            pool,
-            participants,
-            max_level: Arc::clone(&max_level),
-            config,
-            frame: Frame::new(0),
-            blocks: 0,
-            frames_writer,
             adopted_writer,
-            skipped,
-            lost_line_events,
+            config,
+            clock: Clock {
+                frame: Frame::new(0),
+                published,
+            },
+            threads: Threads {
+                pool,
+                participants,
+                max_level: Arc::clone(&max_level),
+            },
+            counters,
         };
         let control = Control {
             sender,
@@ -197,7 +225,7 @@ impl<F: Float> Renderer<F> {
         // The new instance, if one was sent, replaces the old one, which goes back whole; it takes
         // the old one's rate windows and line contents before any task runs.
         let realtime = self.is_realtime();
-        let (start, lost) = (self.frame.get(), &self.lost_line_events);
+        let (start, lost) = (self.clock.frame.get(), &self.counters.lost_line_events);
         let Some(instance) = self
             .receiver
             .receive(|_| {}, |old, new| new.adopt(old, start, lost))
@@ -206,33 +234,32 @@ impl<F: Float> Renderer<F> {
         };
         let instance: &Instance<F> = instance;
         self.adopted_writer.set(instance.generation());
-        let level = self.max_level.get();
-        let blocks = self.blocks;
+        let level = self.threads.max_level.get();
         let block = BlockContext {
-            start: self.frame,
+            start: self.clock.frame,
             frames,
-            skipped: &self.skipped,
-            lost_line_events: &self.lost_line_events,
+            counters: &self.counters,
         };
-        self.pool.for_each_with_thread(
+        self.threads.pool.for_each_with_thread(
             &instance.schedule,
-            &mut self.participants,
+            &mut self.threads.participants,
             |participant, task| {
                 // The calling thread is already marked and flushed; a worker is marked and flushed
                 // here, for the length of the task, since the mode and the mark are per thread.
                 let _scope = realtime.then(RealtimeScope::enter);
                 flush_denormals::with_no_denormals(|| {
-                    if participant.log_level_block != blocks {
-                        participant.log_level_block = blocks;
+                    // A block's start frame tells it apart: the clock advances only past a block
+                    // that ran, and every block has a frame.
+                    let start = block.start.get();
+                    if participant.log_level_block != start {
+                        participant.log_level_block = start;
                         tutti_rt_log::set_max_level(level);
                     }
                     instance.run_task(participant, task, block);
                 });
             },
         );
-        self.blocks = blocks.wrapping_add(1);
-        self.frame = Frame::new(self.frame.get() + frames.get() as u64);
-        self.frames_writer.set(self.frame.get());
+        self.clock.advance(frames);
         instance.lend_outputs(offset, frames, outputs);
     }
 }
