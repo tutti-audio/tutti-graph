@@ -3,6 +3,25 @@
 The compiler of the tutti graph: it turns a `Topology` into a `Plan` that the verifier of
 `tutti-graph-spec` accepted.
 
+```rust
+use tutti_buffers::{ChannelCount, ChannelMap};
+use tutti_graph_node::Declaration;
+use tutti_graph_plan::{Weights, compile};
+use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+
+// A stereo source wired to an output.
+let mut topology = Topology::new();
+let mut source = Declaration::new();
+let from = source.audio_output(ChannelMap::STEREO);
+topology.add_node(NodeKey::new(1), source)?;
+let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
+
+let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+assert_eq!(plan.silence_width(), ChannelCount::STEREO);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 `compile(&graph, &lifetimes, &weights)` runs these steps, and `draft` stops before the last. `lifetimes` (`Lifetimes`) states the plan each event wire entered at and the draining wires whose events may still be on a line or inside the nodes after it: each has a delay of its own and its rate counts at its sink.
 
 1. `lower`: one group of operations for each node and output, in `Topology::topological_order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum, and the delays of its draining wires come after its wires. A delay several groups read sits at the end of the group that feeds its line; a draining wire's delay that comes before the group feeding its line makes that group wait for it. An in-place port changes its input when nothing else reads it, and a copy otherwise.

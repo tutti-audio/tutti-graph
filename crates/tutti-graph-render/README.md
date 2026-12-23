@@ -3,6 +3,62 @@
 The audio half of a tutti graph. A [`Renderer`] runs a verified plan block by block over a
 `tutti-graph-pool` thread pool; [`Control`] is the control side's end of it.
 
+```rust
+use std::collections::BTreeMap;
+use tutti_buffers::{ChannelMap, MaxBlock};
+use tutti_graph_memory::Memory;
+use tutti_graph_node::{AudioOutput, Declaration, Io, Processor, RenderConfig, RenderMode};
+use tutti_graph_plan::{Weights, compile};
+use tutti_graph_pool::ThreadPoolBuilder;
+use tutti_graph_render::{Instance, LineStorage, NodeState, Renderer};
+use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+use tutti_rt_seqlock::Generation;
+use tutti_units::Samples;
+
+/// Writes `1.0` to its one output.
+struct Ones(AudioOutput);
+
+impl Processor<f32> for Ones {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        for plane in io.audio_output(self.0).iter_mut() {
+            plane.fill(1.0);
+        }
+    }
+}
+
+// The control side: a source wired to an output, compiled, and built into an instance.
+let mut topology = Topology::new();
+let mut source = Declaration::new();
+let out = source.audio_output(ChannelMap::MONO);
+topology.add_node(NodeKey::new(1), source)?;
+let sink = topology.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+topology.connect(Wire::audio(Port::new(NodeKey::new(1), out), sink))?;
+
+let (state, _metrics) = NodeState::new(Box::new(Ones(out)));
+let nodes = BTreeMap::from([(NodeKey::new(1), state.into_handle())]);
+let config = RenderConfig::new(
+    RenderConfig::DEFAULT_SAMPLE_RATE,
+    MaxBlock::new(Samples::new(64)).expect("not zero"),
+    RenderMode::Realtime,
+);
+let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
+let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+let instance = Instance::new(plan, &config, &nodes, &mut lines, &mut memory, Generation::new(1))?;
+
+// A pool with no worker renders on the calling thread.
+let pool = ThreadPoolBuilder::new().build()?;
+let (mut renderer, mut control, _log) = Renderer::new(pool, config, 64);
+assert!(control.send(Box::new(instance)).is_ok());
+
+// The audio side.
+let mut frames = 0;
+renderer.render(Samples::new(64), |_, _, planes| {
+    frames += planes.iter().flatten().filter(|&&sample| sample == 1.0).count();
+});
+assert_eq!(frames, 64);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 - **An instance is built on the control side.** [`Instance::new`] takes a `Plan` that
   `tutti-graph-spec`'s verifier accepted, places its values in two ranges of a
   `tutti-graph-memory` `Memory`, builds the pool's schedule from the plan's task graph, and
