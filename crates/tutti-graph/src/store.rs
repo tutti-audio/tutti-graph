@@ -2,11 +2,33 @@
 
 use std::collections::BTreeMap;
 use tutti_buffers::Float;
-use tutti_graph_memory::{AllocError, Memory};
+use tutti_graph_memory::{AllocError, CapacityError, Memory};
 use tutti_graph_node::RenderConfig;
 use tutti_graph_render::{BuildError, Instance, LineStorage, NodeHandle};
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_seqlock::Generation;
+
+/// The memory a builder is asked to make.
+#[derive(Default)]
+pub(crate) struct MemorySettings {
+    /// The bytes to make up front, which the memory never shrinks below.
+    pub(crate) capacity: usize,
+    /// The bytes the memory never grows past.
+    pub(crate) limit: Option<usize>,
+}
+
+impl MemorySettings {
+    /// The memory of these settings.
+    pub(crate) fn make(&self) -> Result<Memory, CapacityError> {
+        let mut memory = if self.capacity == 0 {
+            Memory::new()
+        } else {
+            Memory::with_capacity(self.capacity)?
+        };
+        memory.set_limit(self.limit);
+        Ok(memory)
+    }
+}
 
 /// The memory every instance is built in, and the lines, which are freed only into the memory
 /// that made them.
