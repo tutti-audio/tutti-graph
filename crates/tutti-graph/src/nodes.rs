@@ -1,0 +1,84 @@
+//! [`Nodes`]: what the graph keeps of each node it added.
+
+use core::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tutti_buffers::Float;
+use tutti_graph_node::Processor;
+use tutti_graph_plan::Weights;
+use tutti_graph_render::{NodeHandle, NodeMetrics, NodeState};
+use tutti_graph_spec::NodeKey;
+
+/// The nodes of the graph, by key.
+pub(crate) struct Nodes<F: Float> {
+    entries: BTreeMap<NodeKey, Entry<F>>,
+    /// How many nodes were added.
+    adds: u64,
+}
+
+/// A node of the graph: its state, which every instance that runs it shares, its metrics and the
+/// number of its add.
+struct Entry<F: Float> {
+    handle: NodeHandle<F>,
+    metrics: NodeMetrics,
+    /// A node removed and added again under its key is another node, of another number.
+    add: u64,
+}
+
+impl<F: Float> Nodes<F> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            adds: 0,
+        }
+    }
+
+    /// Takes the processor of the node added under `key`, a key no node has.
+    pub(crate) fn insert(&mut self, key: NodeKey, processor: Box<dyn Processor<F>>) {
+        self.adds += 1;
+        let (state, metrics) = NodeState::new(processor);
+        self.entries.insert(
+            key,
+            Entry {
+                handle: state.into_handle(),
+                metrics,
+                add: self.adds,
+            },
+        );
+    }
+
+    /// Lets go of the node `key`; a key of no node, as an output's, changes nothing.
+    pub(crate) fn remove(&mut self, key: NodeKey) {
+        self.entries.remove(&key);
+    }
+
+    /// The number of the add of the node `key`.
+    pub(crate) fn add_of(&self, key: NodeKey) -> Option<u64> {
+        self.entries.get(&key).map(|entry| entry.add)
+    }
+
+    /// The metrics of the node `key`.
+    pub(crate) fn metrics(&self, key: NodeKey) -> Option<&NodeMetrics> {
+        self.entries.get(&key).map(|entry| &entry.metrics)
+    }
+
+    /// The time each node's last call took, for the nodes that were measured: the compiler's weights.
+    pub(crate) fn weights(&self) -> Weights {
+        self.entries
+            .iter()
+            .filter_map(|(&key, entry)| {
+                let seconds = entry.metrics.last_call_time().get();
+                let time = Duration::try_from_secs_f64(seconds).ok()?;
+                (!time.is_zero()).then_some((key, time))
+            })
+            .collect()
+    }
+
+    /// The state of each node, shared with every instance that runs it.
+    pub(crate) fn handles(&self) -> BTreeMap<NodeKey, NodeHandle<F>> {
+        self.entries
+            .iter()
+            .map(|(&key, entry)| (key, Arc::clone(&entry.handle)))
+            .collect()
+    }
+}

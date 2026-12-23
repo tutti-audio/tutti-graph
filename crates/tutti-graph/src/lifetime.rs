@@ -9,11 +9,8 @@ use tutti_graph_spec::{
 use tutti_rt_seqlock::Generation;
 use tutti_units::Samples;
 
-/// A node as the graph added it: its key and the number of its add. A node removed and added again
-/// under its key is another node.
-pub(crate) type AddNumbers = BTreeMap<NodeKey, u64>;
-
-/// The add numbers of the two nodes of a wire.
+/// The add numbers of the two nodes of a wire. A node removed and added again under its key is
+/// another node, of another number.
 #[derive(Clone, Copy, Debug)]
 struct WireAddNumbers {
     source: u64,
@@ -50,9 +47,9 @@ impl ConnectedWire {
             from: self.from,
             to: self.to,
         };
-        let sink_unchanged = plan.added.get(&self.to.node) == Some(&self.add_numbers.sink);
+        let sink_unchanged = (plan.add_of)(self.to.node) == Some(self.add_numbers.sink);
         let nodes_unchanged =
-            sink_unchanged && plan.added.get(&self.from.node) == Some(&self.add_numbers.source);
+            sink_unchanged && (plan.add_of)(self.from.node) == Some(self.add_numbers.source);
         if plan.topology.contains_wire(now) && nodes_unchanged && plan.length(now) == self.length {
             WireFate::Keep
         } else if sink_unchanged {
@@ -111,6 +108,13 @@ impl PendingWires {
     pub(crate) const fn lifetimes(&self) -> &Lifetimes {
         &self.lifetimes
     }
+
+    /// Reads each connected wire's rate from `plan`, the plan compiled with these wires.
+    pub(crate) fn read_rates(&mut self, plan: &Plan) {
+        for wire in &mut self.connected {
+            wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
+        }
+    }
 }
 
 impl WireHistory {
@@ -124,8 +128,8 @@ impl WireHistory {
         }
     }
 
-    /// The wires of the plan of `generation` over `topology`, whose nodes are `added`, at `frames`
-    /// rendered, for blocks of at most `largest` frames. The plan last sent is `last`.
+    /// The wires of the plan of `generation` over `topology`, whose nodes have the add numbers
+    /// `add_of` gives, at `frames` rendered, for blocks of at most `largest` frames. The plan last sent is `last`.
     ///
     /// Three steps, each over the state of the plan last sent: the draining wires that still deliver
     /// stay draining ([`Self::still_draining`]); the connected wires that stay as they were keep
@@ -134,7 +138,7 @@ impl WireHistory {
     pub(crate) fn prepare(
         &self,
         topology: &Topology,
-        added: &AddNumbers,
+        add_of: &dyn Fn(NodeKey) -> Option<u64>,
         last: Generation,
         generation: Generation,
         frames: u64,
@@ -143,7 +147,7 @@ impl WireHistory {
         let timing = topology.timing();
         let plan = NextPlan {
             topology,
-            added,
+            add_of,
             downstream_frames: downstream_frames_by_node(topology, &timing),
             timing,
         };
@@ -173,7 +177,7 @@ impl WireHistory {
         for old in &self.draining {
             let mut old = *old;
             let node = old.wire.sink().node;
-            if plan.added.get(&node) != Some(&old.sink) {
+            if (plan.add_of)(node) != Some(old.sink) {
                 continue;
             }
             old.downstream_frames = old.downstream_frames.max(plan.downstream_frames_of(node));
@@ -249,11 +253,8 @@ impl WireHistory {
         }
     }
 
-    /// Takes the wires of `next` once its plan, `plan`, is sent.
-    pub(crate) fn commit(&mut self, mut next: PendingWires, plan: &Plan) {
-        for wire in &mut next.connected {
-            wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
-        }
+    /// Takes the wires of `next` once its plan is sent.
+    pub(crate) fn commit(&mut self, next: PendingWires) {
         self.connected = next.connected;
         self.draining = next.draining;
         self.downstream_frames = next.downstream_frames;
@@ -282,7 +283,8 @@ fn last_frame(
 /// after each node.
 struct NextPlan<'a> {
     topology: &'a Topology,
-    added: &'a AddNumbers,
+    /// The number of each node's add.
+    add_of: &'a dyn Fn(NodeKey) -> Option<u64>,
     /// The timing of `topology`, made once for the commit.
     timing: Timing,
     downstream_frames: BTreeMap<NodeKey, usize>,
@@ -313,7 +315,7 @@ fn connect_wires(
     generation: Generation,
     draining: &[DrainingEntry],
 ) -> (Lifetimes, Vec<ConnectedWire>) {
-    let add = |node: NodeKey| plan.added.get(&node).copied().unwrap_or(0);
+    let add = |node: NodeKey| (plan.add_of)(node).unwrap_or(0);
     let mut lifetimes = Lifetimes::new();
     let mut connected = Vec::new();
     for wire in plan.topology.wires() {

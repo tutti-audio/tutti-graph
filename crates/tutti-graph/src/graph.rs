@@ -1,19 +1,15 @@
 //! [`Graph`], the control half of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::lifetime::{AddNumbers, WireHistory};
-use core::time::Duration;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::JoinHandle;
+use crate::link::Link;
+use crate::nodes::Nodes;
+use crate::store::Store;
+use crate::workers::Workers;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::{AllocError, Memory};
 use tutti_graph_node::{Alignment, AudioInput, Declaration, Node, PrepareError, RenderConfig};
-use tutti_graph_plan::{CompileError, Weights, compile};
-use tutti_graph_render::{
-    BuildError, Control, Instance, LineStorage, Metrics, NodeHandle, NodeMetrics, NodeState,
-};
+use tutti_graph_plan::{CompileError, compile};
+use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 use tutti_rt_panic::{Fuse, Fused};
 use tutti_rt_seqlock::Generation;
@@ -35,45 +31,21 @@ use tutti_rt_seqlock::Generation;
 /// Every method takes `&self` or `&mut self` on a control thread; none waits for the audio thread.
 pub struct Graph<F: Float> {
     topology: Topology,
-    config: RenderConfig,
-    nodes: BTreeMap<NodeKey, Entry<F>>,
-    memory: Memory,
-    memory_capacity: usize,
-    lines: LineStorage<F>,
-    control: Control<F>,
-    /// The ticket and alignment of the plan last sent.
-    committed: Committed,
-    /// Whether an edit waits for a commit.
+    /// Whether an edit waits for a commit: the topology differs from what was last sent.
     edited: bool,
-    /// The number of each node's add.
-    add_numbers: AddNumbers,
-    /// How many nodes were added.
-    add_count: u64,
-    wires: WireHistory,
-    threads: Vec<JoinHandle<()>>,
-    workers_without_priority: Arc<AtomicUsize>,
-}
-
-/// A node of the graph: its state, which every instance that runs it shares, and its metrics.
-struct Entry<F: Float> {
-    handle: NodeHandle<F>,
-    metrics: NodeMetrics,
-}
-
-/// What the graph keeps of the plan it sent last.
-#[derive(Debug)]
-struct Committed {
-    generation: Generation,
-    alignment: Alignment,
+    nodes: Nodes<F>,
+    store: Store<F>,
+    link: Link<F>,
+    workers: Workers,
 }
 
 impl<F: Float> core::fmt::Debug for Graph<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Graph")
             .field("topology", &self.topology)
-            .field("config", &self.config)
-            .field("memory", &self.memory)
-            .field("committed", &self.committed.generation)
+            .field("config", self.link.config())
+            .field("memory", self.store.memory())
+            .field("committed", &self.link.sent_generation())
             .field("edited", &self.edited)
             .finish_non_exhaustive()
     }
@@ -86,31 +58,18 @@ impl<F: Float> Graph<F> {
     }
 
     pub(crate) fn new(
-        config: RenderConfig,
         control: Control<F>,
         memory: Memory,
         memory_capacity: usize,
-        threads: Vec<JoinHandle<()>>,
-        workers_without_priority: Arc<AtomicUsize>,
+        workers: Workers,
     ) -> Self {
         Self {
             topology: Topology::new(),
-            config,
-            nodes: BTreeMap::new(),
-            memory,
-            memory_capacity,
-            lines: LineStorage::new(),
-            control,
-            committed: Committed {
-                generation: Generation::new(0),
-                alignment: Alignment::ZERO,
-            },
             edited: false,
-            add_numbers: AddNumbers::new(),
-            add_count: 0,
-            wires: WireHistory::default(),
-            threads,
-            workers_without_priority,
+            nodes: Nodes::new(),
+            store: Store::new(memory, memory_capacity),
+            link: Link::new(control),
+            workers,
         }
     }
 
@@ -135,7 +94,7 @@ impl<F: Float> Graph<F> {
         if self.topology.declaration(key).is_some() || self.topology.is_output(key) {
             return Err(AddError::Edit(EditError::DuplicateNode(key), node));
         }
-        let config = self.config;
+        let config = *self.link.config();
         let (declaration, processor) = match Fuse::new().run(|| node.prepare(&config)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
@@ -149,16 +108,7 @@ impl<F: Float> Graph<F> {
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }
-        self.add_count += 1;
-        self.add_numbers.insert(key, self.add_count);
-        let (state, metrics) = NodeState::new(processor);
-        self.nodes.insert(
-            key,
-            Entry {
-                handle: state.into_handle(),
-                metrics,
-            },
-        );
+        self.nodes.insert(key, processor);
         self.edited = true;
         Ok(declaration)
     }
@@ -188,8 +138,7 @@ impl<F: Float> Graph<F> {
     #[must_use = "a removal of a key that is not in the graph is refused"]
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
-        self.nodes.remove(&key);
-        self.add_numbers.remove(&key);
+        self.nodes.remove(key);
         self.edited = true;
         Ok(())
     }
@@ -235,7 +184,7 @@ impl<F: Float> Graph<F> {
     /// next commit.
     pub fn commit(&mut self) -> Result<Generation, CommitError> {
         if !self.edited {
-            return Ok(self.committed.generation);
+            return Ok(self.link.sent_generation());
         }
         self.send()
     }
@@ -260,17 +209,15 @@ impl<F: Float> Graph<F> {
     /// It sends nothing and waits for nothing. An app calls it now and then, as once per frame;
     /// until it does, the memory stays taken and is not used again.
     pub fn reclaim(&mut self) {
-        self.take_back();
-        self.record_adoption();
-        // A line is given back only by the memory that made it, which is the graph's.
-        let _ = self.lines.reclaim(&mut self.memory);
-        self.memory.shrink_to(self.memory_capacity);
+        self.link.take_back(&mut self.store);
+        self.link.record_adoption();
+        self.store.reclaim();
     }
 
     /// Whether the renderer has adopted the plan of `generation`, or a later one.
     #[must_use]
     pub fn is_running(&self, generation: Generation) -> bool {
-        self.control
+        self.link
             .metrics()
             .running_generation()
             .has_reached(generation)
@@ -280,7 +227,7 @@ impl<F: Float> Graph<F> {
     /// output is aligned to. It is heard once that plan [is adopted](Self::is_running).
     #[must_use]
     pub fn output_latency(&self) -> Alignment {
-        self.committed.alignment
+        self.link.sent_alignment()
     }
 
     /// The nodes and wires the graph holds, edits included that wait for a commit.
@@ -292,25 +239,25 @@ impl<F: Float> Graph<F> {
     /// The configuration every node was prepared for.
     #[must_use]
     pub const fn config(&self) -> &RenderConfig {
-        &self.config
+        self.link.config()
     }
 
     /// The metrics of the node `key`, or `None` when there is no such node.
     #[must_use]
     pub fn node_metrics(&self, key: NodeKey) -> Option<&NodeMetrics> {
-        self.nodes.get(&key).map(|entry| &entry.metrics)
+        self.nodes.metrics(key)
     }
 
     /// The renderer's metrics.
     #[must_use]
     pub const fn metrics(&self) -> &Metrics {
-        self.control.metrics()
+        self.link.metrics()
     }
 
     /// The memory the instances live in: its capacity, what is allocated and its limit.
     #[must_use]
     pub const fn memory(&self) -> &Memory {
-        &self.memory
+        self.store.memory()
     }
 
     /// Adds room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
@@ -321,102 +268,32 @@ impl<F: Float> Graph<F> {
     /// The [`AllocError`] of [`Memory::try_reserve_range`]: past the memory limit, or refused by
     /// the system.
     pub fn reserve(&mut self, bytes: usize) -> Result<(), AllocError> {
-        self.memory.try_reserve_range(bytes)
+        self.store.reserve(bytes)
     }
 
     /// The workers the graph started whose request for real-time priority the system refused.
     #[must_use]
     pub fn workers_without_priority(&self) -> usize {
-        self.workers_without_priority.load(Ordering::Relaxed)
+        self.workers.without_priority()
     }
 
     /// Compiles the topology, builds its instance and sends it.
     fn send(&mut self) -> Result<Generation, CommitError> {
-        if self.control.is_pending() {
+        if self.link.is_pending() {
             return Err(CommitError::InFlight);
         }
-        self.take_back();
-        self.record_adoption();
-        let frames = self.control.metrics().frames_rendered();
-        let generation = Generation::new(self.committed.generation.get().wrapping_add(1));
-        let next = self.wires.prepare(
-            &self.topology,
-            &self.add_numbers,
-            self.committed.generation,
-            generation,
-            frames,
-            self.config.max_block().samples(),
-        );
-        let plan = compile(&self.topology, next.lifetimes(), &self.measured_weights())?;
-        let instance = Instance::new(
-            plan.clone(),
-            &self.config,
-            &self.node_handles(),
-            &mut self.lines,
-            &mut self.memory,
-            generation,
-        )?;
-        if let Err(instance) = self.control.send(Box::new(instance)) {
-            // No send is pending, so the renderer is gone. Its memory is the graph's own.
-            let _ = instance.free(&mut self.memory);
-            return Err(CommitError::Disconnected);
-        }
-        self.wires.commit(next, &plan);
-        self.committed = Committed {
-            generation,
-            alignment: plan.alignment(),
-        };
+        self.link.take_back(&mut self.store);
+        self.link.record_adoption();
+        let (generation, pending) = self
+            .link
+            .prepare(&self.topology, |key| self.nodes.add_of(key));
+        let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
+        let instance =
+            self.store
+                .build(plan, self.link.config(), &self.nodes.handles(), generation)?;
+        self.link.send(instance, pending, &mut self.store)?;
         self.edited = false;
         Ok(generation)
-    }
-
-    /// The time each node's last call took, for the nodes that were measured: the compiler's weights.
-    fn measured_weights(&self) -> Weights {
-        self.nodes
-            .iter()
-            .filter_map(|(&key, entry)| {
-                let seconds = entry.metrics.last_call_time().get();
-                let time = Duration::try_from_secs_f64(seconds).ok()?;
-                (!time.is_zero()).then_some((key, time))
-            })
-            .collect()
-    }
-
-    /// The state of each node, shared with every instance that runs it.
-    fn node_handles(&self) -> BTreeMap<NodeKey, NodeHandle<F>> {
-        self.nodes
-            .iter()
-            .map(|(&key, entry)| (key, Arc::clone(&entry.handle)))
-            .collect()
-    }
-
-    /// Takes back and frees each instance the renderer gave back.
-    fn take_back(&mut self) {
-        while let Some(instance) = self.control.take_back() {
-            // Every instance was made in the graph's memory, so it frees there.
-            let _ = instance.free(&mut self.memory);
-        }
-    }
-
-    /// Fixes the adoption frame of each draining wire whose replacing plan is adopted.
-    fn record_adoption(&mut self) {
-        let metrics = self.control.metrics();
-        let adopted = metrics.running_generation();
-        // Read after the generation: the frames are those of the adoption block or later.
-        let frames = metrics.frames_rendered();
-        self.wires.record_adoption(adopted, frames);
-    }
-}
-
-impl<F: Float> Drop for Graph<F> {
-    /// Joins each worker the graph started that has returned; a worker still running returns once
-    /// the renderer is dropped, and is left to.
-    fn drop(&mut self) {
-        for thread in self.threads.drain(..) {
-            if thread.is_finished() {
-                let _ = thread.join();
-            }
-        }
     }
 }
 

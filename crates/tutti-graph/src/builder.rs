@@ -2,6 +2,7 @@
 
 use crate::graph::Graph;
 use crate::priority::request_realtime;
+use crate::workers::Workers;
 use core::marker::PhantomData;
 use std::io;
 use std::sync::Arc;
@@ -182,14 +183,8 @@ impl<F: Float> GraphBuilder<F> {
         };
         memory.set_limit(self.memory_limit);
         let (renderer, control, log) = Renderer::new(pool, config, self.log_capacity);
-        let graph = Graph::new(
-            config,
-            control,
-            memory,
-            self.memory_capacity,
-            threads.try_iter().collect(),
-            refusals,
-        );
+        let workers = Workers::new(threads.try_iter().collect(), refusals);
+        let graph = Graph::new(control, memory, self.memory_capacity, workers);
         Ok(GraphParts {
             graph,
             renderer,

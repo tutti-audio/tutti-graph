@@ -49,6 +49,8 @@ impl<F: Float> core::fmt::Debug for Renderer<F> {
 pub struct Control<F: Float> {
     sender: SlotSender<Box<Instance<F>>>,
     metrics: Metrics,
+    /// The configuration the renderer was made with.
+    config: RenderConfig,
 }
 
 impl<F: Float> core::fmt::Debug for Control<F> {
@@ -145,7 +147,11 @@ impl<F: Float> Renderer<F> {
             skipped,
             lost_line_events,
         };
-        let control = Control { sender, metrics };
+        let control = Control {
+            sender,
+            metrics,
+            config,
+        };
         let drain = LogDrain::new(logs, max_level);
         (renderer, control, drain)
     }
@@ -250,6 +256,13 @@ impl<F: Float> Control<F> {
     /// An instance the renderer gave back: one it replaced, or each one it had once it is dropped.
     pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
         self.sender.take_back().map(Returned::into_inner)
+    }
+
+    /// The configuration the renderer renders with: what every node of an instance sent to it is
+    /// prepared for.
+    #[must_use]
+    pub const fn config(&self) -> &RenderConfig {
+        &self.config
     }
 
     /// The renderer's metrics.

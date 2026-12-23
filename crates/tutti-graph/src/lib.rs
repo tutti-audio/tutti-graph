@@ -240,7 +240,11 @@
 mod builder;
 mod graph;
 mod lifetime;
+mod link;
+mod nodes;
 mod priority;
+mod store;
+mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
 pub use graph::{AddError, CommitError, Graph};
