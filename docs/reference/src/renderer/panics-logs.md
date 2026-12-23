@@ -99,7 +99,7 @@ fault included. The in-process guard contains panics only, and is a convenience.
 - A later `set_hook` by anyone replaces the hook of `tutti-rt`: the app installs it last, or wraps it.
 - `panic = "abort"` disables containment entirely, and a panic in a `Drop` during unwinding aborts the process, as in all Rust.
 - The message is truncated to the record's inline capacity.
-- Not adopted: an opt-in global allocator that serves requests inside an `RtScope` from a per-thread block and counts them. It
+- Not adopted: an opt-in global allocator that answers requests inside an `RtScope` from a per-thread block and counts them. It
   would bound a panic's allocations; it costs a branch on every allocation in the process. Recommended only if a measured glitch
   shows the allocations matter.
 

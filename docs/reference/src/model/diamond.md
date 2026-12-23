@@ -104,7 +104,7 @@ priorities are the b-levels under the weights, so `S` ranks first, and `A` and `
 unordered (`A` and `B` may run together, and both read `a0`), and so are `a2`, `a3` and `a4` (all three are live at the sum). No
 set of four is unordered, so the largest antichain is 3 and best fit meets that bound: an audio arena of 3 planes, that is
 `3 · 128 = 384` samples per channel, 768 in all at `μ = 128`. For events, `e0` is written by `S` before the delay writes `e1`
-and has no reader, so `e0 ⊲ e1`: one place of 16 slots serves both. The silence width is `ω0 = 2`: every input port is wired, so
+and has no reader, so `e0 ⊲ e1`: one place of 16 slots does for both. The silence width is `ω0 = 2`: every input port is wired, so
 only the output `Out` counts.
 
 **The draft and its checks.** `Plan::verify` finds each id in range and one writer per value, four node calls for the four

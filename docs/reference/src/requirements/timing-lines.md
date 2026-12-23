@@ -62,8 +62,8 @@ length. A delay nobody needs, a delay of the wrong length and two delays of one 
 `delaying_the_sum_and_delaying_each_wire_give_the_same_bits` (`plan`).
 
 <a id="r109"></a>**R109.** The feeder of a line shall be derived from its line source: the `NodeCall` of the node of a `Source` source, or
-the `Sum` that records the port of an `Output` source. The plan records no feeder. A `Sum` records the summed port it
-serves. The operation that writes the value at the source feeds the line, and a delay reads only the line, never the
+the `Sum` that records the port of an `Output` source. The plan records no feeder. A `Sum` records the port it
+sums for. The operation that writes the value at the source feeds the line, and a delay reads only the line, never the
 value of its source; V2 orders each delay after its feeder.
 
 *Test* (`plan`): `two_plans_of_one_graph_under_different_weights_have_equal_programs`; (`spec` verify):

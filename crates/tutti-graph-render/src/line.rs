@@ -22,7 +22,7 @@ use tutti_units::Samples;
 /// The ring of an audio delay line: `capacity` frames of each of `channels` planes, frame `u` in
 /// slot `u % capacity`.
 ///
-/// One ring serves every instance of its line while it is wide and long enough, so a plan that only
+/// One ring is used by every instance of its line while it is wide and long enough, so a plan that only
 /// moves a delay keeps the line's contents. A line that must be longer gets a larger ring that reads
 /// the frames before its first feed from the ring before it, until its delays no longer reach them.
 pub(crate) struct AudioRing<F: Float> {

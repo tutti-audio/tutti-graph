@@ -15,10 +15,10 @@ a plan holds for any `μ`, and the limits are the `Graph`'s ([D62](limits.md#d62
   (d) each `Sum` agrees with its size rule (audio: the common width; event: the sum of the input rates);
   (e) each `Delay(h, s)` names a line of the derived table ([D74](plan.md#d74)), has `s ≤ ℓ(h)`, writes a value of the line's size, and no two
   `Delay` operations share `(h, s)`;
-  (f) the line of an `Output` source has a `Sum` that serves the output's port;
+  (f) the line of an `Output` source has a `Sum` for the output's port;
   (g) the in-place values of each `NodeCall` match its declared in-place ports, tied values
   have one size and one offset, and each `Copy` reads the value it names;
-  (h) no two `Sum` operations of one signal serve one port;
+  (h) no two `Sum` operations of one signal are for one port;
   (i) every task has an operation, every task's head is a vertex of `G` and no two tasks share one (the tasks
   partition the operations by their construction; the successor table, the required counts and the priorities are made
   together by `TaskGraph::build`, so there is nothing to compare, [R146](../requirements/compiler.md#r146));
@@ -35,7 +35,7 @@ a plan holds for any `μ`, and the limits are the `Graph`'s ([D62](limits.md#d62
   looking through a `Copy`; (ii) for every output, the draft's `val(o)` is the `val(o)` of [2.4](program.md#s2-4); (iii) every port with
   `k(q) ≥ 2` has a `Sum` that records `q`, its inputs are `(ρ(e_1), …, ρ(e_k))` in the order of `src(q)`, wherever
   `q` is read the value read is that sum's output, and the feeder of the line of a summed output port is that sum. A
-  sum that serves a port without several wires is refused. V5 is one backward walk from each read,
+  sum for a port without several wires is refused. V5 is one backward walk from each read,
   `O(|V| + |O| + |E|)`.
 
 Reachability between tasks is computed once, with one bitset per task, in `O(T²/64)` words for `T` tasks. The error

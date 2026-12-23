@@ -11,7 +11,7 @@ and on every worker that joins before the block finishes, and return once every 
 still inside `work`. It shall never wait for a worker that has not entered and shall allocate nothing. A panic in
 `work` stops the block, the counters and queue are reset so the schedule is usable again, and the caller resumes the
 panic after the latch. The session's executor starts each worker through the builder's spawn handler; the pool starts
-no thread. A schedule serves one `for_each` at a time; a second one at once panics by name.
+no thread. A schedule takes one `for_each` at a time; a second one at once panics by name.
 
 *Test* (`pool`): the random-DAG test of `tests/pool/dag.rs` (fixed seed, 0, 1, 3 and 7 workers, 30 blocks each);
 `with_no_worker_the_caller_runs_every_task_on_its_own_thread_in_dependency_order`; `a_schedule_takes_another_block_after_a_block_that_panicked`;

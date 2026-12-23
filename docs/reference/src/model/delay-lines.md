@@ -30,7 +30,7 @@ is in slot `u mod R(h)`. The feeder writes `ν ≤ μ` frames before any delay r
 `κ(h) · (⌈ℓ(h)/μ⌉ + 1)` slots, with `κ(h)` the rate of its source and no other cap. It keeps the events fed during its last
 `ℓ(h)` frames and the block being fed, a span of at most `ℓ(h) + μ` frames, which holds at most `κ(h) · ⌈(ℓ(h) + μ)/μ⌉`
 events because the source emits at most `κ(h)` in any `μ` frames ([D72](delay-lines.md#d72)). The value of each of its delays has the capacity of the
-rate of the wire it serves: its source's for a connected wire, its own for a draining one ([D80](editing.md#d80)), since a delay delivers only the
+rate of the wire it delays: its source's for a connected wire, its own for a draining one ([D80](editing.md#d80)), since a delay delivers only the
 events of its wire's plans. A delay into an in-place port is then no larger than the port's output.
 Here `κ(h)` is the larger of its source's rate and the rates of the draining wires from it ([D80](editing.md#d80)). The events a line keeps are
 those of its source and those its draining wires still deliver, which never overlap in time, so a source within its rate never

@@ -14,13 +14,13 @@ static WINDOW: AtomicBool = AtomicBool::new(false);
 /// The allocations and frees counted in the window.
 static COUNTED: AtomicUsize = AtomicUsize::new(0);
 
-/// Held by each test while it uses the window and the count, which are the binary's: `cargo test`
+/// Each test takes it while it uses the window and the count, which are the binary's: `cargo test`
 /// runs the tests on threads of one process.
 static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A test's use of the window. Dropping it stops counting the test's thread, which frees memory as
 /// it ends, while another test's window may be open.
-struct Gate(#[expect(dead_code, reason = "held for its drop")] std::sync::MutexGuard<'static, ()>);
+struct Gate(#[expect(dead_code, reason = "kept for its drop")] std::sync::MutexGuard<'static, ()>);
 
 impl Drop for Gate {
     fn drop(&mut self) {
