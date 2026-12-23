@@ -6,6 +6,7 @@
 //! named message. It never waits.
 
 use crate::sync::{AtomicBool, Ordering};
+use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
 #[cfg(not(loom))]
@@ -46,6 +47,7 @@ impl<T> ExclusiveCell<T> {
             .ok()?;
         Some(ExclusiveGuard {
             cell: self,
+            value: PhantomData,
             #[cfg(loom)]
             pointer: self.value.get_mut(),
         })
@@ -82,9 +84,32 @@ impl<T> ExclusiveCell<T> {
 }
 
 /// The use of an [`ExclusiveCell`]: it dereferences to the value and gives the cell up when dropped.
+///
+/// It is `Sync` only for `T: Sync`, as std's `MutexGuard` is: a shared reference to the guard gives a
+/// shared reference to the value on whichever thread has it.
+///
+/// ```
+/// use tutti_graph_pool::ExclusiveCell;
+///
+/// fn shared<T: Sync>(_: &T) {}
+/// let cell = ExclusiveCell::new(0u32);
+/// shared(&cell.lock());
+/// ```
+///
+/// A value that is `Send` and not `Sync` gives a guard that stays on one thread's references:
+///
+/// ```compile_fail,E0277
+/// use tutti_graph_pool::ExclusiveCell;
+///
+/// fn shared<T: Sync>(_: &T) {}
+/// let cell = ExclusiveCell::new(std::cell::Cell::new(0u32));
+/// shared(&cell.lock());
+/// ```
 #[derive(Debug)]
 pub struct ExclusiveGuard<'a, T> {
     cell: &'a ExclusiveCell<T>,
+    // The guard lends the value as `&mut T` does, so it is `Sync` only when `T` is.
+    value: PhantomData<&'a mut T>,
     #[cfg(loom)]
     pointer: loom::cell::MutPtr<T>,
 }
