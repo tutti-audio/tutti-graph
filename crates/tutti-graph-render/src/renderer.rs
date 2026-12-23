@@ -249,11 +249,7 @@ impl<F: Float> Control<F> {
 
     /// An instance the renderer gave back: one it replaced, or each one it had once it is dropped.
     pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
-        self.sender.take_back().map(|returned| match returned {
-            Returned::Replaced(instance)
-            | Returned::Recalled(instance)
-            | Returned::Dropped(instance) => instance,
-        })
+        self.sender.take_back().map(Returned::into_inner)
     }
 
     /// The renderer's metrics.

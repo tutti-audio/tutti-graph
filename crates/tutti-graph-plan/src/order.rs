@@ -15,14 +15,12 @@ fn assemble(tasks: Vec<Task>, successors: &[Vec<usize>], priority: Vec<Priority>
             before[to].push(from);
         }
     }
-    let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
     TaskGraph::build(|topology| {
         let mut placed: Vec<TaskHandle<'_>> = Vec::with_capacity(tasks.len());
-        for (at, slot) in tasks.iter_mut().enumerate() {
+        for ((task, before), priority) in tasks.into_iter().zip(before).zip(priority) {
             // Every predecessor has a lower index, so it is placed.
-            let after = before[at].iter().map(|&from| placed[from]);
-            let task = slot.take().expect("each task once");
-            placed.push(topology.push(task, priority[at], after));
+            let after = before.into_iter().map(|from| placed[from]);
+            placed.push(topology.push(task, priority, after));
         }
     })
 }

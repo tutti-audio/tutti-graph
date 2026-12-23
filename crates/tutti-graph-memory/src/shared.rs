@@ -242,7 +242,7 @@ impl Region {
 }
 
 /// A shared borrow of a range of a [`SharedBuffer`]: it reads as `&[T]` and ends when dropped.
-pub struct Ref<'a, T: Zeroable + Copy> {
+pub struct Ref<'a, T> {
     shared: &'a SharedBuffer<T>,
     pieces: PieceRange,
     range: Range<usize>,
@@ -258,7 +258,7 @@ impl<T: Zeroable + Copy> Deref for Ref<'_, T> {
     }
 }
 
-impl<T: Zeroable + Copy> Drop for Ref<'_, T> {
+impl<T> Drop for Ref<'_, T> {
     fn drop(&mut self) {
         self.shared.claims.release_read(self.pieces.clone());
     }
@@ -272,7 +272,7 @@ impl<T: Zeroable + Copy + fmt::Debug> fmt::Debug for Ref<'_, T> {
 
 /// A mutable borrow of a range of a [`SharedBuffer`]: it reads and writes as `&mut [T]` and ends,
 /// publishing its writes, when dropped.
-pub struct RefMut<'a, T: Zeroable + Copy> {
+pub struct RefMut<'a, T> {
     shared: &'a SharedBuffer<T>,
     pieces: PieceRange,
     range: Range<usize>,
@@ -299,7 +299,7 @@ impl<T: Zeroable + Copy> DerefMut for RefMut<'_, T> {
     }
 }
 
-impl<T: Zeroable + Copy> Drop for RefMut<'_, T> {
+impl<T> Drop for RefMut<'_, T> {
     fn drop(&mut self) {
         self.shared.claims.release_write(self.pieces.clone());
     }

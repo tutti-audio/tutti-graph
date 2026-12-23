@@ -72,9 +72,7 @@ impl BroadcastState {
     pub(crate) const fn unpack(word: u64) -> Self {
         Self {
             phase: Phase::from_bits(word),
-            #[allow(clippy::cast_possible_truncation)]
             inside: ((word >> INSIDE_SHIFT) & INSIDE_MASK) as u16,
-            #[allow(clippy::cast_possible_truncation)]
             epoch: ((word >> EPOCH_SHIFT) & EPOCH_MASK) as u32,
         }
     }

@@ -54,12 +54,7 @@ impl BitMatrix {
     #[inline]
     #[must_use]
     pub fn contains(&self, row: usize, column: usize) -> bool {
-        assert!(
-            column < self.columns,
-            "column {column} is out of range of the {} columns",
-            self.columns
-        );
-        self.words[row * self.words_per_row + column / WORD_BITS] >> (column % WORD_BITS) & 1 == 1
+        self.row_bits(row).contains(column)
     }
 
     /// Sets the bit at `row` and `column`.

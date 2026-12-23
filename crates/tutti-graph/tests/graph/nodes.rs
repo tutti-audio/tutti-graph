@@ -255,8 +255,6 @@ impl Node<f64> for EventLatency {
 impl Processor<f64> for EventLatencyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let n = io.block_frames().get();
-        let arriving: Vec<Timed<Ump>> = Vec::new();
-        let _ = arriving;
         for e in io.event_input(self.input).iter() {
             self.pending.push(Timed {
                 offset: Samples::new(e.offset.get() + self.latency),

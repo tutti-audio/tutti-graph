@@ -405,8 +405,7 @@ impl EventListState {
         if i >= self.len {
             return None;
         }
-        let slot = (self.head + i) % capacity;
-        self.kept.as_slice().get(slot).copied()
+        self.kept.as_slice().get(self.slot_of(i, capacity)).copied()
     }
 
     /// The ring slot of the `i`th event kept, for `i` below `capacity` and a head below it.

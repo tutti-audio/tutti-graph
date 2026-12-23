@@ -471,8 +471,8 @@ impl<F: Float> NodeRig<F> {
         self.last_block_frames = frames;
         let silent_inputs = self.silent_inputs.clone();
         let silent_in_place = self.silent_in_place.clone();
-        self.silent_inputs.iter_mut().for_each(|s| *s = false);
-        self.silent_in_place.iter_mut().for_each(|s| *s = false);
+        self.silent_inputs.fill(false);
+        self.silent_in_place.fill(false);
         for (buffer, _) in self
             .audio_inputs
             .iter_mut()

@@ -319,7 +319,7 @@ impl ArenaRanges {
 
 /// Unwraps a lookup a verified plan guarantees.
 #[track_caller]
-#[allow(
+#[expect(
     clippy::expect_used,
     reason = "the one place a verified plan's guarantee is unwrapped"
 )]

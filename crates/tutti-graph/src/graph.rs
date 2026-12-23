@@ -43,8 +43,6 @@ pub struct Graph<F: Float> {
     control: Control<F>,
     /// The ticket and alignment of the plan last sent.
     committed: Committed,
-    /// The last ticket handed out.
-    last_ticket: Generation,
     /// Whether an edit waits for a commit.
     edited: bool,
     /// The number of each node's add.
@@ -107,7 +105,6 @@ impl<F: Float> Graph<F> {
                 generation: Generation::new(0),
                 alignment: Alignment::ZERO,
             },
-            last_ticket: Generation::new(0),
             edited: false,
             add_numbers: AddNumbers::new(),
             add_count: 0,
@@ -341,7 +338,7 @@ impl<F: Float> Graph<F> {
         self.take_back();
         self.record_adoption();
         let frames = self.control.metrics().frames_rendered();
-        let generation = Generation::new(self.last_ticket.get().wrapping_add(1));
+        let generation = Generation::new(self.committed.generation.get().wrapping_add(1));
         let next = self.wires.prepare(
             &self.topology,
             &self.add_numbers,
@@ -364,7 +361,6 @@ impl<F: Float> Graph<F> {
             let _ = instance.free(&mut self.memory);
             return Err(CommitError::Disconnected);
         }
-        self.last_ticket = generation;
         self.wires.commit(next, &plan);
         self.committed = Committed {
             generation,

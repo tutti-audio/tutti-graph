@@ -56,7 +56,7 @@ pub(super) struct Values<'a> {
     event_regions: Vec<Region>,
 }
 
-#[allow(
+#[expect(
     clippy::indexing_slicing,
     reason = "a verified plan's value ids are in range of the tables built from it"
 )]
@@ -88,10 +88,10 @@ impl<'a> Values<'a> {
         events: &SharedBuffer<Timed<Ump>>,
     ) {
         self.audio_regions = (0..self.program.audio.len())
-            .map(|index| audio.region(self.audio_range(ValueId::new(index as u32))))
+            .map(|index| audio.region(self.audio_range(ValueId::from_position(index))))
             .collect();
         self.event_regions = (0..self.program.events.len())
-            .map(|index| events.region(self.event_range(ValueId::new(index as u32))))
+            .map(|index| events.region(self.event_range(ValueId::from_position(index))))
             .collect();
     }
 
@@ -147,7 +147,7 @@ impl<'a> Values<'a> {
         let (start, end) = (silence.start, silence.end);
         (0..self.program.audio.len())
             .flat_map(|index| {
-                let range = self.audio_range(ValueId::new(index as u32));
+                let range = self.audio_range(ValueId::from_position(index));
                 [range.start, range.end]
             })
             .chain([start, end])
@@ -156,7 +156,7 @@ impl<'a> Values<'a> {
     /// The start and end of every event value, which cut the event arena.
     pub(super) fn event_boundaries(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.program.events.len()).flat_map(|index| {
-            let range = self.event_range(ValueId::new(index as u32));
+            let range = self.event_range(ValueId::from_position(index));
             [range.start, range.end]
         })
     }

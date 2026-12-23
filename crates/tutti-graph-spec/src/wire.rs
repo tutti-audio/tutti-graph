@@ -117,8 +117,8 @@ impl Wire {
     #[must_use]
     pub fn audio<S: Into<AudioSource>, K: Into<AudioSink>>(from: Port<S>, to: Port<K>) -> Self {
         Self::Audio {
-            from: Port::new(from.node, from.index.into()),
-            to: Port::new(to.node, to.index.into()),
+            from: from.to_end(),
+            to: to.to_end(),
         }
     }
 
@@ -126,8 +126,8 @@ impl Wire {
     #[must_use]
     pub fn event<S: Into<EventSource>, K: Into<EventSink>>(from: Port<S>, to: Port<K>) -> Self {
         Self::Event {
-            from: Port::new(from.node, from.index.into()),
-            to: Port::new(to.node, to.index.into()),
+            from: from.to_end(),
+            to: to.to_end(),
         }
     }
 

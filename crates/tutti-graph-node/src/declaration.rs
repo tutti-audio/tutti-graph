@@ -175,12 +175,7 @@ impl<P: PortIndex, V> Ports<P, V> {
                 found: self.values.len(),
             });
         }
-        let mut position = 0u8;
-        Ok(core::array::from_fn(|_| {
-            let index = index::<P>(position);
-            position = position.saturating_add(1);
-            index
-        }))
+        Ok(core::array::from_fn(|position| index::<P>(position as u8)))
     }
 }
 

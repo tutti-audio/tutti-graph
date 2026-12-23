@@ -176,8 +176,8 @@ impl Schedule {
         let tasks = task_count(offsets.len())?;
         let count = tasks as usize;
         if offsets.first() != Some(&0)
-            || offsets.windows(2).any(|pair| pair.first() > pair.get(1))
-            || offsets.get(count).map(|&end| end as usize) != Some(targets.len())
+            || !offsets.is_sorted()
+            || offsets.last().map(|&end| end as usize) != Some(targets.len())
         {
             return Err(ScheduleError::BadOffsets);
         }

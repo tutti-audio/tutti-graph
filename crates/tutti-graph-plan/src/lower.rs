@@ -703,15 +703,11 @@ impl Lowerer<'_> {
             }
         }
         self.groups[index].operations[at].operation = Operation::Call(call);
-        for (offset, operation) in copies.into_iter().enumerate() {
-            self.groups[index].operations.insert(
-                at + offset,
-                GroupOperation {
-                    operation,
-                    waits_for: Vec::new(),
-                },
-            );
-        }
+        let copies = copies.into_iter().map(|operation| GroupOperation {
+            operation,
+            waits_for: Vec::new(),
+        });
+        self.groups[index].operations.splice(at..at, copies);
     }
 }
 
