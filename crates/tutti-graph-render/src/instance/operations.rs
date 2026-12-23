@@ -31,20 +31,20 @@ pub(super) fn event_port_states<F: Float>(
     let draft = plan.draft();
     let mut states = BTreeMap::new();
     for (_, operation) in draft.tasks.operations() {
-        let Operation::Call(process) = operation else {
+        let Operation::Call(call) = operation else {
             continue;
         };
-        if !nodes.contains_key(&process.node) {
-            return Err(BuildError::MissingNode(process.node));
+        if !nodes.contains_key(&call.node) {
+            return Err(BuildError::MissingNode(call.node));
         }
-        let events = &process.events;
+        let events = &call.events;
         // The event outputs come first, then the in-place ports: the order of the node's rates.
         let sizes = events
             .outputs
             .iter()
             .chain(events.in_place.iter().map(|tie| &tie.output))
             .map(|&id| expect_verified(draft.program.events.get(id)));
-        let limits = plan.event_rates(process.node).map(|(_, limit)| limit);
+        let limits = plan.event_rates(call.node).map(|(_, limit)| limit);
         let ports = limits
             .zip(sizes)
             .map(|(limit, size)| {
@@ -56,7 +56,7 @@ pub(super) fn event_port_states<F: Float>(
             events.outputs.len() + events.in_place.len(),
             "a push limit for each event source of a node"
         );
-        states.insert(process.node, ports);
+        states.insert(call.node, ports);
     }
     Ok(states)
 }
@@ -74,7 +74,7 @@ impl<F: Float> Feeds<F> {
             audio: BTreeMap::new(),
             events: BTreeMap::new(),
         };
-        // The lines of each node, found once: a process looks up its own and searches no other.
+        // The lines of each node, found once: a node call looks up its own and searches no other.
         let mut audio_of: BTreeMap<NodeKey, Vec<(Port<AudioSource>, &LineRef<AudioRing<F>>)>> =
             BTreeMap::new();
         for (source, line) in &lines.audio {
@@ -89,10 +89,10 @@ impl<F: Float> Feeds<F> {
         }
         for (_, operation) in draft.tasks.operations() {
             match operation {
-                Operation::Call(process) => {
-                    let node = &process.node;
-                    feeds.add_audio_feeds(process, audio_of.get(node).map_or(&[], Vec::as_slice));
-                    feeds.add_event_feeds(process, events_of.get(node).map_or(&[], Vec::as_slice));
+                Operation::Call(call) => {
+                    let node = &call.node;
+                    feeds.add_audio_feeds(call, audio_of.get(node).map_or(&[], Vec::as_slice));
+                    feeds.add_event_feeds(call, events_of.get(node).map_or(&[], Vec::as_slice));
                 }
                 Operation::SumAudio(sum) => {
                     if let Some(line) = lines.audio.get(&AudioLineSource::Output(sum.port.node)) {
@@ -105,18 +105,16 @@ impl<F: Float> Feeds<F> {
         feeds
     }
 
-    /// Feeds each audio line whose source is a port of `process` from the value the port writes.
+    /// Feeds each audio line whose source is a port of `call` from the value the port writes.
     pub(super) fn add_audio_feeds(
         &mut self,
-        process: &NodeCall,
+        call: &NodeCall,
         lines: &[(Port<AudioSource>, &LineRef<AudioRing<F>>)],
     ) {
         for &(port, line) in lines {
             let value = match port.index {
-                AudioSource::Output(output) => {
-                    process.audio.outputs.get(output.position()).copied()
-                }
-                AudioSource::InPlace(port) => process
+                AudioSource::Output(output) => call.audio.outputs.get(output.position()).copied(),
+                AudioSource::InPlace(port) => call
                     .audio
                     .in_place
                     .get(port.position())
@@ -126,20 +124,18 @@ impl<F: Float> Feeds<F> {
         }
     }
 
-    /// Feeds each event line whose source is a port of `process` from the value the port writes. A
+    /// Feeds each event line whose source is a port of `call` from the value the port writes. A
     /// node added under the key of a removed one may lack the port: the line is then fed by
     /// nothing, and its draining wires empty it.
     pub(super) fn add_event_feeds(
         &mut self,
-        process: &NodeCall,
+        call: &NodeCall,
         lines: &[(Port<EventSource>, &LineRef<EventList>)],
     ) {
         for &(port, line) in lines {
             let value = match port.index {
-                EventSource::Output(output) => {
-                    process.events.outputs.get(output.position()).copied()
-                }
-                EventSource::InPlace(port) => process
+                EventSource::Output(output) => call.events.outputs.get(output.position()).copied(),
+                EventSource::InPlace(port) => call
                     .events
                     .in_place
                     .get(port.position())
@@ -176,7 +172,7 @@ impl<F: Float> OperationBuilder<'_, F> {
         let mut tasks = Vec::with_capacity(draft.tasks.len());
         let mut calls = Vec::new();
         for task in draft.tasks.task_list() {
-            let operations = self.task(tasks.len(), task, &mut calls);
+            let operations = self.resolve_task(tasks.len(), task, &mut calls);
             tasks.push(operations);
         }
         calls.sort_unstable();
@@ -188,7 +184,7 @@ impl<F: Float> OperationBuilder<'_, F> {
 
     /// The operations of `task`, the `position`th, each followed by the feeds of the lines it writes.
     /// A node's call is recorded in `calls`.
-    pub(super) fn task(
+    pub(super) fn resolve_task(
         &mut self,
         position: usize,
         task: &Task,
@@ -196,30 +192,30 @@ impl<F: Float> OperationBuilder<'_, F> {
     ) -> Box<[ResolvedOperation<F>]> {
         let mut operations = Vec::new();
         for operation in task.operations.iter() {
-            if let Operation::Call(process) = operation {
+            if let Operation::Call(call) = operation {
                 calls.push(CallSite {
-                    key: process.node,
+                    key: call.node,
                     task: position,
                     operation: operations.len(),
                 });
             }
-            operations.push(self.operation(operation));
+            operations.push(self.resolve_operation(operation));
             self.push_feeds(operation, &mut operations);
         }
         operations.into_boxed_slice()
     }
 
-    pub(super) fn operation(&mut self, operation: &Operation) -> ResolvedOperation<F> {
+    pub(super) fn resolve_operation(&mut self, operation: &Operation) -> ResolvedOperation<F> {
         let values = self.values;
         match operation {
-            Operation::Call(process) => ResolvedOperation::Call(self.call(process)),
+            Operation::Call(call) => ResolvedOperation::Call(self.resolve_call(call)),
             Operation::SumAudio(sum) => ResolvedOperation::SumAudio {
                 inputs: sum.inputs.iter().map(|&id| values.audio(id)).collect(),
                 output: values.audio(sum.output),
             },
             Operation::SumEvents(sum) => ResolvedOperation::SumEvents {
-                inputs: sum.inputs.iter().map(|&id| values.events(id)).collect(),
-                output: values.events(sum.output),
+                inputs: sum.inputs.iter().map(|&id| values.event(id)).collect(),
+                output: values.event(sum.output),
             },
             Operation::CopyAudio(copy) => ResolvedOperation::CopyAudio {
                 input: values.audio_read(copy.input),
@@ -227,7 +223,7 @@ impl<F: Float> OperationBuilder<'_, F> {
             },
             Operation::CopyEvents(copy) => ResolvedOperation::CopyEvents {
                 input: values.event_read(copy.input),
-                output: values.events(copy.output),
+                output: values.event(copy.output),
             },
             Operation::DelayAudio(delay) => ResolvedOperation::DelayAudio {
                 ring: Arc::clone(&expect_verified(self.lines.audio.get(&delay.line)).shared),
@@ -238,19 +234,19 @@ impl<F: Float> OperationBuilder<'_, F> {
                 list: Arc::clone(&expect_verified(self.lines.events.get(&delay.line)).shared),
                 length: delay.length.get(),
                 generations: delay.generations,
-                output: values.events(delay.output),
+                output: values.event(delay.output),
             },
         }
     }
 
     /// The call of a node over its resolved ports.
-    pub(super) fn call(&mut self, process: &NodeCall) -> ResolvedCall<F> {
+    pub(super) fn resolve_call(&mut self, call: &NodeCall) -> ResolvedCall<F> {
         let values = self.values;
-        let (audio, events) = (&process.audio, &process.events);
+        let (audio, events) = (&call.audio, &call.events);
         ResolvedCall {
-            key: process.node,
-            node: Arc::clone(expect_verified(self.nodes.get(&process.node))),
-            arrival: expect_verified(self.plan.arrival(process.node)),
+            key: call.node,
+            node: Arc::clone(expect_verified(self.nodes.get(&call.node))),
+            arrival: expect_verified(self.plan.arrival(call.node)),
             audio_inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
             audio_outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),
             audio_in_place: audio
@@ -266,17 +262,17 @@ impl<F: Float> OperationBuilder<'_, F> {
                 .iter()
                 .map(|&i| values.event_read(i))
                 .collect(),
-            event_outputs: events.outputs.iter().map(|&o| values.events(o)).collect(),
+            event_outputs: events.outputs.iter().map(|&o| values.event(o)).collect(),
             event_in_place: events
                 .in_place
                 .iter()
                 .map(|tie| InPlace {
-                    input: values.events(tie.input),
-                    output: values.events(tie.output),
+                    input: values.event(tie.input),
+                    output: values.event(tie.output),
                 })
                 .collect(),
             state: ExclusiveCell::new(CallState {
-                ports: expect_verified(self.port_states.remove(&process.node)),
+                ports: expect_verified(self.port_states.remove(&call.node)),
                 refused_reported: 0,
             }),
         }
@@ -301,10 +297,10 @@ impl<F: Float> OperationBuilder<'_, F> {
         for value in operation.writes::<EventSignal>() {
             if let Some(line) = self.feeds.events.get(&value) {
                 operations.push(ResolvedOperation::FeedEvents {
-                    value: self.values.events(value),
+                    value: self.values.event(value),
                     list: Arc::clone(&line.shared),
                     length: line.length,
-                    plan: self.generation,
+                    generation: self.generation,
                 });
             }
         }

@@ -1,18 +1,18 @@
 //! Wires into one port sum: in source order, and a silent source adds nothing.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare, ramp};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration, ramp};
 use tutti_buffers::ChannelMap;
 use tutti_graph_node::{AudioOutput, Io};
 use tutti_graph_spec::{NodeKey, Port};
 
 /// A mono source that writes `value(frame)` and marks its output silent when `silent`.
-fn source(
+fn add_source(
     rig: &mut Rig,
     key: u64,
     silent: bool,
     value: impl Fn(u64) -> f32 + Send + 'static,
 ) -> Port<AudioOutput> {
-    let mut d = declare();
+    let mut d = empty_declaration();
     let out = d.audio_output(ChannelMap::MONO);
     let node = rig.add(
         key,
@@ -34,9 +34,9 @@ fn source(
 #[test]
 fn wires_into_one_input_sum_and_the_node_reads_the_sum() {
     let mut rig = Rig::new(0);
-    let a = source(&mut rig, 1, false, |frame| ramp(frame, 0));
-    let b = source(&mut rig, 2, false, |_| 0.5);
-    let mut d = declare();
+    let a = add_source(&mut rig, 1, false, |frame| ramp(frame, 0));
+    let b = add_source(&mut rig, 2, false, |_| 0.5);
+    let mut d = empty_declaration();
     let input = d.audio_input(ChannelMap::MONO);
     let out = d.audio_output(ChannelMap::MONO);
     let node = rig.add(
@@ -51,10 +51,10 @@ fn wires_into_one_input_sum_and_the_node_reads_the_sum() {
                 .copy_from_slice(source.plane(0));
         }),
     );
-    rig.audio(a, Port::new(node, input));
-    rig.audio(b, Port::new(node, input));
+    rig.connect_audio(a, Port::new(node, input));
+    rig.connect_audio(b, Port::new(node, input));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(node, out), output);
+    rig.connect_audio(Port::new(node, out), output);
     rig.commit();
     let seen = rig.render(BLOCK * 2);
     let expected: Vec<f32> = (0..BLOCK as u64 * 2)
@@ -66,11 +66,11 @@ fn wires_into_one_input_sum_and_the_node_reads_the_sum() {
 #[test]
 fn a_silent_source_adds_nothing_so_a_negative_zero_stays_negative() {
     let mut rig = Rig::new(0);
-    let a = source(&mut rig, 1, false, |_| -0.0);
-    let b = source(&mut rig, 2, true, |_| 3.0);
+    let a = add_source(&mut rig, 1, false, |_| -0.0);
+    let b = add_source(&mut rig, 2, true, |_| 3.0);
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(a, output);
-    rig.audio(b, output);
+    rig.connect_audio(a, output);
+    rig.connect_audio(b, output);
     rig.commit();
     let seen = rig.render(BLOCK);
     assert!(
@@ -83,11 +83,11 @@ fn a_silent_source_adds_nothing_so_a_negative_zero_stays_negative() {
 #[test]
 fn a_sum_of_silent_sources_reads_silence() {
     let mut rig = Rig::new(0);
-    let a = source(&mut rig, 1, true, |_| 2.0);
-    let b = source(&mut rig, 2, true, |_| 3.0);
+    let a = add_source(&mut rig, 1, true, |_| 2.0);
+    let b = add_source(&mut rig, 2, true, |_| 3.0);
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(a, output);
-    rig.audio(b, output);
+    rig.connect_audio(a, output);
+    rig.connect_audio(b, output);
     rig.commit();
     let seen = rig.render(BLOCK);
     assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));

@@ -3,7 +3,7 @@
 //! control side frees an old ring once the audio side lets it go, and the events of a line come out
 //! a length later, across a swap too.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_node::{AudioInput, AudioOutput, Declaration, FixedRate, Io};
@@ -21,8 +21,13 @@ struct Delayed {
     late_key: u64,
 }
 
-fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: bool) -> Delayed {
-    let mut declaration = declare();
+fn add_delayed_ramp(
+    rig: &mut Rig,
+    length: usize,
+    sounds: fn(u64) -> bool,
+    flag_silence: bool,
+) -> Delayed {
+    let mut declaration = empty_declaration();
     let out = declaration.audio_output(ChannelMap::MONO);
     let mut next = 0u64;
     let source = rig.add(
@@ -46,7 +51,7 @@ fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: 
             }
         }),
     );
-    let mut d = declare();
+    let mut d = empty_declaration();
     let direct = d.audio_input(ChannelMap::MONO);
     let late = d.audio_input(ChannelMap::MONO);
     let mixed = d.audio_output(ChannelMap::MONO);
@@ -66,20 +71,20 @@ fn delayed(rig: &mut Rig, length: usize, sounds: fn(u64) -> bool, flag_silence: 
         }),
     );
     let source = Port::new(source, out);
-    rig.audio(source, Port::new(mix, direct));
+    rig.connect_audio(source, Port::new(mix, direct));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(mix, mixed), output);
+    rig.connect_audio(Port::new(mix, mixed), output);
     let mut graph = Delayed {
         source,
         late_input: Port::new(mix, late),
         late_key: 0,
     };
-    relengthen(rig, &mut graph, length);
+    set_late_latency(rig, &mut graph, length);
     graph
 }
 
 /// Replaces the late node with one of latency `length`, under a new key.
-fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
+fn set_late_latency(rig: &mut Rig, graph: &mut Delayed, length: usize) {
     if graph.late_key != 0 {
         rig.remove(NodeKey::new(graph.late_key));
     }
@@ -100,8 +105,8 @@ fn relengthen(rig: &mut Rig, graph: &mut Delayed, length: usize) {
             outputs.get_mut(out).plane_mut(0).fill(0.0);
         }),
     );
-    rig.audio(graph.source, Port::new(late, input));
-    rig.audio(Port::new(late, out), graph.late_input);
+    rig.connect_audio(graph.source, Port::new(late, input));
+    rig.connect_audio(Port::new(late, out), graph.late_input);
 }
 
 fn always_sounds(_: u64) -> bool {
@@ -109,7 +114,7 @@ fn always_sounds(_: u64) -> bool {
 }
 
 /// The output's frames, mono.
-fn output(rig: &mut Rig, frames: usize) -> Vec<f32> {
+fn render_output(rig: &mut Rig, frames: usize) -> Vec<f32> {
     rig.render(frames)
         .remove(&NodeKey::new(9))
         .unwrap()
@@ -130,89 +135,104 @@ fn expected(from: u64, to: u64, length: u64, kept: core::ops::Range<u64>) -> Vec
 #[test]
 fn a_delay_reads_its_source_its_length_back_and_silence_before_frame_0() {
     let mut rig = Rig::new(0);
-    delayed(&mut rig, 24, always_sounds, false);
+    add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    assert_eq!(output(&mut rig, 96), expected(0, 96, 24, 0..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 96),
+        expected(0, 96, 24, 0..u64::MAX)
+    );
     assert_eq!(rig.lines().len(), 1);
 }
 
 #[test]
 fn a_shorter_line_keeps_its_ring_and_reads_the_frames_before_the_swap() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
-    relengthen(&mut rig, &mut graph, 10);
+    render_output(&mut rig, 48);
+    set_late_latency(&mut rig, &mut graph, 10);
     rig.commit();
     assert_eq!(rig.lines().unused_len(), 0, "the ring fits and is kept");
-    assert_eq!(output(&mut rig, 48), expected(48, 96, 10, 0..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 48),
+        expected(48, 96, 10, 0..u64::MAX)
+    );
 }
 
 #[test]
 fn a_longer_line_reads_the_frames_before_the_swap_from_the_old_ring() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
+    render_output(&mut rig, 48);
     // The old ring holds 24 + 16 frames, 8..48; a line of 30 needs 46.
-    relengthen(&mut rig, &mut graph, 30);
+    set_late_latency(&mut rig, &mut graph, 30);
     rig.commit();
     assert_eq!(rig.lines().unused_len(), 1, "the line has a new ring");
-    assert_eq!(output(&mut rig, 64), expected(48, 112, 30, 0..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 64),
+        expected(48, 112, 30, 0..u64::MAX)
+    );
 }
 
 #[test]
 fn a_ring_kept_by_a_shorter_line_still_reads_the_old_ring_when_the_line_grows_back() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
     // The first ring holds 24 + 16 frames: 8..48 by the swap.
-    output(&mut rig, 48);
+    render_output(&mut rig, 48);
     // A line of 40 needs a ring of 56, which reads the frames before 48 from the first.
-    relengthen(&mut rig, &mut graph, 40);
+    set_late_latency(&mut rig, &mut graph, 40);
     rig.commit();
-    output(&mut rig, 16);
+    render_output(&mut rig, 16);
     // A line of 10 keeps the ring of 56; the block at 64 is past 48 + 10.
-    relengthen(&mut rig, &mut graph, 10);
+    set_late_latency(&mut rig, &mut graph, 10);
     rig.commit();
-    output(&mut rig, 16);
+    render_output(&mut rig, 16);
     // A line of 40 again keeps it too, and its delay at 80 reads 40..56: 40..48 are the first ring's.
-    relengthen(&mut rig, &mut graph, 40);
+    set_late_latency(&mut rig, &mut graph, 40);
     rig.commit();
-    assert_eq!(output(&mut rig, 16), expected(80, 96, 40, 0..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 16),
+        expected(80, 96, 40, 0..u64::MAX)
+    );
 }
 
 #[test]
 fn a_longer_line_is_silent_only_for_the_frames_the_old_ring_no_longer_has() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
+    render_output(&mut rig, 48);
     // At the swap the old ring holds frames 8..48: a delay of 50 finds 8 on, and silence before.
-    relengthen(&mut rig, &mut graph, 50);
+    set_late_latency(&mut rig, &mut graph, 50);
     rig.commit();
-    assert_eq!(output(&mut rig, 64), expected(48, 112, 50, 8..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 64),
+        expected(48, 112, 50, 8..u64::MAX)
+    );
 }
 
 #[test]
 fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
-    relengthen(&mut rig, &mut graph, 30);
+    render_output(&mut rig, 48);
+    set_late_latency(&mut rig, &mut graph, 30);
     rig.commit();
     let before = rig.memory().allocated();
     // The new ring holds 30 + 16 frames, so a delay of it can reach back to the swap at 48 until the
     // block that starts at 48 + 46: it keeps the old ring through the block at 80.
-    output(&mut rig, 48);
+    render_output(&mut rig, 48);
     rig.free_returned();
     assert_eq!(
         rig.lines().unused_len(),
         1,
         "a delay can still reach the old ring"
     );
-    output(&mut rig, 16);
+    render_output(&mut rig, 16);
     rig.free_returned();
     assert_eq!(rig.lines().unused_len(), 0);
     assert!(
@@ -224,10 +244,10 @@ fn the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go() 
 #[test]
 fn a_swap_of_lines_allocates_and_frees_nothing_on_the_audio_thread() {
     let mut rig = Rig::new(2);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
     rig.render_without_allocating(48);
-    relengthen(&mut rig, &mut graph, 30);
+    set_late_latency(&mut rig, &mut graph, 30);
     rig.commit();
     // Through the first feed of the new ring and the block that lets the old one go.
     rig.render_without_allocating(64);
@@ -237,12 +257,12 @@ fn a_swap_of_lines_allocates_and_frees_nothing_on_the_audio_thread() {
 fn lines_render_the_same_bits_at_any_participant_count() {
     let render = |workers| {
         let mut rig = Rig::new(workers);
-        let mut graph = delayed(&mut rig, 24, always_sounds, false);
+        let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
         rig.commit();
-        let mut frames = output(&mut rig, 48);
-        relengthen(&mut rig, &mut graph, 50);
+        let mut frames = render_output(&mut rig, 48);
+        set_late_latency(&mut rig, &mut graph, 50);
         rig.commit();
-        frames.extend(output(&mut rig, 64));
+        frames.extend(render_output(&mut rig, 64));
         frames.into_iter().map(f32::to_bits).collect::<Vec<_>>()
     };
     assert_eq!(render(0), render(3));
@@ -252,9 +272,9 @@ fn lines_render_the_same_bits_at_any_participant_count() {
 fn a_delay_is_silent_exactly_when_every_frame_it_reads_was_fed_as_silence() {
     let mut rig = Rig::new(0);
     // The source sounds in frames 0..16 only; the delay of 24 reads them in the blocks at 16 and 32.
-    delayed(&mut rig, 24, |start| start == 0, true);
+    add_delayed_ramp(&mut rig, 24, |start| start == 0, true);
     rig.commit();
-    let flags: Vec<f32> = output(&mut rig, 5 * BLOCK)
+    let flags: Vec<f32> = render_output(&mut rig, 5 * BLOCK)
         .chunks(BLOCK)
         .map(|block| block[0])
         .collect();
@@ -269,7 +289,7 @@ struct EventDelayed {
 }
 
 fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed {
-    let mut declaration = declare();
+    let mut declaration = empty_declaration();
     let audio = declaration.audio_output(ChannelMap::MONO);
     let events = declaration.event_output(FixedRate::new(2).unwrap());
     let mut next = 0u64;
@@ -295,7 +315,7 @@ fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed
             next += block;
         }),
     );
-    let mut d = declare();
+    let mut d = empty_declaration();
     let late = d.audio_input(ChannelMap::MONO);
     let input = d.event_input();
     let out = d.audio_output(ChannelMap::MONO);
@@ -315,9 +335,9 @@ fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed
             target.copy_from_slice(&seen[..target.len()]);
         }),
     );
-    rig.event(Port::new(source, events), Port::new(sink, input));
+    rig.connect_event(Port::new(source, events), Port::new(sink, input));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(sink, out), output);
+    rig.connect_audio(Port::new(sink, out), output);
     let mut graph = EventDelayed {
         audio: Delayed {
             source: Port::new(source, audio),
@@ -325,7 +345,7 @@ fn event_delayed(rig: &mut Rig, length: usize, frames: Vec<u64>) -> EventDelayed
             late_key: 0,
         },
     };
-    relengthen(rig, &mut graph.audio, length);
+    set_late_latency(rig, &mut graph.audio, length);
     graph
 }
 
@@ -344,7 +364,7 @@ fn an_event_line_delivers_each_event_its_length_later() {
     let mut rig = Rig::new(0);
     event_delayed(&mut rig, 24, vec![5, 20, 37]);
     rig.commit();
-    let frames = output(&mut rig, 96);
+    let frames = render_output(&mut rig, 96);
     assert_eq!(arrivals(&frames, 0), [(29, 5), (44, 20), (61, 37)]);
 }
 
@@ -354,14 +374,14 @@ fn the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_lengt
     let mut graph = event_delayed(&mut rig, 24, vec![20, 30]);
     rig.commit();
     // Both events are fed before the swap at 32 and are due after it.
-    assert!(arrivals(&output(&mut rig, 32), 0).is_empty());
+    assert!(arrivals(&render_output(&mut rig, 32), 0).is_empty());
     // A list of rate 2 for 24 frames holds 2 · 3 events; for 60 frames it needs 2 · 5.
-    relengthen(&mut rig, &mut graph.audio, 60);
+    set_late_latency(&mut rig, &mut graph.audio, 60);
     rig.commit();
     assert_eq!(rig.lines().unused_len(), 1, "the line has a new list");
-    let frames = output(&mut rig, 96);
+    let frames = render_output(&mut rig, 96);
     assert_eq!(arrivals(&frames, 32), [(80, 20), (90, 30)]);
-    assert_eq!(rig.control_metrics().lost_line_events(), 0);
+    assert_eq!(rig.renderer_metrics().lost_line_events(), 0);
 }
 
 #[test]
@@ -369,9 +389,9 @@ fn a_frame_fed_as_silence_reads_as_zero_after_the_ring_comes_round() {
     let mut rig = Rig::new(0);
     // Sound in the blocks at 0 and 48 only. The ring of 24 + 16 frames puts frames 40..48 in the
     // slots of frames 0..8, so the block at 64 reads silence fed over the sound of a lap before.
-    delayed(&mut rig, 24, |start| start == 0 || start == 48, false);
+    add_delayed_ramp(&mut rig, 24, |start| start == 0 || start == 48, false);
     rig.commit();
-    let frames = output(&mut rig, 80);
+    let frames = render_output(&mut rig, 80);
     let sound = |frame: u64| [0..16, 48..64].iter().any(|range| range.contains(&frame));
     let expected: Vec<f32> = (0..80u64)
         .map(|u| match u.checked_sub(24) {
@@ -387,40 +407,43 @@ fn events_in_flight_survive_two_larger_lists_with_no_feed_between() {
     let mut rig = Rig::new(0);
     let mut graph = event_delayed(&mut rig, 24, vec![20, 30]);
     rig.commit();
-    assert!(arrivals(&output(&mut rig, 32), 0).is_empty());
+    assert!(arrivals(&render_output(&mut rig, 32), 0).is_empty());
     // A larger list is built and never sent, so never fed; a still larger one follows it.
-    relengthen(&mut rig, &mut graph.audio, 60);
-    rig.build().unwrap().free(rig.memory()).unwrap();
-    relengthen(&mut rig, &mut graph.audio, 120);
+    set_late_latency(&mut rig, &mut graph.audio, 60);
+    rig.instance().unwrap().free(rig.memory()).unwrap();
+    set_late_latency(&mut rig, &mut graph.audio, 120);
     rig.commit();
-    let frames = output(&mut rig, 192);
+    let frames = render_output(&mut rig, 192);
     assert_eq!(arrivals(&frames, 32), [(140, 20), (150, 30)]);
 }
 
 #[test]
 fn frames_survive_two_larger_rings_with_no_feed_between() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
-    relengthen(&mut rig, &mut graph, 30);
-    rig.build().unwrap().free(rig.memory()).unwrap();
-    relengthen(&mut rig, &mut graph, 50);
+    render_output(&mut rig, 48);
+    set_late_latency(&mut rig, &mut graph, 30);
+    rig.instance().unwrap().free(rig.memory()).unwrap();
+    set_late_latency(&mut rig, &mut graph, 50);
     rig.commit();
-    assert_eq!(output(&mut rig, 64), expected(48, 112, 50, 8..u64::MAX));
+    assert_eq!(
+        render_output(&mut rig, 64),
+        expected(48, 112, 50, 8..u64::MAX)
+    );
 }
 
 #[test]
 fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
     let mut rig = Rig::new(0);
-    let mut graph = delayed(&mut rig, 24, always_sounds, false);
+    let mut graph = add_delayed_ramp(&mut rig, 24, always_sounds, false);
     rig.commit();
-    output(&mut rig, 48);
-    relengthen(&mut rig, &mut graph, 30);
-    rig.build().unwrap().free(rig.memory()).unwrap();
-    relengthen(&mut rig, &mut graph, 50);
+    render_output(&mut rig, 48);
+    set_late_latency(&mut rig, &mut graph, 30);
+    rig.instance().unwrap().free(rig.memory()).unwrap();
+    set_late_latency(&mut rig, &mut graph, 50);
     rig.commit();
-    output(&mut rig, 16);
+    render_output(&mut rig, 16);
     rig.free_returned();
     // The first ring is still read; the one never fed is linked by nothing and freed.
     assert_eq!(rig.lines().unused_len(), 1);
@@ -428,8 +451,8 @@ fn a_ring_never_fed_is_let_go_at_the_first_feed_of_the_ring_after_it() {
 
 /// A graph whose output, of `map`, is its source delayed 24 frames: the source, key 1, writes
 /// `u + 1` at each of its frames `u` counted from its first call, on every channel.
-fn delayed_of(rig: &mut Rig, map: ChannelMap) {
-    let mut declaration = declare();
+fn add_delayed_ramp_with_width(rig: &mut Rig, map: ChannelMap) {
+    let mut declaration = empty_declaration();
     let out = declaration.audio_output(map);
     let mut next = 0u64;
     let source = rig.add(
@@ -463,7 +486,7 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
                 .for_each(|plane| plane.fill(0.0));
         }),
     );
-    let mut mix = declare();
+    let mut mix = empty_declaration();
     let direct = mix.audio_input(map);
     let delayed = mix.audio_input(map);
     let mixed = mix.audio_output(map);
@@ -480,25 +503,25 @@ fn delayed_of(rig: &mut Rig, map: ChannelMap) {
         }),
     );
     let source = Port::new(source, out);
-    rig.audio(source, Port::new(mix, direct));
-    rig.audio(source, Port::new(late, late_in));
-    rig.audio(Port::new(late, late_out), Port::new(mix, delayed));
+    rig.connect_audio(source, Port::new(mix, direct));
+    rig.connect_audio(source, Port::new(late, late_in));
+    rig.connect_audio(Port::new(late, late_out), Port::new(mix, delayed));
     let output = rig.output(9, map);
-    rig.audio(Port::new(mix, mixed), output);
+    rig.connect_audio(Port::new(mix, mixed), output);
 }
 
 #[test]
 fn an_audio_line_of_a_new_width_starts_silent() {
     let mut rig = Rig::new(0);
-    delayed_of(&mut rig, ChannelMap::MONO);
+    add_delayed_ramp_with_width(&mut rig, ChannelMap::MONO);
     rig.commit();
-    output(&mut rig, 48);
+    render_output(&mut rig, 48);
     // The same line source, now stereo: its ring is new, and it reads nothing of the mono one.
     for key in [1, 2, 3] {
         rig.remove(NodeKey::new(key));
     }
     rig.topology.remove(NodeKey::new(9)).unwrap();
-    delayed_of(&mut rig, ChannelMap::STEREO);
+    add_delayed_ramp_with_width(&mut rig, ChannelMap::STEREO);
     rig.commit();
     let seen = rig.render(48).remove(&NodeKey::new(9)).unwrap();
     // The new source's frames start at 48 and count from 1.
@@ -512,7 +535,7 @@ fn an_audio_line_of_a_new_width_starts_silent() {
 /// latency: a delay of `length` frames on the event wire. With a `length` of 0 the wire waits nothing and has no line.
 fn event_line_rig(rate: u32, length: usize) -> Rig {
     let mut rig = Rig::new(0);
-    let mut declaration = declare();
+    let mut declaration = empty_declaration();
     let audio = declaration.audio_output(ChannelMap::MONO);
     let events = declaration.event_output(FixedRate::new(rate).unwrap());
     let source = rig.add(
@@ -535,7 +558,7 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
             outputs.get_mut(late_out).plane_mut(0).fill(0.0);
         }),
     );
-    let mut d = declare();
+    let mut d = empty_declaration();
     let sink_audio = d.audio_input(ChannelMap::MONO);
     let sink_events = d.event_input();
     let sink_out = d.audio_output(ChannelMap::MONO);
@@ -547,19 +570,19 @@ fn event_line_rig(rate: u32, length: usize) -> Rig {
             outputs.get_mut(sink_out).plane_mut(0).fill(0.0);
         }),
     );
-    rig.audio(Port::new(source, audio), Port::new(late, late_in));
-    rig.audio(Port::new(late, late_out), Port::new(sink, sink_audio));
-    rig.event(Port::new(source, events), Port::new(sink, sink_events));
+    rig.connect_audio(Port::new(source, audio), Port::new(late, late_in));
+    rig.connect_audio(Port::new(late, late_out), Port::new(sink, sink_audio));
+    rig.connect_event(Port::new(source, events), Port::new(sink, sink_events));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(sink, sink_out), output);
+    rig.connect_audio(Port::new(sink, sink_out), output);
     rig
 }
 
 /// The bytes the memory takes to build the instance of `event_line_rig(rate, length)`.
-fn bytes_of_event_line_rig(rate: u32, length: usize) -> usize {
+fn event_line_bytes(rate: u32, length: usize) -> usize {
     let mut rig = event_line_rig(rate, length);
     let before = rig.memory().allocated();
-    let instance = rig.build().unwrap();
+    let instance = rig.instance().unwrap();
     let taken = rig.memory().allocated() - before;
     assert!(instance.free(rig.memory()).is_ok());
     taken
@@ -572,8 +595,8 @@ fn bytes_of_event_line_rig(rate: u32, length: usize) -> usize {
 fn an_event_line_has_rate_times_the_blocks_it_spans_plus_one_slots() {
     const RATE: u32 = 64;
     assert_eq!(BLOCK, 16);
-    let none = bytes_of_event_line_rig(RATE, 0);
-    let bytes = |length| bytes_of_event_line_rig(RATE, length);
+    let none = event_line_bytes(RATE, 0);
+    let bytes = |length| event_line_bytes(RATE, length);
     // From 1 to 16 frames the line spans one block: 2 * 64 slots; to 32 frames two blocks: 3 * 64; to 48: 4 * 64.
     let one_block = bytes(1) - none;
     let two_blocks = bytes(20) - none;
@@ -595,9 +618,9 @@ fn an_event_line_has_rate_times_the_blocks_it_spans_plus_one_slots() {
 #[test]
 fn an_event_line_of_a_rate_of_a_million_is_placed() {
     const RATE: u32 = 1 << 20;
-    let none = bytes_of_event_line_rig(RATE, 0);
-    let one_block = bytes_of_event_line_rig(RATE, 16) - none;
-    let two_blocks = bytes_of_event_line_rig(RATE, 17) - none;
+    let none = event_line_bytes(RATE, 0);
+    let one_block = event_line_bytes(RATE, 16) - none;
+    let two_blocks = event_line_bytes(RATE, 17) - none;
     // A line spanning one more block holds RATE more slots.
     let slot_bytes = (two_blocks - one_block) / RATE as usize;
     assert!(slot_bytes > 0);

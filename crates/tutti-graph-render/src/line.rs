@@ -138,7 +138,7 @@ impl<F: Float> AudioRing<F> {
 
     /// Whether the `frames` frames that a delay of `length` reads at block start `start` may hold sound.
     pub(crate) fn has_sound(&self, start: u64, frames: usize, length: usize) -> bool {
-        let span = Span::new(start, frames, length);
+        let span = ReadSpan::new(start, frames, length);
         let mut sound = false;
         self.walk(span.first, span.end, &mut |segment| {
             if let Segment::Copy { from, ring, .. } = segment {
@@ -157,7 +157,7 @@ impl<F: Float> AudioRing<F> {
         length: usize,
         target: &mut PlanesMut<'_, F>,
     ) {
-        let span = Span::new(start, frames, length);
+        let span = ReadSpan::new(start, frames, length);
         for plane in target.iter_mut() {
             plane.get_mut(..span.lead).unwrap_or_default().fill(F::ZERO);
         }
@@ -268,13 +268,13 @@ impl<F: Float> AudioRing<F> {
 
 /// The frames of the stream a delay reads in one block: the first `lead` frames of the block are
 /// before frame 0 and silent, and the rest are frames `first..end`.
-struct Span {
+struct ReadSpan {
     lead: usize,
     first: u64,
     end: u64,
 }
 
-impl Span {
+impl ReadSpan {
     fn new(start: u64, frames: usize, length: usize) -> Self {
         let (frames, length) = (frames as u64, length as u64);
         let lead = length.saturating_sub(start).min(frames);
@@ -421,7 +421,7 @@ impl EventListState {
 
     /// The index, oldest first, of the first event kept at frame `frame` or later: `len` when there
     /// is none.
-    fn first_from(&self, frame: u64, capacity: usize) -> usize {
+    fn first_at_or_after(&self, frame: u64, capacity: usize) -> usize {
         let kept = self.kept.as_slice();
         let (mut low, mut high) = (0, self.len);
         while low < high {
@@ -451,7 +451,7 @@ impl EventListState {
     }
 
     /// Lets the oldest event go.
-    fn pop(&mut self, capacity: usize) {
+    fn drop_oldest(&mut self, capacity: usize) {
         if self.len > 0 {
             self.head = (self.head + 1) % capacity;
             self.len -= 1;
@@ -466,7 +466,7 @@ impl EventListState {
         }
         match self.nth_oldest(0, limits.capacity) {
             Some(oldest) if oldest.frame.saturating_add(limits.length) < limits.start => {
-                self.pop(limits.capacity);
+                self.drop_oldest(limits.capacity);
                 self.push(event, limits.capacity);
             }
             _ => limits.lost.add(1),
@@ -479,7 +479,7 @@ impl EventListState {
             if oldest.frame.saturating_add(self.horizon) >= start {
                 break;
             }
-            self.pop(capacity);
+            self.drop_oldest(capacity);
         }
     }
 }
@@ -613,7 +613,7 @@ impl EventList {
         let mut written = 0;
         let stored = state.kept.as_slice();
         // The kept frames never decrease, so the events before the window are skipped by search.
-        let first = state.first_from(window.start, self.capacity);
+        let first = state.first_at_or_after(window.start, self.capacity);
         let mut slot = state.slot_of(first, self.capacity);
         for _ in first..state.len {
             let Some(&kept) = stored.get(slot) else {

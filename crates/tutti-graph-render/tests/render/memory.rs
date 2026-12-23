@@ -1,7 +1,7 @@
 //! An instance's memory: it takes its ranges when it is built, gives them back when freed, and takes
 //! none when the memory refuses one.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use tutti_buffers::ChannelMap;
 use tutti_graph_memory::AllocError;
 use tutti_graph_node::Io;
@@ -9,7 +9,7 @@ use tutti_graph_render::BuildError;
 use tutti_graph_spec::Port;
 
 fn add_test_graph(rig: &mut Rig) {
-    let mut d = declare();
+    let mut d = empty_declaration();
     let out = d.audio_output(ChannelMap::STEREO);
     let node = rig.add(
         1,
@@ -22,7 +22,7 @@ fn add_test_graph(rig: &mut Rig) {
         }),
     );
     let output = rig.output(9, ChannelMap::STEREO);
-    rig.audio(Port::new(node, out), output);
+    rig.connect_audio(Port::new(node, out), output);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn an_instance_the_memory_cannot_place_is_refused_and_takes_nothing() {
     let mut rig = Rig::new(0);
     add_test_graph(&mut rig);
     rig.memory().set_limit(Some(64));
-    let refused = rig.build();
+    let refused = rig.instance();
     assert!(
         matches!(refused, Err(BuildError::Alloc(AllocError::NoRoom { .. }))),
         "{refused:?}"
@@ -56,14 +56,14 @@ fn an_instance_the_memory_cannot_place_is_refused_and_takes_nothing() {
 #[test]
 fn a_plan_node_with_no_state_is_refused_by_name_before_any_memory_is_taken() {
     let mut rig = Rig::new(0);
-    let mut d = declare();
+    let mut d = empty_declaration();
     let out = d.audio_output(ChannelMap::MONO);
     let node = rig.add(4, d, FnProcessor(|_: &mut Io<'_, '_, f32>| {}));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(tutti_graph_spec::Port::new(node, out), output);
+    rig.connect_audio(tutti_graph_spec::Port::new(node, out), output);
     rig.forget_state(node);
     let before = rig.memory().allocated();
-    let refused = rig.build();
+    let refused = rig.instance();
     assert!(matches!(refused, Err(BuildError::MissingNode(key)) if key == node));
     assert_eq!(rig.memory().allocated(), before);
 }
@@ -73,7 +73,7 @@ fn an_instance_freed_into_another_memory_comes_back_whole_and_frees_in_its_own()
     let mut rig = Rig::new(0);
     add_test_graph(&mut rig);
     let before = rig.memory().allocated();
-    let instance = rig.build().unwrap();
+    let instance = rig.instance().unwrap();
     let mut other = tutti_graph_memory::Memory::new();
     let refused = instance.free(&mut other).unwrap_err();
     assert!(

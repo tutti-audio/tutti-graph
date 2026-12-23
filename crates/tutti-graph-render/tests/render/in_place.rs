@@ -1,7 +1,7 @@
 //! In-place ports: the node reads its input in the memory it writes, a port with no wire starts from
 //! zeros, and a source read elsewhere too is copied first so its other readers see it unchanged.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_node::{AudioInPlace, FixedRate, Io};
@@ -10,8 +10,8 @@ use tutti_ump::Ump;
 use tutti_units::Samples;
 
 /// A node with one mono in-place audio port that adds `1.0` to each sample.
-fn add_one(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
-    let mut d = declare();
+fn add_incrementer(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
+    let mut d = empty_declaration();
     let port = d.audio_in_place(ChannelMap::MONO);
     let node = rig.add(
         key,
@@ -26,8 +26,8 @@ fn add_one(rig: &mut Rig, key: u64) -> Port<AudioInPlace> {
 }
 
 /// A mono source that writes `value`.
-fn constant(rig: &mut Rig, key: u64, value: f32) -> Port<tutti_graph_node::AudioOutput> {
-    let mut d = declare();
+fn add_constant_source(rig: &mut Rig, key: u64, value: f32) -> Port<tutti_graph_node::AudioOutput> {
+    let mut d = empty_declaration();
     let out = d.audio_output(ChannelMap::MONO);
     let node = rig.add(
         key,
@@ -43,9 +43,9 @@ fn constant(rig: &mut Rig, key: u64, value: f32) -> Port<tutti_graph_node::Audio
 #[test]
 fn an_in_place_port_with_no_wire_starts_from_zeros() {
     let mut rig = Rig::new(0);
-    let port = add_one(&mut rig, 1);
+    let port = add_incrementer(&mut rig, 1);
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(port, output);
+    rig.connect_audio(port, output);
     rig.commit();
     let seen = rig.render(BLOCK * 2);
     assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x == 1.0));
@@ -54,13 +54,13 @@ fn an_in_place_port_with_no_wire_starts_from_zeros() {
 #[test]
 fn an_in_place_port_changes_its_input_and_another_reader_of_the_source_sees_it_unchanged() {
     let mut rig = Rig::new(0);
-    let source = constant(&mut rig, 1, 2.0);
-    let port = add_one(&mut rig, 2);
-    rig.audio(source, port);
+    let source = add_constant_source(&mut rig, 1, 2.0);
+    let port = add_incrementer(&mut rig, 2);
+    rig.connect_audio(source, port);
     let changed = rig.output(8, ChannelMap::MONO);
     let unchanged = rig.output(9, ChannelMap::MONO);
-    rig.audio(port, changed);
-    rig.audio(source, unchanged);
+    rig.connect_audio(port, changed);
+    rig.connect_audio(source, unchanged);
     rig.commit();
     let seen = rig.render(BLOCK);
     assert!(seen[&NodeKey::new(8)][0].iter().all(|&x| x == 3.0));
@@ -70,7 +70,7 @@ fn an_in_place_port_changes_its_input_and_another_reader_of_the_source_sees_it_u
 #[test]
 fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
     let mut rig = Rig::new(0);
-    let mut source_declaration = declare();
+    let mut source_declaration = empty_declaration();
     let out = source_declaration.event_output(FixedRate::new(2).unwrap());
     let source = rig.add(
         1,
@@ -84,7 +84,7 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
         }),
     );
     // The node adds one event of its own to what it holds, and writes how many it holds as audio.
-    let mut d = declare();
+    let mut d = empty_declaration();
     let port = d.event_in_place(FixedRate::new(1).unwrap());
     let audio = d.audio_output(ChannelMap::MONO);
     let node = rig.add(
@@ -101,20 +101,20 @@ fn an_in_place_event_port_holds_its_input_events_and_the_ones_it_adds() {
             outputs.get_mut(audio).plane_mut(0).fill(stored);
         }),
     );
-    rig.event(Port::new(source, out), Port::new(node, port));
+    rig.connect_event(Port::new(source, out), Port::new(node, port));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(node, audio), output);
+    rig.connect_audio(Port::new(node, audio), output);
     rig.commit();
     let seen = rig.render(BLOCK);
     assert!(seen[&NodeKey::new(9)][0].iter().all(|&x| x == 2.0));
-    assert_eq!(rig.node(node).refused_events(), 0);
+    assert_eq!(rig.node_metrics(node).refused_events(), 0);
 }
 
 #[test]
 fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called() {
     let mut rig = Rig::new(0);
     // A source silent for its first two blocks, then 2.0.
-    let mut declaration = declare();
+    let mut declaration = empty_declaration();
     let out = declaration.audio_output(ChannelMap::MONO);
     let source = rig.add(
         1,
@@ -129,7 +129,7 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
         }),
     );
     // A node that adds 1.0 in place and reports idle after each call.
-    let mut d = declare();
+    let mut d = empty_declaration();
     let port = d.audio_in_place(ChannelMap::MONO);
     let node = rig.add(
         2,
@@ -141,9 +141,9 @@ fn an_in_place_port_skipped_while_idle_reads_its_output_again_once_it_is_called(
             io.report_idle();
         }),
     );
-    rig.audio(Port::new(source, out), Port::new(node, port));
+    rig.connect_audio(Port::new(source, out), Port::new(node, port));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(node, port), output);
+    rig.connect_audio(Port::new(node, port), output);
     rig.commit();
     let seen = rig.render(BLOCK * 3);
     let plane = &seen[&NodeKey::new(9)][0];

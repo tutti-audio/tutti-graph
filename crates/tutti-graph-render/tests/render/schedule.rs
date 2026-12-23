@@ -1,6 +1,6 @@
 //! The schedule is the task graph: a node runs after every node wired into it has finished the block.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -14,14 +14,14 @@ type Done = BTreeMap<u64, Arc<AtomicU64>>;
 /// Adds a mono node under `key` that, in the block `n` it is called for, counts a violation for each of `predecessors`
 /// that has not finished block `n`, then works for a while so that a node wrongly run beside it would see it
 /// unfinished, then marks block `n` finished. A node with no `predecessors` is a source.
-fn stage(
+fn add_checking_node(
     rig: &mut Rig,
     key: u64,
     predecessors: &[u64],
     done: &Done,
     violations: &Arc<AtomicUsize>,
 ) -> (Option<Port<AudioInput>>, Port<AudioOutput>) {
-    let mut builder = declare();
+    let mut builder = empty_declaration();
     let out = builder.audio_output(ChannelMap::MONO);
     let input = (!predecessors.is_empty()).then(|| builder.audio_input(ChannelMap::MONO));
     let mine = Arc::clone(&done[&key]);
@@ -81,14 +81,17 @@ fn a_node_runs_after_every_node_wired_into_it_has_finished_the_block_at_any_part
                 .filter(|&&(_, to)| to == key)
                 .map(|&(from, _)| from)
                 .collect();
-            ports.insert(key, stage(&mut rig, key, &predecessors, &done, &violations));
+            ports.insert(
+                key,
+                add_checking_node(&mut rig, key, &predecessors, &done, &violations),
+            );
         }
         for &(from, to) in &edges {
-            rig.audio(ports[&from].1, ports[&to].0.unwrap());
+            rig.connect_audio(ports[&from].1, ports[&to].0.unwrap());
         }
         let output = rig.output(99, ChannelMap::MONO);
         for key in 7..=10 {
-            rig.audio(ports[&key].1, output);
+            rig.connect_audio(ports[&key].1, output);
         }
         rig.commit();
         for _ in 0..BLOCKS {

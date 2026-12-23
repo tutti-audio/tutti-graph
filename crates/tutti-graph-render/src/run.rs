@@ -54,7 +54,7 @@ pub(crate) enum ResolvedOperation<F: Float> {
         value: EventValue,
         list: Arc<EventList>,
         length: usize,
-        plan: Generation,
+        generation: Generation,
     },
     /// A delay of an audio line, `length` frames back.
     DelayAudio {
@@ -276,8 +276,8 @@ impl<F: Float> Instance<F> {
                     value,
                     list,
                     length,
-                    plan,
-                } => self.feed_events(value, list, *length, *plan, block),
+                    generation,
+                } => self.feed_events(value, list, *length, *generation, block),
                 ResolvedOperation::DelayAudio {
                     ring,
                     length,
@@ -362,7 +362,7 @@ impl<F: Float> Instance<F> {
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
-        publish(call, &self.flags, node, &state.ports, processed, elapsed);
+        publish_outputs(call, &self.flags, node, &state.ports, processed, elapsed);
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
         participant.sender.flush(call.key.get(), block.start.get());
@@ -577,16 +577,16 @@ impl<F: Float> Instance<F> {
         value: &EventValue,
         list: &EventList,
         length: usize,
-        plan: Generation,
+        generation: Generation,
         block: BlockContext<'_>,
     ) {
         let start = block.start.get();
         let lost = block.lost_line_events;
         if value.len(&self.flags) == 0 {
-            list.feed(start, plan, length, &[], lost);
+            list.feed(start, generation, length, &[], lost);
         } else {
             let events = self.read_events(value);
-            list.feed(start, plan, length, events.as_slice(), lost);
+            list.feed(start, generation, length, events.as_slice(), lost);
         }
     }
 
@@ -668,7 +668,7 @@ fn reset_event_ports<F: Float>(
 
 /// Writes what a call reported into its output values, or silences them when the node did not
 /// return; `elapsed` is the time the call took.
-fn publish<F: Float>(
+fn publish_outputs<F: Float>(
     call: &ResolvedCall<F>,
     flags: &Flags,
     node: &mut NodeState<F>,

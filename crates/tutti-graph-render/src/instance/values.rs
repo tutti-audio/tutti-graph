@@ -117,7 +117,7 @@ impl<'a> Values<'a> {
         }
     }
 
-    pub(super) fn events(&self, id: ValueId<EventSignal>) -> EventValue {
+    pub(super) fn event(&self, id: ValueId<EventSignal>) -> EventValue {
         EventValue {
             slots: self.event_regions[id.get() as usize].clone(),
             id: id.get(),
@@ -133,7 +133,7 @@ impl<'a> Values<'a> {
 
     pub(super) fn event_read(&self, input: Input<EventSignal>) -> EventIn {
         match input {
-            Input::Value(id) => EventIn::Value(self.events(id)),
+            Input::Value(id) => EventIn::Value(self.event(id)),
             Input::Silence(()) => EventIn::Silence,
         }
     }

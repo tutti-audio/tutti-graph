@@ -2,7 +2,7 @@
 //! cannot emit its rate on each side of a swap inside one window; a node new to the plan starts
 //! with an empty window.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, declare};
+use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_node::{FixedRate, Io};
@@ -13,8 +13,8 @@ use tutti_units::Samples;
 /// A source of rate 2 that pushes two events at the last frame of the first block and two at the
 /// first frame of every later block: frames 15 and 16 are one frame apart, so the second pair is
 /// past the rate in any window that holds the first.
-fn source(rig: &mut Rig) -> NodeKey {
-    let mut d = declare();
+fn add_source(rig: &mut Rig) -> NodeKey {
+    let mut d = empty_declaration();
     let out = d.event_output(FixedRate::new(2).unwrap());
     // A key above the sink's, so the order of tasks is not the order of keys.
     rig.add(
@@ -39,7 +39,7 @@ fn source(rig: &mut Rig) -> NodeKey {
 
 /// A sink for the source's events, so the plan has a value to place them in.
 fn add_sink(rig: &mut Rig, from: NodeKey) {
-    let mut d = declare();
+    let mut d = empty_declaration();
     let input = d.event_input();
     let out = d.audio_output(ChannelMap::MONO);
     let node = rig.add(
@@ -52,29 +52,29 @@ fn add_sink(rig: &mut Rig, from: NodeKey) {
     );
     let source = rig.topology.declaration(from).unwrap();
     let [source_out] = source.event_outputs().indices().unwrap();
-    rig.event(Port::new(from, source_out), Port::new(node, input));
+    rig.connect_event(Port::new(from, source_out), Port::new(node, input));
     let output = rig.output(9, ChannelMap::MONO);
-    rig.audio(Port::new(node, out), output);
+    rig.connect_audio(Port::new(node, out), output);
 }
 
 #[test]
 fn a_source_cannot_emit_its_rate_again_on_each_side_of_a_swap() {
     let mut rig = Rig::new(0);
-    let from = source(&mut rig);
+    let from = add_source(&mut rig);
     add_sink(&mut rig, from);
     rig.commit();
     rig.render(BLOCK);
-    assert_eq!(rig.node(from).refused_events(), 0);
+    assert_eq!(rig.node_metrics(from).refused_events(), 0);
     // A new instance of the same graph, adopted at frame 16: the pair at 15 is still in the window.
     rig.commit();
     rig.render(BLOCK);
-    assert_eq!(rig.node(from).refused_events(), 2);
+    assert_eq!(rig.node_metrics(from).refused_events(), 2);
 }
 
 #[test]
 fn a_node_new_to_the_plan_starts_with_an_empty_ring() {
     let mut rig = Rig::new(0);
-    let from = source(&mut rig);
+    let from = add_source(&mut rig);
     add_sink(&mut rig, from);
     rig.commit();
     rig.render(BLOCK);
@@ -82,9 +82,9 @@ fn a_node_new_to_the_plan_starts_with_an_empty_ring() {
     rig.remove(from);
     rig.remove(NodeKey::new(2));
     rig.topology.remove(NodeKey::new(9)).unwrap();
-    let again = source(&mut rig);
+    let again = add_source(&mut rig);
     add_sink(&mut rig, again);
     rig.commit();
     rig.render(BLOCK);
-    assert_eq!(rig.node(again).refused_events(), 0);
+    assert_eq!(rig.node_metrics(again).refused_events(), 0);
 }

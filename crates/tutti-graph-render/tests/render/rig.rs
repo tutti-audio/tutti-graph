@@ -101,7 +101,7 @@ impl Rig {
         self.topology.add_output(NodeKey::new(key), map).unwrap()
     }
 
-    pub(crate) fn audio<S: Into<AudioSource>, K: Into<AudioSink>>(
+    pub(crate) fn connect_audio<S: Into<AudioSource>, K: Into<AudioSink>>(
         &mut self,
         from: Port<S>,
         to: Port<K>,
@@ -109,7 +109,7 @@ impl Rig {
         self.topology.connect(Wire::audio(from, to)).unwrap();
     }
 
-    pub(crate) fn event<S: Into<EventSource>, K: Into<EventSink>>(
+    pub(crate) fn connect_event<S: Into<EventSource>, K: Into<EventSink>>(
         &mut self,
         from: Port<S>,
         to: Port<K>,
@@ -172,13 +172,13 @@ impl Rig {
         records
     }
 
-    pub(crate) fn node(&self, key: NodeKey) -> &NodeMetrics {
+    pub(crate) fn node_metrics(&self, key: NodeKey) -> &NodeMetrics {
         &self.metrics[&key]
     }
 }
 
-/// A declaration of no latency with these ports.
-pub(crate) fn declare() -> tutti_graph_node::Declaration {
+/// A declaration of no latency and no ports.
+pub(crate) fn empty_declaration() -> tutti_graph_node::Declaration {
     let mut d = Declaration::new();
     d.set_latency(tutti_units::Latency::new(Samples::ZERO).unwrap());
     d
@@ -187,12 +187,6 @@ pub(crate) fn declare() -> tutti_graph_node::Declaration {
 /// The value a ramp source writes at frame `frame` of channel `channel`.
 pub(crate) fn ramp<F: Float>(frame: u64, channel: usize) -> F {
     F::from_f32((frame as f32) + 1000.0 * channel as f32)
-}
-
-impl Rig {
-    pub(crate) fn renderer_frames(&self) -> u64 {
-        self.control.metrics().frames_rendered()
-    }
 }
 
 impl Rig {
@@ -215,7 +209,7 @@ impl Rig {
     }
 
     /// The instance of the topology as it is, built against the rig's memory.
-    pub(crate) fn build(&mut self) -> Result<Instance<f32>, tutti_graph_render::BuildError> {
+    pub(crate) fn instance(&mut self) -> Result<Instance<f32>, tutti_graph_render::BuildError> {
         let plan = compile(
             &self.topology,
             &tutti_graph_spec::Lifetimes::new(),
@@ -244,7 +238,7 @@ impl Rig {
 
 impl Rig {
     /// The renderer's metrics.
-    pub(crate) fn control_metrics(&self) -> &tutti_graph_render::Metrics {
+    pub(crate) fn renderer_metrics(&self) -> &tutti_graph_render::Metrics {
         self.control.metrics()
     }
 }
