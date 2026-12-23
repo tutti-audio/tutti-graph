@@ -12,25 +12,26 @@
 //! 5. [`Feeds`] finds the value each line is fed from.
 //! 6. [`OperationBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
 
+mod arenas;
 mod lines;
 mod operations;
 mod values;
 
+pub(crate) use self::arenas::Arenas;
 use self::lines::LinePlans;
-use self::operations::{Feeds, OperationBuilder, event_port_states, schedule};
+use self::operations::{BuiltOperations, Feeds, OperationBuilder, event_port_states, schedule};
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
-use crate::run::{ResolvedCall, ResolvedOperation};
-use crate::value::{AudioIn, Flags};
+use crate::value::AudioIn;
 use core::alloc::Layout;
 use core::alloc::LayoutError;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_events::Timed;
-use tutti_graph_memory::{AllocError, Allocation, Memory, Region, SharedBuffer};
-use tutti_graph_node::{Alignment, RenderConfig, RingTooLarge};
+use tutti_graph_memory::{AllocError, Allocation, Memory};
+use tutti_graph_node::{RenderConfig, RingTooLarge};
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_metrics::SharedCounter;
@@ -52,23 +53,12 @@ pub struct Instance<F: Float> {
     plan: Plan,
     generation: Generation,
     pub(crate) schedule: Schedule,
-    /// The operations of each task, by task position: the schedule is built from the same list.
-    pub(crate) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
-    /// The audio values, cut at their boundaries, and the silence buffer after them.
-    pub(crate) audio: SharedBuffer<F>,
-    /// The event values, cut at their boundaries.
-    pub(crate) events: SharedBuffer<Timed<Ump>>,
-    /// The silence buffer in `audio`: whole planes of the largest block, never written.
-    pub(crate) silence: Region,
-    /// The silent flag of each audio value and the event count of each event value.
-    pub(crate) flags: Flags,
-    /// The frames of the largest block: the length of every plane of a value.
-    pub(crate) block: usize,
+    /// The operations of each task, and where each node's call is.
+    pub(crate) operations: BuiltOperations<F>,
+    /// The memory of the values and what says what each holds.
+    pub(crate) arenas: Arenas<F>,
     /// The graph's outputs and what each reads.
     pub(crate) outputs: Box<[Output]>,
-    pub(crate) alignment: Alignment,
-    /// Where each node's call is, sorted by key.
-    calls: Box<[CallSite]>,
     /// The event lists of the plan, which take what the lists they replace hold at adoption.
     event_lists: Box<[Arc<EventList>]>,
     /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
@@ -95,7 +85,7 @@ impl<F: Float> core::fmt::Debug for Instance<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Instance")
             .field("generation", &self.generation)
-            .field("tasks", &self.tasks.len())
+            .field("tasks", &self.operations.tasks.len())
             .finish_non_exhaustive()
     }
 }
@@ -179,38 +169,24 @@ impl<F: Float> Instance<F> {
             .collect();
         let flags = values.into_flags();
         let schedule = schedule(draft);
-        let alignment = plan.alignment();
         let event_lists = built_lines.event_lists();
         built_lines.store_in(lines);
         Ok(Self {
-            calls: operations.calls,
             event_lists,
             _control: ControlDrop::new(),
             plan,
             generation,
             schedule,
-            tasks: operations.tasks,
-            audio,
-            events,
-            silence,
-            flags,
-            block,
+            operations,
+            arenas: Arenas {
+                audio,
+                events,
+                silence,
+                flags,
+                block,
+            },
             outputs,
-            alignment,
         })
-    }
-
-    /// The call of `node` in this instance, if it has one.
-    fn call_of(&self, node: NodeKey) -> Option<&ResolvedCall<F>> {
-        let at = self
-            .calls
-            .binary_search_by_key(&node, |site| site.key)
-            .ok()?;
-        let site = self.calls.get(at)?;
-        match self.tasks.get(site.task)?.get(site.operation)? {
-            ResolvedOperation::Call(call) => Some(call),
-            _ => None,
-        }
     }
 
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at
@@ -225,24 +201,7 @@ impl<F: Float> Instance<F> {
         for list in &*self.event_lists {
             list.adopt(start, lost);
         }
-        self.carry_rates_from(old);
-    }
-
-    fn carry_rates_from(&self, old: &Self) {
-        for site in &*self.calls {
-            let (Some(new), Some(previous)) = (self.call_of(site.key), old.call_of(site.key))
-            else {
-                continue;
-            };
-            if !Arc::ptr_eq(&new.node, &previous.node) {
-                continue;
-            }
-            let mut state = new.state.lock();
-            let before = previous.state.lock();
-            for (port, kept) in state.ports.iter_mut().zip(before.ports.iter()) {
-                port.limiter_mut().copy_from(kept.limiter());
-            }
-        }
+        self.operations.carry_rates_from(&old.operations);
     }
 
     /// The plan this instance runs.
@@ -264,15 +223,10 @@ impl<F: Float> Instance<F> {
     /// The instance itself, untouched, if `memory` is not the memory it was built from: to free in
     /// its own.
     pub fn free(self, memory: &mut Memory) -> Result<(), Box<Self>> {
-        if !(memory.owns(self.audio.allocation()) && memory.owns(self.events.allocation())) {
+        if !self.arenas.is_in(memory) {
             return Err(Box::new(self));
         }
-        let audio = memory.free(self.audio.into_buffer().into_allocation());
-        let events = memory.free(self.events.into_buffer().into_allocation());
-        debug_assert!(
-            audio.is_ok() && events.is_ok(),
-            "both ranges are this memory's"
-        );
+        self.arenas.free(memory);
         Ok(())
     }
 }

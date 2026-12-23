@@ -6,7 +6,7 @@ use super::values::Values;
 use super::{BuildError, CallSite, expect_verified};
 use crate::line::{AudioRing, EventList};
 use crate::node::NodeHandle;
-use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation};
+use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation, ResolvedPorts};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
@@ -149,10 +149,53 @@ impl<F: Float> Feeds<F> {
 }
 
 /// The operations of every task and where each node's call is.
-pub(super) struct BuiltOperations<F: Float> {
+pub(crate) struct BuiltOperations<F: Float> {
+    /// The operations of each task, by task position: the schedule is built from the same list.
     pub(super) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
-    /// Sorted by key.
+    /// Where each node's call is, sorted by key.
     pub(super) calls: Box<[CallSite]>,
+}
+
+impl<F: Float> BuiltOperations<F> {
+    /// The operations of the task at `position`.
+    pub(crate) fn task(&self, position: usize) -> Option<&[ResolvedOperation<F>]> {
+        self.tasks.get(position).map(|task| &**task)
+    }
+
+    /// The call of `node`, if it has one.
+    fn call_of(&self, node: NodeKey) -> Option<&ResolvedCall<F>> {
+        let at = self
+            .calls
+            .binary_search_by_key(&node, |site| site.key)
+            .ok()?;
+        let site = self.calls.get(at)?;
+        match self.tasks.get(site.task)?.get(site.operation)? {
+            ResolvedOperation::Call(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    /// Copies into each event port's rate window the frames the same port of `old` kept. A node
+    /// `old` did not have, by its state and not its key, is left with empty rates.
+    ///
+    /// Runs on the audio thread at adoption: it allocates nothing, and its work is bounded by the
+    /// calls and ports of the two instances.
+    pub(super) fn carry_rates_from(&self, old: &Self) {
+        for site in &*self.calls {
+            let (Some(new), Some(previous)) = (self.call_of(site.key), old.call_of(site.key))
+            else {
+                continue;
+            };
+            if !Arc::ptr_eq(&new.node, &previous.node) {
+                continue;
+            }
+            let mut state = new.state.lock();
+            let before = previous.state.lock();
+            for (port, kept) in state.ports.iter_mut().zip(before.ports.iter()) {
+                port.limiter_mut().copy_from(kept.limiter());
+            }
+        }
+    }
 }
 
 /// Builds the operations of the tasks, with every value, line and node state they touch resolved.
@@ -247,30 +290,34 @@ impl<F: Float> OperationBuilder<'_, F> {
             key: call.node,
             node: Arc::clone(expect_verified(self.nodes.get(&call.node))),
             arrival: expect_verified(self.plan.arrival(call.node)),
-            audio_inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
-            audio_outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),
-            audio_in_place: audio
-                .in_place
-                .iter()
-                .map(|tie| InPlace {
-                    input: values.audio(tie.input),
-                    output: values.audio(tie.output),
-                })
-                .collect(),
-            event_inputs: events
-                .inputs
-                .iter()
-                .map(|&i| values.event_read(i))
-                .collect(),
-            event_outputs: events.outputs.iter().map(|&o| values.event(o)).collect(),
-            event_in_place: events
-                .in_place
-                .iter()
-                .map(|tie| InPlace {
-                    input: values.event(tie.input),
-                    output: values.event(tie.output),
-                })
-                .collect(),
+            audio: ResolvedPorts {
+                inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
+                outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),
+                in_place: audio
+                    .in_place
+                    .iter()
+                    .map(|tie| InPlace {
+                        input: values.audio(tie.input),
+                        output: values.audio(tie.output),
+                    })
+                    .collect(),
+            },
+            events: ResolvedPorts {
+                inputs: events
+                    .inputs
+                    .iter()
+                    .map(|&i| values.event_read(i))
+                    .collect(),
+                outputs: events.outputs.iter().map(|&o| values.event(o)).collect(),
+                in_place: events
+                    .in_place
+                    .iter()
+                    .map(|tie| InPlace {
+                        input: values.event(tie.input),
+                        output: values.event(tie.output),
+                    })
+                    .collect(),
+            },
             state: ExclusiveCell::new(CallState {
                 ports: expect_verified(self.port_states.remove(&call.node)),
                 refused_reported: 0,
