@@ -2,7 +2,7 @@
 
 <a id="s4-6"></a>
 
-<a id="r40"></a>**R40.** `prepare` shall build the node's DSP for the given `RenderConfig` and return, together, the Declaration and the
+<a id="r40"></a>**R40.** `prepare` shall build the node's DSP for the `RenderConfig` of the `PrepareContext` it is given and return, together, the Declaration and the
 processor. It may allocate, lock and fail and is never called from the audio thread. A node has one `prepare` per
 processor.
 

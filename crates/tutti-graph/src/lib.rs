@@ -35,7 +35,7 @@
 //! ```
 //! use std::f32::consts::TAU;
 //! use tutti_graph::{
-//!     AudioOutput, ChannelMap, Declaration, Io, Node, PrepareError, Processor, RenderConfig,
+//!     AudioOutput, ChannelMap, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
 //! };
 //!
 //! /// A sine wave at the frequency it holds, in hertz.
@@ -50,11 +50,11 @@
 //! impl Node<f32> for Sine {
 //!     fn prepare(
 //!         &mut self,
-//!         config: &RenderConfig,
+//!         cx: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
 //!         let out = declaration.audio_output(ChannelMap::MONO);
-//!         let step = self.0 / config.sample_rate().get() as f32;
+//!         let step = self.0 / cx.config().sample_rate().get() as f32;
 //!         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //!     }
 //! }
@@ -70,6 +70,44 @@
 //! }
 //! ```
 //!
+//! A processor reads non-scalar state, such as a table, through an `arc_lend::Reader`, which
+//! `prepare` builds with [`PrepareContext::reader`]. That names the reader's cell, and
+//! [`Graph::reclaim`] then frees the cell's old values:
+//!
+//! ```
+//! use arc_lend::{Publisher, Reader};
+//! use tutti_graph::{
+//!     AudioOutput, ChannelMap, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+//! };
+//!
+//! /// The first value of a table the app publishes, on every frame.
+//! struct Level(Publisher<Vec<f32>>);
+//!
+//! struct LevelProcessor {
+//!     out: AudioOutput,
+//!     table: Reader<Vec<f32>>,
+//! }
+//!
+//! impl Node<f32> for Level {
+//!     fn prepare(
+//!         &mut self,
+//!         cx: &mut PrepareContext<'_>,
+//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//!         let mut declaration = Declaration::new();
+//!         let out = declaration.audio_output(ChannelMap::MONO);
+//!         let table = cx.reader(&self.0);
+//!         Ok((declaration, Box::new(LevelProcessor { out, table })))
+//!     }
+//! }
+//!
+//! impl Processor<f32> for LevelProcessor {
+//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//!         let level = self.table.lend().first().copied().unwrap_or(0.0);
+//!         io.audio_output(self.out).plane_mut(0).fill(level);
+//!     }
+//! }
+//! ```
+//!
 //! # Wiring, committing and rendering
 //!
 //! A node is added under a [`NodeKey`] the app chooses, and wired by its ports. Wires into one input
@@ -77,14 +115,14 @@
 //!
 //! ```
 //! # use std::f32::consts::TAU;
-//! # use tutti_graph::{AudioOutput, Declaration, Io, Node, PrepareError, Processor, RenderConfig};
+//! # use tutti_graph::{AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor};
 //! # struct Sine(f32);
 //! # struct SineProcessor { out: AudioOutput, phase: f32, step: f32 }
 //! # impl Node<f32> for Sine {
-//! #     fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//! #     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //! #         let mut declaration = Declaration::new();
 //! #         let out = declaration.audio_output(ChannelMap::MONO);
-//! #         let step = self.0 / config.sample_rate().get() as f32;
+//! #         let step = self.0 / cx.config().sample_rate().get() as f32;
 //! #         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
 //! #     }
 //! # }
@@ -139,7 +177,7 @@
 //! ```
 //! use tutti_graph::{
 //!     ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph, Io, MaxBlock, Node,
-//!     NodeKey, Port, PrepareError, Processor, RenderConfig, Samples, Ump, Wire,
+//!     NodeKey, Port, PrepareContext, PrepareError, Processor, Samples, Ump, Wire,
 //! };
 //!
 //! /// A note on at the start of every block.
@@ -148,7 +186,7 @@
 //! impl Node<f32> for Notes {
 //!     fn prepare(
 //!         &mut self,
-//!         _: &RenderConfig,
+//!         _: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
 //!         let out = declaration.event_output(FixedRate::new(1).unwrap());
@@ -171,7 +209,7 @@
 //! impl Node<f32> for Clicks {
 //!     fn prepare(
 //!         &mut self,
-//!         _: &RenderConfig,
+//!         _: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
 //!         let input = declaration.event_input();
@@ -235,7 +273,7 @@
 //! `Vec` does, under an optional limit ([`GraphBuilder::memory_limit`]); a commit whose plan does not
 //! fit is refused by name and the running plan stays. The renderer never frees: it gives back what
 //! it replaced, and [`Graph::reclaim`] frees it, with the old values of the `arc_lend` cells the
-//! nodes named ([`Node::collect`]).
+//! nodes read through ([`PrepareContext::reader`]).
 #![forbid(unsafe_code)]
 
 mod builder;
@@ -254,10 +292,10 @@ pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
-    Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs, Cells,
+    Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
-    Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate, RelativeRate, RenderConfig,
-    RenderMode, RingTooLarge,
+    Io, Node, OutputFrame, OutputRate, PrepareContext, PrepareError, Processor, Rate, RelativeRate,
+    RenderConfig, RenderMode, RingTooLarge,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

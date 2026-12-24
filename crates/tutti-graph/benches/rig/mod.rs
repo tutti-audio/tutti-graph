@@ -6,8 +6,8 @@ use std::time::Duration;
 use tutti_graph::Latency;
 use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph,
-    Io, LogDrain, MaxBlock, Node, NodeKey, Port, PrepareError, Processor, RelativeRate,
-    RenderConfig, Renderer, Samples, Timed, Ump, Wire,
+    Io, LogDrain, MaxBlock, Node, NodeKey, Port, PrepareContext, PrepareError, Processor,
+    RelativeRate, Renderer, Samples, Timed, Ump, Wire,
 };
 
 /// The workers each bench measures.
@@ -50,7 +50,7 @@ struct ConstantProcessor(f32, AudioOutput);
 impl Node<f32> for Constant {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -79,7 +79,7 @@ struct GatedProcessor {
 impl Node<f32> for Gated {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -121,7 +121,7 @@ struct GainProcessor {
 impl Node<f32> for Gain {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.set_latency(latency(self.latency));
@@ -152,7 +152,7 @@ struct EventSourceProcessor<const N: u32>(EventOutput);
 impl<const N: u32> Node<f32> for EventsPerBlock<N> {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.event_output(FixedRate::new(N).unwrap());
@@ -188,7 +188,7 @@ struct RelayProcessor {
 impl Node<f32> for Relay {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.set_latency(latency(self.latency));

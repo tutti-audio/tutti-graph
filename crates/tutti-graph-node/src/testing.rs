@@ -54,8 +54,9 @@ use crate::MAX_PORTS_PER_KIND;
 use crate::{
     AudioInPlace, AudioInput, AudioOutput, Declaration, DeclarationError, EventInPlace, EventInput,
     EventOutput, EventPortState, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
-    PrepareError, Processor, Rate, RateLimiter, RenderConfig,
+    PrepareContext, PrepareError, Processor, Rate, RateLimiter, RenderConfig,
 };
+use arc_lend::Collector;
 use arrayvec::ArrayVec;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::{Events, EventsMut, Timed};
@@ -280,14 +281,17 @@ impl<F: Float> NodeRig<F> {
         })
     }
 
-    /// A rig over what `node` prepares for `config`.
+    /// A rig over what `node` prepares for `config`. The rig reclaims no cell the node names: an
+    /// old value of one is freed by the cell's next publish.
     ///
     /// # Errors
     ///
     /// The node's [`PrepareError`], which is [`PrepareError::Declaration`] when its declaration
     /// fails [`Declaration::check`].
     pub fn prepare(node: &mut impl Node<F>, config: RenderConfig) -> Result<Self, PrepareError> {
-        let (declaration, processor) = node.prepare(&config)?;
+        let mut collector = Collector::new();
+        let mut cx = PrepareContext::new(&config, &mut collector);
+        let (declaration, processor) = node.prepare(&mut cx)?;
         Ok(Self::new(declaration, processor, config)?)
     }
 

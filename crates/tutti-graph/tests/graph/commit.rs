@@ -3,14 +3,24 @@
 use crate::rig::{
     BLOCK, PremadeNode, add_constant, add_speaker, config, declaration_with_latency, graph, render,
 };
+use arc_lend::Collector;
 use tutti_graph::GraphParts;
 use tutti_graph::Samples;
 use tutti_graph::{
-    AddError, ChannelMap, CommitError, EditError, Graph, Node, NodeKey, PrepareError,
+    AddError, ChannelMap, CommitError, EditError, Graph, Node, NodeKey, PrepareContext,
+    PrepareError,
 };
 use tutti_graph::{CompileError, FixedRate, Port, RelativeRate, Wire};
-use tutti_graph::{Declaration, DeclarationError};
+use tutti_graph::{Declaration, DeclarationError, Processor};
 use tutti_graph_node::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
+
+/// Prepares a node the graph gave back, as the graph prepares one.
+fn prepare(
+    node: &mut Box<dyn Node<f32>>,
+) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    let (config, mut collector) = (config(), Collector::new());
+    node.prepare(&mut PrepareContext::new(&config, &mut collector))
+}
 
 #[test]
 fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_from_then() {
@@ -80,7 +90,7 @@ fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
         panic!("a taken key is refused by name: {taken:?}");
     };
     assert_eq!(key, NodeKey::new(1));
-    assert!(node.prepare(&config()).is_ok());
+    assert!(prepare(&mut node).is_ok());
 
     // A node that fails, then one that panics, in `prepare`.
     let failed = graph.add(NodeKey::new(2), node);
@@ -92,7 +102,7 @@ fn a_node_the_graph_refuses_comes_back_and_the_graph_is_unchanged() {
     impl Node<f32> for Panics {
         fn prepare(
             &mut self,
-            _: &tutti_graph::RenderConfig,
+            _: &mut PrepareContext<'_>,
         ) -> Result<
             (
                 tutti_graph::Declaration,
@@ -135,7 +145,7 @@ fn a_declaration_that_fails_its_check_is_refused_by_name_and_the_node_comes_back
         "{error:?}"
     );
     // The node's processor was made and is dropped unrun: the node, prepared once, is spent.
-    assert!(node.prepare(&config()).is_err());
+    assert!(prepare(&mut node).is_err());
 
     // A relative rate that names a port the node lacks.
     let mut lacking = declaration_with_latency(0);

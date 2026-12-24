@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use tutti_graph::port::{EventSink, EventSource};
 use tutti_graph::topology::Lifetimes;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, EventInput, Graph, Io, Node, Port, PrepareError,
-    Processor, Rate, RenderConfig, Renderer, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, EventInput, Graph, Io, Node, Port, PrepareContext,
+    PrepareError, Processor, Rate, Renderer, Samples, Wire,
 };
 
 fn render_blocks(renderer: &mut Renderer<f64>, plan: &[usize]) {
@@ -55,7 +55,7 @@ struct SinkProcessor {
 impl Node<f64> for Sink {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.audio_input(ChannelMap::MONO);

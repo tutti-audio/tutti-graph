@@ -12,8 +12,8 @@ use crate::rig::{
 };
 use std::collections::BTreeMap;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, Graph, Io, LogDrain, Node, Port, PrepareError, Processor,
-    RenderConfig, RenderMode, Renderer, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, Graph, Io, LogDrain, Node, Port, PrepareContext,
+    PrepareError, Processor, RenderConfig, RenderMode, Renderer, Samples, Wire,
 };
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Alignment, Arrival, OutputFrame};
@@ -325,7 +325,7 @@ struct BoxedNode(Box<dyn Node<f64>>);
 impl Node<f64> for BoxedNode {
     fn prepare(
         &mut self,
-        config: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<
         (
             tutti_graph::Declaration,
@@ -333,7 +333,7 @@ impl Node<f64> for BoxedNode {
         ),
         tutti_graph::PrepareError,
     > {
-        self.0.prepare(config)
+        self.0.prepare(cx)
     }
 }
 
@@ -661,7 +661,7 @@ struct GateAndPitchProcessor {
 impl Node<f64> for GateAndPitch {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let gate = declaration.audio_output(ChannelMap::MONO);

@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::{AllocError, Memory};
 use tutti_graph_node::{
-    Alignment, AudioInput, Cells, Declaration, Node, PrepareError, RenderConfig,
+    Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
 };
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
@@ -89,18 +89,18 @@ impl<F: Float> Graph<F> {
     /// Prepares `node` for the graph's configuration and adds it under `key`, and returns its
     /// declaration, from which the caller reads its ports.
     ///
-    /// `prepare` runs on the calling thread, under a guard: a panic in it is caught. The graph then
-    /// checks the declaration ([`Declaration::check`]) and drops the processor of one that fails.
-    /// Of one that passes, it takes the cells the node names ([`Node::collect`], under the same
-    /// kind of guard), for [`reclaim`](Self::reclaim).
+    /// `prepare` runs on the calling thread, under a guard: a panic in it is caught. The cell of each
+    /// reader the node builds in it ([`PrepareContext::reader`]) is named for
+    /// [`reclaim`](Self::reclaim). The graph then checks the declaration ([`Declaration::check`]) and drops the processor of one
+    /// that fails.
     ///
     /// # Errors
     ///
-    /// [`AddError::Prepare`] when `prepare` fails or panics, `collect` panics
-    /// ([`PrepareError::Panicked`]) or the declaration fails its check
-    /// ([`PrepareError::Declaration`]), and [`AddError::Edit`] with
+    /// [`AddError::Prepare`] when `prepare` fails or panics ([`PrepareError::Panicked`]) or the
+    /// declaration fails its check ([`PrepareError::Declaration`]), and [`AddError::Edit`] with
     /// [`EditError::DuplicateNode`] when `key` is taken. Each gives `node` back; the graph is
-    /// unchanged.
+    /// unchanged. A cell the node named before the
+    /// refusal stays named, through a weak handle.
     pub fn add<N: Node<F> + 'static>(
         &mut self,
         key: NodeKey,
@@ -111,7 +111,9 @@ impl<F: Float> Graph<F> {
             return Err(AddError::Edit(EditError::DuplicateNode(key), node));
         }
         let config = *self.link.config();
-        let (declaration, processor) = match Fuse::new().run(|| node.prepare(&config)) {
+        let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let mut cx = PrepareContext::new(&config, cells);
+        let (declaration, processor) = match Fuse::new().run(|| node.prepare(&mut cx)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
             Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {
@@ -120,13 +122,6 @@ impl<F: Float> Graph<F> {
         };
         if let Err(error) = declaration.check() {
             return Err(AddError::Prepare(error.into(), node));
-        }
-        let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if !matches!(
-            Fuse::new().run(|| node.collect(&mut Cells::new(cells))),
-            Fused::Ran(())
-        ) {
-            return Err(AddError::Prepare(PrepareError::Panicked, node));
         }
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
@@ -233,8 +228,8 @@ impl<F: Float> Graph<F> {
     ///
     /// 1. It takes back and frees the instances the renderer replaced. The last instance to run a
     ///    removed node drops its processor here, and with it the processor's readers.
-    /// 2. It reclaims each cell a node named ([`Node::collect`]), so a value only such a reader
-    ///    kept is freed by this call. A cell whose every handle is dropped is forgotten.
+    /// 2. It reclaims each cell a node named ([`PrepareContext::reader`]), so a value only such a
+    ///    reader kept is freed by this call. A cell whose every handle is dropped is forgotten.
     /// 3. It frees the delay lines nothing reads any more.
     /// 4. It shrinks the memory to its capacity.
     ///

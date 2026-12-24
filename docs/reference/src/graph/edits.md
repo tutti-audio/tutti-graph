@@ -10,9 +10,8 @@
 | `connect(wire)` | `Result<(), EditError>` | `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire`, `Cycle` |
 | `disconnect(wire)` | `Result<bool, EditError>` | `UnknownNode`, `UnknownPort` |
 
-A refused call changes nothing. `add` refuses a key already taken before it prepares the node, then runs `prepare` under a fuse
-takes the cells the node names (`Node::collect`,
-[R17](../requirements/nodes-wires.md#r17)) under a fuse, and then `Topology::add_node`. `connect` raises `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire` and `Cycle` in
+A refused call changes nothing. `add` refuses a key already taken before it prepares the node, then runs `prepare` under a fuse,
+in which the node builds its readers, naming their cells ([R17](../requirements/nodes-wires.md#r17)), and then `Topology::add_node`. `connect` raises `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire` and `Cycle` in
 that order; the first that fails is the error. Sends and frees: `commit() -> Result<Generation, CommitError>`, `rebalance() ->
 Result<Generation, CommitError>`, `reclaim()` and `reserve(bytes)` (D78, D77). Reads: `topology()`, `node_metrics(key) ->
 Option<&NodeMetrics>`, `output_latency()` (the alignment of the plan last committed, D78), `is_running(generation)` ([D78](commit.md#d78))

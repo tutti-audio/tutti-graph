@@ -2,7 +2,7 @@
 
 use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Io,
-    Latency, Node, PrepareError, Processor, RelativeRate, RenderConfig, Samples, Timed, Ump,
+    Latency, Node, PrepareContext, PrepareError, Processor, RelativeRate, Samples, Timed, Ump,
 };
 
 /// Source: `scale * (n + 1)` where `n` counts frames rendered by this processor (state).
@@ -15,7 +15,7 @@ struct CounterProcessor {
 impl Node<f64> for Counter {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -46,7 +46,7 @@ struct FrameStampProcessor(AudioOutput);
 impl Node<f64> for FrameStamp {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -74,7 +74,7 @@ struct GainProcessor {
 impl Node<f64> for Gain {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.audio_input(ChannelMap::MONO);
@@ -110,7 +110,7 @@ struct LatencyProcessor {
 impl Node<f64> for LatencyDelay {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.set_latency(Latency::new(Samples::new(self.0)).unwrap());
@@ -151,7 +151,7 @@ struct PanicProcessor {
 impl Node<f64> for PanicAt {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.audio_input(ChannelMap::MONO);
@@ -195,7 +195,7 @@ struct EventSourceProcessor {
 impl Node<f64> for OncePerBlockSource {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.event_output(FixedRate::new(8).unwrap());
@@ -233,7 +233,7 @@ struct EventLatencyProcessor {
 impl Node<f64> for EventLatency {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.set_latency(Latency::new(Samples::new(self.0)).unwrap());
@@ -286,7 +286,7 @@ struct EventToAudioProcessor {
 impl Node<f64> for EventToAudio {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -334,7 +334,7 @@ struct MeetingProcessor(Threads, AudioOutput);
 impl Node<f64> for Meeting {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.audio_output(ChannelMap::MONO);
@@ -370,7 +370,7 @@ struct SloppyProcessor {
 impl Node<f64> for Sloppy {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -425,7 +425,7 @@ struct GatedProcessor {
 impl Node<f64> for Gated {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -469,7 +469,7 @@ struct NegativeZeroProcessor(AudioOutput);
 impl Node<f64> for NegativeZero {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -489,7 +489,7 @@ struct AlwaysSilentProcessor(AudioOutput, Calls);
 impl Node<f64> for AlwaysSilent {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -515,7 +515,7 @@ struct CountedSourceProcessor(f64, Calls, AudioOutput);
 impl Node<f64> for CountedSource {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -560,7 +560,7 @@ struct IdleGainProcessor {
 impl Node<f64> for IdleGain {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.audio_input(ChannelMap::MONO);
@@ -627,7 +627,7 @@ struct IdlePoleProcessor {
 impl Node<f64> for IdlePole {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.audio_input(ChannelMap::MONO);
@@ -690,7 +690,7 @@ struct IdleDelayEffectProcessor {
 impl Node<f64> for IdleDelayEffect {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.audio_input(ChannelMap::MONO);
@@ -758,7 +758,7 @@ pub(crate) const RAMP: u64 = 64;
 impl Node<f64> for IdleSynth {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -836,7 +836,7 @@ struct EventAtProcessor {
 impl Node<f64> for PatternedEventSource {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.event_output(FixedRate::new(8).unwrap());
@@ -877,7 +877,7 @@ struct InPlaceGainProcessor {
 impl Node<f64> for InPlaceGain {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let port = declaration.audio_in_place(ChannelMap::MONO);
@@ -909,7 +909,7 @@ struct IdleInPlaceGainProcessor {
 impl Node<f64> for IdleInPlaceGain {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let port = declaration.audio_in_place(ChannelMap::MONO);
@@ -946,7 +946,7 @@ struct TransposeProcessor {
 impl Node<f64> for Transpose {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let port = declaration.event_in_place(FixedRate::new(0).unwrap());
@@ -978,7 +978,7 @@ struct KeepFromProcessor {
 impl Node<f64> for KeepNotesFrom {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let port = declaration.event_in_place(FixedRate::new(0).unwrap());
@@ -1010,7 +1010,7 @@ struct EventListProcessor {
 impl Node<f64> for EventList {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.event_output(FixedRate::new(8).unwrap());
@@ -1048,7 +1048,7 @@ struct BurstProcessor {
 impl Node<f64> for Burst {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.event_output(FixedRate::new(self.0 as u32).unwrap());
@@ -1091,7 +1091,7 @@ struct ChordProcessor {
 impl Node<f64> for Chord {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -1144,7 +1144,7 @@ struct MergeProcessor {
 impl Node<f64> for Merge {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let first = declaration.event_input();
@@ -1192,7 +1192,7 @@ struct AdderProcessor;
 impl Node<f64> for Adder {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.event_in_place(FixedRate::new(self.0).unwrap());
@@ -1213,7 +1213,7 @@ struct GreedyProcessor {
 impl Node<f64> for Greedy {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -1255,7 +1255,7 @@ struct OveraddProcessor(tutti_graph::EventInPlace);
 impl Node<f64> for Overadd {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let port = declaration.event_in_place(FixedRate::new(1).unwrap());
@@ -1292,7 +1292,7 @@ struct RecorderProcessor {
 impl Node<f64> for Recorder {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -1328,7 +1328,7 @@ struct RenderedRecorderProcessor {
 impl Node<f64> for RenderedRecorder {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let input = declaration.event_input();
@@ -1360,7 +1360,7 @@ struct NarrowProcessor;
 impl Node<f64> for PassThroughPort {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         declaration.event_in_place(FixedRate::new(0).unwrap());
@@ -1377,7 +1377,7 @@ struct PairProcessor(AudioOutput);
 impl Node<f64> for StereoSource {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::STEREO);
@@ -1405,7 +1405,7 @@ struct EveryTwentiethProcessor(EventOutput);
 impl Node<f64> for EveryTwentieth {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let output = declaration.event_output(FixedRate::new(8).unwrap());
@@ -1469,7 +1469,7 @@ struct RateSourceProcessor {
 impl Node<f64> for RateSource {
     fn prepare(
         &mut self,
-        config: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.event_output(FixedRate::new(self.kappa as u32).unwrap());
@@ -1477,7 +1477,7 @@ impl Node<f64> for RateSource {
             declaration,
             Box::new(RateSourceProcessor {
                 kappa: self.kappa,
-                max_block: config.max_block().get(),
+                max_block: cx.config().max_block().get(),
                 pattern: self.pattern,
                 frame: 0,
                 out,
@@ -1517,7 +1517,7 @@ struct BurstsProcessor {
 impl Node<f64> for StartBursts {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.event_output(FixedRate::new(self.kappa as u32).unwrap());

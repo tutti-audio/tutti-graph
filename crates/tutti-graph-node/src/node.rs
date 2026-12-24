@@ -1,6 +1,6 @@
 //! [`Node`] and [`Processor`], the two halves of a node, and what builds them.
 
-use crate::cells::Cells;
+use crate::context::PrepareContext;
 use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
 use crate::io::Io;
 use std::error::Error;
@@ -14,10 +14,19 @@ use tutti_units::{SampleRate, Samples};
 /// implements this trait and nothing else of the graph's: its ports are data in the declaration,
 /// because a plugin's ports are known only at run time.
 pub trait Node<F: Float>: Send {
-    /// Builds the node's DSP for `config` and returns its declaration and the processor that runs it.
+    /// Builds the node's DSP for the configuration of `cx` ([`PrepareContext::config`]) and returns
+    /// its declaration and the processor that runs it.
     ///
     /// It may allocate, lock and fail, and it is never called from the audio thread. A node has one
     /// `prepare` per processor: a new processor is a new `prepare`.
+    ///
+    /// A processor that reads non-scalar state through an `arc_lend::Reader` is given that reader
+    /// here, built with [`PrepareContext::reader`], which names the reader's cell, so that
+    /// `Graph::reclaim` of `tutti-graph` frees the cell's old values and the app ticks no collector
+    /// for it (R17 of the
+    /// [reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/nodes-wires.md#r17)).
+    /// A cell stays named although this call then fails or the node is refused. That keeps no cell
+    /// alive.
     ///
     /// # Errors
     ///
@@ -26,34 +35,17 @@ pub trait Node<F: Float>: Send {
     /// [`PrepareError::Declaration`] before it runs the processor.
     fn prepare(
         &mut self,
-        config: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
-
-    /// Names to `cells` each `arc_lend` cell the processor of the last [`prepare`](Self::prepare)
-    /// reads, so that `Graph::reclaim` of `tutti-graph` frees the cell's old values and the app
-    /// ticks no collector for it ([`Cells`]; R17 of the
-    /// [reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/nodes-wires.md#r17)).
-    ///
-    /// The graph calls it on the control side, after each `prepare` whose declaration it accepts,
-    /// under the guard `prepare` runs under. A node that reads no cell keeps the default, which
-    /// names none.
-    fn collect(&self, cells: &mut Cells<'_>) {
-        // No cell to name.
-        let _ = cells;
-    }
 }
 
 /// A boxed node is a node, so a node chosen at run time is added as any other.
 impl<F: Float, N: Node<F> + ?Sized> Node<F> for Box<N> {
     fn prepare(
         &mut self,
-        config: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
-        (**self).prepare(config)
-    }
-
-    fn collect(&self, cells: &mut Cells<'_>) {
-        (**self).collect(cells);
+        (**self).prepare(cx)
     }
 }
 

@@ -5,7 +5,7 @@ use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     AudioInput, Declaration, DeclarationError, FixedRate, Io, MAX_PORTS_PER_KIND, Node, OutputRate,
-    PortIndex, PortKind, PrepareError, Processor, RenderConfig, RenderMode, TooManyPorts,
+    PortIndex, PortKind, PrepareContext, PrepareError, Processor, RenderMode, TooManyPorts,
     WrongPortCount,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -136,7 +136,7 @@ impl<F: Float> Processor<F> for NeverRuns {
 impl<F: Float> Node<F> for Offers {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
         Ok((self.0.clone(), Box::new(NeverRuns)))
     }

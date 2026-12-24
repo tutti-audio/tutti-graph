@@ -5,8 +5,8 @@ use crate::nodes::{Gain, InPlaceGain, LatencyDelay};
 use crate::rig::{Bits, Rng, audio_wire, graph_f64, key};
 use std::hint::black_box;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, Port, PrepareError, Processor,
-    RenderConfig, Renderer, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, Port, PrepareContext, PrepareError,
+    Processor, Renderer, Samples, Wire,
 };
 
 const BLOCK: usize = 32;
@@ -17,7 +17,7 @@ struct FixedProcessor(f64, AudioOutput);
 impl Node<f64> for Fixed {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -37,7 +37,7 @@ struct TwoOutputsProcessor(f64, f64, AudioOutput, AudioOutput);
 impl Node<f64> for TwoOutputs {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let first = declaration.audio_output(ChannelMap::MONO);
@@ -80,7 +80,7 @@ impl PatternSource {
 impl Node<f64> for PatternSource {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);

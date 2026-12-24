@@ -17,7 +17,7 @@ a Declaration's lists are its only sources. The graph checks a Declaration when 
 so an index reaches a processor, and so an `Io`, only through a Declaration that passed the check; the index of a port past the bound is returned
 by the call that adds it and has no checked Declaration to be used with. It means only a position in the Declaration of the node that holds it ([R82](../requirements/node-contract.md#r82)).
 
-<a id="d50"></a>**D50 RenderConfig.** The one record every node's `prepare` and the renderer read ([R83](../requirements/node-contract.md#r83)): `sample_rate`, `max_block`
+<a id="d50"></a>**D50 RenderConfig.** The one record every node's `prepare` (through `PrepareContext::config`) and the renderer read ([R83](../requirements/node-contract.md#r83)): `sample_rate`, `max_block`
 and `mode`, read through getters of the same names. The `Graph` carries it; the `Topology` does not. Its fields are private;
 `RenderConfig::new(sample_rate, max_block, mode)` makes one from a `MaxBlock`, a largest block of 1 to `u32::MAX` frames, and
 `RenderConfig::default()` is 48 kHz, a largest block of 512 frames and `Realtime`; `Graph::builder()` takes the same settings. Its `max_block` is the one `μ`, read by the renderer and the `Graph` ([R100](../graph/memory-limit.md#r100)); no plan holds it.
@@ -38,9 +38,9 @@ The node interface, as signatures:
 
 ```text
 pub trait Node<F: Float>: Send {
-    fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
-    fn collect(&self, cells: &mut Cells) {}               // names the cells the processor reads (R17)
+    fn prepare(&mut self, cx: &mut PrepareContext) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
 }
+// PrepareContext: config() -> &RenderConfig; reader(&Publisher<T>) -> Reader<T>, which names the cell (R17)
 pub trait Processor<F: Float>: Send {
     fn process(&mut self, io: &mut Io<'_, '_, F>);       // writes every sample of every audio output (R79)
     fn wakes(&mut self) -> bool { false }                 // asked only before a skip (D70)

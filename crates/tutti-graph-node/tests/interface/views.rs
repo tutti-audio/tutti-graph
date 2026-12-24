@@ -6,8 +6,8 @@ use tutti_buffers::{ChannelCount, ChannelMap, Float};
 use tutti_graph_node::PortIndex;
 use tutti_graph_node::testing::{NodeRig, RunError};
 use tutti_graph_node::{
-    Alignment, Arrival, Declaration, Io, IoError, Node, OutputFrame, PrepareError, Processor,
-    RenderConfig, RenderMode,
+    Alignment, Arrival, Declaration, Io, IoError, Node, OutputFrame, PrepareContext, PrepareError,
+    Processor, RenderConfig, RenderMode,
 };
 use tutti_units::{Frame, Samples};
 
@@ -267,9 +267,9 @@ struct Counting {
 impl<F: Float> Node<F> for Counting {
     fn prepare(
         &mut self,
-        config: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
-        self.prepared.push(*config);
+        self.prepared.push(*cx.config());
         let mut declaration = Declaration::new();
         declaration.audio_output(ChannelMap::MONO);
         Ok((declaration, Box::new(Fill(Mode::Writes))))

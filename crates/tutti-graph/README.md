@@ -14,7 +14,7 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   on its way, and another before it is adopted is refused by name, its edits kept for the next.
 - **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
   [`Graph::reclaim`] frees it, with the delay lines nothing reads, the old values of the
-  `arc_lend` cells the nodes named (`Node::collect`) and the arenas past the memory capacity. An app calls it now and then, as once per frame.
+  `arc_lend` cells the nodes named in `prepare` and the arenas past the memory capacity. An app calls it now and then, as once per frame.
 - **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
   plan does not fit is refused by name and the running plan stays.
 - **An edit loses no event and delivers none twice.** A wire a commit disconnects, or whose length
@@ -32,7 +32,7 @@ audio thread and adopts it at the start of a block, without stopping the audio.
 
 ```rust
 use tutti_graph::{AudioOutput, ChannelMap, Declaration, Graph, Io, MaxBlock, Node, NodeKey, Port};
-use tutti_graph::{PrepareError, Processor, RenderConfig, Samples, Wire};
+use tutti_graph::{PrepareContext, PrepareError, Processor, Samples, Wire};
 
 /// A node that writes one value on every frame.
 struct Constant(f32);
@@ -42,7 +42,7 @@ struct ConstantProcessor(AudioOutput, f32);
 impl Node<f32> for Constant {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);

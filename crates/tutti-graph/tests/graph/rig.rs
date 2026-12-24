@@ -6,7 +6,7 @@ use tutti_graph::LogDrain;
 use tutti_graph::port::{AudioSink, AudioSource, EventSink, EventSource};
 use tutti_graph::{
     AudioInput, ChannelMap, Declaration, Float, Graph, Io, MaxBlock, Node, NodeKey, Port,
-    PrepareError, Processor, RenderConfig, RenderMode, Renderer, Wire,
+    PrepareContext, PrepareError, Processor, RenderConfig, RenderMode, Renderer, Wire,
 };
 use tutti_graph::{Latency, Samples};
 
@@ -67,7 +67,7 @@ impl PremadeNode {
 impl Node<f32> for PremadeNode {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         self.0
             .take()

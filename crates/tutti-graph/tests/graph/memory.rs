@@ -10,9 +10,11 @@ use std::sync::{Arc, Weak};
 use tutti_graph::GraphParts;
 use tutti_graph::port::{AudioSink, AudioSource};
 use tutti_graph::{
-    AddError, AllocError, AudioInput, AudioOutput, BuildError, Cells, ChannelMap, CommitError,
-    Declaration, Graph, Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer, Wire,
+    AddError, AllocError, AudioInput, AudioOutput, BuildError, ChannelMap, CommitError,
+    Declaration, Graph, Node, NodeKey, Port, PrepareContext, PrepareError, Processor, Renderer,
+    Wire,
 };
+use tutti_graph_node::MAX_PORTS_PER_KIND;
 
 /// Adds under `key` a mono node of `latency` frames that writes silence, and returns its input and its output.
 fn add_relay(
@@ -243,7 +245,7 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
 /// What a [`CellNode`]'s processor does with its reader at each call.
 type Read = fn(&mut Reader<u32>, &Publisher<u32>);
 
-/// A node of no port whose processor reads `cell` as `read` says, and which names the cell.
+/// A node of no port whose processor reads `cell` as `read` says.
 struct CellNode {
     cell: Publisher<u32>,
     read: Read,
@@ -252,19 +254,15 @@ struct CellNode {
 impl Node<f32> for CellNode {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        let (mut reader, cell, read) = (self.cell.reader(), self.cell.clone(), self.read);
+        let (mut reader, cell, read) = (cx.reader(&self.cell), self.cell.clone(), self.read);
         Ok((
             Declaration::new(),
             Box::new(FnProcessor(move |_: &mut tutti_graph::Io<'_, '_, f32>| {
                 read(&mut reader, &cell);
             })),
         ))
-    }
-
-    fn collect(&self, cells: &mut Cells<'_>) {
-        cells.add(&self.cell);
     }
 }
 
@@ -378,32 +376,72 @@ fn a_node_added_again_names_its_cell_once_and_a_dropped_cell_is_forgotten() {
     assert!(shown.contains("cells: Collector { cells: 1 }"), "{shown}");
 }
 
-/// A node that panics when asked for its cells.
-struct PanickingCells;
+/// A [`CellNode`] whose first `prepare` declares more outputs than a node may have, so the graph
+/// refuses it after it has named its cell.
+struct RefusedOnce {
+    node: CellNode,
+    prepared: u32,
+}
 
-impl Node<f32> for PanickingCells {
+impl Node<f32> for RefusedOnce {
     fn prepare(
         &mut self,
-        _: &RenderConfig,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-        Ok((
-            Declaration::new(),
-            Box::new(FnProcessor(|_: &mut tutti_graph::Io<'_, '_, f32>| {})),
-        ))
+        let (mut declaration, processor) = self.node.prepare(cx)?;
+        if self.prepared == 0 {
+            for _ in 0..=MAX_PORTS_PER_KIND {
+                declaration.audio_output(ChannelMap::MONO);
+            }
+        }
+        self.prepared += 1;
+        Ok((declaration, processor))
     }
+}
 
-    fn collect(&self, _: &mut Cells<'_>) {
-        panic!("no cells to give");
+#[test]
+fn a_node_refused_and_added_again_names_its_cell_once() {
+    let (mut graph, _renderer, _log) = graph();
+    let (cell, _first) = cell();
+    let node = RefusedOnce {
+        node: CellNode {
+            cell,
+            read: read_cached,
+        },
+        prepared: 0,
+    };
+    let Err(AddError::Prepare(PrepareError::Declaration(_), node)) =
+        graph.add(NodeKey::new(1), node)
+    else {
+        panic!("the first declaration has too many outputs");
+    };
+    graph.add(NodeKey::new(1), node).unwrap();
+    let shown = format!("{graph:?}");
+    assert!(shown.contains("cells: Collector { cells: 1 }"), "{shown}");
+}
+
+/// A node that builds its reader and then panics, still in `prepare`.
+struct PanickingAfterItsCell(Publisher<u32>);
+
+impl Node<f32> for PanickingAfterItsCell {
+    fn prepare(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let _reader = cx.reader(&self.0);
+        panic!("no processor to give");
     }
 }
 
 #[test]
 fn a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchanged() {
     let (mut graph, _renderer, _log) = graph();
-    let refused = graph.add(NodeKey::new(1), PanickingCells);
+    let before = graph.topology().clone();
+    let (cell, _first) = cell();
+    let refused = graph.add(NodeKey::new(1), PanickingAfterItsCell(cell));
     assert!(
         matches!(refused, Err(AddError::Prepare(PrepareError::Panicked, _))),
         "{refused:?}"
     );
-    assert!(graph.topology().declaration(NodeKey::new(1)).is_none());
+    assert_eq!(*graph.topology(), before);
 }

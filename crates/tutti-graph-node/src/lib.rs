@@ -20,7 +20,7 @@
 //!
 //! # Writing a node
 //!
-//! `prepare` builds the node's DSP for a [`RenderConfig`] and returns, together, its
+//! `prepare` builds the node's DSP for the [`RenderConfig`] of its [`PrepareContext`] and returns, together, its
 //! [`Declaration`] and its [`Processor`]. The declaration is the only copy of the node's shape: the
 //! graph reads the channel map of each audio port, the count of event inputs, the rate of each event
 //! output, the events each in-place event port may add and the latency from it, and from nothing
@@ -34,7 +34,7 @@
 //! use tutti_buffers::{ChannelMap, Float};
 //! use tutti_units::Real;
 //! use tutti_graph_node::{
-//!     Declaration, Io, Node, PrepareError, Processor, RenderConfig,
+//!     Declaration, Io, Node, PrepareContext, PrepareError, Processor,
 //! };
 //!
 //! struct Gain(f64);
@@ -46,7 +46,7 @@
 //! impl<F: Float> Node<F> for Gain {
 //!     fn prepare(
 //!         &mut self,
-//!         _config: &RenderConfig,
+//!         _: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
 //!         declaration.audio_input(ChannelMap::STEREO);
@@ -70,8 +70,56 @@
 //! }
 //! ```
 //!
-//! A node whose processor reads non-scalar state through an `arc_lend::Reader` names the reader's
-//! cell in [`Node::collect`], so the graph frees the cell's old values ([`Cells`]).
+//! A processor reads non-scalar state, such as a table, through an `arc_lend::Reader`, which
+//! `prepare` builds with [`PrepareContext::reader`]. That names the reader's cell, so the graph
+//! frees the cell's old values:
+//!
+//! ```
+//! use arc_lend::{Publisher, Reader};
+//! use tutti_buffers::ChannelMap;
+//! use tutti_graph_node::{
+//!     AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+//! };
+//!
+//! /// A wavetable oscillator at `hertz`, over a table the app publishes.
+//! struct Wavetable {
+//!     table: Publisher<Vec<f32>>,
+//!     hertz: f64,
+//! }
+//!
+//! struct WavetableProcessor {
+//!     out: AudioOutput,
+//!     table: Reader<Vec<f32>>,
+//!     /// Cycles, from 0 to 1.
+//!     phase: f64,
+//!     step: f64,
+//! }
+//!
+//! impl Node<f32> for Wavetable {
+//!     fn prepare(
+//!         &mut self,
+//!         cx: &mut PrepareContext<'_>,
+//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//!         let mut declaration = Declaration::new();
+//!         let out = declaration.audio_output(ChannelMap::MONO);
+//!         let step = self.hertz / cx.config().sample_rate().get();
+//!         let table = cx.reader(&self.table);
+//!         let processor = WavetableProcessor { out, table, phase: 0.0, step };
+//!         Ok((declaration, Box::new(processor)))
+//!     }
+//! }
+//!
+//! impl Processor<f32> for WavetableProcessor {
+//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//!         let table = self.table.lend();
+//!         for sample in io.audio_output(self.out).plane_mut(0) {
+//!             let index = (self.phase * table.len() as f64) as usize;
+//!             *sample = table.get(index).copied().unwrap_or(0.0);
+//!             self.phase = (self.phase + self.step).fract();
+//!         }
+//!     }
+//! }
+//! ```
 //!
 //! # What a processor never does
 //!
@@ -85,7 +133,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod cells;
+mod context;
 mod declaration;
 mod io;
 mod node;
@@ -97,7 +145,7 @@ mod rate_limiter;
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
-pub use cells::Cells;
+pub use context::PrepareContext;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports, TooManyPorts,
     WrongPortCount,
