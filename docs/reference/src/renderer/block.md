@@ -33,7 +33,8 @@ frame within the call and `view` a shared borrow of the output's buffer for that
   the ring's silent stretch.
 - `Delay` (events) emits the events of the line that fall due in this block, `s` frames after they were fed, in order. It emits only the events fed by the plans of its wire ([D80](../model/editing.md#d80)). Its value is as large as its line, so it drops none.
 - `Sum` (audio) is silent when every input is silent. Otherwise it is the left fold of [R12](../requirements/nodes-wires.md#r12) over its inputs with sound,
-  in `F`: the first is copied, then `+= x_i` for each later one, so NaN stays NaN and a sign of zero survives.
+  in `F`: the first is copied, then `+= x_i` for each later one, so NaN stays NaN and a sum of `-0.0` alone stays
+  `-0.0`. When an input is silent, `+0.0` is added to the result, so a `-0.0` becomes `+0.0`.
 - `Sum` (events) is a stable merge of the sources' events, the accumulator first on equal offsets.
 - `Copy` copies its source and carries its state.
 - `NodeCall` is skipped, its outputs silent, when the node reported idle, every audio input is silent, every event

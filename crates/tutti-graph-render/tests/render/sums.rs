@@ -64,7 +64,7 @@ fn wires_into_one_input_sum_and_the_node_reads_the_sum() {
 }
 
 #[test]
-fn a_silent_source_adds_nothing_so_a_negative_zero_stays_negative() {
+fn a_negative_zero_summed_with_a_silent_source_is_positive_zero() {
     let mut rig = Rig::new(0);
     let a = add_source(&mut rig, 1, false, |_| -0.0);
     let b = add_source(&mut rig, 2, true, |_| 3.0);
@@ -73,11 +73,7 @@ fn a_silent_source_adds_nothing_so_a_negative_zero_stays_negative() {
     rig.connect_audio(b, output);
     rig.commit();
     let seen = rig.render(BLOCK);
-    assert!(
-        seen[&NodeKey::new(9)][0]
-            .iter()
-            .all(|x| x.to_bits() == (-0.0f32).to_bits())
-    );
+    assert!(seen[&NodeKey::new(9)][0].iter().all(|x| x.to_bits() == 0));
 }
 
 #[test]

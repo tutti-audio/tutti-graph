@@ -54,10 +54,11 @@ maps. The graph never inserts a fold, a mix or a conversion; the app places a fo
 history of edits or the thread count: the wires of the port ordered by source port `(node key, port index)`. For audio
 the input is the left fold in `F` over the sound addends in that order, `y = (…(x_1 + x_2) + … + x_k)`, starting from the first
 sound addend, over one flat `Sum` however many sources ([D70](../model/boundary-types.md#d70)); every addend is added, a NaN addend gives NaN ([R53](../renderer/failure.md#r53)), a lone −0.0 or
-−0.0 added to −0.0 gives −0.0, and +0.0 with −0.0 in either order gives +0.0. For
+−0.0 added to −0.0 gives −0.0, and +0.0 with −0.0 in either order gives +0.0. A silent addend is left out of the fold, and a sum
+that leaves one out adds +0.0 to its result, so it sums as a node writing +0.0 would. For
 events the input is the merge of the sources' sorted event outputs, ties to the lower source ([R16](nodes-wires.md#r16)). A node never sums.
 
-*Test* (`tutti-graph`, `numeric.rs`): `a_hundred_sources_into_one_port_sum_as_one_left_fold_in_key_order_whatever_the_order_of_the_edits`; `the_ports_of_one_node_sum_in_the_order_of_their_indices_after_the_node_of_a_lower_key`; `a_sum_of_a_positive_and_a_negative_zero_is_positive_in_either_order`; `a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_frames_alone`; `a_sum_of_opposite_infinities_is_nan_and_of_one_infinity_and_a_finite_value_is_that_infinity`; (`tutti-graph`, `silence.rs`) `the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend_in_either_place`.
+*Test* (`tutti-graph`, `numeric.rs`): `a_hundred_sources_into_one_port_sum_as_one_left_fold_in_key_order_whatever_the_order_of_the_edits`; `the_ports_of_one_node_sum_in_the_order_of_their_indices_after_the_node_of_a_lower_key`; `a_sum_of_a_positive_and_a_negative_zero_is_positive_in_either_order`; `a_nan_addend_gives_nan_wherever_it_stands_in_the_sum_and_leaves_the_other_frames_alone`; `a_sum_of_opposite_infinities_is_nan_and_of_one_infinity_and_a_finite_value_is_that_infinity`; (`tutti-graph`, `silence.rs`) `a_silent_addend_sums_as_positive_zero_in_either_place`; `a_running_negative_zero_summed_with_a_skipped_node_is_positive_zero`.
 
 
 <a id="r13"></a>**R13.** The `Topology` shall hold structure only: the nodes with their Declarations, the outputs with their maps and the

@@ -75,7 +75,9 @@ plan and the verifier are unchanged, and the executor still takes every task.
   (V1 checks it). An `AudioInPlace` port whose input is silent is filled with zeros when its node runs.
 - **Transfer rules:**
   - **`Sum`.** Silent if every input is silent. Otherwise it is defined as the left fold, in its fixed order, of its
-    inputs with sound: the first is copied and the others are added. So a silent input never changes a sign of zero.
+    inputs with sound: the first is copied and the others are added. When it leaves a silent input out, `+0.0` is added
+    to the result: a `-0.0` becomes `+0.0` and every other value stays, so a silent input, from a skipped node say,
+    sums as one that wrote `+0.0`.
   - **`Copy` and ties.** These carry the state of their source.
   - **A delay.** Silent when its read window lies wholly in frames written silent. Each ring keeps the frame since
     which everything written has been silent. While that stretch is shorter than the ring, a silent block writes zeros;

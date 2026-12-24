@@ -376,14 +376,16 @@ impl<F: Float> Arenas<F> {
     }
 
     /// The sum of the sound inputs, folded in the order of `inputs`: the first is copied and each
-    /// later one added. A silent input is not added, as adding `+0.0` would turn `-0.0` into `+0.0`;
-    /// with no sound input the output is silent and unwritten.
+    /// later one added. A silent input is left out of the fold, and when one is, `+0.0` is added to
+    /// the result, so a `-0.0` becomes `+0.0` as adding the silent input's zeros would make it. With
+    /// no sound input the output is silent and unwritten.
     fn sum_audio(&self, inputs: &[AudioValue], output: &AudioValue, frames: Samples) {
         let any = inputs.iter().any(|input| !input.is_silent(&self.flags));
         output.set_silent(&self.flags, !any);
         if !any {
             return;
         }
+        let pad = inputs.iter().any(|input| input.is_silent(&self.flags));
         let mut samples = self.audio.borrow_mut(&output.region);
         let mut target = planes_mut(&mut samples, output.channels);
         let mut first = true;
@@ -391,7 +393,11 @@ impl<F: Float> Arenas<F> {
             let source = self.audio.borrow(&input.region);
             let source = planes(&source, input.channels);
             for (dst, src) in target.iter_mut().zip(source.iter()) {
-                if first {
+                if first && pad {
+                    for (d, s) in dst.iter_mut().zip(src).take(frames.get()) {
+                        *d = *s + F::ZERO;
+                    }
+                } else if first {
                     copy_frames(dst, src, frames);
                 } else {
                     for (d, s) in dst.iter_mut().zip(src).take(frames.get()) {

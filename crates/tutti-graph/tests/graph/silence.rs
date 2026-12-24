@@ -1,4 +1,4 @@
-//! Silence and idling: a marked output reads as zeros, a silent addend adds nothing, a node idle is skipped only when
+//! Silence and idling: a marked output reads as zeros, a silent addend sums as `+0.0`, a node idle is skipped only when
 //! its inputs are silent, and delays read the right frames across sound and silence.
 
 #[cfg(debug_assertions)]
@@ -81,7 +81,7 @@ fn gated(scale: f64, pattern: u64) -> Gated {
 }
 
 #[test]
-fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend_in_either_place() {
+fn a_silent_addend_sums_as_positive_zero_in_either_place() {
     // The silent source is the first input of the sum in one graph and the last in the other; the sound input is `-0.0`.
     for (silent_key, sound_key) in [(1, 2), (2, 1)] {
         let mut h = Harness::new(0, 32);
@@ -92,7 +92,7 @@ fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend
         h.wire(2, 10);
         h.commit();
         for _ in 0..3 {
-            assert_eq!(h.render(32)[&10], vec![NEG_ZERO; 32], "silent={silent_key}");
+            assert_eq!(h.render(32)[&10], vec![ZERO; 32], "silent={silent_key}");
         }
     }
     // Two sound `-0.0` inputs: the fold of `-0.0` and `-0.0` is `-0.0`.
@@ -104,6 +104,32 @@ fn the_sum_folds_only_its_sound_inputs_so_negative_zero_survives_a_silent_addend
     h.wire(2, 10);
     h.commit();
     assert_eq!(h.render(32)[&10], vec![NEG_ZERO; 32]);
+}
+
+#[test]
+fn a_running_negative_zero_summed_with_a_skipped_node_is_positive_zero() {
+    let calls = Calls::new();
+    let mut h = Harness::new(0, 32);
+    h.add(1, NegativeZero);
+    h.add(2, NegativeZero);
+    h.add(
+        3,
+        IdlePole {
+            a: 0.5,
+            b: 0.5,
+            reports_idle: true,
+            calls: calls.clone(),
+        },
+    );
+    h.add_output(10);
+    for from in [1, 2, 3] {
+        h.wire(from, 10);
+    }
+    h.commit();
+    for _ in 0..4 {
+        assert_eq!(h.render(32)[&10], vec![ZERO; 32]);
+    }
+    assert!(h.skipped() >= 2, "the idle node is skipped");
 }
 
 #[test]
