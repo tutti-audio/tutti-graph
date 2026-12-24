@@ -27,7 +27,7 @@ box that was passed; the processor `prepare` made is dropped on the control side
 instance built from it is adopted. A removal is immediate: the node and its wires leave the graph at the call, the next
 plan has no operation for them, and the processor returns to the control side in the replaced instance. The graph keeps
 no dying wire, no leaving node and no fade; the one thing of an old plan that runs after the new one has arrived is the
-last block of [R150](#r150).
+last block of [R150](#r150) and [R152](#r152).
 
 *Test* (`spec`): `remove_drops_the_node_and_its_wires_and_reopens_what_they_blocked`; `removing_an_output_removes_its_wires`;
 (`tutti-graph`): `an_edit_keeps_node_state_and_delay_contents_across_the_swap`.
@@ -75,3 +75,31 @@ only after that.
 `an_idle_node_is_still_ended`; `a_plan_sent_right_after_a_final_block_waits_for_the_one_before_to_render`;
 `a_final_block_is_the_same_on_one_thread_and_on_four`; `a_panic_in_the_final_call_silences_the_node_and_the_next_plan_renders`;
 (`plan`): `a_draft_sized_without_release_room_is_refused`; (`node`): `the_default_final_call_writes_silence_and_leaves_no_event`.
+
+<a id="r152"></a>**R152. A removed event wire's release.** When the plan a renderer is sent no longer has an event wire out of an
+event output, and keeps the wire's source node, which asked for a final call ([R150](#r150)), the renderer shall first
+render one block of the plan that has the wire, in which the node gets `process` as in any block, although it reported
+idle, and then `Processor::release(port, events)`, once for each such port; it shall adopt the new plan after that
+block. What the call writes into `events` shall reach each removed wire of the port and no other wire. A node removed
+in the same commit is ended and not asked to release; a wire that stays with another delay for latency is not removed.
+
+On a removed wire the events arrive after the source's events of that block, at one offset after the sink's own, and
+through the wire's delay: what leaves the delay after the block is queued, and every later plan delivers it while the
+wire drains, so it arrives after the events already on the line. A sink that reported idle is called for them. `events`
+takes the node's `releases` over all the call writes, is apart from the room of the port, and counts what it refuses in
+`NodeMetrics::refused_events`. A wire out of an in-place event port is not released.
+
+The release is for one wire, as MIDI requires of the sender of a note:
+
+- "The transmitter, however, must send a corresponding Note Off message for every Note On sent." (MIDI 1.0 Detailed
+  Specification 4.2.1, Additional Explanations and Application Notes, "Assignment of Note On/Off Commands"). MIDI 2.0
+  takes it over: "For fundamental functions of Note Off see the MIDI 1.0 Specification" (M2-104-UM 1.1.2, sections 7.3.1
+  and 7.4.1).
+- All Notes Off is no substitute: it "will turn off all voices controlled by the assigned Basic Channel", and "In no case
+  should they be used in lieu of Note-Off commands to turn off notes which have been previously turned on" (MIDI 1.0
+  Detailed Specification 4.2.1, "Mode Messages as All Notes Off Messages").
+- Active Sensing is the receiver's recovery from a lost link, not a sender's way to end a note: "If no messages are
+  received within this time period the receiver will assume the MIDI cable has been disconnected for some reason and
+  should turn off all voices and return to normal operation" (MIDI 1.0 Detailed Specification 4.2.1, "Active Sensing").
+
+*Test* (`tutti-graph`): `a_disconnected_wire_gets_the_release_after_the_blocks_own_events`; `a_wire_the_port_keeps_gets_no_release`; `another_source_into_the_same_input_keeps_its_notes`; `a_node_removed_with_its_wire_is_ended_once_and_not_asked_to_release`; `a_release_past_its_room_is_refused_and_counted`; `an_idle_node_still_releases_and_an_idle_sink_still_hears_it`; `a_release_reaches_an_in_place_event_port`; `a_release_over_a_delay_shorter_than_the_block_arrives_after_the_delayed_notes`; `a_release_over_a_delay_longer_than_the_block_arrives_after_the_delayed_notes`; `a_release_still_on_its_way_outlives_a_later_commit`; `a_node_that_asks_for_no_final_call_is_not_asked_to_release`; `a_panic_in_a_release_silences_the_node_and_the_next_plan_renders`; `a_release_is_the_same_on_one_thread_and_on_four`.

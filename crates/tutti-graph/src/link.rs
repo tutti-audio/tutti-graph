@@ -106,12 +106,16 @@ impl<F: Float> Link<F> {
     /// `store` and nothing else changes.
     pub(crate) fn send(
         &mut self,
-        instance: Instance<F>,
+        mut instance: Instance<F>,
         mut pending: PendingWires,
         store: &mut Store<F>,
     ) -> Result<(), CommitError> {
         // Read before the instance goes to the audio thread.
         pending.read_rates(instance.plan());
+        if let Err(error) = instance.set_releases(pending.releases()) {
+            store.free(instance);
+            return Err(CommitError::Build(error));
+        }
         let sent = Sent {
             generation: instance.generation(),
             alignment: instance.plan().alignment(),

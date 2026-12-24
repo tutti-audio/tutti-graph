@@ -17,6 +17,7 @@ mod instance;
 mod line;
 mod log;
 mod node;
+mod release;
 mod renderer;
 mod run;
 mod value;
@@ -25,6 +26,7 @@ pub use instance::{BuildError, Instance};
 pub use line::LineStorage;
 pub use log::LogDrain;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
+pub use release::{Release, ReleaseQueue, ReleaseSource};
 pub use renderer::{Control, Metrics, Renderer};
 
 // An instance is built on the control side and sent to the audio thread, and the metrics and the

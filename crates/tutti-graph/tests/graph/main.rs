@@ -21,6 +21,7 @@ mod nodes;
 mod numeric;
 mod random;
 mod rates;
+mod release;
 mod rest;
 mod rig;
 mod silence;

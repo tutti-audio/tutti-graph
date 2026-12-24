@@ -2,7 +2,8 @@
 //! in the graph.
 
 use std::collections::BTreeMap;
-use tutti_graph_node::{EventSink, EventSource, Rate};
+use tutti_graph_node::{EventOutput, EventSink, EventSource, FixedRate, Rate};
+use tutti_graph_render::{Release, ReleaseQueue, ReleaseSource};
 use tutti_graph_spec::{
     DrainingWire, Lifetimes, NodeKey, Plan, Port, Site, Timing, Topology, Wire,
 };
@@ -61,7 +62,7 @@ impl ConnectedWire {
 }
 
 /// A draining wire, with the frame from which none of its events can be in the graph.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct DrainingEntry {
     wire: DrainingWire,
     /// The add of its sink's node: once that node goes, so does the wire.
@@ -77,6 +78,8 @@ struct DrainingEntry {
     /// The frame from which no event of the wire, or made from one, is in a line or a window: 0
     /// until `adopted_at` is known.
     last_frame: u64,
+    /// The queue of the releases of a wire the node `from` kept, and their number.
+    release: Option<(ReleaseQueue, FixedRate)>,
 }
 
 /// The event wires of the plan last sent, and the draining wires.
@@ -100,6 +103,19 @@ pub(crate) struct PendingWires {
     lifetimes: Lifetimes,
     /// The wires as they are once the plan is sent, with no rate until it is read.
     next: WireHistory,
+    /// The removed wires whose sources release, in the last block of the plan being replaced.
+    released: Vec<ReleasedWire>,
+}
+
+/// An event wire the next plan removes while its source, which asked for a final call, stays.
+struct ReleasedWire {
+    from: Port<EventOutput>,
+    to: Port<EventSink>,
+    delay: Samples,
+    releases: FixedRate,
+    queue: ReleaseQueue,
+    /// The rate of the source's port in the plan being replaced.
+    rate: Rate,
 }
 
 impl PendingWires {
@@ -113,6 +129,48 @@ impl PendingWires {
         for wire in &mut self.next.connected {
             wire.rate = plan.event_rate(wire.from).unwrap_or(Rate::ZERO);
         }
+    }
+
+    /// The removed wires the next instance delivers releases of: those removed now, and those whose
+    /// queue still drains. Read after [`read_rates`](Self::read_rates).
+    pub(crate) fn releases(&self) -> Vec<Release> {
+        // The most events a sink's port holds in a block without releases, over the plan being
+        // replaced and the next: the rates of every wire into it.
+        let room = |sink: Port<EventSink>, releases: FixedRate| {
+            let connected = self.next.connected.iter().filter(|wire| wire.to == sink);
+            let draining = self.next.draining.iter().map(|entry| &entry.wire);
+            let draining = draining.filter(|wire| wire.sink() == sink);
+            let released = self.released.iter().filter(|wire| wire.to == sink);
+            connected
+                .map(|wire| wire.rate)
+                .chain(draining.map(DrainingWire::rate))
+                .chain(released.map(|wire| wire.rate))
+                .fold(Rate::from(releases), Rate::saturating_add)
+        };
+        let now = self.released.iter().map(|wire| Release {
+            sink: wire.to,
+            delay: wire.delay,
+            source: Some(ReleaseSource {
+                port: wire.from,
+                releases: wire.releases,
+            }),
+            queue: wire.queue.clone(),
+            room: room(wire.to, wire.releases),
+        });
+        let earlier = self.next.draining.iter().filter_map(|entry| {
+            let (queue, releases) = entry.release.as_ref()?;
+            let sink = entry.wire.sink();
+            // A wire removed now is already listed, with its source.
+            let listed = self.released.iter().any(|wire| wire.queue.is_same(queue));
+            (!listed).then(|| Release {
+                sink,
+                delay: entry.wire.length(),
+                source: None,
+                queue: queue.clone(),
+                room: room(sink, *releases),
+            })
+        });
+        now.chain(earlier).collect()
     }
 }
 
@@ -151,9 +209,11 @@ impl WireHistory {
             timing,
         };
         let mut draining = self.still_draining(&plan, frames, max_block);
-        let kept = self.drain_changed(&plan, last, generation, &mut draining);
+        let released = self.released(&plan);
+        let kept = self.drain_changed(&plan, last, generation, &released, &mut draining);
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
         PendingWires {
+            released,
             lifetimes,
             next: WireHistory {
                 connected,
@@ -168,6 +228,37 @@ impl WireHistory {
     ///
     /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
     /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever grows.
+    /// The wires `plan` removes from an event output whose node it keeps and which asked for a
+    /// final call.
+    fn released(&self, plan: &NextPlan) -> Vec<ReleasedWire> {
+        let removed = self.connected.iter().filter_map(|wire| {
+            let EventSource::Output(port) = wire.from.index else {
+                return None;
+            };
+            let source_stays = (plan.add_of)(wire.from.node) == Some(wire.add_numbers.source);
+            let wired = plan.topology.contains_wire(Wire::Event {
+                from: wire.from,
+                to: wire.to,
+            }) && (plan.add_of)(wire.to.node) == Some(wire.add_numbers.sink);
+            if !source_stays || wired {
+                return None;
+            }
+            let releases = plan.topology.declaration(wire.from.node)?.final_call()?;
+            (releases != FixedRate::ZERO).then(|| ReleasedWire {
+                from: Port {
+                    node: wire.from.node,
+                    index: port,
+                },
+                to: wire.to,
+                delay: wire.length,
+                releases,
+                queue: ReleaseQueue::new(releases),
+                rate: wire.rate,
+            })
+        });
+        removed.collect()
+    }
+
     fn still_draining(
         &self,
         plan: &NextPlan,
@@ -176,7 +267,7 @@ impl WireHistory {
     ) -> Vec<DrainingEntry> {
         let mut draining = Vec::new();
         for old in &self.draining {
-            let mut old = *old;
+            let mut old = old.clone();
             let node = old.wire.sink().node;
             if (plan.add_of)(node) != Some(old.sink) {
                 continue;
@@ -209,6 +300,7 @@ impl WireHistory {
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
+        released: &[ReleasedWire],
         draining: &mut Vec<DrainingEntry>,
     ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
         let mut kept = BTreeMap::new();
@@ -218,7 +310,16 @@ impl WireHistory {
                     kept.insert((wire.from, wire.to), wire.since);
                 }
                 WireFate::Drain => {
-                    draining.push(self.start_draining(wire, plan, last, generation));
+                    let mut entry = self.start_draining(wire, plan, last, generation);
+                    entry.release = released
+                        .iter()
+                        .find(|released| {
+                            released.from.node == wire.from.node
+                                && wire.from.index == EventSource::Output(released.from.index)
+                                && released.to == wire.to
+                        })
+                        .map(|released| (released.queue.clone(), released.releases));
+                    draining.push(entry);
                 }
                 WireFate::Drop => {}
             }
@@ -251,6 +352,7 @@ impl WireHistory {
             adopted_at: None,
             downstream_frames: before.max(plan.downstream_frames_of(node)),
             last_frame: 0,
+            release: None,
         }
     }
 

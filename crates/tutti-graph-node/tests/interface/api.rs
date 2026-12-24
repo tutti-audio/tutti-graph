@@ -117,7 +117,7 @@ fn io_has_no_loss_counter_and_no_log() {
 }
 
 #[test]
-fn the_processor_trait_has_process_and_a_defaulted_end_and_wakes() {
+fn the_processor_trait_has_process_and_defaulted_end_release_and_wakes() {
     let start = NODE.find("pub trait Processor<F: Float>: Send {").unwrap();
     let body = &NODE[start..];
     let body = &body[..body.find("\n}\n").unwrap()];
@@ -125,12 +125,13 @@ fn the_processor_trait_has_process_and_a_defaulted_end_and_wakes() {
         .lines()
         .filter(|l| l.trim_start().starts_with("fn "))
         .collect();
-    // `process` is the one method a node must write; `end` and `wakes` have bodies, so they are
-    // optional.
-    assert_eq!(methods.len(), 3, "{methods:?}");
+    // `process` is the one method a node must write; `end`, `release` and `wakes` have bodies, so
+    // they are optional.
+    assert_eq!(methods.len(), 4, "{methods:?}");
     assert!(methods[0].contains("fn process(&mut self, io: &mut Io<'_, '_, F>);"));
     assert!(methods[1].contains("fn end(&mut self, io: &mut Io<'_, '_, F>) {"));
-    assert!(methods[2].contains("fn wakes(&mut self) -> bool {"));
+    assert!(methods[2].contains("fn release(&mut self, port: EventOutput"));
+    assert!(methods[3].contains("fn wakes(&mut self) -> bool {"));
 }
 
 #[test]

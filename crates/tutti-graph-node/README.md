@@ -37,7 +37,7 @@ impl<F: Float> Processor<F> for ThruProcessor {
 }
 ```
 
-A node that is removed while something it started is still going, as a note with no note-off yet, asks for a final call with `Declaration::set_final_call(releases)`: `Processor::end` is then called once, in one last block over the wires as they were, with room for `releases` events on each event port on top of its rate.
+A node that is removed while something it started is still going, as a note with no note-off yet, asks for a final call with `Declaration::set_final_call(releases)`: `Processor::end` is then called once, in one last block over the wires as they were, with room for `releases` events on each event port on top of its rate. When only an event wire out of it is removed, `Processor::release` writes to that wire alone.
 
 A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.
 

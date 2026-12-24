@@ -138,6 +138,10 @@
 //! port on top of the port's rate. Events arrive; audio is best effort, since the block may be as
 //! short as one frame. Dropping the renderer or the graph makes no final call.
 //!
+//! The same node is asked when an event wire out of it is removed and it stays: [`Processor::release`]
+//! writes, after that block's `process`, what the removed wire's receiver needs, as a note-off for
+//! each of the node's notes it has sounding, and only that wire gets it.
+//!
 //! # What a processor never does
 //!
 //! `process` never allocates, locks, waits, calls `tracing`, `log` or a print macro, or keeps a

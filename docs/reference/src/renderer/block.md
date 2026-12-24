@@ -45,7 +45,8 @@ frame within the call and `view` a shared borrow of the output's buffer for that
   event output's count to 0, and fills a tied audio input with zeros if it is silent. It then builds `Io`, with the node's rate
   rings ([R139](../requirements/event-rates.md#r139)) and its participant's log slots ([R128](panics-logs.md#r128)), and calls `process` under the node's fuse between two reads of the
   clock. In the last block of a replaced plan, a node with a final call that the next plan does not call gets `end` in
-  place of `process`, whether or not it reported idle ([R150](../graph/edits.md#r150)). If the fuse is blown, the node's outputs are marked silent and the panic is logged ([R134](panics-logs.md#r134)). After the call the
+  place of `process`, whether or not it reported idle ([R150](../graph/edits.md#r150)), and a node with a removed event wire
+  gets `release` after `process` ([R152](../graph/edits.md#r152)). If the fuse is blown, the node's outputs are marked silent and the panic is logged ([R134](panics-logs.md#r134)). After the call the
   participant moves the node's log slots into its ring ([R129](panics-logs.md#r129)).
 
 A feeder then writes the value it produced into the ring or event line it feeds, or advances the ring's silence stamp

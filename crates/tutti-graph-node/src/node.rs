@@ -3,6 +3,8 @@
 use crate::context::PrepareContext;
 use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
 use crate::io::Io;
+use crate::port::EventOutput;
+use crate::rate_limiter::EventWriter;
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
 use tutti_units::{SampleRate, Samples};
@@ -82,6 +84,25 @@ pub trait Processor<F: Float>: Send {
     /// empties the in-place event ports.
     fn end(&mut self, io: &mut Io<'_, '_, F>) {
         io.release_nothing();
+    }
+
+    /// Releases what the node sent over an event wire a commit removes, while the node itself
+    /// stays: a note-off for each note that wire's receiver has sounding from this node. It is made
+    /// only for a node that asked for a
+    /// [final call](crate::Declaration::set_final_call), once for each event output a removed wire
+    /// leaves, in the last block of the plan that has the wire, after that block's
+    /// [`process`](Self::process).
+    ///
+    /// What it writes into `events` reaches the removed wires and no other: a wire the port keeps
+    /// gets none of it, and the node goes on as it was. On a removed wire it arrives after the
+    /// block's own events (an offset before the last of them is moved up to it), through the wire's
+    /// delay if it has one. `events` takes the releases of `set_final_call` in all, and counts what
+    /// it refuses past them. The same port may have a new wire from the next block on.
+    ///
+    /// A wire out of an in-place event port is not released. The default writes nothing. It keeps
+    /// the rules of `process`.
+    fn release(&mut self, port: EventOutput, events: &mut EventWriter<'_>) {
+        let _ = (port, events);
     }
 
     /// Whether something the node reads outside its ports is no longer what it last read, so it has

@@ -266,10 +266,12 @@ impl Declaration {
 
     /// Asks for a final call: when the node is removed, the renderer calls
     /// [`Processor::end`](crate::Processor::end) once, in a last block of the plan that still has the
-    /// node. The default is no final call.
+    /// node; and when an event wire out of one of its event outputs is removed while the node stays,
+    /// it calls [`Processor::release`](crate::Processor::release) in a last block of the plan that
+    /// still has the wire. The default is neither.
     ///
-    /// `releases` is the most events `end` pushes into each event output and in-place event port, on
-    /// top of the port's rate, so that a node that has used its whole rate can still release what it
+    /// `releases` is the most events `end` pushes into each event output and in-place event port, and
+    /// `release` into each event output, on top of the port's rate, so that a node that has used its whole rate can still release what it
     /// started. The graph sizes every value, line and downstream rate for the port's rate plus
     /// `releases`; [`process`](crate::Processor::process) is still kept to the rate alone. A node
     /// with no event port passes [`FixedRate::ZERO`].

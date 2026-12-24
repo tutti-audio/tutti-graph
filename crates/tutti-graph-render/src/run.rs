@@ -8,15 +8,17 @@
 use crate::instance::{Arenas, Instance};
 use crate::line::{AudioRing, EventList};
 use crate::node::{NodeHandle, NodeState};
+use crate::release::{Releases, Source, SourceBuffer};
 use crate::renderer::Counters;
 use crate::value::{AudioIn, AudioValue, EventIn, EventValue, Flags};
 use arrayvec::ArrayVec;
+use atomic_refcell::AtomicRefMut;
 use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
 use tutti_graph_node::{
-    Arrival, EventPortState, FixedRate, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews,
+    Arrival, EventPortState, FixedRate, Io, MAX_PORTS_PER_KIND, OutputFrame, PortIndex, PortViews,
 };
 use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
@@ -170,15 +172,27 @@ enum AudioBorrow<'a, F: Float + 'a> {
 }
 
 /// The slots of an event value, borrowed to read, and how many hold this block's events.
-struct EventsRead<'a> {
-    slots: Ref<'a, Timed<Ump>>,
-    len: usize,
+enum EventsRead<'a> {
+    /// A value of the plan.
+    Value {
+        slots: Ref<'a, Timed<Ump>>,
+        len: usize,
+    },
+    /// A sink's value with the releases of removed wires.
+    Released {
+        slots: AtomicRefMut<'a, Box<[Timed<Ump>]>>,
+        len: usize,
+    },
 }
 
 impl EventsRead<'_> {
     /// The events of the block, in order.
     fn as_slice(&self) -> &[Timed<Ump>] {
-        self.slots.get(..self.len).unwrap_or_default()
+        match self {
+            Self::Value { slots, len } => slots.get(..*len),
+            Self::Released { slots, len } => slots.get(..*len),
+        }
+        .unwrap_or_default()
     }
 }
 
@@ -314,7 +328,7 @@ impl<F: Float> Arenas<F> {
 
     /// The events `value` holds this block: its whole region is borrowed, and the filled slots read.
     fn read_events(&self, value: &EventValue) -> EventsRead<'_> {
-        EventsRead {
+        EventsRead::Value {
             slots: self.events.borrow(&value.slots),
             len: value.filled(&self.flags),
         }
@@ -661,9 +675,20 @@ impl<F: Float> Instance<F> {
                 .next
                 .is_some_and(|next| !next.operations.runs(call.key, &call.node))
         });
+        // The ports whose removed wires the node releases, after this block's call: those of the
+        // next instance, where it keeps the node.
+        let releasing = block
+            .next
+            .filter(|next| next.operations.runs(call.key, &call.node))
+            .map_or(&[][..], |next| next.releases.sources_of(call.key));
         // Whether this call is the check of an idle node, in place of its skip.
         let mut checking = false;
-        if ending.is_none() && node.idle && call.has_silent_inputs(&arenas.flags) {
+        if ending.is_none()
+            && releasing.is_empty()
+            && node.idle
+            && call.has_silent_inputs(&arenas.flags)
+            && !self.has_releases(call, block)
+        {
             let state = &mut *node;
             match state.fuse.run(|| state.processor.wakes()) {
                 Fused::Ran(true) => {}
@@ -699,6 +724,7 @@ impl<F: Float> Instance<F> {
         } = &mut *state;
         let ports = if checking { check_ports } else { ports };
         reset_event_ports(ports, call, &arenas.flags);
+        self.merge_releases(call, &mut borrowed, ports, block);
         if let Some(releases) = ending {
             // The instance is not called again, so nothing takes the releases back.
             for port in ports.iter_mut() {
@@ -756,6 +782,10 @@ impl<F: Float> Instance<F> {
             let gives_events = call.events.written().next().is_some();
             node.unchecked = sound || (cfg!(debug_assertions) && processed.idle && gives_events);
             publish_outputs(call, arenas, node, ports, processed, Some(elapsed));
+            // A node that releases is never skipped, so never checked in this block.
+            for source in releasing {
+                release(node, source, &borrowed, ports, block);
+            }
         }
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
@@ -831,6 +861,79 @@ impl<F: Float> Instance<F> {
         }
     }
 
+    /// Whether a release of a removed wire reaches an event sink of `call` in this block.
+    fn has_releases(&self, call: &ResolvedCall<F>, block: BlockContext<'_, F>) -> bool {
+        let next = block.next.map(|next| &next.releases);
+        if self.releases.is_empty() && next.is_none_or(Releases::is_empty) {
+            return false;
+        }
+        let inputs = (0..call.events.inputs.len()).map(|port| (call.key, false, port));
+        let in_place = (0..call.events.in_place.len()).map(|port| (call.key, true, port));
+        inputs.chain(in_place).any(|sink| {
+            self.releases.has_queued(sink, block.start, block.frames)
+                || next.is_some_and(|next| next.has_written(sink, block.frames))
+        })
+    }
+
+    /// Adds to the events each sink of `call` reads the releases of removed wires that arrive in
+    /// this block: those still queued, and in the last block of the instance those the sources
+    /// wrote in it. A wire's events come after the sink's own at the same offset.
+    fn merge_releases<'a>(
+        &'a self,
+        call: &ResolvedCall<F>,
+        borrowed: &mut Borrowed<'a, F>,
+        ports: &mut [EventPortState],
+        block: BlockContext<'a, F>,
+    ) {
+        let next = block.next.map(|next| &next.releases);
+        if self.releases.is_empty() && next.is_none_or(Releases::is_empty) {
+            return;
+        }
+        let arrive = |sink, slots: &mut [Timed<Ump>], len| {
+            let len = self
+                .releases
+                .merge_queued(sink, slots, len, block.start, block.frames);
+            next.map_or(len, |next| {
+                next.merge_written(sink, slots, len, block.frames)
+            })
+        };
+        let due = |sink| {
+            self.releases.has_queued(sink, block.start, block.frames)
+                || next.is_some_and(|next| next.has_written(sink, block.frames))
+        };
+        for (port, input) in borrowed.event_in.iter_mut().enumerate() {
+            let sink = (call.key, false, port);
+            if !due(sink) {
+                continue;
+            }
+            // The next instance's list has the room of every wire that is due, its own and older.
+            let scratch = next.and_then(|next| next.scratch(sink));
+            let Some(mut slots) = scratch.or_else(|| self.releases.scratch(sink)) else {
+                continue;
+            };
+            let own = input.as_ref().map_or(&[][..], EventsRead::as_slice);
+            let len = own.len().min(slots.len());
+            for (slot, event) in slots.iter_mut().zip(own) {
+                *slot = *event;
+            }
+            let len = arrive(sink, &mut slots, len);
+            *input = Some(EventsRead::Released { slots, len });
+        }
+        let outputs = call.events.outputs.len();
+        for (port, (slots, state)) in borrowed
+            .event_in_place
+            .iter_mut()
+            .zip(ports.iter_mut().skip(outputs))
+            .enumerate()
+        {
+            let sink = (call.key, true, port);
+            if due(sink) {
+                let len = arrive(sink, slots, state.len());
+                state.set_len(len);
+            }
+        }
+    }
+
     /// Lends each graph output's view of the `frames` frames just rendered, at `offset` in the call.
     pub(crate) fn lend_outputs(
         &self,
@@ -866,6 +969,52 @@ fn reset_event_ports<F: Float>(
     for (port, in_place) in ports.iter_mut().skip(outputs).zip(&call.events.in_place) {
         port.set_len(in_place.input.len(flags));
     }
+}
+
+/// Makes the node release over the removed wires of `source`'s port, after its call of this block.
+/// What it writes is moved to no earlier than the last event the port gave in the block.
+fn release<F: Float>(
+    node: &mut NodeState<F>,
+    source: &Source,
+    borrowed: &Borrowed<'_, F>,
+    ports: &[EventPortState],
+    block: BlockContext<'_, F>,
+) {
+    let position = source.port.index.position();
+    let last = borrowed
+        .event_out
+        .get(position)
+        .zip(ports.get(position))
+        .and_then(|(slots, port)| slots.get(..port.len())?.last())
+        .map_or(Samples::ZERO, |event| event.offset);
+    let mut buffer = source.buffer.borrow_mut();
+    let SourceBuffer { slots, port } = &mut *buffer;
+    // The port holds no event, so its slots fit any block.
+    let Ok(mut writer) = port.writer(slots, block.frames, block.start) else {
+        return;
+    };
+    let NodeState {
+        processor, fuse, ..
+    } = node;
+    match fuse.run(|| processor.release(source.port.index, &mut writer)) {
+        Fused::Ran(()) => {
+            for event in slots.iter_mut().take(port.len()) {
+                event.offset = event.offset.max(last);
+            }
+        }
+        Fused::Panicked(payload) => {
+            port.set_len(0);
+            record_panic(node, payload);
+        }
+        Fused::AlsoPanicked(payload) => {
+            port.set_len(0);
+            node.later_payload = Some(payload);
+        }
+        Fused::Skipped => {}
+    }
+    node.writers
+        .refused_events
+        .add(port.limiter().refused_count());
 }
 
 /// Writes what a call reported into its output values, or silences them when the node did not

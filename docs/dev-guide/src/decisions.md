@@ -88,6 +88,11 @@ the reference states it. A retired entry stays so that its id is never reused. D
   it in every skipped block, so sums, delays and the plan are unchanged and nodes downstream are still called
   ([R151](../../reference/src/requirements/node-contract.md#r151)).
 
+- **A removed wire's release.** (owner, 2026-12-24) A node that asked for a final call releases, over each event wire a
+  commit removes from it, what that wire's receiver has of it, and over no other: MIDI pairs a Note On with a Note Off
+  of the same sender. A wire is released by writing to it, so the sinks' other sources and the port's other wires hear
+  nothing ([R152](../../reference/src/graph/edits.md#r152)).
+
 ## Retired
 
 <a id="o29"></a>

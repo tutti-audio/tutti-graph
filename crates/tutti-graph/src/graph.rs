@@ -179,6 +179,11 @@ impl<F: Float> Graph<F> {
 
     /// Removes `wire`, and returns whether it was there.
     ///
+    /// When `wire` is an event wire out of a node that asked for a
+    /// [final call](Declaration::set_final_call) and stays, the node
+    /// [releases](crate::Processor::release) over it in one last block of the plan that has it, so
+    /// the plan of the next commit is adopted one block later than another would be.
+    ///
     /// # Errors
     ///
     /// [`EditError::UnknownNode`] or [`EditError::UnknownPort`] when `wire` names what the graph

@@ -247,7 +247,9 @@ impl<F: Float> Renderer<F> {
             receiver.receive(
                 |_| {},
                 |old, new| {
-                    if old.operations.has_final_calls(&new.operations) {
+                    if old.operations.has_final_calls(&new.operations)
+                        || !new.releases.sources.is_empty()
+                    {
                         let next = Some(&**new);
                         render_instance(
                             threads, counters, clock, old, next, frames, offset, realtime, outputs,
@@ -311,6 +313,9 @@ fn render_instance<F: Float>(
             });
         },
     );
+    if let Some(next) = next {
+        next.releases.carry(block.start, frames);
+    }
     clock.advance(frames);
     instance.lend_outputs(offset, frames, outputs);
 }

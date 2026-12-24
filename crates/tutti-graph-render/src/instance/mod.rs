@@ -23,13 +23,14 @@ use self::operations::{BuiltOperations, Feeds, OperationBuilder, event_port_stat
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
+use crate::release::{Release, Releases};
 use crate::renderer::Control;
 use crate::value::AudioIn;
 use core::alloc::Layout;
 use core::alloc::LayoutError;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tutti_buffers::Float;
+use tutti_buffers::{Float, MaxBlock};
 use tutti_events::Timed;
 use tutti_graph_memory::{AllocError, Allocation, Memory};
 use tutti_graph_node::RingTooLarge;
@@ -62,6 +63,11 @@ pub struct Instance<F: Float> {
     pub(crate) outputs: Box<[Output]>,
     /// The event lists of the plan, which take what the lists they replace hold at adoption.
     event_lists: Box<[Arc<EventList>]>,
+    /// The releases of the wires the commit of this instance, or an earlier one whose wires still
+    /// drain, removed.
+    pub(crate) releases: Releases,
+    /// The frames of the largest block the instance is built for.
+    max_block: MaxBlock,
     /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
     /// every instance back to the control side whole.
     _control: ControlDrop<Instance<F>>,
@@ -179,6 +185,8 @@ impl<F: Float> Instance<F> {
         Ok(Self {
             event_lists,
             _control: ControlDrop::new(),
+            releases: Releases::default(),
+            max_block: config.max_block(),
             plan,
             generation,
             schedule,
@@ -192,6 +200,20 @@ impl<F: Float> Instance<F> {
             },
             outputs,
         })
+    }
+
+    /// Gives the instance the removed event wires whose releases it delivers. An instance with a
+    /// wire that has a [source](Release::source) makes the one it replaces render a last block, in
+    /// which the source releases. The graph calls it on the control side, before it sends the
+    /// instance.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Ring`] if the rate ring of a releasing port is larger than memory gives; the
+    /// instance keeps what it had.
+    pub fn set_releases(&mut self, releases: Vec<Release>) -> Result<(), BuildError> {
+        self.releases = Releases::new(releases, self.max_block).map_err(BuildError::Ring)?;
+        Ok(())
     }
 
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at

@@ -4,7 +4,7 @@
 
 use crate::rate::{FixedRate, Rate};
 use tutti_buffers::MaxBlock;
-use tutti_events::{Events, EventsMut, PushError, Timed};
+use tutti_events::{Events, EventsError, EventsMut, PushError, Timed};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
@@ -212,6 +212,24 @@ impl EventPortState {
     }
 
     /// The count and the rate limiter, borrowed apart.
+    /// The writer over `slots`, the port's, in a block of `frames` frames that starts at
+    /// `block_start`: a push is kept to the port's rate, as one through
+    /// [`Io::event_output`](crate::Io::event_output) is. The renderer's, for a port it lends outside
+    /// an `Io`.
+    ///
+    /// # Errors
+    ///
+    /// [`EventsError`] when the events the port holds are not a block's: see [`EventsMut::new`].
+    pub fn writer<'a>(
+        &'a mut self,
+        slots: &'a mut [Timed<Ump>],
+        frames: Samples,
+        block_start: Frame,
+    ) -> Result<EventWriter<'a>, EventsError> {
+        let events = EventsMut::new(slots, &mut self.len, frames)?;
+        Ok(EventWriter::new(events, &mut self.limiter, block_start))
+    }
+
     pub(crate) const fn parts(&mut self) -> (&mut usize, &mut RateLimiter) {
         (&mut self.len, &mut self.limiter)
     }
