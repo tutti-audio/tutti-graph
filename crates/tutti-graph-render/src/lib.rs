@@ -13,6 +13,13 @@
     )
 )]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-graph-render needs native 64-bit atomics: it renders a graph and counts what \
+     the audio thread did. There is no pure form of the graph: call the processors of \
+     tutti-dsp on tutti-buffers views."
+);
+
 mod instance;
 mod line;
 mod log;

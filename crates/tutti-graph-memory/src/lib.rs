@@ -1,6 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-graph-memory needs native 64-bit atomics: it numbers and shares a running \
+     graph's buffers. There is no pure form of the graph: call the processors of \
+     tutti-dsp on tutti-buffers views."
+);
+
 mod arena;
 mod block;
 mod buffer;

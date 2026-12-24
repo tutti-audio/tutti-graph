@@ -276,6 +276,13 @@
 //! nodes read through ([`PrepareContext::reader`]).
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-graph needs native 64-bit atomics: it runs a graph whose state its threads \
+     share. There is no pure form of the graph: call the processors of tutti-dsp on \
+     tutti-buffers views."
+);
+
 mod builder;
 mod graph;
 mod lifetime;

@@ -82,6 +82,13 @@
 )]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-graph-pool needs native 64-bit atomics: its threads share a block's schedule. \
+     There is no pure form of the graph: call the processors of tutti-dsp on \
+     tutti-buffers views."
+);
+
 mod cell;
 mod dispatch;
 mod idle;

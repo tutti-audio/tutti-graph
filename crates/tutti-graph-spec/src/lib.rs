@@ -2,6 +2,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(not(target_has_atomic = "64"))]
+compile_error!(
+    "tutti-graph-spec needs native 64-bit atomics: it describes a graph whose edits other \
+     threads wait on. There is no pure form of the graph: call the processors of \
+     tutti-dsp on tutti-buffers views."
+);
+
 mod bit_matrix;
 mod disjoint_sets;
 mod lifetime;
