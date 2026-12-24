@@ -88,8 +88,8 @@ impl Rig {
         processor: impl Processor<f32> + 'static,
     ) -> NodeKey {
         let key = NodeKey::new(key);
+        let (state, metrics) = NodeState::new(Box::new(processor), &declaration);
         self.topology.add_node(key, declaration).unwrap();
-        let (state, metrics) = NodeState::new(Box::new(processor));
         self.nodes.insert(key, state.into_handle());
         self.metrics.insert(key, metrics);
         key

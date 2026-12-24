@@ -138,8 +138,9 @@ fn an_instance_or_a_node_state_dropped_inside_a_block_panics_in_a_debug_build() 
     let instance = rig.instance().unwrap();
     assert_eq!(drop_inside_a_block_panics(instance), cfg!(debug_assertions));
     // A node's state carries the guard through its metric writers.
-    let (state, _metrics) = tutti_graph_render::NodeState::<f32>::new(Box::new(FnProcessor(
-        |_: &mut Io<'_, '_, f32>| {},
-    )));
+    let (state, _metrics) = tutti_graph_render::NodeState::<f32>::new(
+        Box::new(FnProcessor(|_: &mut Io<'_, '_, f32>| {})),
+        &tutti_graph_node::Declaration::new(),
+    );
     assert_eq!(drop_inside_a_block_panics(state), cfg!(debug_assertions));
 }

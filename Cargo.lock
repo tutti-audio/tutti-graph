@@ -767,6 +767,7 @@ dependencies = [
  "arc-lend",
  "arrayvec",
  "assert_no_alloc",
+ "bytemuck",
  "thiserror",
  "tutti-buffers",
  "tutti-events",

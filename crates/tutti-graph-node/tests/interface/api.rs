@@ -72,6 +72,7 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
             "audio_input_is_silent",
             "audio_in_place_is_silent",
             "silence_audio_output",
+            "rest_audio",
             "report_idle"
         ])
     );
@@ -97,6 +98,7 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
             "push_event_output",
             "push_audio_in_place",
             "push_event_in_place",
+            "set_rest_slots",
             "audio_output_silent_flags",
             "has_reported_idle"
         ])

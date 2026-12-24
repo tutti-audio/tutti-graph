@@ -1,5 +1,6 @@
 //! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
 
+use crate::AudioSource;
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 use crate::port::{
     AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, PortIndex, index,
@@ -10,6 +11,16 @@ use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::{Events, EventsError, EventsMut, Timed};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
+
+/// Why [`PortViews::set_rest_slots`] took no slots: there is not one for each channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{slots} rest slots for the {channels} channels of the audio outputs and in-place ports")]
+pub struct RestSlotsError {
+    /// The channels of the audio outputs and in-place audio ports.
+    pub channels: usize,
+    /// The slots given.
+    pub slots: usize,
+}
 
 /// Why [`Io::new`] made no `Io`: the block or a view of the table does not hold the call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -206,6 +217,9 @@ pub struct PortViews<'b, F: Float> {
     event_in_place: ArrayVec<EventPort<'b>, MAX_PORTS_PER_KIND>,
     /// Whether the node reported idle during the call.
     idle: bool,
+    /// Where [`Io::rest_audio`] puts each channel's value: the channels of the audio outputs in
+    /// port order, then those of the in-place audio ports. Empty where the caller lends none.
+    rest: &'b mut [F],
     /// Whether the events the in-place event ports hold were counted against their rates: once
     /// per table, by the first [`Io::new`] over it.
     stored_counted: bool,
@@ -307,6 +321,7 @@ impl<'b, F: Float> PortViews<'b, F> {
             event_outputs: ArrayVec::new(),
             event_in_place: ArrayVec::new(),
             idle: false,
+            rest: &mut [],
             stored_counted: false,
         }
     }
@@ -415,6 +430,33 @@ impl<'b, F: Float> PortViews<'b, F> {
     pub fn audio_output_silent_flags(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
         let flags = self.output_silent;
         (0..self.audio_outputs.len()).map(move |port| flags.get(port))
+    }
+
+    /// Lends the slots the node's [rest values](Io::rest_audio) go into: one for each channel of
+    /// each audio output, in port order, then of each in-place audio port, in port order. Call it
+    /// after the audio ports are pushed, with every slot `+0.0`, the rest of a channel the node
+    /// does not name. A table with no slots keeps no rest value, so a caller that skips an idle node
+    /// lends them.
+    ///
+    /// # Errors
+    ///
+    /// [`RestSlotsError`] when the number of slots is not the number of channels; the table is
+    /// unchanged.
+    pub fn set_rest_slots(&mut self, slots: &'b mut [F]) -> Result<(), RestSlotsError> {
+        let channels = self
+            .audio_outputs
+            .iter()
+            .chain(&self.audio_in_place)
+            .map(|buffer| buffer.channels().count())
+            .sum();
+        if slots.len() != channels {
+            return Err(RestSlotsError {
+                channels,
+                slots: slots.len(),
+            });
+        }
+        self.rest = slots;
+        Ok(())
     }
 
     /// Whether the node reported idle during the call.
@@ -638,24 +680,72 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.output_silent.set(port.position(), true);
     }
 
+    /// Names, with [`report_idle`](Self::report_idle), the value `channel` of an audio output or
+    /// in-place port rests at: from the next call on, every sample of it would be `value`, bit for
+    /// bit. A channel not named rests at `+0.0`. A report lasts one call.
+    ///
+    /// A skipped node's outputs then read as these values, so a source of a constant, a gate that
+    /// stays high or a pitch CV, need not be called. This block's samples are what the node writes:
+    /// it may be the ramp that arrives at `value`. A node that only approaches a value reaches it
+    /// exactly in its calls before it reports.
+    ///
+    /// # Panics
+    ///
+    /// If `port` is out of range for this node, or `channel` for the port.
+    #[track_caller]
+    pub fn rest_audio<S: Into<AudioSource>>(&mut self, port: S, channel: usize, value: F) {
+        let views = &mut *self.views;
+        let width = |buffers: &[PlanesMut<'_, F>]| {
+            buffers
+                .iter()
+                .map(|buffer| buffer.channels().count())
+                .sum::<usize>()
+        };
+        let (channels, before) = match port.into() {
+            AudioSource::Output(port) => {
+                let position = port.position();
+                let buffer = port_at(&views.audio_outputs, position, PortKind::AudioOutput);
+                let channels = buffer.channels().count();
+                let before = width(views.audio_outputs.get(..position).unwrap_or_default());
+                (channels, before)
+            }
+            AudioSource::InPlace(port) => {
+                let position = port.position();
+                let buffer = port_at(&views.audio_in_place, position, PortKind::AudioInPlace);
+                let channels = buffer.channels().count();
+                let before = width(&views.audio_outputs)
+                    + width(views.audio_in_place.get(..position).unwrap_or_default());
+                (channels, before)
+            }
+        };
+        assert!(
+            channel < channels,
+            "channel {channel} of a port of {channels} channels"
+        );
+        if let Some(slot) = views.rest.get_mut(before + channel) {
+            *slot = value;
+        }
+    }
+
     /// Reports, at the end of a call, that the node is idle: while every audio input stays
     /// silent, no event arrives at any event input and nothing the node reads outside its ports
-    /// changes, its outputs stay silent, it gives no event and its state does not change.
+    /// changes, its outputs stay silent, or at the values it names with
+    /// [`rest_audio`](Self::rest_audio), it gives no event and its state does not change.
     ///
     /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
-    /// The renderer then skips the node, with silent audio outputs and no event at any event
-    /// output or in-place event port, until a block in which an audio input
+    /// The renderer then skips the node, with its audio outputs silent or at their rest values and
+    /// no event at any event output or in-place event port, until a block in which an audio input
     /// has sound, an event input has an event or the node's
     /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
     /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
     ///
-    /// A node keeping a non-zero output, such as a gate that stays high or a pitch CV, does not
-    /// report idle, and keeps being called: a skipped node's outputs read as silence, not as the
-    /// last block it wrote. Nor does a node that has an event left to give report idle: a skipped
+    /// A skipped node's outputs do not read as the last block it wrote: a node keeping a non-zero
+    /// output names its value with [`rest_audio`](Self::rest_audio) in the call that reports. Nor
+    /// does a node that has an event left to give report idle: a skipped
     /// node gives none. A node may report idle in the call in which its sound ends or it gives its
     /// last event. A debug build of the renderer checks a report made over sound, and every report
     /// of a node with an event output or in-place event port: the block that would first skip the
-    /// node calls it instead. A node that writes anything but zero into an audio output then, or
+    /// node calls it instead. A node that writes anything but its rest value into an audio output then, or
     /// pushes an event, is counted in its metrics and logged as an error, and its outputs are a
     /// skipped node's.
     ///

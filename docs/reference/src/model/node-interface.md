@@ -51,7 +51,8 @@ pub trait Processor<F: Float>: Send {
 //     audio_block(AudioInput, AudioOutput) -> Block; event_input(EventInput) -> Events<Ump>;
 //     event_output(EventOutput) -> EventWriter; audio_in_place(AudioInPlace) -> PlanesMut;
 //     event_in_place(EventInPlace) -> EventWriter; audio_input_is_silent(AudioInput) -> bool;
-//     audio_in_place_is_silent(AudioInPlace) -> bool; silence_audio_output(AudioOutput); report_idle()
+//     audio_in_place_is_silent(AudioInPlace) -> bool; silence_audio_output(AudioOutput);
+//     rest_audio(AudioSource, channel, F); report_idle()
 // AudioInputs: get(port), iter(), len(); AudioOutputs: get_mut(port), iter_mut(), len()
 ```
 

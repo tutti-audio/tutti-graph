@@ -85,24 +85,26 @@ A final call ([R150](../graph/edits.md#r150)) is never skipped, and a report of 
     which everything written has been silent. While that stretch is shorter than the ring, a silent block writes zeros;
     once it reaches the ring's length, writes stop. A ring that takes over from a smaller one ([2.10](editing.md#s2-10)) keeps the delay
     shortcut off while it still reads the older ring.
-  - **`NodeCall`.** Skipped, with every output silent, when the node is idle, every audio input is silent, every
+  - **`NodeCall`.** Skipped, with every output silent or at its rest values ([R151](../requirements/node-contract.md#r151)), when the node is idle, every audio input is silent, every
     event input is empty and the node does not wake. A running node may mark an audio output silent and leave it unwritten; it then counts as
     written. A node whose fuse has blown has its outputs marked silent.
 - **Idle is the node's report.** At the end of a call, a node may report idle (`Io::report_idle`): while its inputs stay silent, no
-  event arrives and nothing it reads outside its ports changes, its outputs stay silent (as `+0.0`), it gives no event
+  event arrives and nothing it reads outside its ports changes, its outputs stay silent (as `+0.0`) or at the values it
+  names for them ([R151](../requirements/node-contract.md#r151)), it gives no event
   and its state does
   not change. The default is not idle, so a
   node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
-  `Io::output_frame` on its next call. A node keeping a non-zero output, or with an event left to give, does not report
-  idle.
+  `Io::output_frame` on its next call. A node with an event left to give does not report idle.
 - **The report is checked in a debug build.** A report may be made in the call in which the node's sound ends or it
   gives its last event, so one block cannot tell it from a report of a node that has more to give. Where a call reports
-  idle and leaves a sample that is not zero in an audio output not marked silent, or is of a node with an event output
+  idle and leaves a sample whose bits differ from its channel's rest value in an audio output (a marked one reads
+  `+0.0`), or is of a node with an event output
   or in-place event port, the block that would first skip the node calls it instead, on its silent inputs, with no input
-  event and no wake. The call counts as the skip it stands for: its audio outputs read silence, its event outputs hold
+  event and no wake. The call counts as the skip it stands for: its audio outputs read as the report it checks
+  left them, its event outputs hold
   no event, and the node is skipped from then on. It pushes into event ports of its own, built with the instance in a
   debug build, so the rates of the node's ports and its `refused_events` count are as a skip leaves them. A node that
-  writes a non-zero sample then, or pushes an event (one the rate refuses included), breaks the contract, and is counted
+  writes a sample that differs from its rest value then, or pushes an event (one the rate refuses included), breaks the contract, and is counted
   once in `NodeMetrics::idle_breaches` and logged as one error record. It is not fused and nothing panics, since a panic
   allocates on the audio thread. The scan reads at most each output's width times the largest block. A release build
   checks nothing.
@@ -117,11 +119,11 @@ A final call ([R150](../graph/edits.md#r150)) is never skipped, and a report of 
   called all along reads it in. A write that races a running block has no guarantee.
 
   *Test* (`render`): `a_skipped_node_that_wakes_is_called_in_that_block`; `a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block`; `wakes_is_not_asked_of_a_node_that_would_be_called`; `asking_a_node_whether_it_wakes_allocates_nothing`; `a_panic_in_wakes_fuses_the_node_as_one_in_process_does`; (`node`): `the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not`; `a_panic_in_wakes_fuses_the_node_in_the_rig`.
-- **Node API.** `Io` has four methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)` and
-  `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). `Processor` has
+- **Node API.** `Io` has five methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)`,
+  `rest_audio(port, channel, value)` and `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). `Processor` has
   the defaulted method `wakes`. There is no new trait and no declaration field.
 - **Contract.** Rendering a node through sound, silence and sound again gives the same bits and events whether its idle
-  reports are honoured or dropped. A node that reports idle but would write `-0.0`, or that changes its state while silent,
+  reports are honoured or dropped. A node that reports idle but would write bits other than its rest values, or that changes its state while silent,
   breaks it.
 - **Plugins.** CLAP maps onto it directly: `CLAP_PROCESS_SLEEP` is idle, and `constant_mask` carries the states both
   ways. VST3 maps through `silenceFlags` both ways, with idle once the plugin's tail has elapsed.

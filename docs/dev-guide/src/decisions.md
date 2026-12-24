@@ -84,6 +84,10 @@ the reference states it. A retired entry stays so that its id is never reused. D
   the plan that has it, so it releases what it started over the wires as they were; events are what it guarantees, not a
   fade ([R150](../../reference/src/graph/edits.md#r150)).
 
+- **Rest at a constant.** (owner, 2026-12-24) An idle node may name the value each channel rests at; the renderer fills
+  it in every skipped block, so sums, delays and the plan are unchanged and nodes downstream are still called
+  ([R151](../../reference/src/requirements/node-contract.md#r151)).
+
 ## Retired
 
 <a id="o29"></a>

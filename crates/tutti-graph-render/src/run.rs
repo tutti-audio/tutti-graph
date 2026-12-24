@@ -202,24 +202,40 @@ impl<F: Float> Borrowed<'_, F> {
     /// Whether the call of `call` left sound in an audio output or in-place port: a sample that is
     /// not zero in the first `frames` frames. An output marked in `marked` reads as silence
     /// whatever its memory holds. It reads at most each port's width times `frames` samples.
-    fn has_sound(&self, call: &ResolvedCall<F>, marked: &[bool], frames: Samples) -> bool {
-        let sound = |samples: &[F], channels: ChannelCount| {
-            planes(samples, channels).iter().any(|plane| {
-                plane
-                    .iter()
-                    .take(frames.get())
-                    .any(|&sample| sample != F::SILENCE)
-            })
-        };
-        let outputs = self.audio_out.iter().zip(&call.audio.outputs).zip(marked);
-        outputs
-            .into_iter()
-            .any(|((samples, value), &marked)| !marked && sound(samples, value.channels))
-            || self
-                .audio_in_place
+    fn has_sound(
+        &self,
+        call: &ResolvedCall<F>,
+        marked: &[bool],
+        mut rest: &[F],
+        frames: Samples,
+    ) -> bool {
+        // Whether any channel reads other bits than its rest value. A marked output reads `+0.0`.
+        let mut sound = |samples: &[F], channels: ChannelCount, marked: bool| {
+            let (values, after) = rest.split_at(channels.count().min(rest.len()));
+            rest = after;
+            if marked {
+                return values.iter().any(|&v| !same_bits(v, F::SILENCE));
+            }
+            planes(samples, channels)
                 .iter()
-                .zip(&call.audio.in_place)
-                .any(|(port, record)| sound(&port.samples, record.output.channels))
+                .zip(values)
+                .any(|(plane, &v)| {
+                    plane
+                        .iter()
+                        .take(frames.get())
+                        .any(|&sample| !same_bits(sample, v))
+                })
+        };
+        // Every port is looked at, since each takes its own channels' values.
+        let mut any = false;
+        let outputs = self.audio_out.iter().zip(&call.audio.outputs).zip(marked);
+        for ((samples, value), &marked) in outputs {
+            any |= sound(samples, value.channels, marked);
+        }
+        for (port, record) in self.audio_in_place.iter().zip(&call.audio.in_place) {
+            any |= sound(&port.samples, record.output.channels, false);
+        }
+        any
     }
 
     const fn new() -> Self {
@@ -301,6 +317,33 @@ impl<F: Float> Arenas<F> {
         EventsRead {
             slots: self.events.borrow(&value.slots),
             len: value.filled(&self.flags),
+        }
+    }
+
+    /// Gives every output of a skipped `call` what it reads: no event, and for audio the node's
+    /// rest values, `rest`, over the block's `frames`. A value whose every channel rests at `+0.0`
+    /// is marked silent, its memory untouched. One that does not is filled in every skipped block,
+    /// since its memory is another value's between two of them.
+    fn rest_outputs(&self, call: &ResolvedCall<F>, mut rest: &[F], frames: Samples) {
+        for value in call.audio.written() {
+            let channels = value.channels.count().min(rest.len());
+            let (values, after) = rest.split_at(channels);
+            rest = after;
+            let silent = values.iter().all(|&v| same_bits(v, F::SILENCE));
+            value.set_silent(&self.flags, silent);
+            if silent {
+                continue;
+            }
+            let mut samples = self.audio.borrow_mut(&value.region);
+            let mut planes = planes_mut(&mut samples, value.channels);
+            for (plane, &v) in planes.iter_mut().zip(values) {
+                if let Some(frames) = plane.get_mut(..frames.get()) {
+                    frames.fill(v);
+                }
+            }
+        }
+        for value in call.events.written() {
+            value.set_len(&self.flags, 0);
         }
     }
 
@@ -626,7 +669,7 @@ impl<F: Float> Instance<F> {
                 Fused::Ran(true) => {}
                 Fused::Ran(false) | Fused::Skipped if state.unchecked => checking = true,
                 Fused::Ran(false) | Fused::Skipped => {
-                    arenas.silence_outputs(call);
+                    arenas.rest_outputs(call, state.rest_values(), block.frames);
                     block.counters.skipped.add(1);
                     return;
                 }
@@ -672,13 +715,24 @@ impl<F: Float> Instance<F> {
             &mut borrowed,
             ports,
             silence.as_deref().unwrap_or_default(),
-            ending.is_some(),
+            if checking {
+                CallKind::Check
+            } else if ending.is_some() {
+                CallKind::End
+            } else {
+                CallKind::Process
+            },
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
         let sound = cfg!(debug_assertions)
             && (checking || processed.idle)
-            && borrowed.has_sound(call, &processed.audio_silent, block.frames);
+            && borrowed.has_sound(
+                call,
+                &processed.audio_silent,
+                node.rest_values(),
+                block.frames,
+            );
         if checking && matches!(processed.result, Fused::Ran(())) {
             // A push the rate refused is an event the node gave too.
             let gave_event =
@@ -689,7 +743,9 @@ impl<F: Float> Instance<F> {
                 record_idle_breach(node, "a node reported idle and gave an event");
             }
             node.unchecked = false;
-            arenas.silence_outputs(call);
+            // The call's claims on the outputs end before they are filled.
+            drop(borrowed);
+            arenas.rest_outputs(call, node.rest_values(), block.frames);
             block.counters.skipped.add(1);
         } else if ending.is_some() {
             // Its time is not one of a `process` call, so it is no weight of the node's.
@@ -706,7 +762,7 @@ impl<F: Float> Instance<F> {
         participant.sender.flush(call.key.get(), block.start.get());
     }
 
-    /// Processes, or when `ending` ends, `node` over views of the `borrowed` ports and the event port states `ports`, and
+    /// Processes, or in a final call ends, `node` over views of the `borrowed` ports and the event port states `ports`, and
     /// reports what it did.
     #[inline]
     fn process(
@@ -716,9 +772,22 @@ impl<F: Float> Instance<F> {
         borrowed: &mut Borrowed<'_, F>,
         ports: &mut [EventPortState],
         silence: &[F],
-        ending: bool,
+        kind: CallKind,
         block: BlockContext<'_, F>,
     ) -> Processed {
+        let NodeState {
+            processor,
+            fuse,
+            rest,
+            ..
+        } = node;
+        let (values, check_values) = rest.split_at_mut(rest.len() / 2);
+        let rest = if matches!(kind, CallKind::Check) {
+            check_values
+        } else {
+            values
+        };
+        rest.fill(F::SILENCE);
         let mut views = PortViews::<F>::new();
         for input in &borrowed.audio_in {
             let silent = matches!(input, AudioBorrow::Silence(_));
@@ -741,13 +810,16 @@ impl<F: Float> Instance<F> {
         for (slots, port) in borrowed.event_in_place.iter_mut().zip(in_place_ports) {
             let _ = views.push_event_in_place(slots, port);
         }
+        // A node made for other widths keeps no rest value, and reads silent when skipped.
+        let lent = views.set_rest_slots(rest);
+        debug_assert!(lent.is_ok(), "the node's slots are those of its ports");
         let output = OutputFrame::new(block.start, self.plan().alignment(), call.arrival);
         let result = match Io::new(&mut views, block.frames, output) {
-            Ok(mut io) => node.fuse.run(|| {
-                if ending {
-                    node.processor.end(&mut io);
+            Ok(mut io) => fuse.run(|| {
+                if matches!(kind, CallKind::End) {
+                    processor.end(&mut io);
                 } else {
-                    node.processor.process(&mut io);
+                    processor.process(&mut io);
                 }
             }),
             Err(_) => Fused::Skipped,
@@ -880,6 +952,21 @@ fn count_refused_events<F: Float>(node: &mut NodeState<F>, state: &mut CallState
             .add(refused - state.refused_reported);
         state.refused_reported = refused;
     }
+}
+
+/// Whether two samples have the same bits, which tells `-0.0` from `+0.0`.
+fn same_bits<F: Float>(a: F, b: F) -> bool {
+    bytemuck::bytes_of(&a) == bytemuck::bytes_of(&b)
+}
+
+/// Which call of a node is made.
+#[derive(Clone, Copy)]
+enum CallKind {
+    Process,
+    /// The `process` a debug build makes in place of a first skip.
+    Check,
+    /// The final call.
+    End,
 }
 
 /// Copies the first `frames` frames of `src` over `dst`.

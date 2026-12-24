@@ -4,7 +4,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
-use tutti_graph_node::Processor;
+use tutti_graph_node::{Declaration, Processor};
 use tutti_graph_plan::Weights;
 use tutti_graph_render::{NodeHandle, NodeMetrics, NodeState};
 use tutti_graph_spec::NodeKey;
@@ -33,10 +33,16 @@ impl<F: Float> Nodes<F> {
         }
     }
 
-    /// Takes the processor of the node added under `key`, a key no node has.
-    pub(crate) fn insert(&mut self, key: NodeKey, processor: Box<dyn Processor<F>>) {
+    /// Takes the processor of the node added under `key`, a key no node has, whose declaration is
+    /// `declaration`.
+    pub(crate) fn insert(
+        &mut self,
+        key: NodeKey,
+        processor: Box<dyn Processor<F>>,
+        declaration: &Declaration,
+    ) {
         self.adds += 1;
-        let (state, metrics) = NodeState::new(processor);
+        let (state, metrics) = NodeState::new(processor, declaration);
         self.entries.insert(
             key,
             Entry {

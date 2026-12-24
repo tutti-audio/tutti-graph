@@ -121,6 +121,14 @@
 //! }
 //! ```
 //!
+//! # A node that rests
+//!
+//! A node with nothing to do reports idle with [`Io::report_idle`] and is not called again while its
+//! inputs stay silent, no event arrives and [`Processor::wakes`] answers `false`. A node whose
+//! outputs are then not zero, as a constant source or a gate that stays high, names each value with
+//! [`Io::rest_audio`] in the same call, and its outputs read as those values in every block it is
+//! skipped for, bit for bit what it would have written.
+//!
 //! # When a node is removed
 //!
 //! A node that has started something others act on, as a note-on whose note-off it still has to
@@ -159,7 +167,10 @@ pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports, TooManyPorts,
     WrongPortCount,
 };
-pub use io::{Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews};
+pub use io::{
+    Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews,
+    RestSlotsError,
+};
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{
     AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,

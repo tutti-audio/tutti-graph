@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use tutti_buffers::Float;
-use tutti_graph_node::Processor;
+use tutti_graph_node::{Declaration, Processor};
 use tutti_graph_pool::ExclusiveCell;
 use tutti_rt_metrics::{Counter, CounterWriter, Gauge, GaugeWriter, counter, gauge};
 use tutti_rt_panic::{Fuse, Payload};
@@ -23,6 +23,10 @@ pub struct NodeState<F: Float> {
     pub(crate) later_payload: Option<Payload>,
     /// Whether the last call reported idle.
     pub(crate) idle: bool,
+    /// The rest values: a slot for each channel of the audio outputs and in-place ports, which the
+    /// last call wrote, and after them as many again for the call a debug build makes to check a
+    /// report, which changes none of the first.
+    pub(crate) rest: Box<[F]>,
     /// Whether a debug build checks the node before it first skips it: that call left sound in an
     /// audio output, or the node has an event output or in-place event port. Always `false` in a
     /// release build.
@@ -45,11 +49,17 @@ impl<F: Float> core::fmt::Debug for NodeState<F> {
 pub type NodeHandle<F> = Arc<ExclusiveCell<NodeState<F>>>;
 
 impl<F: Float> NodeState<F> {
-    /// The state of a node that runs `processor`, and the metrics of it.
+    /// The state of a node that runs `processor`, the one `prepare` returned beside `declaration`,
+    /// and the metrics of it.
     ///
-    /// It allocates the cells of the metrics, on the control side.
+    /// It allocates the cells of the metrics and the slots of the node's
+    /// [rest values](tutti_graph_node::Io::rest_audio), on the control side.
     #[must_use]
-    pub fn new(processor: Box<dyn Processor<F>>) -> (Self, NodeMetrics) {
+    pub fn new(processor: Box<dyn Processor<F>>, declaration: &Declaration) -> (Self, NodeMetrics) {
+        let outputs = declaration.audio_outputs().iter().map(|(_, map)| map);
+        let in_place = declaration.audio_in_places().iter().map(|(_, map)| map);
+        let channels = outputs.map(|map| map.channels().count()).sum::<usize>()
+            + in_place.map(|map| map.channels().count()).sum::<usize>();
         let (last_call_time_writer, last_call_time) = gauge(Seconds::new(0.0));
         let (panicked_writer, panicked) = gauge(false);
         let (refused_writer, refused_events) = counter::<u64>();
@@ -60,6 +70,7 @@ impl<F: Float> NodeState<F> {
             payload: None,
             later_payload: None,
             idle: false,
+            rest: vec![F::SILENCE; 2 * channels].into_boxed_slice(),
             unchecked: false,
             writers: NodeMetricsWriters {
                 last_call_time: last_call_time_writer,
@@ -75,6 +86,11 @@ impl<F: Float> NodeState<F> {
             idle_breaches,
         };
         (state, metrics)
+    }
+
+    /// The rest values the node's last call named.
+    pub(crate) fn rest_values(&self) -> &[F] {
+        self.rest.get(..self.rest.len() / 2).unwrap_or_default()
     }
 
     /// The state in a handle, which the graph keeps for the life of the node.

@@ -30,11 +30,11 @@ impl Processor<f32> for Ones {
 let mut topology = Topology::new();
 let mut source = Declaration::new();
 let out = source.audio_output(ChannelMap::MONO);
-topology.add_node(NodeKey::new(1), source)?;
+topology.add_node(NodeKey::new(1), source.clone())?;
 let sink = topology.add_output(NodeKey::new(2), ChannelMap::MONO)?;
 topology.connect(Wire::audio(Port::new(NodeKey::new(1), out), sink))?;
 
-let (state, _metrics) = NodeState::new(Box::new(Ones(out)));
+let (state, _metrics) = NodeState::new(Box::new(Ones(out)), &source);
 let nodes = BTreeMap::from([(NodeKey::new(1), state.into_handle())]);
 let config = RenderConfig::new(
     RenderConfig::DEFAULT_SAMPLE_RATE,

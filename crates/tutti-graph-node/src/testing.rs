@@ -196,6 +196,8 @@ pub struct NodeRig<F: Float> {
     event_inputs: Vec<EventSlots>,
     event_outputs: Vec<EventOut>,
     event_in_place: Vec<EventOut>,
+    /// The rest value of each channel the last call named, `+0.0` for the rest.
+    rest: Vec<F>,
     /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     idle: bool,
@@ -302,7 +304,13 @@ impl<F: Float> NodeRig<F> {
             .iter()
             .map(|(port, _)| event_out(EventSource::InPlace(port)))
             .collect();
+        let outputs = declaration.audio_outputs().iter().map(|(_, map)| map);
+        let in_place = declaration.audio_in_places().iter().map(|(_, map)| map);
+        let outputs = outputs.map(|map| map.channels().count());
+        let channels =
+            outputs.sum::<usize>() + in_place.map(|map| map.channels().count()).sum::<usize>();
         Ok(Self {
+            rest: vec![F::SILENCE; channels],
             config,
             processor,
             audio_inputs,
@@ -568,8 +576,7 @@ impl<F: Float> NodeRig<F> {
             for feed in self.audio_inputs.iter_mut().chain(&mut self.audio_in_place) {
                 feed.silent_next = false;
             }
-            self.silence();
-            self.marked_silent = self.audio_outputs.iter().map(|_| true).collect();
+            self.marked_silent = self.fill_rest();
             return Ok(());
         }
         for out in &mut self.audio_outputs {
@@ -590,6 +597,7 @@ impl<F: Float> NodeRig<F> {
             event_outputs,
             event_in_place,
             fuse,
+            rest,
             ..
         } = self;
         let mut views = PortViews::new();
@@ -628,6 +636,10 @@ impl<F: Float> NodeRig<F> {
                 .push_event_in_place(&mut events.slots, state)
                 .expect("the declaration bounds the ports");
         }
+        rest.fill(F::SILENCE);
+        views
+            .set_rest_slots(rest)
+            .expect("the rig has a slot for each channel");
         let mut io = Io::new(&mut views, frames, output)?;
         let ran = fuse.run(|| {
             if ending {
@@ -686,10 +698,29 @@ impl<F: Float> NodeRig<F> {
     /// Writes silence to every audio output and in-place audio port and empties every event output
     /// and in-place event port, as the renderer does for a fused node.
     fn silence(&mut self) {
+        self.rest.fill(F::SILENCE);
+        self.fill_rest();
+    }
+
+    /// Gives every audio output and in-place port its rest values and no event, as a skipped node's
+    /// read, and returns whether each audio output is silent: every channel of it rests at `+0.0`.
+    fn fill_rest(&mut self) -> ArrayVec<bool, MAX_PORTS_PER_KIND> {
+        let mut rest = self.rest.iter();
+        let mut silent = ArrayVec::new();
+        let outputs = self.audio_outputs.len();
         let in_place = self.audio_in_place.iter_mut().map(|feed| &mut feed.buffer);
-        for out in self.audio_outputs.iter_mut().chain(in_place) {
-            if out.channels() != ChannelCount::EMPTY {
-                out.as_planes_mut().silence();
+        for (port, buffer) in self.audio_outputs.iter_mut().chain(in_place).enumerate() {
+            let channels = buffer.channels();
+            let mut all_zero = true;
+            if channels != ChannelCount::EMPTY {
+                for (plane, &value) in buffer.as_planes_mut().iter_mut().zip(rest.by_ref()) {
+                    all_zero &= bytemuck::bytes_of(&value) == bytemuck::bytes_of(&F::SILENCE);
+                    plane.fill(value);
+                }
+            }
+            if port < outputs {
+                // The declaration bounds the outputs, so the table holds them.
+                let _ = silent.try_push(all_zero);
             }
         }
         for port in self
@@ -699,6 +730,7 @@ impl<F: Float> NodeRig<F> {
         {
             port.events.clear();
         }
+        silent
     }
 
     /// Whether every sample of every audio output over the last block is finite.

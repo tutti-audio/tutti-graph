@@ -37,7 +37,7 @@ frame within the call and `view` a shared borrow of the output's buffer for that
   `-0.0`. When an input is silent, `+0.0` is added to the result, so a `-0.0` becomes `+0.0`.
 - `Sum` (events) is a stable merge of the sources' events, the accumulator first on equal offsets.
 - `Copy` copies its source and carries its state.
-- `NodeCall` is skipped, its outputs silent, when the node reported idle, every audio input is silent, every event
+- `NodeCall` is skipped, its outputs silent or filled with its rest values ([R151](../requirements/node-contract.md#r151)), when the node reported idle, every audio input is silent, every event
   input is empty and `wakes`, asked then under the node's lock and fuse, answers `false`
   ([D70](../model/boundary-types.md#d70); a debug build may call it in place of the first skip, to check the report).
   Otherwise it locks the node's `ExclusiveCell` and claims its port ranges in the arenas, reading a

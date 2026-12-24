@@ -15,6 +15,7 @@ mod prepare;
 mod rate_carry;
 mod rate_push;
 mod rates;
+mod rest;
 mod silence;
 mod time;
 mod views;

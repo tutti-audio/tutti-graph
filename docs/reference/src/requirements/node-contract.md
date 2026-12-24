@@ -95,3 +95,16 @@ past their rate (`NodeMetrics::refused_events`, [R139](event-rates.md#r139)). A 
 node's output refuses is returned to the node ([R80](node-contract.md#r80)).
 
 *Test* (`node`): `a_node_that_counts_its_refusals_owns_the_count`; `io_has_no_loss_counter_and_no_log`.
+
+<a id="r151"></a>**R151. Rest values.** A call that reports idle may name, with `Io::rest_audio(port, channel, value)`, the value a channel
+of an audio output or in-place port rests at; a channel it does not name rests at `+0.0`, and a report lasts one call.
+The node thereby states that, while every audio input is silent, no event arrives and `wakes` would answer `false`, each
+later call would write exactly those bits into every frame of every channel, give no event and leave its state unchanged.
+The samples of the reporting call itself are not constrained: they may be the ramp that arrives at the value.
+
+In every skipped block the outputs shall read as those values, bit for bit, so honouring the report changes no output
+bit. An output whose every channel rests at `+0.0` is silent ([D70](../model/boundary-types.md#d70)), its memory untouched.
+Any other is filled in that block, at most its width times the block's frames, with no allocation: its memory is other
+values' between two blocks. To every reader it is then sound, and a node downstream of it is called.
+
+*Test* (`tutti-graph`): `a_skipped_node_reads_as_its_rest_value_in_every_block`; `each_channel_rests_at_its_own_value_bit_for_bit`; `a_render_that_skips_resting_nodes_is_the_one_that_calls_them`; `a_node_that_ramps_to_its_rest_value_is_heard_ramping_then_resting`; `a_woken_node_names_its_rest_values_again_and_one_it_does_not_name_is_zero`; `a_node_resting_at_zero_on_every_channel_is_read_as_silent`; `a_report_of_a_rest_value_the_node_does_not_write_is_counted`; `a_render_with_resting_nodes_is_the_same_on_one_thread_and_on_four`; `the_rig_reads_a_skipped_node_as_the_renderer_does`; (`node`): `a_rest_value_for_a_channel_past_the_ports_width_is_refused_by_name`; `a_table_takes_one_rest_slot_for_each_channel`.

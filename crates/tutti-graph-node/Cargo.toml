@@ -30,6 +30,8 @@ tutti-units.workspace = true
 tutti-buffers.workspace = true
 # `Timed`, `Events`, `EventsMut` and `EventBuf`: the events of one call.
 tutti-events.workspace = true
+# The bits of a sample, which the rig compares a rest value by.
+bytemuck.workspace = true
 # `Ump`, the payload of every event of a node.
 tutti-ump.workspace = true
 # `Publisher` and `Collector`, the cells a node names for the graph to free the old values of.

@@ -126,7 +126,7 @@ impl<F: Float> Graph<F> {
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }
-        self.nodes.insert(key, processor);
+        self.nodes.insert(key, processor, &declaration);
         self.edited = true;
         Ok(declaration)
     }
