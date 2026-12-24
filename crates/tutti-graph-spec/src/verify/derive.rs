@@ -258,9 +258,11 @@ fn add_source_rates(
     };
     let made: Vec<(Port<EventSource>, Rate)> = ends::event_sources(declaration)
         .map(|source| {
+            let releases = declaration.final_call().map_or(Rate::ZERO, Rate::from);
             let rate = declaration
                 .event_rate(source, sink_rate)
-                .unwrap_or(Rate::ZERO);
+                .unwrap_or(Rate::ZERO)
+                .saturating_add(releases);
             (Port::new(node, source), rate)
         })
         .collect();

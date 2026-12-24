@@ -71,6 +71,13 @@ impl PartialEq for OrderCache {
     }
 }
 
+/// The releases of the final call of the node of `declaration`: none for a node with no final call.
+fn releases(declaration: &Declaration) -> tutti_graph_node::Rate {
+    declaration
+        .final_call()
+        .map_or(tutti_graph_node::Rate::ZERO, Into::into)
+}
+
 impl Topology {
     /// An empty `Topology`.
     #[must_use]
@@ -204,7 +211,8 @@ impl Topology {
     ///
     /// The rate of a sink is the sum of the rates of the sources wired to it and of the draining wires
     /// into it; a source's rate is what its node states, applied to the rates of the node's sinks
-    /// ([`Declaration::event_rate`]). One pass in [`topological_order`](Self::topological_order).
+    /// ([`Declaration::event_rate`]), plus the releases of its final call
+    /// ([`Declaration::final_call`]). One pass in [`topological_order`](Self::topological_order).
     #[must_use]
     pub fn event_rates(&self, lifetimes: &Lifetimes) -> EventRates {
         let mut rates = EventRates::default();
@@ -227,7 +235,8 @@ impl Topology {
                     .event_rate(source, |sink| {
                         rates.sink(Port::new(node, sink)).unwrap_or_default()
                     })
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .saturating_add(releases(declaration));
                 let port = Port::new(node, source);
                 rates.insert_source(port, leaving);
             }

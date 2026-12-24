@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
 use tutti_graph_node::{
-    AudioSource, EventPortState, EventSource, PortIndex, RateLimiter, RenderConfig,
+    AudioSource, EventPortState, EventSource, PortIndex, Rate, RateLimiter, RenderConfig,
 };
 use tutti_graph_pool::{ExclusiveCell, Schedule};
 use tutti_graph_spec::{
@@ -44,11 +44,16 @@ pub(super) fn event_port_states<F: Float>(
             .iter()
             .chain(events.in_place.iter().map(|tie| &tie.output))
             .map(|&id| expect_verified(draft.program.events.get(id)));
-        let limits = plan.event_rates(call.node).map(|(_, limit)| limit);
+        // A plan's rate of a source holds the releases of the node's final call, which `process` is
+        // not allowed: the ring has the slots and the limit is the rate without them.
+        let releases = plan.final_call(call.node).map_or(Rate::ZERO, Rate::from);
+        let limits = plan.event_rates(call.node).map(|(_, rate)| rate);
         let ports = limits
             .zip(sizes)
-            .map(|(limit, size)| {
-                RateLimiter::with_capacity(limit, size, config.max_block()).map(EventPortState::new)
+            .map(|(rate, size)| {
+                let limit = Rate::new(rate.get().saturating_sub(releases.get()));
+                RateLimiter::with_capacity(limit, size.max(rate), config.max_block())
+                    .map(EventPortState::new)
             })
             .collect::<Result<Box<[EventPortState]>, _>>()?;
         assert_eq!(
@@ -160,6 +165,20 @@ impl<F: Float> BuiltOperations<F> {
     /// The operations of the task at `position`.
     pub(crate) fn task(&self, position: usize) -> Option<&[ResolvedOperation<F>]> {
         self.tasks.get(position).map(|task| &**task)
+    }
+
+    /// Whether these operations call the node whose state is `node` under `key`.
+    pub(crate) fn runs(&self, key: NodeKey, node: &NodeHandle<F>) -> bool {
+        self.call_of(key)
+            .is_some_and(|call| Arc::ptr_eq(&call.node, node))
+    }
+
+    /// Whether a node these operations call asks for a final call and `next` no longer has it.
+    pub(crate) fn has_final_calls(&self, next: &Self) -> bool {
+        self.calls.iter().any(|site| {
+            self.call_of(site.key)
+                .is_some_and(|call| call.final_call.is_some() && !next.runs(site.key, &call.node))
+        })
     }
 
     /// The call of `node`, if it has one.
@@ -297,6 +316,7 @@ impl<F: Float> OperationBuilder<'_, F> {
             key: call.node,
             node: Arc::clone(expect_verified(self.nodes.get(&call.node))),
             arrival: expect_verified(self.plan.arrival(call.node)),
+            final_call: self.plan.final_call(call.node),
             audio: ResolvedPorts {
                 inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
                 outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),

@@ -58,7 +58,8 @@ clone of each handle it replaced and drops it once only it has it (`LineStorage:
 <a id="r94"></a>**R94.** Adoption shall carry state by key and by line source, because the new instance holds the handles of the old ([R143](commit.md#r143)): a node
 the new plan keeps has the same `NodeHandle`, and a line has the same ring or list while its length fits ([R107](../renderer/delay-lines.md#r107)). A node
 removed and added again under the same key is a new node with a new processor. Processors are created once, by `prepare`,
-and are never moved on the audio thread.
+and are never moved on the audio thread. The adoption comes before the new plan's first block; where the old plan has
+a last block for a final call ([R150](edits.md#r150)), it comes after that block.
 
 *Test* (`tutti-graph`): `an_edit_keeps_node_state_and_delay_contents_across_the_swap`;
 `a_delay_line_of_a_new_length_keeps_every_frame_and_a_new_node_starts_new`.
@@ -81,7 +82,8 @@ needs); `an_edit_that_raises_the_alignment_gives_every_line_a_new_ring`.
 <a id="d78"></a>**D78 Committed and adopted.** `Graph::commit() -> Result<Generation, CommitError>` returns a ticket for the plan it
 sent. `Graph::output_latency()` reads the alignment `A` of the plan last
 committed, at once. `Graph::is_running(Generation) -> bool` reads whether the renderer has adopted that plan: the renderer
-publishes the generation of the instance it adopts, after the adoption, and the `Graph` compares with
+publishes the generation of the instance it adopts, after the adoption and in the block that first renders it
+([R150](edits.md#r150)), and the `Graph` compares with
 `Generation::has_reached`. Nothing waits: a caller that needs the latency it hears polls `is_running`. The ticket is
 `tutti-rt-seqlock`'s `Generation`, the house type for an applied value.
 

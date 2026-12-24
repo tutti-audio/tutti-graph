@@ -27,6 +27,9 @@ pub struct Renderer<F: Float> {
     clock: Clock,
     threads: Threads,
     counters: Counters,
+    /// Whether the instance adopted has not rendered yet, because the block that adopted it was the
+    /// last of the one it replaced. It renders a block before another instance is received.
+    adopted_unrendered: bool,
 }
 
 /// The rendered frames and the gauge the control side reads them from.
@@ -174,6 +177,7 @@ impl<F: Float> Renderer<F> {
                 max_level: Arc::clone(&max_level),
             },
             counters,
+            adopted_unrendered: false,
         };
         let control = Control {
             sender,
@@ -222,46 +226,93 @@ impl<F: Float> Renderer<F> {
         offset: Samples,
         outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
     ) {
-        // The new instance, if one was sent, replaces the old one, which goes back whole; it takes
-        // the old one's rate windows and line contents before any task runs.
         let realtime = self.is_realtime();
-        let (start, lost) = (self.clock.frame.get(), &self.counters.lost_line_events);
-        let Some(instance) = self
-            .receiver
-            .receive(|_| {}, |old, new| new.adopt(old, start, lost))
-        else {
+        let Self {
+            receiver,
+            adopted_writer,
+            clock,
+            threads,
+            counters,
+            adopted_unrendered,
+            ..
+        } = self;
+        // The new instance, if one was sent, replaces the old one, which goes back whole. When it
+        // no longer has a node with a final call, this block is first the old instance's last one,
+        // and the new one renders from the next. It then takes the old one's rate windows and line
+        // contents before any of its tasks runs.
+        let mut ended = false;
+        let instance = if std::mem::take(adopted_unrendered) {
+            receiver.get_mut()
+        } else {
+            receiver.receive(
+                |_| {},
+                |old, new| {
+                    if old.operations.has_final_calls(&new.operations) {
+                        let next = Some(&**new);
+                        render_instance(
+                            threads, counters, clock, old, next, frames, offset, realtime, outputs,
+                        );
+                        ended = true;
+                    }
+                    new.adopt(old, clock.frame.get(), &counters.lost_line_events);
+                },
+            )
+        };
+        if ended {
+            *adopted_unrendered = true;
+            return;
+        }
+        let Some(instance) = instance else {
             return;
         };
-        let instance: &Instance<F> = instance;
-        self.adopted_writer.set(instance.generation());
-        let level = self.threads.max_level.get();
-        let block = BlockContext {
-            start: self.clock.frame,
-            frames,
-            counters: &self.counters,
-        };
-        self.threads.pool.for_each_with_thread(
-            &instance.schedule,
-            &mut self.threads.participants,
-            |participant, task| {
-                // The calling thread is already marked and flushed; a worker is marked and flushed
-                // here, for the length of the task, since the mode and the mark are per thread.
-                let _scope = realtime.then(RealtimeScope::enter);
-                flush_denormals::with_no_denormals(|| {
-                    // A block's start frame tells it apart: the clock advances only past a block
-                    // that ran, and every block has a frame.
-                    let start = block.start.get();
-                    if participant.log_level_block != start {
-                        participant.log_level_block = start;
-                        tutti_rt_log::set_max_level(level);
-                    }
-                    instance.run_task(participant, task, block);
-                });
-            },
+        adopted_writer.set(instance.generation());
+        render_instance(
+            threads, counters, clock, instance, None, frames, offset, realtime, outputs,
         );
-        self.clock.advance(frames);
-        instance.lend_outputs(offset, frames, outputs);
     }
+}
+
+/// Renders one block of `instance` over the pool, lends its outputs at `offset` and moves the clock
+/// past it. `next` is the instance that replaces it, when this is its last block.
+fn render_instance<F: Float>(
+    threads: &mut Threads,
+    counters: &Counters,
+    clock: &mut Clock,
+    instance: &Instance<F>,
+    next: Option<&Instance<F>>,
+    frames: Samples,
+    offset: Samples,
+    realtime: bool,
+    outputs: &mut impl FnMut(Samples, NodeKey, Planes<'_, F>),
+) {
+    let level = threads.max_level.get();
+    let block = BlockContext {
+        start: clock.frame,
+        frames,
+        counters,
+        next,
+    };
+    threads.pool.for_each_with_thread(
+        &instance.schedule,
+        &mut threads.participants,
+        |participant, task| {
+            // The calling thread is already marked and flushed; a worker is marked and flushed
+            // here, for the length of the task, since the mode and the mark are per thread.
+            let _scope = realtime.then(RealtimeScope::enter);
+            flush_denormals::with_no_denormals(|| {
+                // A block's start frame tells it apart: the clock advances only past a block
+                // that ran, and every block has a frame.
+                let start = block.start.get();
+                if participant.log_level_block != start {
+                    participant.log_level_block = start;
+                    tutti_rt_log::set_max_level(level);
+                }
+                instance.run_task(participant, task, block);
+            });
+        },
+    );
+    clock.advance(frames);
+    instance.lend_outputs(offset, frames, outputs);
 }
 
 impl<F: Float> Control<F> {

@@ -670,6 +670,22 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.idle = true;
     }
 
+    /// What [`Processor::end`](crate::Processor::end) does unless a node overrides it: silence on
+    /// every audio output and in-place port, and no event left at an in-place event port.
+    pub(crate) fn release_nothing(&mut self) {
+        let frames = self.frames;
+        for position in 0..self.views.audio_outputs.len() {
+            self.views.output_silent.set(position, true);
+        }
+        for buffer in &mut self.views.audio_in_place {
+            narrow_planes_mut(buffer, frames).silence();
+        }
+        let block_start = self.block_start;
+        for port in &mut self.views.event_in_place {
+            port.writer(frames, block_start).retain(|_| false);
+        }
+    }
+
     /// Every audio input, with whether each is silent, and every audio output, for a node that
     /// visits several ports.
     pub fn audio(&mut self) -> (AudioInputs<'_, 'b, F>, AudioOutputs<'_, 'b, F>) {

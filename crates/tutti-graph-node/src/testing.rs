@@ -53,8 +53,8 @@
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
     AudioInPlace, AudioInput, AudioOutput, Declaration, DeclarationError, EventInPlace, EventInput,
-    EventOutput, EventPortState, EventSource, Io, IoError, Node, OutputFrame, PortIndex, PortViews,
-    PrepareContext, PrepareError, Processor, Rate, RateLimiter, RenderConfig,
+    EventOutput, EventPortState, EventSource, FixedRate, Io, IoError, Node, OutputFrame, PortIndex,
+    PortViews, PrepareContext, PrepareError, Processor, Rate, RateLimiter, RenderConfig,
 };
 use arc_lend::Collector;
 use arrayvec::ArrayVec;
@@ -222,11 +222,6 @@ fn slot_count(rate: Rate) -> usize {
     usize::try_from(rate.get()).unwrap_or(usize::MAX)
 }
 
-/// The rate limiter of a port of the rig.
-fn rate_limiter(rate: Rate, window: tutti_buffers::MaxBlock) -> RateLimiter {
-    RateLimiter::new(rate, window).expect("a test's event rate fits memory")
-}
-
 /// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
 fn silent_buffer<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
@@ -283,13 +278,18 @@ impl<F: Float> NodeRig<F> {
             .iter()
             .map(|_| EventSlots::with_capacity(slot_count(input_rate)))
             .collect();
+        let releases = declaration.final_call().map_or(Rate::ZERO, Rate::from);
         let event_out = |source: EventSource| {
             let rate = declaration
                 .event_rate(source, |_| input_rate)
                 .unwrap_or(Rate::ZERO);
+            let room = rate.saturating_add(releases);
             EventOut {
-                events: EventSlots::with_capacity(slot_count(rate)),
-                state: EventPortState::new(rate_limiter(rate, config.max_block())),
+                events: EventSlots::with_capacity(slot_count(room)),
+                state: EventPortState::new(
+                    RateLimiter::with_capacity(rate, room, config.max_block())
+                        .expect("a test's event rate fits memory"),
+                ),
             }
         };
         let event_outputs = declaration
@@ -492,6 +492,44 @@ impl<F: Float> NodeRig<F> {
     /// Never: a declaration holds at most [`MAX_PORTS_PER_KIND`] ports
     /// of a kind, which is what the view table holds.
     pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), RunError> {
+        self.call(frames, output, false)
+    }
+
+    /// Makes the node's [final call](Processor::end) for a block of `frames` frames output as
+    /// `output` says, as the renderer makes it: the node is called although it reported idle, and
+    /// each event port takes the releases of
+    /// [`Declaration::set_final_call`](crate::Declaration::set_final_call) on top of its rate.
+    ///
+    /// The renderer makes it only for a node that asked for it; the rig makes it for any node, with
+    /// no releases for one that did not.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    ///
+    /// # Panics
+    ///
+    /// As [`run`](Self::run).
+    pub fn end(&mut self, frames: Samples, output: OutputFrame) -> Result<(), RunError> {
+        let releases = self.declaration.final_call().unwrap_or(FixedRate::ZERO);
+        self.set_releases(releases);
+        let called = self.call(frames, output, true);
+        self.set_releases(FixedRate::ZERO);
+        called
+    }
+
+    fn set_releases(&mut self, releases: FixedRate) {
+        for port in self
+            .event_outputs
+            .iter_mut()
+            .chain(&mut self.event_in_place)
+        {
+            port.state.limiter_mut().set_releases(releases);
+        }
+    }
+
+    /// A call of `process`, or of `end` when `ending`.
+    fn call(&mut self, frames: Samples, output: OutputFrame, ending: bool) -> Result<(), RunError> {
         if frames.is_zero() {
             return Err(IoError::EmptyBlock.into());
         }
@@ -511,7 +549,8 @@ impl<F: Float> NodeRig<F> {
         {
             feed.buffer.as_planes_mut().silence();
         }
-        self.skipped = self.honour_idle
+        self.skipped = !ending
+            && self.honour_idle
             && self.idle
             && self
                 .audio_inputs
@@ -590,7 +629,13 @@ impl<F: Float> NodeRig<F> {
                 .expect("the declaration bounds the ports");
         }
         let mut io = Io::new(&mut views, frames, output)?;
-        let ran = fuse.run(|| processor.process(&mut io));
+        let ran = fuse.run(|| {
+            if ending {
+                processor.end(&mut io);
+            } else {
+                processor.process(&mut io);
+            }
+        });
         // A table of at most `MAX_PORTS_PER_KIND`, so a call allocates nothing.
         let marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND> =
             views.audio_output_silent_flags().collect();
@@ -612,7 +657,7 @@ impl<F: Float> NodeRig<F> {
             out.as_planes_mut().silence();
         }
         self.marked_silent = marked_silent;
-        self.idle = idle;
+        self.idle = idle && !ending;
         match ran {
             Fused::Ran(()) => {}
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {

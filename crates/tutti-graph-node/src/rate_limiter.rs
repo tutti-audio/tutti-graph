@@ -2,7 +2,7 @@
 //! renderer keeps of an event port between calls, and [`EventWriter`], the write view that applies
 //! the rate.
 
-use crate::rate::Rate;
+use crate::rate::{FixedRate, Rate};
 use tutti_buffers::MaxBlock;
 use tutti_events::{Events, EventsMut, PushError, Timed};
 use tutti_ump::Ump;
@@ -29,6 +29,8 @@ pub struct RateLimiter {
     len: usize,
     /// The events allowed in a window.
     rate: usize,
+    /// The events allowed on top of `rate`, for a node's final call.
+    releases: usize,
     window: u64,
     refused: u64,
 }
@@ -75,9 +77,17 @@ impl RateLimiter {
             head: 0,
             len: 0,
             rate,
+            releases: 0,
             window: window.samples().get() as u64,
             refused: 0,
         })
+    }
+
+    /// Allows `releases` events in a window on top of the rate, as far as the ring has slots for:
+    /// the room of a node's [final call](crate::Declaration::set_final_call).
+    /// [`FixedRate::ZERO`] takes it back.
+    pub fn set_releases(&mut self, releases: FixedRate) {
+        self.releases = usize::try_from(releases.get()).unwrap_or(usize::MAX);
     }
 
     /// Replaces the frames kept with the newest of `other`'s, as many as this ring holds, so the
@@ -118,18 +128,20 @@ impl RateLimiter {
         self.refused
     }
 
-    /// Whether an event at `frame` stays within the rate: fewer than `rate` events are kept, or the
-    /// `rate`th newest kept is a whole window before `frame`.
+    /// Whether an event at `frame` stays within the limit, the rate and the releases allowed on top
+    /// of it: fewer events than the limit are kept, or the limit-th newest kept is a whole window
+    /// before `frame`.
     fn can_take(&self, frame: u64) -> bool {
-        if self.rate == 0 {
+        let slots = self.frames.len();
+        let limit = self.rate.saturating_add(self.releases).min(slots);
+        if limit == 0 {
             return false;
         }
-        if self.len < self.rate {
+        if self.len < limit {
             return true;
         }
-        let slots = self.frames.len();
         self.frames
-            .get((self.head + self.len - self.rate) % slots)
+            .get((self.head + self.len - limit) % slots)
             .is_some_and(|&kth| frame.saturating_sub(kth) >= self.window)
     }
 

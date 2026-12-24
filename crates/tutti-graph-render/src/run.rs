@@ -15,7 +15,9 @@ use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
-use tutti_graph_node::{Arrival, EventPortState, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews};
+use tutti_graph_node::{
+    Arrival, EventPortState, FixedRate, Io, MAX_PORTS_PER_KIND, OutputFrame, PortViews,
+};
 use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
 use tutti_rt_log::{Level, Record, Sender};
@@ -76,6 +78,8 @@ pub(crate) struct ResolvedCall<F: Float> {
     pub(crate) key: NodeKey,
     pub(crate) node: NodeHandle<F>,
     pub(crate) arrival: Arrival,
+    /// The releases of the node's final call, or `None` for a node with no final call.
+    pub(crate) final_call: Option<FixedRate>,
     pub(crate) audio: ResolvedPorts<AudioIn, AudioValue>,
     pub(crate) events: ResolvedPorts<EventIn, EventValue>,
     /// What the call keeps across blocks of this instance: one participant runs it at a time.
@@ -141,12 +145,23 @@ pub(crate) struct Participant {
 }
 
 /// What every task of a block shares.
-#[derive(Clone, Copy)]
-pub(crate) struct BlockContext<'a> {
+pub(crate) struct BlockContext<'a, F: Float> {
     pub(crate) start: Frame,
     pub(crate) frames: Samples,
     pub(crate) counters: &'a Counters,
+    /// In the last block of an instance, the one that replaces it: a node with a final call that
+    /// the next one does not call gets [`Processor::end`](tutti_graph_node::Processor::end).
+    pub(crate) next: Option<&'a Instance<F>>,
 }
+
+// By hand: a derive would bound `F`, which the fields do not copy.
+impl<F: Float> Clone for BlockContext<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: Float> Copy for BlockContext<'_, F> {}
 
 /// An audio input borrowed to read: a range of memory, or the silence buffer, at a width.
 enum AudioBorrow<'a, F: Float + 'a> {
@@ -451,7 +466,7 @@ impl<F: Float> Arenas<F> {
 
     /// Feeds an audio line the block of `value`, or silence when it is silent: its memory is
     /// unwritten then.
-    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: BlockContext<'_>) {
+    fn feed_audio(&self, value: &AudioValue, ring: &AudioRing<F>, block: BlockContext<'_, F>) {
         let start = block.start.get();
         if value.is_silent(&self.flags) {
             ring.feed(start, block.frames.get(), None);
@@ -469,7 +484,7 @@ impl<F: Float> Arenas<F> {
         list: &EventList,
         length: usize,
         generation: Generation,
-        block: BlockContext<'_>,
+        block: BlockContext<'_, F>,
     ) {
         let start = block.start.get();
         let lost = &block.counters.lost_line_events;
@@ -487,7 +502,7 @@ impl<F: Float> Arenas<F> {
         ring: &AudioRing<F>,
         length: usize,
         output: &AudioValue,
-        block: BlockContext<'_>,
+        block: BlockContext<'_, F>,
     ) {
         let (start, frames) = (block.start.get(), block.frames.get());
         let sound = ring.has_sound(start, frames, length);
@@ -506,7 +521,7 @@ impl<F: Float> Arenas<F> {
         length: usize,
         generations: GenerationRange,
         output: &EventValue,
-        block: BlockContext<'_>,
+        block: BlockContext<'_, F>,
     ) {
         let mut slots = self.events.borrow_mut(&output.slots);
         let (start, frames) = (block.start.get(), block.frames.get());
@@ -528,7 +543,7 @@ impl<F: Float> Instance<F> {
         &self,
         participant: &mut Participant,
         task: TaskIndex,
-        block: BlockContext<'_>,
+        block: BlockContext<'_, F>,
     ) {
         let Some(operations) = self.operations.task(task.get() as usize) else {
             return;
@@ -589,12 +604,23 @@ impl<F: Float> Instance<F> {
     ///
     /// A call is four steps: borrow the memory of its ports, process the node over views of them,
     /// publish what the node reported to its output values and metrics, and flush its log records.
-    fn call(&self, call: &ResolvedCall<F>, participant: &mut Participant, block: BlockContext<'_>) {
+    fn call(
+        &self,
+        call: &ResolvedCall<F>,
+        participant: &mut Participant,
+        block: BlockContext<'_, F>,
+    ) {
         let arenas = &self.arenas;
         let mut node = call.node.lock();
+        // Whether this is the node's final call, in the last block of an instance.
+        let ending = call.final_call.filter(|_| {
+            block
+                .next
+                .is_some_and(|next| !next.operations.runs(call.key, &call.node))
+        });
         // Whether this call is the check of an idle node, in place of its skip.
         let mut checking = false;
-        if node.idle && call.has_silent_inputs(&arenas.flags) {
+        if ending.is_none() && node.idle && call.has_silent_inputs(&arenas.flags) {
             let state = &mut *node;
             match state.fuse.run(|| state.processor.wakes()) {
                 Fused::Ran(true) => {}
@@ -630,6 +656,12 @@ impl<F: Float> Instance<F> {
         } = &mut *state;
         let ports = if checking { check_ports } else { ports };
         reset_event_ports(ports, call, &arenas.flags);
+        if let Some(releases) = ending {
+            // The instance is not called again, so nothing takes the releases back.
+            for port in ports.iter_mut() {
+                port.limiter_mut().set_releases(releases);
+            }
+        }
         let refused_before = if checking { refused_count(ports) } else { 0 };
 
         let node = &mut *node;
@@ -640,6 +672,7 @@ impl<F: Float> Instance<F> {
             &mut borrowed,
             ports,
             silence.as_deref().unwrap_or_default(),
+            ending.is_some(),
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
@@ -658,19 +691,22 @@ impl<F: Float> Instance<F> {
             node.unchecked = false;
             arenas.silence_outputs(call);
             block.counters.skipped.add(1);
+        } else if ending.is_some() {
+            // Its time is not one of a `process` call, so it is no weight of the node's.
+            publish_outputs(call, arenas, node, ports, processed, None);
         } else {
             // One block's events say nothing of the next one's, so every report of a node that can
             // give one is checked.
             let gives_events = call.events.written().next().is_some();
             node.unchecked = sound || (cfg!(debug_assertions) && processed.idle && gives_events);
-            publish_outputs(call, arenas, node, ports, processed, elapsed);
+            publish_outputs(call, arenas, node, ports, processed, Some(elapsed));
         }
         count_refused_events(node, &mut state);
         // The records the node logged, and its panic's, go into the participant's channel.
         participant.sender.flush(call.key.get(), block.start.get());
     }
 
-    /// Processes `node` over views of the `borrowed` ports and the event port states `ports`, and
+    /// Processes, or when `ending` ends, `node` over views of the `borrowed` ports and the event port states `ports`, and
     /// reports what it did.
     #[inline]
     fn process(
@@ -680,7 +716,8 @@ impl<F: Float> Instance<F> {
         borrowed: &mut Borrowed<'_, F>,
         ports: &mut [EventPortState],
         silence: &[F],
-        block: BlockContext<'_>,
+        ending: bool,
+        block: BlockContext<'_, F>,
     ) -> Processed {
         let mut views = PortViews::<F>::new();
         for input in &borrowed.audio_in {
@@ -706,7 +743,13 @@ impl<F: Float> Instance<F> {
         }
         let output = OutputFrame::new(block.start, self.plan().alignment(), call.arrival);
         let result = match Io::new(&mut views, block.frames, output) {
-            Ok(mut io) => node.fuse.run(|| node.processor.process(&mut io)),
+            Ok(mut io) => node.fuse.run(|| {
+                if ending {
+                    node.processor.end(&mut io);
+                } else {
+                    node.processor.process(&mut io);
+                }
+            }),
             Err(_) => Fused::Skipped,
         };
         Processed {
@@ -754,19 +797,21 @@ fn reset_event_ports<F: Float>(
 }
 
 /// Writes what a call reported into its output values, or silences them when the node did not
-/// return; `elapsed` is the time the call took.
+/// return; `elapsed` is the time a `process` call took.
 fn publish_outputs<F: Float>(
     call: &ResolvedCall<F>,
     arenas: &Arenas<F>,
     node: &mut NodeState<F>,
     ports: &[EventPortState],
     processed: Processed,
-    elapsed: Seconds,
+    elapsed: Option<Seconds>,
 ) {
     let flags = &arenas.flags;
     match processed.result {
         Fused::Ran(()) => {
-            node.writers.last_call_time.set(elapsed);
+            if let Some(elapsed) = elapsed {
+                node.writers.last_call_time.set(elapsed);
+            }
             node.idle = processed.idle;
             for (value, silent) in call.audio.outputs.iter().zip(processed.audio_silent) {
                 value.set_silent(flags, silent);

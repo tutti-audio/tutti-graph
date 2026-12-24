@@ -4,11 +4,11 @@
 `let mut declaration = Declaration::new()`, then `declaration.set_latency(latency)` (default none), `declaration.audio_input(map)`, `declaration.audio_output(map)`, `declaration.event_input()`,
 `declaration.event_output(rate)`, `declaration.audio_in_place(map)` and `declaration.event_in_place(added)` once per port. Each port call
 returns the index of the port it added, of the type of its kind. `rate` is a `FixedRate` or a `RelativeRate` ([D72](delay-lines.md#d72)) and
-`added` is the `b` of an in-place event port ([D71](boundary-types.md#d71)). Nothing refuses while the node fills the value in. The graph
+`added` is the `b` of an in-place event port ([D71](boundary-types.md#d71)). `declaration.set_final_call(releases)` asks for a last call when the node is removed ([R150](../graph/edits.md#r150)). Nothing refuses while the node fills the value in. The graph
 checks it when it accepts the node (`Graph::add`; `Declaration::check`) and refuses, with `PrepareError::Declaration` carrying a
 `DeclarationError`, a node with more than `MAX_PORTS_PER_KIND` ports of one kind on one side (`TooManyPorts`), a relative rate that names an
 event input the node does not have (`UnknownRateInput`) and a relative rate that names one input twice (`RepeatedRateInput`). It states the
-audio ports, the count of event inputs, the rate of each event output and the latency, and is the only copy of the node's shape. It states no
+audio ports, the count of event inputs, the rate of each event output, the latency and the releases of the final call, and is the only copy of the node's shape. It states no
 tail, cost, param, smoothing, subscription or wake request.
 
 <a id="d49"></a>**D49 Port index.** One of `AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`, each a `u8` that is a position
@@ -43,6 +43,7 @@ pub trait Node<F: Float>: Send {
 // PrepareContext: config() -> &RenderConfig; reader(&Publisher<T>) -> Reader<T>, which names the cell (R17)
 pub trait Processor<F: Float>: Send {
     fn process(&mut self, io: &mut Io<'_, '_, F>);       // writes every sample of every audio output (R79)
+    fn end(&mut self, io: &mut Io<'_, '_, F>) { .. }      // the last call of a removed node that asked (R150)
     fn wakes(&mut self) -> bool { false }                 // asked only before a skip (D70)
 }
 // Io: block_frames() -> Samples; output_frame() -> Frame; audio() -> (AudioInputs, AudioOutputs);

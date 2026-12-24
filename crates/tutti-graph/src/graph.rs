@@ -150,6 +150,10 @@ impl<F: Float> Graph<F> {
     /// Removes the node or output `key` and every wire to and from it. Its processor keeps running
     /// until the next commit is adopted, and is dropped on a control thread after.
     ///
+    /// A node that asked for a [final call](Declaration::set_final_call) gets
+    /// [`Processor::end`](crate::Processor::end) in one last block over the wires as they were,
+    /// so the plan of that commit is adopted one block later than another would be.
+    ///
     /// # Errors
     ///
     /// [`EditError::UnknownNode`] when there is no such node or output; the graph is unchanged.

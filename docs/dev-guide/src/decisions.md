@@ -80,6 +80,10 @@ the reference states it. A retired entry stays so that its id is never reused. D
 - **Names.** (owner, 2026-12-20) The model is `Topology`, the control half is `Graph<F>` and the audio half `Renderer<F>`
   ([D75](../../reference/src/graph/overview.md#d75)). The in-place port kinds are `AudioInPlace` and `EventInPlace`.
 
+- **A removed node's last block.** (owner, 2026-12-24) A node that asks gets `Processor::end` once, in one last block of
+  the plan that has it, so it releases what it started over the wires as they were; events are what it guarantees, not a
+  fade ([R150](../../reference/src/graph/edits.md#r150)).
+
 ## Retired
 
 <a id="o29"></a>

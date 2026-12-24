@@ -17,7 +17,7 @@ use crate::wire::{NodeKey, Port};
 use derive::{GraphFacts, SignalDelays};
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, PortKind, Rate};
+use tutti_graph_node::{AudioSink, AudioSource, EventSink, EventSource, FixedRate, PortKind, Rate};
 
 pub use error::{AnyLineSource, AnyValueId, Reading, VerifyError};
 
@@ -40,9 +40,19 @@ pub(crate) fn check(
         alignment: derived.alignment(),
         arrivals: derived.arrivals(),
         event_rates: group_by_node(derived.source_rates()),
+        final_calls: final_calls(topology),
         audio_lines: derived.audio.lines,
         event_lines: derived.events.lines,
     })
+}
+
+/// The releases of each node of `topology` that asks for a final call.
+fn final_calls(topology: &Topology) -> BTreeMap<NodeKey, FixedRate> {
+    topology
+        .topological_order()
+        .iter()
+        .filter_map(|&node| Some((node, topology.declaration(node)?.final_call()?)))
+        .collect()
 }
 
 /// `rates` grouped by node, each node's sources in port order.

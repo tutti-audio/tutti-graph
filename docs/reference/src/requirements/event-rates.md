@@ -20,6 +20,9 @@ graph's, and hold the sizes of the draft to them.
 `events_merged_into_an_in_place_port_all_arrive_with_the_input_consumed_or_copied`;
 `an_edit_of_the_sources_rate_recomputes_the_rates_and_the_render_stays_exact_across_the_swap`.
 
+The rate of an event source of a node with a final call is its stated rate plus the releases of the call
+([R150](../graph/edits.md#r150)); everything sized or derived from the rate has that sum.
+
 <a id="r139"></a>**R139.** An event past the rate of its port shall be refused at the push and returned to the node (`PushError::Full`), and counted for
 that node; nothing is cut after the call. The port keeps a ring of the frames of its last events, of a capacity at least its
 rate `κ`, made on the control side, so a push allocates nothing: an event is refused when the `κ`th newest frame kept is

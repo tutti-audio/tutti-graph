@@ -193,8 +193,8 @@ impl<P: PortIndex, V> Ports<P, V> {
 ///
 /// It is the only copy of the shape the graph reads: the [`ChannelMap`] of each audio port, the
 /// count of event inputs, the rate of each event output, the events each in-place event port may add,
-/// and the latency. Its fields are private. It states no tail, cost, param, smoothing,
-/// subscription or wake request.
+/// the latency, and whether the node wants a final call when it is removed. Its fields are private.
+/// It states no tail, cost, param, smoothing, subscription or wake request.
 ///
 /// The index of a port is the position among the ports of its kind. An index past the bound (the
 /// 65th port of a kind) is returned too, but then `check` returns
@@ -225,6 +225,7 @@ impl<P: PortIndex, V> Ports<P, V> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Declaration {
     latency: Latency,
+    final_call: Option<FixedRate>,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
     audio_in_place: Ports<AudioInPlace, ChannelMap>,
@@ -245,6 +246,7 @@ impl Declaration {
     pub const fn new() -> Self {
         Self {
             latency: Latency::ZERO,
+            final_call: None,
             audio_inputs: Ports::new(),
             audio_outputs: Ports::new(),
             audio_in_place: Ports::new(),
@@ -260,6 +262,28 @@ impl Declaration {
     /// Latency is processing delay only: a musical delay is not latency.
     pub const fn set_latency(&mut self, latency: Latency) {
         self.latency = latency;
+    }
+
+    /// Asks for a final call: when the node is removed, the renderer calls
+    /// [`Processor::end`](crate::Processor::end) once, in a last block of the plan that still has the
+    /// node. The default is no final call.
+    ///
+    /// `releases` is the most events `end` pushes into each event output and in-place event port, on
+    /// top of the port's rate, so that a node that has used its whole rate can still release what it
+    /// started. The graph sizes every value, line and downstream rate for the port's rate plus
+    /// `releases`; [`process`](crate::Processor::process) is still kept to the rate alone. A node
+    /// with no event port passes [`FixedRate::ZERO`].
+    ///
+    /// ```
+    /// use tutti_graph_node::{Declaration, FixedRate};
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.event_output(FixedRate::new(16).unwrap());
+    /// declaration.set_final_call(FixedRate::new(128).unwrap());
+    /// assert_eq!(declaration.final_call(), FixedRate::new(128));
+    /// ```
+    pub const fn set_final_call(&mut self, releases: FixedRate) {
+        self.final_call = Some(releases);
     }
 
     /// Adds an audio input port of `map` and returns its index.
@@ -331,6 +355,13 @@ impl Declaration {
     #[must_use]
     pub const fn latency(&self) -> Latency {
         self.latency
+    }
+
+    /// The releases of the node's final call ([`set_final_call`](Self::set_final_call)), or `None`
+    /// for a node that asks for no final call.
+    #[must_use]
+    pub const fn final_call(&self) -> Option<FixedRate> {
+        self.final_call
     }
 
     /// The audio input ports and the channel map of each.

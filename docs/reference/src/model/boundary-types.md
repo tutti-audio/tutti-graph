@@ -66,6 +66,8 @@ or an in-place port for a source, an input or an in-place port for a sink); no p
 <a id="d70"></a>**D70 Silence.** Silence is constant propagation of zero at run time. It changes no boundary type: `Program`, the
 plan and the verifier are unchanged, and the executor still takes every task.
 
+A final call ([R150](../graph/edits.md#r150)) is never skipped, and a report of idle in it says nothing.
+
 - **States.** Each value has a state per block, silent or sound. A silent audio value reads as `+0.0` in every
   sample, bit for bit; a silent event value holds no events. The instance keeps one atomic byte per value. The writer
   stores it and later readers load it with `Relaxed`, because the executor's counters already order the writer's task

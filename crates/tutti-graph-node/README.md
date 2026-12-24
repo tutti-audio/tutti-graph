@@ -37,6 +37,8 @@ impl<F: Float> Processor<F> for ThruProcessor {
 }
 ```
 
+A node that is removed while something it started is still going, as a note with no note-off yet, asks for a final call with `Declaration::set_final_call(releases)`: `Processor::end` is then called once, in one last block over the wires as they were, with room for `releases` events on each event port on top of its rate.
+
 A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.
 
 The `testing` feature adds `testing::NodeRig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check that a node follows the rules of `process`. `testing::prepare_alone` prepares a node outside a graph, for a test of its declaration or its refusal.

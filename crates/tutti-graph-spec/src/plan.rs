@@ -10,7 +10,7 @@ use crate::wire::{NodeKey, Port};
 use core::marker::PhantomData;
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{Alignment, Arrival, EventSource, Rate};
+use tutti_graph_node::{Alignment, Arrival, EventSource, FixedRate, Rate};
 
 /// Where the values of one signal live: one arena and the offset of each value in it.
 ///
@@ -105,6 +105,8 @@ pub(crate) struct VerifiedFacts {
     pub(crate) event_lines: DelayLines<EventSignal>,
     /// The rate of each event source, grouped by node, each node's in port order.
     pub(crate) event_rates: BTreeMap<NodeKey, Vec<(EventSource, Rate)>>,
+    /// The releases of each node with a final call.
+    pub(crate) final_calls: BTreeMap<NodeKey, FixedRate>,
 }
 
 impl Plan {
@@ -164,9 +166,10 @@ impl Plan {
         self.derived.arrivals.get(&node).copied()
     }
 
-    /// The rate of the event source `port`: the most events its node may push in any window, which
-    /// the renderer checks each push against, and every value of it is sized from. `None` if the
-    /// graph has no such port.
+    /// The rate of the event source `port`: the most events of it in any window, which every value
+    /// of it is sized from. The renderer checks each push against it, less the releases of the
+    /// node's [final call](Self::final_call) outside that call. `None` if the graph has no such
+    /// port.
     #[must_use]
     pub fn event_rate<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
         let port = port.to_end();
@@ -187,6 +190,14 @@ impl Plan {
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    /// The releases of the final call of `node`
+    /// ([`Declaration::final_call`](tutti_graph_node::Declaration::final_call)), or `None` if the
+    /// node asked for none or the graph has no such node.
+    #[must_use]
+    pub fn final_call(&self, node: NodeKey) -> Option<FixedRate> {
+        self.derived.final_calls.get(&node).copied()
     }
 
     /// The audio delay lines: one for each source a delay reads, as long as its longest read.

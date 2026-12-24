@@ -57,6 +57,33 @@ pub trait Processor<F: Float>: Send {
     /// from `io` past the call.
     fn process(&mut self, io: &mut Io<'_, '_, F>);
 
+    /// The last call of a node that asked for one
+    /// ([`Declaration::set_final_call`](crate::Declaration::set_final_call)), made once after the
+    /// node was removed, so that it releases what it started: a note-off for each note it has
+    /// sounding, on the ports the note-on went out of.
+    ///
+    /// The renderer makes it in one last block of the plan that still has the node, so every wire
+    /// is as it was, although the same commit disconnected or rewired it. The next plan takes over
+    /// from the block after. Every other node, one removed without a final call included, gets
+    /// [`process`](Self::process) in that block. It is called although the node reported idle,
+    /// [`wakes`](Self::wakes) is not asked, and a [report of idle](Io::report_idle) in it is ignored.
+    /// A node that panicked before is not called. Dropping the renderer or the graph makes no final
+    /// call.
+    ///
+    /// It keeps the rules of `process`: it writes every sample of every audio output, allocates,
+    /// locks and waits on nothing. It reads this block's inputs, and it starts no note.
+    ///
+    /// **Events are what it guarantees.** It may fade its audio, but the block is from one frame to
+    /// the largest block, so no length of fade is certain, and on a wire delayed for latency only
+    /// the frames that leave the delay in this block are heard. Fading a node out before it is
+    /// removed stays the app's.
+    ///
+    /// The default writes silence to every audio output and in-place port and gives no event: it
+    /// empties the in-place event ports.
+    fn end(&mut self, io: &mut Io<'_, '_, F>) {
+        io.release_nothing();
+    }
+
     /// Whether something the node reads outside its ports is no longer what it last read, so it has
     /// to be called although it reported idle and every input is silent. It returns `false` unless
     /// the node overrides it, which is right for a node that reads nothing outside its ports.

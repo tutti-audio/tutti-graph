@@ -121,6 +121,15 @@
 //! }
 //! ```
 //!
+//! # When a node is removed
+//!
+//! A node that has started something others act on, as a note-on whose note-off it still has to
+//! send, asks for a final call with [`Declaration::set_final_call`] and releases it in
+//! [`Processor::end`]. The renderer calls `end` once, after the node was removed, in one last block
+//! over the wires as they were; the argument of `set_final_call` is the room `end` has on each event
+//! port on top of the port's rate. Events arrive; audio is best effort, since the block may be as
+//! short as one frame. Dropping the renderer or the graph makes no final call.
+//!
 //! # What a processor never does
 //!
 //! `process` never allocates, locks, waits, calls `tracing`, `log` or a print macro, or keeps a
