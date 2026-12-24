@@ -39,6 +39,7 @@ The node interface, as signatures:
 ```text
 pub trait Node<F: Float>: Send {
     fn prepare(&mut self, config: &RenderConfig) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
+    fn collect(&self, cells: &mut Cells) {}               // names the cells the processor reads (R17)
 }
 pub trait Processor<F: Float>: Send {
     fn process(&mut self, io: &mut Io<'_, '_, F>);       // writes every sample of every audio output (R79)

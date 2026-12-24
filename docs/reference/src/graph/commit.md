@@ -9,7 +9,9 @@ and drop the draining wires whose sink is gone or whose end has come; compile wi
 nodes' last call times (which verifies); build the instance; send it; keep the new plan's wires and their rates. A compile or
 build that fails changes none of it.
 `rebalance()` is the same without the first step. `reclaim()` takes back and frees the returned instances, fixes the ends of
-draining wires, frees the lines `LineStorage::reclaim` can free and shrinks the memory to its capacity.
+draining wires, reclaims the cells the nodes named ([R17](../requirements/nodes-wires.md#r17)), frees the lines
+`LineStorage::reclaim` can free and shrinks the memory to its capacity, in that order: a returned instance drops the readers
+of the processors it alone ran, before their cells are reclaimed.
 
 <a id="r96"></a>**R96.** The `Graph` shall have no `tick`: nothing runs on its own, and each call has one job. `commit` sends edits and frees only the
 instances the next send needs taken back; `reclaim` frees and sends nothing; `rebalance` sends a re-sort; the log drains apart
@@ -87,6 +89,6 @@ A commit has one job, to send the edits: with no edit since the last it sends no
 last is not adopted it is refused as `CommitError::InFlight`, its edits kept for the next (at most one instance is on its way,
 [R27](commit.md#r27)). It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them. The
 other control-side work has its own call, which sends nothing and waits for nothing: `reclaim()` frees what the renderer let go
-of (taken-back instances, lines nothing reads, arenas past the capacity), and `rebalance()` sends the graph again with its tasks
+of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas past the capacity), and `rebalance()` sends the graph again with its tasks
 ordered by the time each node took when last called ([R95](commit.md#r95)). An app in a frame loop calls `commit` and `reclaim` at the end of the
 frame, and drains the log apart ([D79](../renderer/panics-logs.md#d79)). `Graph<F>` is `Send` and `Sync`, so it can be a resource an ECS world holds.

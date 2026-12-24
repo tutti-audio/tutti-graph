@@ -13,8 +13,8 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   yet, and [`Graph::output_latency`] reads the plan's latency at once. Nothing waits: at most one commit is
   on its way, and another before it is adopted is refused by name, its edits kept for the next.
 - **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
-  [`Graph::reclaim`] frees it, with the delay lines nothing reads and the arenas past the memory
-  capacity. An app calls it now and then, as once per frame.
+  [`Graph::reclaim`] frees it, with the delay lines nothing reads, the old values of the
+  `arc_lend` cells the nodes named (`Node::collect`) and the arenas past the memory capacity. An app calls it now and then, as once per frame.
 - **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
   plan does not fit is refused by name and the running plan stays.
 - **An edit loses no event and delivers none twice.** A wire a commit disconnects, or whose length

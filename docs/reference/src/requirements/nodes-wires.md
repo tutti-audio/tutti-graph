@@ -82,10 +82,15 @@ equal offsets come from the lower source first. The order is a merge of the sour
 <a id="r17"></a>**R17.** A node that reads non-scalar state shall own an `arc_lend::Reader`, built on the control side, and lend it at
 most once per block inside `process`; it shall not keep the loan, keep an owning handle to published state, or free
 it. Scalars are the `Param<U>` cells the node owns. The graph lends nothing and reads no cell. Transport, play state,
-tempo, loop and resync are such state: a node reads them at `io.output_frame()`.
+tempo, loop and resync are such state: a node reads them at `io.output_frame()`. A node shall name each cell it reads
+in `Node::collect`, and `Graph::reclaim` frees the cell's old values.
 
-*Test* (`node`): `a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_out_at`. That a loan
-cannot be kept is by construction (it borrows `io`).
+*Test* (`node`): `a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_out_at`; (`tutti-graph`):
+`reclaim_frees_a_value_retired_while_a_node_borrowed_it`; `the_cell_of_a_removed_node_is_reclaimed_once_its_instance_comes_back`;
+`reclaim_drops_the_readers_of_a_returned_instance_before_it_reclaims_the_cells`;
+`a_node_added_again_names_its_cell_once_and_a_dropped_cell_is_forgotten`;
+`a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchanged`. That a loan cannot be kept is by
+construction (it borrows `io`).
 
 <a id="r86"></a>**R86.** The graph shall have no input and no main output. Sound from outside enters through an inlet node the session
 fills. An output is added by `add_output` and removed by `remove`; there may be any number, each with its own

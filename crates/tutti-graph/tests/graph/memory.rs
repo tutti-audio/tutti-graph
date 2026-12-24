@@ -1,13 +1,17 @@
-//! The memory: what a commit takes, what `reclaim` gives back, and the limit.
+//! The memory: what a commit takes, what `reclaim` gives back, the old values of the cells the
+//! nodes read included, and the limit.
 
 use crate::rig::{
-    BLOCK, PremadeNode, add_constant, add_speaker, declaration_with_latency, graph, render,
+    BLOCK, FnProcessor, PremadeNode, add_constant, add_speaker, declaration_with_latency, graph,
+    render,
 };
+use arc_lend::{Publisher, Reader};
+use std::sync::{Arc, Weak};
 use tutti_graph::GraphParts;
 use tutti_graph::port::{AudioSink, AudioSource};
 use tutti_graph::{
-    AllocError, AudioInput, AudioOutput, BuildError, ChannelMap, CommitError, Graph, NodeKey, Port,
-    Wire,
+    AddError, AllocError, AudioInput, AudioOutput, BuildError, Cells, ChannelMap, CommitError,
+    Declaration, Graph, Node, NodeKey, Port, PrepareError, Processor, RenderConfig, Renderer, Wire,
 };
 
 /// Adds under `key` a mono node of `latency` frames that writes silence, and returns its input and its output.
@@ -234,4 +238,172 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
     // The wire back brings the graph under the limit again.
     graph.connect(feed).unwrap();
     assert!(graph.commit().is_ok());
+}
+
+/// What a [`CellNode`]'s processor does with its reader at each call.
+type Read = fn(&mut Reader<u32>, &Publisher<u32>);
+
+/// A node of no port whose processor reads `cell` as `read` says, and which names the cell.
+struct CellNode {
+    cell: Publisher<u32>,
+    read: Read,
+}
+
+impl Node<f32> for CellNode {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let (mut reader, cell, read) = (self.cell.reader(), self.cell.clone(), self.read);
+        Ok((
+            Declaration::new(),
+            Box::new(FnProcessor(move |_: &mut tutti_graph::Io<'_, '_, f32>| {
+                read(&mut reader, &cell);
+            })),
+        ))
+    }
+
+    fn collect(&self, cells: &mut Cells<'_>) {
+        cells.add(&self.cell);
+    }
+}
+
+/// Publishes 1 while a loan borrows 0, so 0 is retired and only a later reclaim frees it.
+fn publish_under_a_loan(reader: &mut Reader<u32>, cell: &Publisher<u32>) {
+    let loan = reader.lend();
+    if *loan == 0 {
+        cell.publish(1);
+        assert_eq!(*loan, 0);
+    }
+}
+
+/// Leaves the value it reads announced after the call, as a node does with a value that rarely
+/// changes: the reader keeps it until its next call or its drop.
+fn read_cached(reader: &mut Reader<u32>, _: &Publisher<u32>) {
+    let _ = reader.lend_cached();
+}
+
+/// A cell of 0, and a `Weak` of that first value, which upgrades until the value is freed.
+fn cell() -> (Publisher<u32>, Weak<u32>) {
+    let first = Arc::new(0);
+    let freed = Arc::downgrade(&first);
+    (Publisher::from_arc(first), freed)
+}
+
+/// Commits the graph and renders the block that adopts it.
+fn commit_and_render(graph: &mut Graph<f32>, renderer: &mut Renderer<f32>) {
+    graph.commit().unwrap();
+    render(renderer, BLOCK, 9);
+}
+
+#[test]
+fn reclaim_frees_a_value_retired_while_a_node_borrowed_it() {
+    let (mut graph, mut renderer, _log) = graph();
+    let (cell, first) = cell();
+    let node = CellNode {
+        cell: cell.clone(),
+        read: publish_under_a_loan,
+    };
+    // Boxed, so the node is named through the `Node` of a box.
+    graph.add(NodeKey::new(1), Box::new(node)).unwrap();
+    commit_and_render(&mut graph, &mut renderer);
+    assert_eq!(cell.retired_len(), 1);
+    assert!(first.upgrade().is_some());
+    graph.reclaim();
+    assert_eq!(cell.retired_len(), 0);
+    assert!(first.upgrade().is_none());
+}
+
+#[test]
+fn the_cell_of_a_removed_node_is_reclaimed_once_its_instance_comes_back() {
+    let (mut graph, mut renderer, _log) = graph();
+    let (cell, first) = cell();
+    let node = CellNode {
+        cell: cell.clone(),
+        read: publish_under_a_loan,
+    };
+    graph.add(NodeKey::new(1), node).unwrap();
+    commit_and_render(&mut graph, &mut renderer);
+    // Removed before any reclaim: the value is still retired, and nothing publishes again.
+    graph.remove(NodeKey::new(1)).unwrap();
+    commit_and_render(&mut graph, &mut renderer);
+    assert!(first.upgrade().is_some());
+    graph.reclaim();
+    assert!(first.upgrade().is_none());
+}
+
+#[test]
+fn reclaim_drops_the_readers_of_a_returned_instance_before_it_reclaims_the_cells() {
+    let (mut graph, mut renderer, _log) = graph();
+    let (cell, first) = cell();
+    let node = CellNode {
+        cell: cell.clone(),
+        read: read_cached,
+    };
+    graph.add(NodeKey::new(1), node).unwrap();
+    commit_and_render(&mut graph, &mut renderer);
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.commit().unwrap();
+    cell.publish(1);
+    // The renderer has the node still, and its reader announces the first value.
+    graph.reclaim();
+    assert!(first.upgrade().is_some());
+    render(&mut renderer, BLOCK, 9);
+    // One call: the instance comes back, its reader goes, and the value goes with it.
+    graph.reclaim();
+    assert!(first.upgrade().is_none());
+}
+
+#[test]
+fn a_node_added_again_names_its_cell_once_and_a_dropped_cell_is_forgotten() {
+    let (mut graph, mut renderer, _log) = graph();
+    let (shared, _first) = cell();
+    for _ in 0..50 {
+        // One node over a cell that lives on, and one over a cell that goes with its node.
+        for (key, cell) in [(1, shared.clone()), (2, cell().0)] {
+            let node = CellNode {
+                cell,
+                read: read_cached,
+            };
+            graph.add(NodeKey::new(key), node).unwrap();
+        }
+        commit_and_render(&mut graph, &mut renderer);
+        for key in [1, 2] {
+            graph.remove(NodeKey::new(key)).unwrap();
+        }
+        commit_and_render(&mut graph, &mut renderer);
+        graph.reclaim();
+    }
+    let shown = format!("{graph:?}");
+    assert!(shown.contains("cells: Collector { cells: 1 }"), "{shown}");
+}
+
+/// A node that panics when asked for its cells.
+struct PanickingCells;
+
+impl Node<f32> for PanickingCells {
+    fn prepare(
+        &mut self,
+        _: &RenderConfig,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        Ok((
+            Declaration::new(),
+            Box::new(FnProcessor(|_: &mut tutti_graph::Io<'_, '_, f32>| {})),
+        ))
+    }
+
+    fn collect(&self, _: &mut Cells<'_>) {
+        panic!("no cells to give");
+    }
+}
+
+#[test]
+fn a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchanged() {
+    let (mut graph, _renderer, _log) = graph();
+    let refused = graph.add(NodeKey::new(1), PanickingCells);
+    assert!(
+        matches!(refused, Err(AddError::Prepare(PrepareError::Panicked, _))),
+        "{refused:?}"
+    );
+    assert!(graph.topology().declaration(NodeKey::new(1)).is_none());
 }

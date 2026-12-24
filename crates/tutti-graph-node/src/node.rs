@@ -1,5 +1,6 @@
 //! [`Node`] and [`Processor`], the two halves of a node, and what builds them.
 
+use crate::cells::Cells;
 use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
 use crate::io::Io;
 use std::error::Error;
@@ -27,6 +28,19 @@ pub trait Node<F: Float>: Send {
         &mut self,
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
+
+    /// Names to `cells` each `arc_lend` cell the processor of the last [`prepare`](Self::prepare)
+    /// reads, so that `Graph::reclaim` of `tutti-graph` frees the cell's old values and the app
+    /// ticks no collector for it ([`Cells`]; R17 of the
+    /// [reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/nodes-wires.md#r17)).
+    ///
+    /// The graph calls it on the control side, after each `prepare` whose declaration it accepts,
+    /// under the guard `prepare` runs under. A node that reads no cell keeps the default, which
+    /// names none.
+    fn collect(&self, cells: &mut Cells<'_>) {
+        // No cell to name.
+        let _ = cells;
+    }
 }
 
 /// A boxed node is a node, so a node chosen at run time is added as any other.
@@ -36,6 +50,10 @@ impl<F: Float, N: Node<F> + ?Sized> Node<F> for Box<N> {
         config: &RenderConfig,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
         (**self).prepare(config)
+    }
+
+    fn collect(&self, cells: &mut Cells<'_>) {
+        (**self).collect(cells);
     }
 }
 

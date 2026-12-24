@@ -32,6 +32,8 @@ tutti-buffers.workspace = true
 tutti-events.workspace = true
 # `Ump`, the payload of every event of a node.
 tutti-ump.workspace = true
+# `Publisher` and `Collector`, the cells a node names for the graph to free the old values of.
+arc-lend.workspace = true
 # A kept set of ports: an `ArrayVec` of at most `MAX_PORTS_PER_KIND`.
 arrayvec.workspace = true
 # The `Error` derive of the crate's errors.

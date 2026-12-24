@@ -234,7 +234,8 @@
 //! Every value, delay line and buffer of a plan lives in one memory the graph owns, which grows as a
 //! `Vec` does, under an optional limit ([`GraphBuilder::memory_limit`]); a commit whose plan does not
 //! fit is refused by name and the running plan stays. The renderer never frees: it gives back what
-//! it replaced, and [`Graph::reclaim`] frees it.
+//! it replaced, and [`Graph::reclaim`] frees it, with the old values of the `arc_lend` cells the
+//! nodes named ([`Node::collect`]).
 #![forbid(unsafe_code)]
 
 mod builder;
@@ -253,7 +254,7 @@ pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
 pub use tutti_graph_node::{
-    Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
+    Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs, Cells,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
     Io, Node, OutputFrame, OutputRate, PrepareError, Processor, Rate, RelativeRate, RenderConfig,
     RenderMode, RingTooLarge,

@@ -39,6 +39,8 @@ tutti-graph-pool.workspace = true
 tutti-rt-panic.workspace = true
 # `Generation`, the ticket of a commit.
 tutti-rt-seqlock.workspace = true
+# `Collector`, which frees the old values of the cells the nodes read.
+arc-lend.workspace = true
 # `Float`.
 tutti-buffers.workspace = true
 # `Samples`, `Latency` and `SampleRate`, which a configuration and a declaration take.

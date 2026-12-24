@@ -5,9 +5,13 @@ use crate::link::Link;
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::workers::Workers;
+use arc_lend::Collector;
+use std::sync::{Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::{AllocError, Memory};
-use tutti_graph_node::{Alignment, AudioInput, Declaration, Node, PrepareError, RenderConfig};
+use tutti_graph_node::{
+    Alignment, AudioInput, Cells, Declaration, Node, PrepareError, RenderConfig,
+};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
@@ -24,7 +28,8 @@ use tutti_rt_seqlock::Generation;
 /// of a block, so every edit made between two commits takes effect at one block boundary.
 ///
 /// Nothing here runs on its own. An app commits when it has edited, and calls
-/// [`reclaim`](Self::reclaim) now and then to free the memory the renderer let go of; in a frame
+/// [`reclaim`](Self::reclaim) now and then to free the memory the renderer let go of and the old
+/// values of the cells the nodes read; in a frame
 /// loop, both go in one step at the end of the frame. The records nodes log are drained apart,
 /// through the [`LogDrain`](crate::LogDrain) the builder returns.
 ///
@@ -36,6 +41,9 @@ pub struct Graph<F: Float> {
     nodes: Nodes<F>,
     store: Store<F>,
     link: Link<F>,
+    /// The cells the nodes named, each through a weak handle. The lock is for `Sync` alone (a `Collector` is
+    /// not) and only `Debug` takes it.
+    cells: Mutex<Collector>,
     workers: Workers,
 }
 
@@ -47,6 +55,10 @@ impl<F: Float> core::fmt::Debug for Graph<F> {
             .field("memory", self.store.memory())
             .field("committed", &self.link.sent_generation())
             .field("edited", &self.edited)
+            .field(
+                "cells",
+                &*self.cells.lock().unwrap_or_else(PoisonError::into_inner),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -69,6 +81,7 @@ impl<F: Float> Graph<F> {
             nodes: Nodes::new(),
             store: Store::new(memory, memory_capacity),
             link: Link::new(control),
+            cells: Mutex::new(Collector::new()),
             workers,
         }
     }
@@ -78,10 +91,13 @@ impl<F: Float> Graph<F> {
     ///
     /// `prepare` runs on the calling thread, under a guard: a panic in it is caught. The graph then
     /// checks the declaration ([`Declaration::check`]) and drops the processor of one that fails.
+    /// Of one that passes, it takes the cells the node names ([`Node::collect`], under the same
+    /// kind of guard), for [`reclaim`](Self::reclaim).
     ///
     /// # Errors
     ///
-    /// [`AddError::Prepare`] when `prepare` fails or panics or the declaration fails its check
+    /// [`AddError::Prepare`] when `prepare` fails or panics, `collect` panics
+    /// ([`PrepareError::Panicked`]) or the declaration fails its check
     /// ([`PrepareError::Declaration`]), and [`AddError::Edit`] with
     /// [`EditError::DuplicateNode`] when `key` is taken. Each gives `node` back; the graph is
     /// unchanged.
@@ -104,6 +120,13 @@ impl<F: Float> Graph<F> {
         };
         if let Err(error) = declaration.check() {
             return Err(AddError::Prepare(error.into(), node));
+        }
+        let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(
+            Fuse::new().run(|| node.collect(&mut Cells::new(cells))),
+            Fused::Ran(())
+        ) {
+            return Err(AddError::Prepare(PrepareError::Panicked, node));
         }
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
@@ -203,14 +226,36 @@ impl<F: Float> Graph<F> {
         self.send()
     }
 
-    /// Frees what the renderer let go of: the instances it replaced, the delay lines nothing reads
-    /// any more and, past the memory capacity, the arenas nothing points into.
+    /// Frees what the renderer let go of: instances, lines, and old values of the cells the nodes
+    /// read; past the memory capacity, also the arenas nothing points into.
+    ///
+    /// In this order:
+    ///
+    /// 1. It takes back and frees the instances the renderer replaced. The last instance to run a
+    ///    removed node drops its processor here, and with it the processor's readers.
+    /// 2. It reclaims each cell a node named ([`Node::collect`]), so a value only such a reader
+    ///    kept is freed by this call. A cell whose every handle is dropped is forgotten.
+    /// 3. It frees the delay lines nothing reads any more.
+    /// 4. It shrinks the memory to its capacity.
     ///
     /// It sends nothing and waits for nothing. An app calls it now and then, as once per frame;
-    /// until it does, the memory stays taken and is not used again.
+    /// until it does, the memory stays taken and is not used again, and an old value of a cell
+    /// stays until the cell's next publish.
+    ///
+    /// # Panics
+    ///
+    /// If the destructor of an old value of a cell panics, once every cell is reclaimed, as
+    /// `arc_lend::Collector::tick` does. The lines and the memory wait for the next call.
     pub fn reclaim(&mut self) {
         self.link.take_back(&mut self.store);
         self.link.record_adoption();
+        // After the take-back, which drops the readers of the processors it frees. What a cell
+        // still keeps is its readers' business, so the count is not read.
+        let _ = self
+            .cells
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tick();
         self.store.reclaim();
     }
 

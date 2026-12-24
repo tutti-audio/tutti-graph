@@ -33,6 +33,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "arc-lend"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29b424be1c3dd45ff9de9d7597f564c4342dd6f2dfb01bdc7c78805b61632e26"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -720,6 +729,7 @@ dependencies = [
 name = "tutti-graph"
 version = "0.1.0"
 dependencies = [
+ "arc-lend",
  "assert_no_alloc",
  "criterion",
  "flush-denormals",
@@ -754,6 +764,7 @@ dependencies = [
 name = "tutti-graph-node"
 version = "0.1.0"
 dependencies = [
+ "arc-lend",
  "arrayvec",
  "assert_no_alloc",
  "thiserror",

@@ -70,6 +70,9 @@
 //! }
 //! ```
 //!
+//! A node whose processor reads non-scalar state through an `arc_lend::Reader` names the reader's
+//! cell in [`Node::collect`], so the graph frees the cell's old values ([`Cells`]).
+//!
 //! # What a processor never does
 //!
 //! `process` never allocates, locks, waits, calls `tracing`, `log` or a print macro, or keeps a
@@ -82,6 +85,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod cells;
 mod declaration;
 mod io;
 mod node;
@@ -93,6 +97,7 @@ mod rate_limiter;
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
+pub use cells::Cells;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports, TooManyPorts,
     WrongPortCount,

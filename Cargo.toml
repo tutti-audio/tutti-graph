@@ -56,6 +56,8 @@ tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "761
 tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "761d4eda99a6a15ce1bc90d7bb3a81caec7ae237", version = "0.1.0" }
 tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "761d4eda99a6a15ce1bc90d7bb3a81caec7ae237", version = "0.1.0" }
 flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "b438703814f8e762ef4a953408e132473f42f267", version = "0.1.0" }
+# The cells a node reads non-scalar state from, whose old values the graph frees.
+arc-lend = "0.2.4"
 # The borrow of a node's state and a port's buffer, checked at run time.
 atomic_refcell = "0.1.13"
 bytemuck = { version = "1.16", default-features = false }
