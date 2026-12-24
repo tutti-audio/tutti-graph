@@ -64,6 +64,47 @@ use tutti_rt_panic::{Fuse, Fused, Payload};
 use tutti_ump::Ump;
 use tutti_units::Samples;
 
+/// Prepares `node` for `config` outside a graph, and returns what [`Node::prepare`] returns: for a
+/// test that reads a node's [`Declaration`] or its refusal. A test that runs the processor takes a
+/// [`NodeRig`].
+///
+/// The cells the node names go to a collector that is dropped before this returns, so none is
+/// reclaimed: an old value of one is freed by the cell's next publish. The declaration is not
+/// checked ([`Declaration::check`]); [`NodeRig::prepare`] checks it.
+///
+/// # Errors
+///
+/// The node's [`PrepareError`].
+///
+/// ```
+/// use tutti_graph_node::testing::prepare_alone;
+/// use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig};
+///
+/// struct Idle;
+/// impl Processor<f32> for Idle {
+///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+/// }
+/// impl Node<f32> for Idle {
+///     fn prepare(
+///         &mut self,
+///         _: &mut PrepareContext<'_>,
+///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+///         Ok((Declaration::new(), Box::new(Idle)))
+///     }
+/// }
+///
+/// let (declaration, _processor) = prepare_alone(&mut Idle, &RenderConfig::default())?;
+/// assert!(declaration.audio_outputs().is_empty());
+/// # Ok::<(), PrepareError>(())
+/// ```
+pub fn prepare_alone<F: Float>(
+    node: &mut (impl Node<F> + ?Sized),
+    config: &RenderConfig,
+) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
+    let mut collector = Collector::new();
+    node.prepare(&mut PrepareContext::new(config, &mut collector))
+}
+
 /// The events of one event port of a [`NodeRig`]: slots of a fixed count and the number of events
 /// stored in them, as the renderer keeps an event value.
 #[derive(Clone, Debug)]
@@ -289,9 +330,7 @@ impl<F: Float> NodeRig<F> {
     /// The node's [`PrepareError`], which is [`PrepareError::Declaration`] when its declaration
     /// fails [`Declaration::check`].
     pub fn prepare(node: &mut impl Node<F>, config: RenderConfig) -> Result<Self, PrepareError> {
-        let mut collector = Collector::new();
-        let mut cx = PrepareContext::new(&config, &mut collector);
-        let (declaration, processor) = node.prepare(&mut cx)?;
+        let (declaration, processor) = prepare_alone(node, &config)?;
         Ok(Self::new(declaration, processor, config)?)
     }
 

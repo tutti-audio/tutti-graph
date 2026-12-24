@@ -3,7 +3,6 @@
 use crate::rig::{
     BLOCK, PremadeNode, add_constant, add_speaker, config, declaration_with_latency, graph, render,
 };
-use arc_lend::Collector;
 use tutti_graph::GraphParts;
 use tutti_graph::Samples;
 use tutti_graph::{
@@ -12,14 +11,14 @@ use tutti_graph::{
 };
 use tutti_graph::{CompileError, FixedRate, Port, RelativeRate, Wire};
 use tutti_graph::{Declaration, DeclarationError, Processor};
+use tutti_graph_node::testing::prepare_alone;
 use tutti_graph_node::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
 
 /// Prepares a node the graph gave back, as the graph prepares one.
 fn prepare(
     node: &mut Box<dyn Node<f32>>,
 ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-    let (config, mut collector) = (config(), Collector::new());
-    node.prepare(&mut PrepareContext::new(&config, &mut collector))
+    prepare_alone(node, &config())
 }
 
 #[test]

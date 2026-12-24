@@ -10,6 +10,7 @@ mod declaration;
 mod events;
 mod in_place;
 mod indices;
+mod prepare;
 mod rate_carry;
 mod rate_push;
 mod rates;

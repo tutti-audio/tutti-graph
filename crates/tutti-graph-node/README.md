@@ -39,7 +39,7 @@ impl<F: Float> Processor<F> for ThruProcessor {
 
 A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.
 
-The `testing` feature adds `testing::NodeRig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check that a node follows the rules of `process`.
+The `testing` feature adds `testing::NodeRig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check that a node follows the rules of `process`. `testing::prepare_alone` prepares a node outside a graph, for a test of its declaration or its refusal.
 
 ## Specification and guide
 
