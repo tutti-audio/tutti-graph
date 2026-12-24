@@ -57,6 +57,10 @@ pub trait Processor<F: Float>: Send {
     ///
     /// It is never called with no frames. It does not allocate, lock, wait, log, or keep a reference
     /// from `io` past the call.
+    ///
+    /// The one wait allowed is a node's whose block is made in another process (a plugin in a
+    /// server): it may wait for that block until a time limit the app gave the node. Past the limit
+    /// it writes silence and counts the block as lost, and it does not wait for that block again.
     fn process(&mut self, io: &mut Io<'_, '_, F>);
 
     /// The last call of a node that asked for one

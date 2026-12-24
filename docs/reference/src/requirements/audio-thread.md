@@ -9,8 +9,9 @@ control side set, or an inline `ArrayVec`.
 `pushes_are_checked_against_the_blocks_frames_and_the_ports_capacity`; `a_push_past_the_rate_of_the_source_is_refused_at_the_push_and_returned`.
 
 <a id="r34"></a>**R34.** The audio side shall never allocate, free, lock or wait. The exceptions are the panic runtime's allocation of the
-payload's box when a `process` call panics ([R52](../renderer/failure.md#r52)), at most once per node, and the pool's storage of a panic payload
-([R90](pool.md#r90)); neither payload is freed on the audio side.
+payload's box when a `process` call panics ([R52](../renderer/failure.md#r52)), at most once per node, the pool's storage of a panic payload
+([R90](pool.md#r90)), neither of which is freed on the audio side, and the limited wait of a node for a block made in another
+process ([R42](node-contract.md#r42)).
 
 *Test* (`tutti-graph`): `a_render_allocates_nothing_with_in_place_ports_event_sums_delays_and_skipping_even_across_an_adoption`; `a_render_after_a_caught_panic_allocates_nothing_and_the_node_reads_silence`; (`render`): `a_node_that_logs_through_the_renderer_allocates_nothing_and_its_records_reach_the_drain`; (`node` realtime):
 `every_entry_point_of_io_runs_without_allocating_at_f32`; `a_panicking_node_is_fused_and_the_calls_after_it_allocate_nothing`;

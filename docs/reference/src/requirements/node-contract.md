@@ -19,6 +19,10 @@ removed node ([R150](../graph/edits.md#r150)), and `release`, that of a removed 
 same rules. `end`, `release` and `wakes` have defaults, and `wakes` allocates,
 locks and waits for nothing either ([D70](../model/boundary-types.md#d70)).
 
+There is one exception to the rule on waiting. A node whose block is made in another process, as a plugin's in a server is,
+may wait for that block in `process`, and only there, until a time limit the app gave the node. Past the limit it shall
+write silence, count the block as lost, and not wait for that block again.
+
 *Test* (`node`): `the_processor_trait_has_process_and_defaulted_end_release_and_wakes`; `io_has_no_loss_counter_and_no_log`; `a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was`;
 (realtime) `every_entry_point_of_io_runs_without_allocating_at_f64`.
 

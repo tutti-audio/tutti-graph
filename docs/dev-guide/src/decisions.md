@@ -93,6 +93,11 @@ the reference states it. A retired entry stays so that its id is never reused. D
   of the same sender. A wire is released by writing to it, so the sinks' other sources and the port's other wires hear
   nothing ([R152](../../reference/src/graph/edits.md#r152)).
 
+- **The wait for another process.** (owner, 2026-12-24) A node whose block is made in another process may wait for it, up to
+  a limit the app sets; a miss is silence and is counted ([R42](../../reference/src/requirements/node-contract.md#r42)). The
+  alternative, taking the block one call later, keeps the audio thread from waiting but gives a plugin another latency in a
+  server than in process, and one that adds up along a chain.
+
 ## Retired
 
 <a id="o29"></a>
