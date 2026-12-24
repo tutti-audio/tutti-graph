@@ -118,14 +118,16 @@ impl Arrival {
     }
 }
 
-/// The three facts the renderer keeps about a node's time, and the output frame they give.
+/// What the renderer keeps about a node's time, and the output frame it gives.
 ///
 /// - `block_start` is the frames the renderer has rendered before this block (`f`);
 /// - `alignment` is the output alignment, the arrival every output is delayed to (`A`);
 /// - `arrival` is the arrival of the node, the largest accumulated latency over its direct input
 ///   paths (`a(n)`).
 ///
-/// The three are three types, so a swap of two does not compile.
+/// The three are three types, so a swap of two does not compile. Beside them,
+/// [`following`](Self::following) names where the output frames of the node's call in the block
+/// before ended, which [`Io::output_follows_on`] compares with this block's.
 ///
 /// ```
 /// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
@@ -157,6 +159,8 @@ pub struct OutputFrame {
     block_start: Frame,
     alignment: Alignment,
     arrival: Arrival,
+    /// The output frame after the last one of the node's call in the block before.
+    previous_end: Option<Frame>,
 }
 
 impl OutputFrame {
@@ -167,6 +171,19 @@ impl OutputFrame {
             block_start,
             alignment,
             arrival,
+            previous_end: None,
+        }
+    }
+
+    /// The same facts for a call whose node was also called in the block before, with `end` the
+    /// output frame after the last one of that call: its [`frame`](Self::frame) and its frames.
+    /// `None`, as [`new`](Self::new) leaves it, when the node had no call in the block before: its
+    /// first call, and the first after a skip.
+    #[must_use]
+    pub const fn following(self, end: Option<Frame>) -> Self {
+        Self {
+            previous_end: end,
+            ..self
         }
     }
 
@@ -565,6 +582,8 @@ pub struct Io<'a, 'b, F: Float> {
     views: &'a mut PortViews<'b, F>,
     frames: Samples,
     frame: Frame,
+    /// Whether `frame` is where the node's call in the block before ended.
+    follows_on: bool,
     /// The frame the block starts at, against which pushed events are checked for their rate.
     block_start: Frame,
 }
@@ -602,6 +621,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
             views,
             frames,
             frame: output.frame(),
+            follows_on: output.previous_end == Some(output.frame()),
             block_start: output.block_start(),
         })
     }
@@ -613,7 +633,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     }
 
     /// The output frame: the frame of the graph's outputs at which this block's first input frame
-    /// comes out. It is the one fact of time `Io` gives.
+    /// comes out. It is the one frame `Io` gives;
+    /// [`output_follows_on`](Self::output_follows_on) says whether it continues the last one.
     ///
     /// A node reads the session's published transport at this frame, stamps a meter or recorder
     /// reading with it, and places a scheduled event by it. It is the same for every node whose audio
@@ -623,6 +644,30 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     #[must_use]
     pub const fn output_frame(&self) -> Frame {
         self.frame
+    }
+
+    /// Whether this block's output frames follow on from the last block the node processed: the
+    /// node was called in the block before this one, and [`output_frame`](Self::output_frame) is
+    /// the frame after that call's last one. A node that reads something at its output frame (a
+    /// clip, a metronome, a synced delay) starts afresh from that frame when it is `false`, and
+    /// need not remember the frame it expected.
+    ///
+    /// It is `false`:
+    ///
+    /// - on the first call of a processor, which has no block before it;
+    /// - on the first call after the node was [skipped](Self::report_idle);
+    /// - on the first call after a committed latency change moved the node's output frame: a
+    ///   change of the alignment or of the node's arrival. A commit that changes both by the same
+    ///   count moves nothing, and nor does one that changes no latency, whatever else it edits;
+    /// - while the output frame stays at 0, for a node that arrives after the alignment in the
+    ///   first blocks of a render ([`OutputFrame::frame`]), and in the block that leaves 0 unless
+    ///   it starts where the last one ended.
+    ///
+    /// It says nothing of the session's transport: a locate or a loop moves what a frame means,
+    /// not the frame.
+    #[must_use]
+    pub const fn output_follows_on(&self) -> bool {
+        self.follows_on
     }
 
     /// Whether audio input `port` is silent in this block: every sample reads as exact zero. A
@@ -737,7 +782,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     /// no event at any event output or in-place event port, until a block in which an audio input
     /// has sound, an event input has an event or the node's
     /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
-    /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call.
+    /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call,
+    /// in which [`output_follows_on`](Self::output_follows_on) is `false`.
     ///
     /// A skipped node's outputs do not read as the last block it wrote: a node keeping a non-zero
     /// output names its value with [`rest_audio`](Self::rest_audio) in the call that reports. Nor

@@ -37,12 +37,22 @@ method returns one.
 
 *Test:* none; by construction (types).
 
-<a id="r46"></a>**R46.** `Io` shall give a node one reading of time, `Io::output_frame`, equal to `(f + A).saturating_sub(a(n))` ([D48](../model/node-interface.md#d48)), and
-no other time fact. A fact the session owns is published state a node reads at `io.output_frame()`; a fact already in
+<a id="r46"></a>**R46.** `Io` shall give a node one reading of time, `Io::output_frame`, equal to `(f + A).saturating_sub(a(n))` ([D48](../model/node-interface.md#d48)),
+whether it follows on from the node's last block, `Io::output_follows_on`, and no other time fact. `output_follows_on` shall be
+`true` where the node had a call in the block before and `output_frame` is the frame after that call's last one, and
+`false` otherwise: on the node's first call, on the first call after a skip (the call a debug build makes in place of a
+first skip counts as that skip), and where a commit moved `(f + A) − a(n)` or its saturation at 0 did. A fact the session owns is published state a node reads at `io.output_frame()`; a fact already in
 `RenderConfig` or `Io` is not repeated. A block is never split for transport, loop or tempo.
 
 *Test* (`node`): `output_frame_is_the_saturating_value_of_f_plus_a_less_arrival`; `a_node_with_no_in_wire_records_f_plus_a_and_an_output_records_f`;
-`a_node_with_no_outputs_records_the_frame_of_its_input_whatever_its_latency`; `io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else`.
+`a_node_with_no_outputs_records_the_frame_of_its_input_whatever_its_latency`; `io_gives_the_output_frame_whether_it_follows_on_the_ports_and_the_silence_reports_and_nothing_else`;
+`an_io_reads_follows_on_only_where_the_output_frame_is_the_end_it_is_given`; `the_rig_reads_follows_on_from_the_frames_and_the_skips_of_its_calls`;
+(`tutti-graph`): `a_latency_change_that_moves_the_alignment_breaks_every_node_it_moves_and_no_other`;
+`a_latency_change_under_the_alignment_breaks_only_what_arrives_later_for_it`;
+`the_first_block_after_a_skip_does_not_follow_on_and_the_next_does`;
+`the_block_after_the_one_a_debug_build_checks_does_not_follow_on`;
+`a_skip_reads_as_a_break_although_a_latency_change_brings_the_frame_back`;
+`a_node_that_arrives_after_the_alignment_follows_on_once_its_frame_leaves_0`.
 
 <a id="r78"></a>**R78.** Every view `process` is given shall have exactly the width of its port's `ChannelMap` and `block_frames` frames.
 The inputs and outputs of one `NodeCall` never alias, except a mut port, whose input and output are one occupant ([D69](../model/boundary-types.md#d69)):

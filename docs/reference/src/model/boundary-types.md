@@ -94,7 +94,7 @@ A final call ([R150](../graph/edits.md#r150)) is never skipped, and a report of 
   and its state does
   not change. The default is not idle, so a
   node that never reports idle is never skipped. A skipped node is not called; a node that keeps time catches up from
-  `Io::output_frame` on its next call. A node with an event left to give does not report idle.
+  `Io::output_frame` on its next call, in which `Io::output_follows_on` is `false`. A node with an event left to give does not report idle.
 - **The report is checked in a debug build.** A report may be made in the call in which the node's sound ends or it
   gives its last event, so one block cannot tell it from a report of a node that has more to give. Where a call reports
   idle and leaves a sample whose bits differ from its channel's rest value in an audio output (a marked one reads

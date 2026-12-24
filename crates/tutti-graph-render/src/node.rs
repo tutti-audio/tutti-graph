@@ -7,7 +7,7 @@ use tutti_graph_node::{Declaration, Processor};
 use tutti_graph_pool::ExclusiveCell;
 use tutti_rt_metrics::{Counter, CounterWriter, Gauge, GaugeWriter, counter, gauge};
 use tutti_rt_panic::{Fuse, Payload};
-use tutti_units::Seconds;
+use tutti_units::{Frame, Seconds};
 
 /// The state of one node: its processor, the fuse that stops it after a panic, and the writers of
 /// its metrics.
@@ -23,6 +23,9 @@ pub struct NodeState<F: Float> {
     pub(crate) later_payload: Option<Payload>,
     /// Whether the last call reported idle.
     pub(crate) idle: bool,
+    /// The output frame after the last one of the node's call in the block before, or `None` when
+    /// it had none: before its first call and after a skip.
+    pub(crate) next_frame: Option<Frame>,
     /// The rest values: a slot for each channel of the audio outputs and in-place ports, which the
     /// last call wrote, and after them as many again for the call a debug build makes to check a
     /// report, which changes none of the first.
@@ -70,6 +73,7 @@ impl<F: Float> NodeState<F> {
             payload: None,
             later_payload: None,
             idle: false,
+            next_frame: None,
             rest: vec![F::SILENCE; 2 * channels].into_boxed_slice(),
             unchecked: false,
             writers: NodeMetricsWriters {

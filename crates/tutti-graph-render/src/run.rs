@@ -694,6 +694,7 @@ impl<F: Float> Instance<F> {
                 Fused::Ran(true) => {}
                 Fused::Ran(false) | Fused::Skipped if state.unchecked => checking = true,
                 Fused::Ran(false) | Fused::Skipped => {
+                    state.next_frame = None;
                     arenas.rest_outputs(call, state.rest_values(), block.frames);
                     block.counters.skipped.add(1);
                     return;
@@ -769,6 +770,7 @@ impl<F: Float> Instance<F> {
                 record_idle_breach(node, "a node reported idle and gave an event");
             }
             node.unchecked = false;
+            node.next_frame = None;
             // The call's claims on the outputs end before they are filled.
             drop(borrowed);
             arenas.rest_outputs(call, node.rest_values(), block.frames);
@@ -809,6 +811,7 @@ impl<F: Float> Instance<F> {
             processor,
             fuse,
             rest,
+            next_frame,
             ..
         } = node;
         let (values, check_values) = rest.split_at_mut(rest.len() / 2);
@@ -843,7 +846,9 @@ impl<F: Float> Instance<F> {
         // A node made for other widths keeps no rest value, and reads silent when skipped.
         let lent = views.set_rest_slots(rest);
         debug_assert!(lent.is_ok(), "the node's slots are those of its ports");
-        let output = OutputFrame::new(block.start, self.plan().alignment(), call.arrival);
+        let output = OutputFrame::new(block.start, self.plan().alignment(), call.arrival)
+            .following(*next_frame);
+        *next_frame = Some(output.frame() + block.frames);
         let result = match Io::new(&mut views, block.frames, output) {
             Ok(mut io) => fuse.run(|| {
                 if matches!(kind, CallKind::End) {

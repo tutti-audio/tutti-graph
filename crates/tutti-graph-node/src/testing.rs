@@ -62,7 +62,7 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesBuf, PlanesMut};
 use tutti_events::{Events, EventsMut, Timed};
 use tutti_rt_panic::{Fuse, Fused, Payload};
 use tutti_ump::Ump;
-use tutti_units::Samples;
+use tutti_units::{Frame, Samples};
 
 /// Prepares `node` for `config` outside a graph, and returns what [`Node::prepare`] returns: for a
 /// test that reads a node's [`Declaration`] or its refusal. A test that runs the processor takes a
@@ -201,6 +201,9 @@ pub struct NodeRig<F: Float> {
     /// Whether the last call marked each audio output silent, and whether it reported idle.
     marked_silent: ArrayVec<bool, MAX_PORTS_PER_KIND>,
     idle: bool,
+    /// The output frame after the last one of the last call, or `None` before the first call and
+    /// after a skip.
+    next_frame: Option<Frame>,
     honour_idle: bool,
     skipped: bool,
     fuse: Fuse,
@@ -321,6 +324,7 @@ impl<F: Float> NodeRig<F> {
             event_in_place,
             marked_silent: ArrayVec::new(),
             idle: false,
+            next_frame: None,
             honour_idle: false,
             skipped: false,
             fuse: Fuse::new(),
@@ -484,6 +488,11 @@ impl<F: Float> NodeRig<F> {
 
     /// Calls the node once for a block of `frames` frames output as `output` says.
     ///
+    /// The calls of this rig are taken as those of consecutive blocks, so
+    /// [`Io::output_follows_on`] reads as the renderer gives it: `true` when `output` starts where
+    /// the last call's output frames ended, `false` on the first call and after a skip. What
+    /// [`OutputFrame::following`] set on `output` is replaced.
+    ///
     /// Before the call every audio output holds NaN and every event output is empty. A panic in the
     /// node blows the fuse, silences every output of this call and counts one fault; a node that is
     /// already fused is not called and its outputs are silent.
@@ -572,6 +581,7 @@ impl<F: Float> NodeRig<F> {
                 .all(|port| port.events.is_empty())
             && !self.ask_wakes();
         if self.skipped {
+            self.next_frame = None;
             // The marks end with this call.
             for feed in self.audio_inputs.iter_mut().chain(&mut self.audio_in_place) {
                 feed.silent_next = false;
@@ -640,7 +650,9 @@ impl<F: Float> NodeRig<F> {
         views
             .set_rest_slots(rest)
             .expect("the rig has a slot for each channel");
+        let output = output.following(self.next_frame);
         let mut io = Io::new(&mut views, frames, output)?;
+        self.next_frame = Some(output.frame() + frames);
         let ran = fuse.run(|| {
             if ending {
                 processor.end(&mut io);

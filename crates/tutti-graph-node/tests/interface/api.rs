@@ -53,7 +53,8 @@ fn name_set<const N: usize>(names: [&'static str; N]) -> BTreeSet<&'static str> 
 }
 
 #[test]
-fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
+fn io_gives_the_output_frame_whether_it_follows_on_the_ports_and_the_silence_reports_and_nothing_else()
+ {
     let io = impl_public_fns(IO, "impl<'a, 'b, F: Float> Io<'a, 'b, F> {");
     assert_eq!(
         io,
@@ -61,6 +62,7 @@ fn io_gives_one_time_fact_the_ports_and_the_silence_reports_and_nothing_else() {
             "new",
             "block_frames",
             "output_frame",
+            "output_follows_on",
             "audio",
             "audio_input",
             "audio_output",
@@ -105,7 +107,7 @@ fn the_audio_inputs_outputs_port_views_and_the_time_offer_what_a_processor_and_t
     );
     assert_eq!(
         impl_public_fns(IO, "impl OutputFrame {"),
-        name_set(["new", "block_start", "frame"])
+        name_set(["new", "following", "block_start", "frame"])
     );
 }
 

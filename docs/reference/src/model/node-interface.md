@@ -32,7 +32,8 @@ first input frame of `n` comes out along a direct path. With `f` the frame numbe
 alignment, it is `(f + A).saturating_sub(a(n))` (a node with no in-wire has `a = 0`; an output's frame is `f`). A node
 with no outputs has the same frame; its own `λ` is not a term. A node that arrives later than `A` gets a frame that
 differs from the unsaturated value only in the first `a(n) − A` frames of a render. `OutputFrame::new(frame,
-alignment, arrival)` builds it. Device latency past the outputs is the session's.
+alignment, arrival)` builds it, and `following(end)` adds the output frame after the last one of the node's call in the
+block before, which `Io::output_follows_on` compares with this block's ([R46](../requirements/node-contract.md#r46)). Device latency past the outputs is the session's.
 
 The node interface, as signatures:
 
@@ -47,7 +48,7 @@ pub trait Processor<F: Float>: Send {
     fn release(&mut self, port: EventOutput, events: &mut EventWriter<'_>) {}  // a removed wire of it (R152)
     fn wakes(&mut self) -> bool { false }                 // asked only before a skip (D70)
 }
-// Io: block_frames() -> Samples; output_frame() -> Frame; audio() -> (AudioInputs, AudioOutputs);
+// Io: block_frames() -> Samples; output_frame() -> Frame; output_follows_on() -> bool; audio() -> (AudioInputs, AudioOutputs);
 //     audio_input(AudioInput) -> Planes; audio_output(AudioOutput) -> PlanesMut;
 //     audio_block(AudioInput, AudioOutput) -> Block; event_input(EventInput) -> Events<Ump>;
 //     event_output(EventOutput) -> EventWriter; audio_in_place(AudioInPlace) -> PlanesMut;

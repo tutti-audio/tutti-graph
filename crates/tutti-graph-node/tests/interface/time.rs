@@ -2,10 +2,12 @@
 
 use crate::config;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::NodeRig;
-use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderMode};
+use tutti_graph_node::{
+    Alignment, Arrival, Declaration, Io, OutputFrame, PortViews, Processor, RenderMode,
+};
 use tutti_units::{Frame, Latency, Samples};
 
 /// Records the output frame of every call.
@@ -199,4 +201,74 @@ fn a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_
     assert_eq!(read(0), read(0));
     assert_eq!(read(0), transport(Frame::new(512 + ALIGNMENT as u64)));
     assert_eq!(read(100), transport(Frame::new(512 + 20)));
+}
+
+#[test]
+fn the_rig_reads_follows_on_from_the_frames_and_the_skips_of_its_calls() {
+    /// Records whether each call followed on, and reports idle while told to.
+    struct Follows(Arc<AtomicU64>, Arc<AtomicBool>);
+    impl<F: Float> Processor<F> for Follows {
+        fn process(&mut self, io: &mut Io<'_, '_, F>) {
+            self.0
+                .store(u64::from(io.output_follows_on()), Ordering::Relaxed);
+            if self.1.load(Ordering::Relaxed) {
+                io.report_idle();
+            }
+        }
+    }
+    let (cell, idle) = (
+        Arc::new(AtomicU64::new(9)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut rig = NodeRig::<f32>::new(
+        Declaration::new(),
+        Box::new(Follows(cell.clone(), idle.clone())),
+        config(RenderMode::Realtime),
+    )
+    .unwrap();
+    rig.honour_idle(true);
+    let at = |start: u64| OutputFrame::new(Frame::new(start), Alignment::ZERO, Arrival::ZERO);
+    let follows = |rig: &mut NodeRig<f32>, frames: usize, start: u64| {
+        rig.run(Samples::new(frames), at(start)).unwrap();
+        cell.load(Ordering::Relaxed) == 1
+    };
+    assert!(!follows(&mut rig, 8, 100), "the first call");
+    assert!(follows(&mut rig, 4, 108));
+    assert!(follows(&mut rig, 8, 112), "after a block of another length");
+    assert!(!follows(&mut rig, 8, 128), "a frame further on");
+    assert!(!follows(&mut rig, 8, 128), "the same frame again");
+    // A refused call changes nothing.
+    assert!(rig.run(Samples::ZERO, at(500)).is_err());
+    assert!(follows(&mut rig, 8, 136));
+    idle.store(true, Ordering::Relaxed);
+    assert!(follows(&mut rig, 8, 144));
+    rig.run(Samples::new(8), at(152)).unwrap();
+    assert!(rig.is_skipped());
+    idle.store(false, Ordering::Relaxed);
+    // An event or sound would wake it; so does turning the skipping off.
+    rig.honour_idle(false);
+    // Where the call before the skip ended: the skip alone breaks it.
+    assert!(!follows(&mut rig, 8, 152), "after a skip");
+    assert!(follows(&mut rig, 8, 160));
+}
+
+#[test]
+fn an_io_reads_follows_on_only_where_the_output_frame_is_the_end_it_is_given() {
+    let frame = OutputFrame::new(
+        Frame::new(1_000),
+        Alignment::new(Samples::new(ALIGNMENT)),
+        Arrival::new(Samples::new(100)),
+    );
+    let follows = |output: OutputFrame| {
+        let mut views = PortViews::<f32>::new();
+        Io::new(&mut views, Samples::new(8), output)
+            .unwrap()
+            .output_follows_on()
+    };
+    assert!(!follows(frame));
+    assert!(follows(frame.following(Some(Frame::new(1_020)))));
+    // The block's start is not what is compared.
+    assert!(!follows(frame.following(Some(Frame::new(1_000)))));
+    assert!(!follows(frame.following(Some(Frame::new(1_019)))));
+    assert!(!follows(frame.following(None)));
 }
