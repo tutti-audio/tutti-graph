@@ -1,7 +1,7 @@
 //! A node's call: what it writes reaches the outputs, idling skips it, a panic fuses it, and the
 //! renderer allocates nothing and renders the same at any participant count.
 
-use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration, ramp};
+use crate::rig::{BLOCK, FnProcessor, Rig, config, empty_declaration, ramp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tutti_buffers::{ChannelMap, MaxBlock};
@@ -37,6 +37,20 @@ fn a_renderer_with_no_instance_renders_no_output() {
     let mut rig = Rig::new(0);
     assert!(rig.render(BLOCK).is_empty());
     assert_eq!(rig.renderer_metrics().frames_rendered(), 0);
+}
+
+#[test]
+fn a_renderer_states_its_configuration_and_the_frames_it_has_rendered() {
+    let mut rig = Rig::new(0);
+    assert_eq!(*rig.renderer.config(), config());
+    // A block rendered with no instance does not count.
+    rig.render(BLOCK);
+    assert_eq!(rig.renderer.frames_rendered(), 0);
+    rig.commit();
+    rig.render(BLOCK * 2 + 3);
+    assert_eq!(rig.renderer.frames_rendered(), (BLOCK * 2 + 3) as u64);
+    rig.render(5);
+    assert_eq!(rig.renderer.frames_rendered(), (BLOCK * 2 + 8) as u64);
 }
 
 #[test]

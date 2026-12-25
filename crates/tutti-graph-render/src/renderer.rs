@@ -188,6 +188,21 @@ impl<F: Float> Renderer<F> {
         (renderer, control, drain)
     }
 
+    /// The configuration the renderer was made with: the sample rate and largest block every node
+    /// is prepared for, and whether it renders in real time.
+    #[must_use]
+    pub const fn config(&self) -> &RenderConfig {
+        &self.config
+    }
+
+    /// The frames rendered since the renderer was made: the first frame of the next block. A block
+    /// rendered before the first instance arrives does not count. [`Metrics::frames_rendered`]
+    /// reads the same figure from the control side.
+    #[must_use]
+    pub const fn frames_rendered(&self) -> u64 {
+        self.clock.frame.get()
+    }
+
     /// Renders `frames` frames, as blocks of at most the largest block of the configuration.
     ///
     /// After each block, `outputs` is called once for each output of the graph, with the offset of
