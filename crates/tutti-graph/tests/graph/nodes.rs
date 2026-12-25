@@ -1280,7 +1280,10 @@ pub(crate) type EventLog = std::sync::Arc<std::sync::Mutex<Vec<(u64, u32)>>>;
 
 /// A new log with room for many events, so that recording allocates nothing.
 pub(crate) fn event_log() -> EventLog {
-    std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(1 << 16)))
+    let log = EventLog::new(std::sync::Mutex::new(Vec::with_capacity(1 << 16)));
+    // On macOS std's lock allocates when it is first taken, so it is taken here, off the audio thread.
+    drop(log.lock().unwrap());
+    log
 }
 
 /// Records every event at its event input.
