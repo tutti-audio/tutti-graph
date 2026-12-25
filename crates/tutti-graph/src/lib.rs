@@ -297,7 +297,7 @@ pub use graph::{AddError, CommitError, Graph};
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
-pub use tutti_graph_memory::{AllocError, CapacityError, Memory};
+pub use tutti_graph_memory::{AllocError, Memory};
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,

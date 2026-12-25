@@ -14,16 +14,15 @@ audio thread and adopts it at the start of a block, without stopping the audio.
   on its way, and another before it is adopted is refused by name, its edits kept for the next.
 - **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
   [`Graph::reclaim`] frees it, with the delay lines nothing reads, the old values of the
-  `arc_lend` cells the nodes named in `prepare` and the arenas past the memory capacity. An app calls it now and then, as once per frame.
+  `arc_lend` cells the nodes named in `prepare` and the arenas nothing points into. An app calls it now and then, as once per frame.
 - **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
   plan does not fit is refused by name and the running plan stays.
 - **An edit loses no event and delivers none twice.** A wire a commit disconnects, or whose length
   it changes, drains: it still delivers what was sent over it, and its rate still counts where it
   ends, until those events have left the graph. A wire delivers only what was sent while it was
   there.
-- **The order of the tasks follows the time each node takes,** and [`Graph::rebalance`] sorts
-  them again as those times change. The order shares the work among the threads and never changes
-  a sample.
+- **The order of the tasks follows the time each node takes,** as measured at each commit. The order
+  shares the work among the threads and never changes a sample.
 - **The log is read apart.** The builder returns a [`LogDrain`]: an app reads the records nodes
   logged from it, as values, on a timer or a thread of its own, at the level it sets (warnings and
   errors unless it does). The library logs nothing itself.
@@ -88,7 +87,6 @@ graph.reclaim();
 [`Graph::is_running`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.is_running
 [`Graph::output_latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.output_latency
 [`Graph::reclaim`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.reclaim
-[`Graph::rebalance`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.rebalance
 
 ## Specification and guide
 

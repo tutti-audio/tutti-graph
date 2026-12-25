@@ -209,8 +209,8 @@ fn add_busy_nodes(graph: &mut Graph<f32>) {
 }
 
 #[test]
-fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
-    let bits = |rebalance: bool, workers: usize| {
+fn a_commit_ordered_by_measured_times_renders_the_same_bits() {
+    let bits = |again: bool, workers: usize| {
         let GraphParts {
             mut graph,
             mut renderer,
@@ -224,8 +224,10 @@ fn a_rebalance_sends_a_new_plan_that_renders_the_same_bits() {
         add_busy_nodes(&mut graph);
         let first = graph.commit().unwrap();
         let mut heard = render(&mut renderer, BLOCK * 3, 99);
-        if rebalance {
-            let next = graph.rebalance().unwrap();
+        if again {
+            // The nodes are measured now. The edit is a node nothing hears.
+            add_constant(&mut graph, 98, 0, 0.5);
+            let next = graph.commit().unwrap();
             assert!(next.has_reached(first) && next != first);
         }
         heard.extend(render(&mut renderer, BLOCK * 3 + 5, 99));

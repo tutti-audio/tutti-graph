@@ -8,13 +8,13 @@ and free each instance the renderer replaced; fix the adoption frame of each dra
 and drop the draining wires whose sink is gone or whose end has come; compile with these lifetimes and with the weights of the
 nodes' last call times (which verifies); build the instance; send it; keep the new plan's wires and their rates. A compile or
 build that fails changes none of it.
-`rebalance()` is the same without the first step. `reclaim()` takes back and frees the returned instances, fixes the ends of
+`reclaim()` takes back and frees the returned instances, fixes the ends of
 draining wires, reclaims the cells the nodes named ([R17](../requirements/nodes-wires.md#r17)), frees the lines
-`LineStorage::reclaim` can free and shrinks the memory to its capacity, in that order: a returned instance drops the readers
+`LineStorage::reclaim` can free and then the arenas nothing points into, in that order: a returned instance drops the readers
 of the processors it alone ran, before their cells are reclaimed.
 
 <a id="r96"></a>**R96.** The `Graph` shall have no `tick`: nothing runs on its own, and each call has one job. `commit` sends edits and frees only the
-instances the next send needs taken back; `reclaim` frees and sends nothing; `rebalance` sends a re-sort; the log drains apart
+instances the next send needs taken back; `reclaim` frees and sends nothing; the log drains apart
 ([D79](../renderer/panics-logs.md#d79)). An app in a frame loop calls `commit` and `reclaim` once a frame.
 
 *Test* (`tutti-graph`): `a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket`;
@@ -65,10 +65,9 @@ a last block for a final call ([R150](edits.md#r150)), it comes after that block
 `a_delay_line_of_a_new_length_keeps_every_frame_and_a_new_node_starts_new`.
 
 <a id="r95"></a>**R95.** Every commit shall rank the tasks by the nodes' measured weights, each node's last call time (a node never called is
-unmeasured), and `rebalance()` shall send the graph again, edited or not, ranked by the weights it reads then. The graph decides
-no schedule of re-sorts: the app calls `rebalance` when it chooses, as once a second. A re-sort changes no output bit.
+unmeasured). The ranks change no output bit. A graph that is not edited keeps the order of its last commit.
 
-*Test* (`tutti-graph`): `a_rebalance_sends_a_new_plan_that_renders_the_same_bits`; (`plan`) `a_weight_changes_the_priorities_and_no_task_edge_or_offset`; (`pool`) `a_thread_continues_with_the_ready_successor_of_highest_priority_and_queues_the_rest`. Not testable end to end: the weights are wall-clock readings.
+*Test* (`tutti-graph`): `a_commit_ordered_by_measured_times_renders_the_same_bits`; (`plan`) `a_weight_changes_the_priorities_and_no_task_edge_or_offset`; (`pool`) `a_thread_continues_with_the_ready_successor_of_highest_priority_and_queues_the_rest`. Not testable end to end: the weights are wall-clock readings.
 
 
 <a id="r118"></a>**R118. Reuse across commits.** An edit shall allocate only what the handles cannot give. `Instance::new` takes the audio
@@ -91,6 +90,5 @@ A commit has one job, to send the edits: with no edit since the last it sends no
 last is not adopted it is refused as `CommitError::InFlight`, its edits kept for the next (at most one instance is on its way,
 [R27](commit.md#r27)). It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them. The
 other control-side work has its own call, which sends nothing and waits for nothing: `reclaim()` frees what the renderer let go
-of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas past the capacity), and `rebalance()` sends the graph again with its tasks
-ordered by the time each node took when last called ([R95](commit.md#r95)). An app in a frame loop calls `commit` and `reclaim` at the end of the
+of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas nothing points into). An app in a frame loop calls `commit` and `reclaim` at the end of the
 frame, and drains the log apart ([D79](../renderer/panics-logs.md#d79)). `Graph<F>` is `Send` and `Sync`, so it can be a resource an ECS world holds.

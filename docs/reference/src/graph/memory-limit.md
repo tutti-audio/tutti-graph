@@ -45,8 +45,8 @@ each allocation inside one of them, as gpu-allocator manages its blocks. The gra
 side, with `&mut`; a plan's values are a `SharedBuffer` cut at the values' boundaries, a delay ring or an event list a `Buffer`
 owned by one operation, and a commit takes its ranges with `allocate_all` or none. It grows as a `Vec` does: a commit that needs
 room the arenas lack adds an arena, on the control side and before the plan is sent, at least as large as all the others
-together; the renderer only follows the ranges a plan names, so it never allocates and never sees growth. `Graph::reserve(bytes)`
-adds room at once (`Memory::try_reserve_range`). An arena nothing points into, past the memory capacity, is freed by `reclaim`. With a `memory_limit` set, the memory never grows
+together; the renderer only follows the ranges a plan names, so it never allocates and never sees growth.
+An arena nothing points into is freed by `reclaim`. With a `memory_limit` set, the memory never grows
 past it: a commit the memory cannot place within it is refused by name (`CommitError::Build(BuildError::Alloc(NoRoom))`) and the
 running plan stays ([R102](memory-limit.md#r102)). `connect` checks no limit: what a graph takes is known exactly only once it is placed, and the
 running instance still holds its memory while the next is built. With no limit, a commit is refused only when the system will

@@ -30,8 +30,8 @@ across a commit:
   draining wires, and the verifier derives the same delays, sums and sizes from them. A draining wire ends at
   `s + L + ℓ + D + μ`, with `s` the frames rendered when the graph first sees the plan without it adopted (never before the
   adoption), `L` its sink's latency, `ℓ` its length, `D` the longest path after the sink of event-wire lengths and node
-  latencies, taken over every plan since and never shortened, and `μ` the largest block; the first commit at or after its end
-  drops it. A draining wire whose sink is removed is dropped at once: nothing reads it. One of length 0 only counts its rate.
+  latencies, taken over every plan since and never shortened, and `μ` the largest block; the first commit of an edit at
+  or after its end drops it. A draining wire whose sink is removed is dropped at once: nothing reads it. One of length 0 only counts its rate.
 - *A list hands down what is delivered.* A line's list is kept while it holds what the plan needs and grown otherwise; a grown
   list takes from the one it replaces only the events a delay of the new plan delivers, when the renderer adopts the instance and
   before any task runs, so a draining wire's delay that runs before its line's feed reads them from the first block.

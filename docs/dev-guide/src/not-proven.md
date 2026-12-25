@@ -19,8 +19,7 @@
 
 1. The weights: the smoothing window (the `Graph` ranks by each node's last call time), the weight of a node never
    measured once it has one, and a sampling rule if timing every block proves too dear.
-2. When an app calls `rebalance` is the app's; the graph has no threshold or interval of its own ([R95](../../reference/src/graph/commit.md#r95)).
-3. The `Instance` build: the order in which tables are filled and the record layout of the operations are an implementation
+2. The `Instance` build: the order in which tables are filled and the record layout of the operations are an implementation
    detail the code states.
 4. The spin budget follows the driver (O26): the budget is fixed when the pool is built and the session builds a new pool on
    a change of device, rate or buffer size; its figures are set by a benchmark.

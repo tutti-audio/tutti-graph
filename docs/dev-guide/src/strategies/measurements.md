@@ -36,7 +36,7 @@ up to 4 wires; blocks of up to 128 frames.
 - Compile and verify grow a little faster than linear. `verify` costs about as much as compile, the price of sharing no code
   with it.
 - A full recompile per commit is cheap: one commit of a 1000-node graph is 3.5 ms of control thread, once per commit and
-  only when the graph is dirty or a re-sort is due (0.35% of a core at a 10 ms commit interval). 6.6 MB is allocated and
+  only when the graph is edited (0.35% of a core at a 10 ms commit interval). 6.6 MB is allocated and
   freed per commit at 1000 nodes .
 
 - Reuse (`an_edit_takes_only_what_the_old_instance_cannot_give`, 24 nodes): an edit that adds one chain allocates one new

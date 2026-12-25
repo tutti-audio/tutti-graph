@@ -1,19 +1,18 @@
 //! [`GraphBuilder`]: the settings of a graph and its renderer.
 
 use crate::graph::Graph;
-use crate::store::MemorySettings;
 use crate::workers::PoolSettings;
 use core::marker::PhantomData;
 use std::io;
 use tutti_buffers::{Float, MaxBlock};
-use tutti_graph_memory::CapacityError;
+use tutti_graph_memory::Memory;
 use tutti_graph_node::{RenderConfig, RenderMode};
 use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};
 use tutti_graph_render::{LogDrain, Renderer};
 use tutti_units::SampleRate;
 
 /// Builds a [`Graph`] over the float `F`, its [`Renderer`] and its [`LogDrain`], with a default
-/// for every setting.
+/// for every setting. [`Graph::builder`] makes one.
 ///
 /// The render settings ([`sample_rate`](Self::sample_rate), [`max_block`](Self::max_block),
 /// [`mode`](Self::mode)) start at [`RenderConfig`]'s defaults: 48 kHz, blocks of at most 512 frames,
@@ -37,7 +36,7 @@ pub struct GraphBuilder<F: Float> {
     float: PhantomData<fn() -> F>,
     config: RenderConfig,
     pool: PoolSettings,
-    memory: MemorySettings,
+    memory_limit: Option<usize>,
     log_capacity: usize,
 }
 
@@ -49,16 +48,9 @@ impl<F: Float> core::fmt::Debug for GraphBuilder<F> {
             .field("mode", &self.config.mode())
             .field("workers", &self.pool.workers)
             .field("spawn_handler", &self.pool.spawn.is_some())
-            .field("memory_capacity", &self.memory.capacity)
-            .field("memory_limit", &self.memory.limit)
+            .field("memory_limit", &self.memory_limit)
             .field("log_capacity", &self.log_capacity)
             .finish()
-    }
-}
-
-impl<F: Float> Default for GraphBuilder<F> {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -67,7 +59,7 @@ impl<F: Float> GraphBuilder<F> {
     pub const DEFAULT_LOG_CAPACITY: usize = 1024;
 
     /// A builder with every setting at its default.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             float: PhantomData,
             config: RenderConfig::new(
@@ -76,7 +68,7 @@ impl<F: Float> GraphBuilder<F> {
                 RenderMode::Realtime,
             ),
             pool: PoolSettings::default(),
-            memory: MemorySettings::default(),
+            memory_limit: None,
             log_capacity: Self::DEFAULT_LOG_CAPACITY,
         }
     }
@@ -123,17 +115,10 @@ impl<F: Float> GraphBuilder<F> {
         self
     }
 
-    /// The memory to make up front, in bytes, as `Vec::with_capacity` does; the memory never
-    /// shrinks below it. The default is none: the first commit makes what it needs.
-    pub fn memory_capacity(mut self, bytes: usize) -> Self {
-        self.memory.capacity = bytes;
-        self
-    }
-
     /// A cap the memory never grows past, in bytes. A commit whose instance does not fit under it
     /// is refused by name and the running plan stays. The default is none.
     pub fn memory_limit(mut self, bytes: usize) -> Self {
-        self.memory.limit = Some(bytes);
+        self.memory_limit = Some(bytes);
         self
     }
 
@@ -149,13 +134,13 @@ impl<F: Float> GraphBuilder<F> {
     ///
     /// # Errors
     ///
-    /// [`GraphBuildError::Pool`] when the pool cannot be built or a worker not started, and
-    /// [`GraphBuildError::Memory`] when the memory capacity cannot be made.
+    /// [`GraphBuildError::Pool`] when the pool cannot be built or a worker not started.
     pub fn build(self) -> Result<GraphParts<F>, GraphBuildError> {
         let (pool, workers) = self.pool.start()?;
-        let memory = self.memory.make()?;
+        let mut memory = Memory::new();
+        memory.set_limit(self.memory_limit);
         let (renderer, control, log) = Renderer::new(pool, self.config, self.log_capacity);
-        let graph = Graph::new(control, memory, self.memory.capacity, workers);
+        let graph = Graph::new(control, memory, workers);
         Ok(GraphParts {
             graph,
             renderer,
@@ -188,7 +173,4 @@ pub enum GraphBuildError {
     /// The pool cannot be built, or a worker was not started.
     #[error(transparent)]
     Pool(#[from] ThreadPoolBuildError),
-    /// The memory capacity cannot be made.
-    #[error(transparent)]
-    Memory(#[from] CapacityError),
 }

@@ -68,7 +68,7 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `Schedule`, `ThreadPool` | the pool's DAG and executor | the task graph at run time | `tutti-graph-pool` |
 | `ExclusiveCell` | `lock` | the exclusion of a processor ([R115](../renderer/exclusion.md#r115)) | `tutti-graph-pool` |
 | `Memory`, `SharedBuffer` | the one memory and its ranges | `B` and the arenas ([D77](../graph/memory-limit.md#d77)) | `tutti-graph-memory` |
-| `Graph` | `add`, `connect`, `commit`, `reclaim`, `rebalance` | the edits and the commit | `tutti-graph` |
+| `Graph` | `add`, `connect`, `commit`, `reclaim` | the edits and the commit | `tutti-graph` |
 
 **Symbol to type**
 

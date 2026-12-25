@@ -78,14 +78,14 @@ reads no gauge. Reading the readings changes no `Topology`.
 `a_task_with_an_unmeasured_operation_is_unmeasured_and_measured_operations_add`.
 
 <a id="r71"></a>**R71.** Weights shall affect the speed of a render and never its output: a plan built under any weights has the same
-operations, values, task edges and placement, and renders the same bits, for any thread count and any re-sort between
+operations, values, task edges and placement, and renders the same bits, for any thread count and any commit between
 blocks.
 
 *Argument:* the chains, the reduced task edges and the placement are functions of the graph alone; the weights reach
 only the priorities, which are hints ([D68](../model/boundary-types.md#d68)).
 
 *Test* (`plan`): `two_plans_of_one_graph_under_different_weights_have_equal_programs`;
-`a_weight_changes_the_priorities_and_no_task_edge_or_offset`. (`tutti-graph`): `a_rebalance_sends_a_new_plan_that_renders_the_same_bits` (renders non-zero audio before and after, with no worker and with two).
+`a_weight_changes_the_priorities_and_no_task_edge_or_offset`. (`tutti-graph`): `a_commit_ordered_by_measured_times_renders_the_same_bits` (renders non-zero audio before and after, with no worker and with two).
 
 <a id="r89"></a>**R89.** `compile` shall be a pure function of `(Topology, Lifetimes, Weights)` that returns a `Result`: it takes no largest block
 ([R145](compiler.md#r145)). It returns `CompileError::EventRateSaturated` for a graph with a saturated rate ([R140](event-rates.md#r140)), `TooManyValues` or `TooManyNodes`

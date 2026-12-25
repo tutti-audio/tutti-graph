@@ -8,7 +8,7 @@ use crate::workers::Workers;
 use arc_lend::Collector;
 use std::sync::{Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
-use tutti_graph_memory::{AllocError, Memory};
+use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
 };
@@ -69,17 +69,12 @@ impl<F: Float> Graph<F> {
         GraphBuilder::new()
     }
 
-    pub(crate) fn new(
-        control: Control<F>,
-        memory: Memory,
-        memory_capacity: usize,
-        workers: Workers,
-    ) -> Self {
+    pub(crate) fn new(control: Control<F>, memory: Memory, workers: Workers) -> Self {
         Self {
             topology: Topology::new(),
             edited: false,
             nodes: Nodes::new(),
-            store: Store::new(memory, memory_capacity),
+            store: Store::new(memory),
             link: Link::new(control),
             cells: Mutex::new(Collector::new()),
             workers,
@@ -198,6 +193,9 @@ impl<F: Float> Graph<F> {
     /// once [`is_running`](Self::is_running) answers `true` for it, every edit made before this
     /// call is heard.
     ///
+    /// The order of the tasks follows the time each node took when last called. It decides how the work
+    /// is shared among the pool's threads, never what they compute.
+    ///
     /// With no edit since the last commit it sends nothing and returns the last ticket. It takes
     /// back and frees each instance the renderer replaced, which the next send needs; the rest of
     /// what the renderer let go of waits for [`reclaim`](Self::reclaim).
@@ -213,25 +211,25 @@ impl<F: Float> Graph<F> {
         if !self.edited {
             return Ok(self.link.sent_generation());
         }
-        self.send()
-    }
-
-    /// Sends the graph again with its tasks ordered by the time each node took when last called,
-    /// edited or not, and returns the ticket of what was sent.
-    ///
-    /// The order of the tasks decides how the work is shared among the pool's threads, never what
-    /// they compute: a render is the same, bit for bit, in any order. A commit orders by the same
-    /// times; this re-sorts a graph that is not edited, as the times change.
-    ///
-    /// # Errors
-    ///
-    /// As [`commit`](Self::commit).
-    pub fn rebalance(&mut self) -> Result<Generation, CommitError> {
-        self.send()
+        if self.link.is_pending() {
+            return Err(CommitError::InFlight);
+        }
+        self.link.take_back(&mut self.store);
+        self.link.record_adoption();
+        let (generation, pending) = self
+            .link
+            .prepare(&self.topology, |key| self.nodes.add_of(key));
+        let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
+        let instance =
+            self.store
+                .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
+        self.link.send(instance, pending, &mut self.store)?;
+        self.edited = false;
+        Ok(generation)
     }
 
     /// Frees what the renderer let go of: instances, lines, and old values of the cells the nodes
-    /// read; past the memory capacity, also the arenas nothing points into.
+    /// read, and the arenas nothing points into.
     ///
     /// In this order:
     ///
@@ -240,7 +238,7 @@ impl<F: Float> Graph<F> {
     /// 2. It reclaims each cell a node named ([`PrepareContext::reader`]), so a value only such a
     ///    reader kept is freed by this call. A cell whose every handle is dropped is forgotten.
     /// 3. It frees the delay lines nothing reads any more.
-    /// 4. It shrinks the memory to its capacity.
+    /// 4. It frees the arenas nothing points into any more.
     ///
     /// It sends nothing and waits for nothing. An app calls it now and then, as once per frame;
     /// until it does, the memory stays taken and is not used again, and an old value of a cell
@@ -309,40 +307,10 @@ impl<F: Float> Graph<F> {
         self.store.memory()
     }
 
-    /// Adds room for at least `bytes` more in one range now, as `Vec::reserve` does, so a commit
-    /// that needs it does not grow the memory.
-    ///
-    /// # Errors
-    ///
-    /// The [`AllocError`] of [`Memory::try_reserve_range`]: past the memory limit, or refused by
-    /// the system.
-    pub fn reserve(&mut self, bytes: usize) -> Result<(), AllocError> {
-        self.store.reserve(bytes)
-    }
-
     /// The workers the graph started whose request for real-time priority the system refused.
     #[must_use]
     pub fn workers_without_priority(&self) -> usize {
         self.workers.without_priority()
-    }
-
-    /// Compiles the topology, builds its instance and sends it.
-    fn send(&mut self) -> Result<Generation, CommitError> {
-        if self.link.is_pending() {
-            return Err(CommitError::InFlight);
-        }
-        self.link.take_back(&mut self.store);
-        self.link.record_adoption();
-        let (generation, pending) = self
-            .link
-            .prepare(&self.topology, |key| self.nodes.add_of(key));
-        let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
-        let instance =
-            self.store
-                .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
-        self.link.send(instance, pending, &mut self.store)?;
-        self.edited = false;
-        Ok(generation)
     }
 }
 

@@ -160,7 +160,8 @@ fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_
     counts(&mut renderer, 4);
     graph.remove(NodeKey::new(1)).unwrap();
     let slow = add_source(&mut graph, 5, 1);
-    graph.connect(Wire::event(slow, input)).unwrap();
+    let wire = Wire::event(slow, input);
+    graph.connect(wire).unwrap();
     graph.commit().unwrap();
     counts(&mut renderer, 1);
     // The graph sees the adoption at `s`, one block in. The wire from node 1 had no line and the
@@ -168,12 +169,18 @@ fn a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_
     // window of the largest block: the wire ends at s + 32 + 16, three blocks on.
     graph.reclaim();
     let draining = graph.memory().allocated();
+    // An edit that leaves the graph as it was, so the commit sends a plan of the same size.
+    let commit_the_same = |graph: &mut Graph<f32>| {
+        assert!(graph.disconnect(wire).unwrap());
+        graph.connect(wire).unwrap();
+        graph.commit().unwrap();
+    };
     counts(&mut renderer, 2);
-    graph.rebalance().unwrap();
+    commit_the_same(&mut graph);
     counts(&mut renderer, 1);
     graph.reclaim();
     assert_eq!(graph.memory().allocated(), draining);
-    graph.rebalance().unwrap();
+    commit_the_same(&mut graph);
     counts(&mut renderer, 1);
     graph.reclaim();
     assert!(graph.memory().allocated() < draining);

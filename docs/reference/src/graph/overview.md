@@ -15,9 +15,7 @@ The control object is named for the thing it holds, not for editing it.
 available parallelism less one, since the rendering thread is a participant), `spawn_handler` (default: the graph starts,
 names and joins its workers, as `rayon::ThreadPoolBuilder` does, and each requests real-time priority through
 `thread-priority` when it starts, so the pool's bound on a block's wait holds; a refused request is counted, never fatal; given
-a spawn handler, the graph starts no thread and the handler sets each thread's priority), `memory_capacity`
-(default: none; the memory to make up front, as `Vec::with_capacity`, and below which `reclaim` never shrinks it),
-`memory_limit` (default: none; a cap the memory never grows past) and `log_capacity` (default 1024; the records each participant
+a spawn handler, the graph starts no thread and the handler sets each thread's priority), `memory_limit` (default: none; a cap the memory never grows past) and `log_capacity` (default 1024; the records each participant
 holds between two drains). `GraphBuilder<F>` is generic over the float, so `build() -> Result<GraphParts<F>, GraphBuildError>`
 needs no annotation; it builds the `RenderConfig` from the builder's settings (48 kHz, a largest block of 512 frames and
 `Realtime` unless set), the pool and the memory and hands the pool to the renderer and the

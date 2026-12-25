@@ -14,8 +14,8 @@
 | `ForeignAllocation` | `Arena::free`, `Memory::free`, `LineStorage::reclaim` | gives back the allocation another arena or memory made |
 | `BufferTooLong` | `Allocation::into_buffer` | gives back an allocation too short for the values asked |
 | `AddError<F>` | `Graph::add` | `Prepare(PrepareError, Box<dyn Node<F>>)`, `Edit(EditError, Box<dyn Node<F>>)` ([R97](../../../reference/src/graph/edits.md#r97)) |
-| `CommitError` | `Graph::commit`, `Graph::rebalance` | `InFlight`, `Disconnected`, `Compile(CompileError)`, `Build(BuildError)`; nothing is sent and the edits wait ([R102](../../../reference/src/graph/memory-limit.md#r102)) |
-| `GraphBuildError` | `GraphBuilder::build` | `Pool(ThreadPoolBuildError)`, `Memory(CapacityError)` |
+| `CommitError` | `Graph::commit` | `InFlight`, `Disconnected`, `Compile(CompileError)`, `Build(BuildError)`; nothing is sent and the edits wait ([R102](../../../reference/src/graph/memory-limit.md#r102)) |
+| `GraphBuildError` | `GraphBuilder::build` | `Pool(ThreadPoolBuildError)` |
 | `DeclarationError` | `Declaration::check` | `TooManyPorts`, `UnknownRateInput`, `RepeatedRateInput` |
 | `PushError<T>` | `EventWriter::push` | `PastBlock`, `OutOfOrder`, `Full`; each returns the refused event ([R80](../../../reference/src/requirements/node-contract.md#r80), [R139](../../../reference/src/requirements/event-rates.md#r139)) |
 
