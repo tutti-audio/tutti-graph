@@ -9,7 +9,7 @@ use tutti_graph_node::{Io, RenderConfig, RenderMode};
 use tutti_graph_spec::{Lifetimes, NodeKey, Port};
 use tutti_rt_log::Level;
 use tutti_rt_seqlock::Generation;
-use tutti_units::Samples;
+use tutti_units::{Frame, Samples};
 
 /// A stereo source that writes `ramp` at each output frame.
 fn ramp_source(rig: &mut Rig, key: u64) -> Port<tutti_graph_node::AudioOutput> {
@@ -713,7 +713,7 @@ impl tutti_graph_node::Processor<f32> for WakingNode {
         }
     }
 
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
         self.waker.asks.fetch_add(1, Ordering::Relaxed);
         self.waker.wakes.load(Ordering::Relaxed)
     }
@@ -804,7 +804,7 @@ impl tutti_graph_node::Processor<f32> for PanicsAwake {
         io.report_idle();
     }
 
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
         panic!("wakes");
     }
 }

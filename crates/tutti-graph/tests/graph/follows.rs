@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tutti_graph::Declaration;
 use tutti_graph::{
-    AudioInput, AudioOutput, ChannelMap, Graph, GraphParts, Io, LogDrain, Node, Port,
+    AudioInput, AudioOutput, ChannelMap, Frame, Graph, GraphParts, Io, LogDrain, Node, Port,
     PrepareContext, PrepareError, Processor, Renderer, Samples, Wire,
 };
 
@@ -278,7 +278,7 @@ impl Processor<f32> for SleeperProcessor {
         }
     }
 
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
         self.node.wake.swap(false, Ordering::Relaxed)
     }
 }
@@ -414,4 +414,133 @@ fn a_node_that_arrives_after_the_alignment_follows_on_once_its_frame_leaves_0() 
             (4 * B - 40, true),
         ]
     );
+}
+
+/// The output frame [`Alarm`] has something to do at: not a block's first at 64 frames a block.
+const AT: u64 = 1_000 + 37;
+
+/// A node that is silent but for one frame of sound at the output frame [`AT`]. Where `sleeps`,
+/// it reports idle and wakes for the block that reaches that frame.
+struct Alarm {
+    sleeps: bool,
+    calls: Arc<AtomicUsize>,
+}
+
+struct AlarmProcessor {
+    sleeps: bool,
+    rung: bool,
+    calls: Arc<AtomicUsize>,
+    output: AudioOutput,
+}
+
+impl Node<f32> for Alarm {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let _ = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
+        let processor = AlarmProcessor {
+            sleeps: self.sleeps,
+            rung: false,
+            calls: self.calls.clone(),
+            output,
+        };
+        Ok((declaration, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for AlarmProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let (from, frames) = (io.output_frame().get(), io.block_frames().get());
+        let mut output = io.audio_output(self.output);
+        let out = output.plane_mut(0);
+        out.fill(0.0);
+        if (from..from + frames as u64).contains(&AT) {
+            out[(AT - from) as usize] = 0.5;
+            self.rung = true;
+        }
+        if self.sleeps {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {
+        !self.rung && AT < output_frame.get() + block_frames.get() as u64
+    }
+}
+
+/// A source of silence with a latency of `frames`.
+fn silent_late(graph: &mut Graph<f32>, number: u64, frames: usize) -> Port<AudioOutput> {
+    let mut declaration = declaration_with_latency(frames);
+    let output = declaration.audio_output(ChannelMap::MONO);
+    graph
+        .add(
+            key(number),
+            PremadeNode::new(declaration, move |io| io.silence_audio_output(output)),
+        )
+        .unwrap();
+    Port::new(key(number), output)
+}
+
+/// Renders an [`Alarm`] in blocks of `block` frames and returns what reaches the speaker and how
+/// often the alarm was called. Its input arrives `arrival` frames late and the outputs are
+/// aligned `alignment` frames late, so its output frame is the block's plus the difference.
+fn alarm(block: usize, arrival: usize, alignment: usize, sleeps: bool) -> (Vec<u32>, usize) {
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        ..
+    } = Graph::<f32>::builder()
+        .max_block(max_block(block))
+        .build()
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let node = Alarm {
+        sleeps,
+        calls: calls.clone(),
+    };
+    let declaration = graph.add(key(1), node).unwrap();
+    let [input] = declaration.audio_inputs().indices().unwrap();
+    let [output] = declaration.audio_outputs().indices().unwrap();
+    let sink = graph.add_output(key(10), ChannelMap::MONO).unwrap();
+    graph
+        .connect(Wire::audio(Port::new(key(1), output), sink))
+        .unwrap();
+    let before = silent_late(&mut graph, 2, arrival);
+    graph
+        .connect(Wire::audio(before, Port::new(key(1), input)))
+        .unwrap();
+    let beside = silent_late(&mut graph, 3, alignment);
+    graph.connect(Wire::audio(beside, sink)).unwrap();
+    graph.commit().unwrap();
+    let mut heard = Vec::new();
+    while heard.len() < 2_048 {
+        renderer.render(Samples::new(block), |_, _, planes| {
+            heard.extend(planes.plane(0).iter().map(|x| x.to_bits()));
+        });
+    }
+    (heard, calls.load(Ordering::Relaxed))
+}
+
+/// A node that sleeps until a frame it knows is called in the block that has it, at one frame a
+/// block and at 64, wherever latency puts its output frame: it renders the bits of a node called
+/// in every block, and is called a few times only.
+#[test]
+fn a_node_asleep_until_a_frame_is_called_in_the_block_that_has_it() {
+    for block in [1, 64] {
+        for (arrival, alignment) in [(0, 0), (0, 300), (300, 300), (100, 300)] {
+            let at = format!("blocks of {block}, arrival {arrival}, alignment {alignment}");
+            let (asleep, calls) = alarm(block, arrival, alignment, true);
+            let (awake, every) = alarm(block, arrival, alignment, false);
+            assert_eq!(asleep, awake, "{at}");
+            assert_eq!(asleep[AT as usize], 0.5f32.to_bits(), "{at}");
+            assert_eq!(asleep.iter().filter(|x| **x != 0).count(), 1, "{at}");
+            // The first block, the one a debug build checks the report in, and the one with the
+            // frame.
+            assert!(calls <= 3 && every > 3, "{at}: {calls} calls of {every}");
+        }
+    }
 }

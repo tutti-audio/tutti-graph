@@ -348,7 +348,7 @@ impl Processor<f64> for LevelProcessor {
         io.report_idle();
     }
 
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
         self.cell.load(Ordering::Relaxed) != self.read
     }
 }

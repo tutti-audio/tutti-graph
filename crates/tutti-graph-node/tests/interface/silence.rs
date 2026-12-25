@@ -492,7 +492,7 @@ impl Processor<f32> for Waking {
         io.report_idle();
     }
 
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
         assert!(!self.panics, "wakes");
         self.wakes.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -541,4 +541,43 @@ fn a_panic_in_wakes_fuses_the_node_in_the_rig() {
         assert_eq!(rig.panic_message(), Some("wakes"));
         assert_eq!(rig.audio_output(out).plane(0)[0], 0.0);
     }
+}
+
+/// Reports idle in every call and keeps what `wakes` was last given.
+struct Asked(std::sync::Arc<std::sync::Mutex<Option<(Frame, Samples)>>>);
+
+impl Processor<f32> for Asked {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        io.report_idle();
+    }
+
+    fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {
+        *self.0.lock().unwrap() = Some((output_frame, block_frames));
+        false
+    }
+}
+
+#[test]
+fn the_rig_gives_wakes_the_output_frame_and_length_of_the_block() {
+    let asked = std::sync::Arc::default();
+    let node = Asked(std::sync::Arc::clone(&asked));
+    let mut rig = NodeRig::<f32>::new(
+        Declaration::new(),
+        Box::new(node),
+        config(RenderMode::Realtime),
+    )
+    .unwrap();
+    rig.honour_idle(true);
+    let output = OutputFrame::new(
+        Frame::new(1_000),
+        Alignment::new(Samples::new(256)),
+        Arrival::new(Samples::new(192)),
+    );
+    rig.run(Samples::new(8), output).unwrap();
+    rig.run(Samples::new(4), output).unwrap();
+    assert!(rig.is_skipped());
+    assert_eq!(
+        *asked.lock().unwrap(),
+        Some((Frame::new(1_064), Samples::new(4)))
+    );
 }

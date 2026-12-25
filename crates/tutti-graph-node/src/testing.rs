@@ -579,7 +579,7 @@ impl<F: Float> NodeRig<F> {
                 .event_in_place
                 .iter()
                 .all(|port| port.events.is_empty())
-            && !self.ask_wakes();
+            && !self.ask_wakes(output.frame(), frames);
         if self.skipped {
             self.next_frame = None;
             // The marks end with this call.
@@ -695,9 +695,9 @@ impl<F: Float> NodeRig<F> {
 
     /// Asks the node whether it wakes, under its fuse. A panic fuses the node and counts as a
     /// wake, so the call is not skipped and, the fuse being blown, the node is not called.
-    fn ask_wakes(&mut self) -> bool {
+    fn ask_wakes(&mut self, output_frame: Frame, frames: Samples) -> bool {
         let processor = &mut self.processor;
-        match self.fuse.run(|| processor.wakes()) {
+        match self.fuse.run(|| processor.wakes(output_frame, frames)) {
             Fused::Ran(wakes) => wakes,
             Fused::Skipped => false,
             Fused::Panicked(payload) | Fused::AlsoPanicked(payload) => {

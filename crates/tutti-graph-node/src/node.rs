@@ -7,7 +7,7 @@ use crate::port::EventOutput;
 use crate::rate_limiter::EventWriter;
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
-use tutti_units::{SampleRate, Samples};
+use tutti_units::{Frame, SampleRate, Samples};
 
 /// A node as the control side builds it: one `prepare` makes its [`Declaration`] and the
 /// [`Processor`] that runs it.
@@ -113,6 +113,14 @@ pub trait Processor<F: Float>: Send {
     /// to be called although it reported idle and every input is silent. It returns `false` unless
     /// the node overrides it, which is right for a node that reads nothing outside its ports.
     ///
+    /// `output_frame` and `block_frames` are what [`Io::output_frame`] and [`Io::block_frames`]
+    /// would give a call of the node in this block: the output frame, with the alignment and the
+    /// node's arrival in it, and the block's length. A node that knows the output frame it next has
+    /// something to do at reports idle in a call and answers `true` for the block that has that
+    /// frame. A committed latency change may move the node's output frame past it while the node
+    /// sleeps, so the answer is `true` for every block that does not end at or before the frame
+    /// (`frame < output_frame + block_frames`), until the node is called.
+    ///
     /// The renderer asks it in a block it would otherwise skip the node in, exactly once for that
     /// node in that block, and in no other block: not of a node whose last call did not
     /// [report idle](Io::report_idle), and not of one with sound at an audio input or an event at an
@@ -131,7 +139,8 @@ pub trait Processor<F: Float>: Send {
     /// It runs on the audio thread, under the node's fuse as [`process`](Self::process) does. It does
     /// not allocate, lock, wait or log, and every loop in it has a bound fixed when the node is
     /// built.
-    fn wakes(&mut self) -> bool {
+    fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {
+        let _ = (output_frame, block_frames);
         false
     }
 }

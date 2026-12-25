@@ -133,7 +133,10 @@ fn the_processor_trait_has_process_and_defaulted_end_release_and_wakes() {
     assert!(methods[0].contains("fn process(&mut self, io: &mut Io<'_, '_, F>);"));
     assert!(methods[1].contains("fn end(&mut self, io: &mut Io<'_, '_, F>) {"));
     assert!(methods[2].contains("fn release(&mut self, port: EventOutput"));
-    assert!(methods[3].contains("fn wakes(&mut self) -> bool {"));
+    assert!(
+        methods[3]
+            .contains("fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {")
+    );
 }
 
 #[test]

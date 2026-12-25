@@ -113,12 +113,14 @@ A final call ([R150](../graph/edits.md#r150)) is never skipped, and a report of 
 - **Wake is the node's answer.** A node may read cells of its own, which the graph does not see ([R17](../requirements/nodes-wires.md#r17)). So before
   the renderer skips a node it calls `Processor::wakes`, under the node's fuse, exactly once for that node in that
   block, and never in a block the node would be called in anyway. On `true` the node is called in that block. The
-  default is `false`. A node that reports idle and reads cells compares, in `wakes`, every cell it aims at against the
+  default is `false`. `wakes` is given what a call in the block would be: its output frame, with the alignment and the
+  node's arrival in it, and its length. So a node that knows the output frame it next has something to do at reports
+  idle and answers `true` from the block that reaches that frame. A node that reports idle and reads cells compares, in `wakes`, every cell it aims at against the
   value it last read; it allocates nothing, locks nothing, waits for nothing and loops only up to a bound fixed when
   the node is built. A write that completes between two blocks is heard exactly: the node reads it in the block a node
   called all along reads it in. A write that races a running block has no guarantee.
 
-  *Test* (`render`): `a_skipped_node_that_wakes_is_called_in_that_block`; `a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block`; `wakes_is_not_asked_of_a_node_that_would_be_called`; `asking_a_node_whether_it_wakes_allocates_nothing`; `a_panic_in_wakes_fuses_the_node_as_one_in_process_does`; (`node`): `the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not`; `a_panic_in_wakes_fuses_the_node_in_the_rig`.
+  *Test* (`render`): `a_skipped_node_that_wakes_is_called_in_that_block`; `a_skipped_node_that_does_not_wake_stays_skipped_and_is_asked_once_a_block`; `wakes_is_not_asked_of_a_node_that_would_be_called`; `asking_a_node_whether_it_wakes_allocates_nothing`; `a_panic_in_wakes_fuses_the_node_as_one_in_process_does`; (`tutti-graph`): `a_node_asleep_until_a_frame_is_called_in_the_block_that_has_it`; (`node`): `the_rig_calls_an_idle_node_that_wakes_and_skips_one_that_does_not`; `a_panic_in_wakes_fuses_the_node_in_the_rig`; `the_rig_gives_wakes_the_output_frame_and_length_of_the_block`.
 - **Node API.** `Io` has five methods for this: `audio_input_is_silent(port)`, `audio_in_place_is_silent(port)`, `silence_audio_output(port)`,
   `rest_audio(port, channel, value)` and `report_idle()`; the inputs view `Io::audio()` returns carries the same flag of each input (`AudioInputs::is_silent(port)`). `Processor` has
   the defaulted method `wakes`. There is no new trait and no declaration field.

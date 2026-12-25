@@ -690,7 +690,13 @@ impl<F: Float> Instance<F> {
             && !self.has_releases(call, block)
         {
             let state = &mut *node;
-            match state.fuse.run(|| state.processor.wakes()) {
+            // The output frame a call in this block would be given.
+            let output =
+                OutputFrame::new(block.start, self.plan().alignment(), call.arrival).frame();
+            match state
+                .fuse
+                .run(|| state.processor.wakes(output, block.frames))
+            {
                 Fused::Ran(true) => {}
                 Fused::Ran(false) | Fused::Skipped if state.unchecked => checking = true,
                 Fused::Ran(false) | Fused::Skipped => {

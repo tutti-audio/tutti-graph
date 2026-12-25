@@ -773,11 +773,14 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     }
 
     /// Reports, at the end of a call, that the node is idle: while every audio input stays
-    /// silent, no event arrives at any event input and nothing the node reads outside its ports
-    /// changes, its outputs stay silent, or at the values it names with
+    /// silent, no event arrives at any event input, nothing the node reads outside its ports
+    /// changes and no output frame it is waiting for has come, its outputs stay silent, or at the values it names with
     /// [`rest_audio`](Self::rest_audio), it gives no event and its state does not change.
     ///
     /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
+    /// A node that waits for a frame it knows as it reports, the start of a clip say, answers
+    /// `true` from [`wakes`](crate::Processor::wakes) in the block that reaches it.
+    ///
     /// The renderer then skips the node, with its audio outputs silent or at their rest values and
     /// no event at any event output or in-place event port, until a block in which an audio input
     /// has sound, an event input has an event or the node's
