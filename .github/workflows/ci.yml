@@ -163,12 +163,9 @@ jobs:
       - run: |
           bad=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select((.keywords | length > 5) or (.keywords | any(length > 20))) | .name')
           test -z "$bad" || { echo "too many or too long keywords: $bad"; exit 1; }
-      # Every crate of an upstream repository takes one revision, or its types do not unify.
-      - run: |
-          for repo in tutti-units tutti-buffers tutti-rt; do
-            revs=$(grep -E "^[a-z_-]+ = \{ git = \"https://github.com/tutti-audio/$repo\"" Cargo.toml | grep -o 'rev = "[0-9a-f]*"' | sort -u | wc -l)
-            test "$revs" = 1 || { echo "the crates of $repo need exactly one rev, found $revs"; exit 1; }
-          done
+      # Every tutti-audio repository is in Cargo.lock at one revision, or its types do not unify.
+      - run: ci/check-revisions.sh Cargo.lock
+      - run: ci/check-revisions-test.sh
       - run: |
           for dir in crates/*; do
             [ -d "$dir" ] || continue
