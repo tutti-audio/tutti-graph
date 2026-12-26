@@ -1,10 +1,10 @@
 //! The claim table of a shared buffer: which of its pieces are borrowed, and how.
 //!
-//! The buffer is cut into pieces at the boundaries it was given; a range's pieces are looked up once,
-//! and a claim takes every piece of them. A piece is free, borrowed by one writer, or borrowed by any number of readers. Taking a piece
-//! is an `Acquire` and giving it up a `Release`, so a claim sees every write of the claims of its
-//! pieces that ended before it. A claim never waits: one that meets a conflicting piece gives back
-//! what it took and is refused.
+//! The buffer is cut into pieces at the boundaries it was given; a range's pieces are looked up
+//! once, and a claim takes every piece of them. A piece is free, borrowed by one writer, or
+//! borrowed by any number of readers. Taking a piece is an `Acquire` and giving it up a `Release`,
+//! so a claim sees every write of the claims of its pieces that ended before it. A claim never
+//! waits: one that meets a conflicting piece gives back what it took and is refused.
 
 use crate::sync::{AtomicU32, Ordering};
 use core::ops::Range;

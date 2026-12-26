@@ -12,21 +12,61 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The number of the next buffer, so a [`Region`] knows the buffer that made it.
 static NEXT_BUFFER: AtomicU64 = AtomicU64::new(0);
 
-/// A [`Buffer`] that threads borrow by range at run time, the way an `AtomicRefCell` borrows a
-/// whole value.
+/// A [`Buffer`] that several threads use, each borrowing a range while the program runs.
 ///
-/// It is cut at the boundaries it was made with. A range is resolved once to a [`Region`] by
-/// [`region`](Self::region), which finds the pieces the range meets; a borrow of the region takes
-/// every one of them, and looks nothing up. A region has any number of shared borrows or one
-/// mutable borrow. A borrow never waits for another
-/// to end. One that meets a conflicting borrow panics, as `RefCell` does, or is refused by
-/// [`try_borrow`](Self::try_borrow) and [`try_borrow_mut`](Self::try_borrow_mut). A borrow is also
-/// refused while another borrow of a piece it meets is being refused and gives back what it took,
-/// so a program whose borrows never conflict sees no refusal. Ending a borrow publishes its writes
-/// to the next borrow of its pieces.
+/// It is like an `AtomicRefCell`, but for ranges. A range has any number of readers, or one
+/// writer. A borrow never waits for another one to end.
+///
+/// First turn a range into a [`Region`] with [`region`](Self::region). Then borrow the region, as
+/// often as you like. Make one with [`Buffer::into_shared`].
+///
+/// # Examples
+///
+/// ```
+/// use std::alloc::Layout;
+/// use tutti_graph_memory::Arena;
+///
+/// let mut arena = Arena::with_capacity(1024)?;
+/// let allocation = arena.allocate(Layout::array::<f32>(128)?)?;
+/// let shared = allocation.into_buffer::<f32>(128)?.into_shared([64]);
+/// let (left, right) = (shared.region(0..64), shared.region(64..128));
+///
+/// // One thread writes each half.
+/// std::thread::scope(|scope| {
+///     scope.spawn(|| shared.borrow_mut(&left).fill(1.0));
+///     scope.spawn(|| shared.borrow_mut(&right).fill(-1.0));
+/// });
+///
+/// assert_eq!(shared.borrow(&left)[0], 1.0);
+/// assert_eq!(shared.borrow(&right)[0], -1.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Pieces
+///
+/// The buffer is cut into pieces at its boundaries. A borrow takes every piece its range touches,
+/// even if the range uses only part of one. So two ranges in one piece conflict.
+///
+/// # When a borrow is refused
+///
+/// A borrow that meets a conflicting one panics, as `RefCell` does, or fails with
+/// [`try_borrow`](Self::try_borrow) and [`try_borrow_mut`](Self::try_borrow_mut).
+///
+/// A borrow may also fail while another borrow of the same piece is itself failing and giving back
+/// what it took. A program whose borrows never conflict never sees this.
+///
+/// # Cost and ordering
+///
+/// A borrow allocates nothing and never waits for another to end. A mutable borrow takes one atomic
+/// step for each piece. A shared borrow retries a step only while other shared borrows of that
+/// piece change it at the same moment.
+///
+/// Ending a borrow publishes its writes (`Release`) to the next borrow of its pieces (`Acquire`).
+///
+/// # Threads
 ///
 /// It is `Sync` when `T` is `Send` and `Sync`, and `Send` when `T` is `Send`. A buffer of values
-/// that are not `Sync` is not shared between threads:
+/// that are not `Sync` cannot be shared between threads:
 ///
 /// ```compile_fail,E0277
 /// # use std::alloc::Layout;
@@ -76,23 +116,27 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
         }
     }
 
-    /// The number of values.
+    /// Returns the number of values.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.buffer.len()
     }
 
-    /// Whether there is no value.
+    /// Returns whether there is no value.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.buffer.is_empty()
     }
 
-    /// The region of `range`: the range and the pieces it meets, found once, to borrow many times.
+    /// Returns the region of `range`, to borrow later.
+    ///
+    /// The pieces the range touches are found here, once. A borrow then searches nothing.
     ///
     /// # Panics
     ///
-    /// If `range` is not within the buffer.
+    /// Panics if `range` ends before it starts or past the end of the buffer.
+    ///
+    /// See [`SharedBuffer`] for an example.
     #[must_use]
     #[track_caller]
     pub fn region(&self, range: Range<usize>) -> Region {
@@ -103,37 +147,59 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
         }
     }
 
-    /// Borrows `region` to read.
+    /// Borrows a region to read.
     ///
     /// # Panics
     ///
-    /// If a mutable borrow of a piece `region` meets is live, and if `region` is of another buffer.
+    /// Panics if a piece the region touches is borrowed mutably, or if the region is of another
+    /// buffer.
+    ///
+    /// See [`SharedBuffer`] for an example.
     #[track_caller]
     pub fn borrow(&self, region: &Region) -> Ref<'_, T> {
         self.try_borrow(region)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Borrows `region` to read and write.
+    /// Borrows a region to read and write.
     ///
     /// # Panics
     ///
-    /// If any borrow of a piece `region` meets is live, and if `region` is of another buffer.
+    /// Panics if a piece the region touches is borrowed at all, or if the region is of another
+    /// buffer.
+    ///
+    /// See [`SharedBuffer`] for an example.
     #[track_caller]
     pub fn borrow_mut(&self, region: &Region) -> RefMut<'_, T> {
         self.try_borrow_mut(region)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Borrows `region` to read, or refuses when a mutable borrow of a piece it meets is live.
+    /// Borrows a region to read, or returns an error instead of panicking.
     ///
     /// # Errors
     ///
-    /// [`BorrowError`] when a piece `region` meets is mutably borrowed.
+    /// Returns [`BorrowError`] if a piece the region touches is borrowed mutably.
     ///
     /// # Panics
     ///
-    /// If `region` is of another buffer.
+    /// Panics if the region is of another buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::alloc::Layout;
+    /// # use tutti_graph_memory::Arena;
+    /// # let mut arena = Arena::with_capacity(1024)?;
+    /// # let allocation = arena.allocate(Layout::array::<u8>(8)?)?;
+    /// # let shared = allocation.into_buffer::<u8>(8)?.into_shared([]);
+    /// let all = shared.region(0..8);
+    /// let writing = shared.borrow_mut(&all);
+    /// assert!(shared.try_borrow(&all).is_err());
+    /// drop(writing);
+    /// assert!(shared.try_borrow(&all).is_ok());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[track_caller]
     pub fn try_borrow(&self, region: &Region) -> Result<Ref<'_, T>, BorrowError> {
         self.assert_own_region(region);
@@ -150,15 +216,31 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
         })
     }
 
-    /// Borrows `region` to read and write, or refuses when a borrow of a piece it meets is live.
+    /// Borrows a region to read and write, or returns an error instead of panicking.
     ///
     /// # Errors
     ///
-    /// [`BorrowMutError`] when a piece `region` meets is borrowed.
+    /// Returns [`BorrowMutError`] if a piece the region touches is borrowed.
     ///
     /// # Panics
     ///
-    /// If `region` is of another buffer.
+    /// Panics if the region is of another buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::alloc::Layout;
+    /// # use tutti_graph_memory::Arena;
+    /// # let mut arena = Arena::with_capacity(1024)?;
+    /// # let allocation = arena.allocate(Layout::array::<u8>(8)?)?;
+    /// # let shared = allocation.into_buffer::<u8>(8)?.into_shared([]);
+    /// let all = shared.region(0..8);
+    /// let reading = shared.borrow(&all);
+    /// // Readers block a writer.
+    /// assert!(shared.try_borrow_mut(&all).is_err());
+    /// assert!(shared.try_borrow(&all).is_ok());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[track_caller]
     pub fn try_borrow_mut(&self, region: &Region) -> Result<RefMut<'_, T>, BorrowMutError> {
         self.assert_own_region(region);
@@ -186,34 +268,37 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
         );
     }
 
-    /// Every value, to change, with no borrow: `&mut self` is proof that none is live.
+    /// Returns every value, to change, with no borrow to take.
+    ///
+    /// `&mut self` proves that no borrow is live.
     #[must_use]
     pub fn get_mut(&mut self) -> &mut [T] {
         self.buffer.as_mut_slice()
     }
 
-    /// The allocation the values are in, to ask which memory made it.
+    /// Returns the allocation the values are in, to ask which arena made it.
     #[must_use]
     pub const fn allocation(&self) -> &Allocation {
         self.buffer.allocation()
     }
 
-    /// The buffer back, unshared. No borrow is live, as each borrows `self`.
+    /// Turns it back into a [`Buffer`] with one owner.
     pub fn into_buffer(self) -> Buffer<T> {
         self.buffer
     }
 
     /// The values of `range`, which a live claim of its pieces covers.
     fn range_ptr(&self, range: &Range<usize>) -> *mut T {
-        // SAFETY: the claim table checked that `range` is within the buffer's `len` values.
+        // SAFETY: `range` is that of a `Region` of this buffer (`assert_own_region`), whose
+        // `Claims::pieces` checked that it is within the buffer's `len` values, so the offset stays
+        // inside the buffer's range.
         unsafe { self.buffer.as_mut_ptr().add(range.start) }
     }
 }
 
-/// A range of a [`SharedBuffer`] and the pieces of it that the range meets, found once by
-/// [`SharedBuffer::region`]: a borrow of it searches nothing.
+/// A range of a [`SharedBuffer`], found once by [`SharedBuffer::region`].
 ///
-/// It is of the buffer that made it, and a borrow of another buffer panics.
+/// Borrow it from the buffer that made it. A borrow from another buffer panics.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Region {
     buffer_id: u64,
@@ -222,26 +307,26 @@ pub struct Region {
 }
 
 impl Region {
-    /// The values the region covers.
+    /// Returns the range of positions the region covers.
     #[must_use]
     pub const fn range(&self) -> &Range<usize> {
         &self.range
     }
 
-    /// The number of values the region covers.
+    /// Returns the number of values the region covers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.range.len()
     }
 
-    /// Whether the region covers no value.
+    /// Returns whether the region covers no value.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.range.is_empty()
     }
 }
 
-/// A shared borrow of a range of a [`SharedBuffer`]: it reads as `&[T]` and ends when dropped.
+/// A shared borrow of a range, which reads as `&[T]` and ends when dropped.
 pub struct Ref<'a, T> {
     shared: &'a SharedBuffer<T>,
     pieces: PieceRange,
@@ -270,8 +355,9 @@ impl<T: Zeroable + Copy + fmt::Debug> fmt::Debug for Ref<'_, T> {
     }
 }
 
-/// A mutable borrow of a range of a [`SharedBuffer`]: it reads and writes as `&mut [T]` and ends,
-/// publishing its writes, when dropped.
+/// A mutable borrow of a range, which reads and writes as `&mut [T]`.
+///
+/// It ends when dropped, and then its writes are visible to the next borrow.
 pub struct RefMut<'a, T> {
     shared: &'a SharedBuffer<T>,
     pieces: PieceRange,
@@ -311,18 +397,18 @@ impl<T: Zeroable + Copy + fmt::Debug> fmt::Debug for RefMut<'_, T> {
     }
 }
 
-/// Why [`SharedBuffer::try_borrow`] refused: a piece of the region is mutably borrowed.
+/// Why [`SharedBuffer::try_borrow`] failed: the range meets one that is borrowed mutably.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("the range {range:?} meets a range that is mutably borrowed")]
 pub struct BorrowError {
-    /// The range of the region asked for.
+    /// The range asked for.
     pub range: Range<usize>,
 }
 
-/// Why [`SharedBuffer::try_borrow_mut`] refused: a piece of the region is borrowed.
+/// Why [`SharedBuffer::try_borrow_mut`] failed: the range meets one that is borrowed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[error("the range {range:?} meets a range that is borrowed")]
 pub struct BorrowMutError {
-    /// The range of the region asked for.
+    /// The range asked for.
     pub range: Range<usize>,
 }

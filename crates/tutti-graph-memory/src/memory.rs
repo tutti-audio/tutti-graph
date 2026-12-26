@@ -6,27 +6,51 @@ use crate::arena::{
 use core::fmt;
 use std::alloc::Layout;
 
-/// Zeroed memory that grows as it is used, as a `Vec` does: a set of [`Arena`]s, each fixed, with
-/// every allocation inside one of them.
+/// Zeroed memory that grows as it is used, as a `Vec` does, under an optional limit.
 ///
-/// [`allocate`](Self::allocate) tries the arenas in the order they were added. When none has a free
-/// range for the size, it adds an arena at least as large as all the others together, and at least
-/// large enough for the range, so a memory that grows to `n` bytes holds about `log2(n)` arenas.
-/// The new arena is clipped to the room under the [limit](Self::set_limit) and to `u32::MAX` units,
-/// and is only the range's size when the global allocator refuses the larger one. An arena that
-/// would pass the limit is never added, and the allocation is refused by name.
+/// It is a set of [`Arena`]s, and every allocation is inside one of them. Use it when you do not
+/// know how much you will need. Growing asks the system for memory, so use it from a thread that
+/// may do that. The threads that read the ranges are not affected.
 ///
-/// Besides its capacity, each arena keeps bookkeeping on the heap of two records of about 32 bytes
-/// for each unit, up to about 4 MiB for an arena of [`MAX_ALLOCATIONS`](crate::MAX_ALLOCATIONS)
-/// units or more; the limit counts the capacity only.
+/// Every call takes `&mut self`: one thread allocates, frees and grows.
 ///
-/// [`Memory::new`] takes no memory; [`with_capacity`](Self::with_capacity) and
-/// [`try_reserve_range`](Self::try_reserve_range) add an arena up front. An arena with nothing allocated is
-/// given back by [`shrink_to`](Self::shrink_to) and [`shrink_to_fit`](Self::shrink_to_fit), never
-/// on its own.
+/// # Examples
 ///
-/// Every call takes `&mut self`: one thread allocates, frees and grows. Growing allocates from the
-/// global allocator, so it belongs to a thread that may; what reads the ranges never sees it.
+/// ```
+/// use std::alloc::Layout;
+/// use tutti_graph_memory::Memory;
+///
+/// let mut memory = Memory::new();
+/// assert_eq!(memory.capacity(), 0);
+///
+/// let first = memory.allocate(Layout::array::<u8>(1024)?)?;
+/// let second = memory.allocate(Layout::array::<u8>(64)?)?;
+/// // The first arena was full, so a second was added, as large as the first.
+/// assert_eq!((memory.arena_count(), memory.capacity()), (2, 2048));
+///
+/// memory.free(first)?;
+/// memory.free(second)?;
+/// memory.shrink_to_fit();
+/// assert_eq!(memory.capacity(), 0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # How it grows
+///
+/// [`allocate`](Self::allocate) tries the arenas in the order they were added. When none has room,
+/// it adds one as large as all the others together, or larger if the range needs it. So a memory
+/// of `n` bytes has about `log2(n)` arenas.
+///
+/// The new arena is cut down to the room left under the [limit](Self::set_limit), and to
+/// `u32::MAX` units. If the system refuses that size, it tries the range's size alone.
+///
+/// An empty arena is given back only by [`shrink_to`](Self::shrink_to) or
+/// [`shrink_to_fit`](Self::shrink_to_fit).
+///
+/// # Bookkeeping
+///
+/// Each arena also keeps records on the heap, about 64 bytes for each unit, up to about 4 MiB for
+/// a large arena. The limit does not count them.
 #[derive(Default)]
 pub struct Memory {
     arenas: Vec<Arena>,
@@ -46,7 +70,7 @@ impl fmt::Debug for Memory {
 }
 
 impl Memory {
-    /// A memory with no arena and no limit. It takes no memory until the first allocation.
+    /// Creates a memory with no arena and no limit. It takes no memory until the first allocation.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -55,11 +79,21 @@ impl Memory {
         }
     }
 
-    /// A memory with one arena of at least `capacity` bytes, and no limit.
+    /// Creates a memory with one arena of at least `capacity` bytes, and no limit.
     ///
     /// # Errors
     ///
-    /// The [`CapacityError`] of [`Arena::with_capacity`].
+    /// Returns the [`CapacityError`] of [`Arena::with_capacity`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_memory::Memory;
+    ///
+    /// let memory = Memory::with_capacity(4096)?;
+    /// assert_eq!((memory.arena_count(), memory.capacity()), (1, 4096));
+    /// # Ok::<(), tutti_graph_memory::CapacityError>(())
+    /// ```
     pub fn with_capacity(capacity: usize) -> Result<Self, CapacityError> {
         Ok(Self {
             arenas: vec![Arena::with_capacity(capacity)?],
@@ -67,28 +101,45 @@ impl Memory {
         })
     }
 
-    /// Caps the bytes the arenas may hold together at `limit`, or lifts the cap with `None`. A
-    /// limit below the present capacity takes nothing away: the memory only stops growing.
+    /// Sets the most bytes the arenas may hold together, or lifts the limit with `None`.
+    ///
+    /// A limit below the present size takes nothing away. The memory only stops growing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::{AllocError, Memory};
+    ///
+    /// let mut memory = Memory::new();
+    /// memory.set_limit(Some(1024));
+    /// let refused = memory.allocate(Layout::array::<u8>(2048)?);
+    /// assert!(matches!(refused, Err(AllocError::NoRoom { .. })));
+    /// assert_eq!(memory.limit(), Some(1024));
+    /// # Ok::<(), std::alloc::LayoutError>(())
+    /// ```
     pub const fn set_limit(&mut self, limit: Option<usize>) {
         self.limit = limit;
     }
 
-    /// The cap on the bytes the arenas may hold together, if one is set.
+    /// Returns the limit, if one is set.
     #[must_use]
     pub const fn limit(&self) -> Option<usize> {
         self.limit
     }
 
-    /// A range for `layout`, zeroed, from the first arena that has one, or from a new arena when
-    /// none does. See [`Arena::allocate`] for what a range is.
+    /// Returns a zeroed range for `layout`, adding an arena if none has room.
+    ///
+    /// See [`Arena::allocate`] for what a range is, and [`Memory`] for an example.
     ///
     /// # Errors
     ///
-    /// [`AllocError::Alignment`] for an alignment past a [`UNIT`]; [`AllocError::NoRoom`] when no
-    /// arena has the range and no arena that gives it fits under the limit or within `u32::MAX`
-    /// units; [`AllocError::TooManyAllocations`] in place of that when every arena holds
-    /// [`MAX_ALLOCATIONS`](crate::MAX_ALLOCATIONS); [`AllocError::Refused`] when the global
-    /// allocator gives no arena for it.
+    /// - [`AllocError::Alignment`] if the alignment is more than a [`UNIT`].
+    /// - [`AllocError::NoRoom`] if no arena has the range, and none that would fits under the limit
+    ///   or within `u32::MAX` units.
+    /// - [`AllocError::TooManyAllocations`] instead of that, if every arena already has
+    ///   [`MAX_ALLOCATIONS`](crate::MAX_ALLOCATIONS).
+    /// - [`AllocError::Refused`] if the system gives no memory for a new arena.
     pub fn allocate(&mut self, layout: Layout) -> Result<Allocation, AllocError> {
         let mut every_full = !self.arenas.is_empty();
         for arena in &mut self.arenas {
@@ -119,12 +170,26 @@ impl Memory {
         }
     }
 
-    /// A range for each of `layouts`, in order, or none of them: when one is refused, the ranges
-    /// already taken are freed. Arenas added on the way stay, empty, until a shrink.
+    /// Returns a range for each of `layouts`, in order, or none at all.
+    ///
+    /// If one is refused, the ranges already taken are freed. Arenas added on the way stay, empty,
+    /// until a shrink.
     ///
     /// # Errors
     ///
-    /// The first [`AllocError`] of [`allocate`](Self::allocate).
+    /// Returns the first [`AllocError`] of [`allocate`](Self::allocate).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Memory;
+    ///
+    /// let mut memory = Memory::new();
+    /// let ranges = memory.allocate_all([Layout::array::<f32>(512)?; 2])?;
+    /// assert_eq!(ranges.len(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn allocate_all(
         &mut self,
         layouts: impl IntoIterator<Item = Layout>,
@@ -146,17 +211,30 @@ impl Memory {
         Ok(taken)
     }
 
-    /// Whether `allocation` is a range of an arena of this memory.
+    /// Returns whether an arena of this memory made the allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Memory;
+    ///
+    /// let mut memory = Memory::new();
+    /// let range = memory.allocate(Layout::new::<u8>())?;
+    /// assert!(memory.owns(&range));
+    /// assert!(!Memory::new().owns(&range));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn owns(&self, allocation: &Allocation) -> bool {
         self.arenas.iter().any(|arena| arena.owns(allocation))
     }
 
-    /// Takes `allocation` back to the arena it came from.
+    /// Takes a range back to the arena it came from. See [`Memory`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ForeignAllocation`], which gives `allocation` back, if no arena of this memory made it.
+    /// Returns [`ForeignAllocation`] if no arena of this memory made it. The error hands it back.
     pub fn free(&mut self, allocation: Allocation) -> Result<(), ForeignAllocation> {
         match self.arenas.iter_mut().find(|arena| arena.owns(&allocation)) {
             Some(arena) => arena.free(allocation),
@@ -164,17 +242,34 @@ impl Memory {
         }
     }
 
-    /// Makes sure one range of `len` bytes can be allocated without growing: adds an arena for it,
-    /// as [`allocate`](Self::allocate) would, unless an arena already gives a range that long.
+    /// Makes sure that one range of `len` bytes can be allocated without growing.
     ///
-    /// Unlike `Vec::try_reserve`, it reserves one range, not room beside the ranges already
-    /// allocated: two calls for `len` reserve one range of `len`, as the first one's arena already
-    /// gives it.
+    /// It adds an arena for it, as [`allocate`](Self::allocate) would, unless one already has room.
+    /// Call it where asking for memory is fine, before the point where it is not.
+    ///
+    /// Unlike `Vec::try_reserve`, it reserves one range, not room beside what is already allocated.
+    /// Two calls for `len` reserve one range of `len`.
     ///
     /// # Errors
     ///
-    /// [`AllocError::NoRoom`] when no arena that gives it fits under the limit or within
-    /// `u32::MAX` units, and [`AllocError::Refused`] when the global allocator gives none.
+    /// - [`AllocError::NoRoom`] if no arena that would fit it is allowed by the limit or by
+    ///   `u32::MAX` units.
+    /// - [`AllocError::Refused`] if the system gives no memory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Memory;
+    ///
+    /// let mut memory = Memory::new();
+    /// memory.try_reserve_range(4096)?;
+    /// memory.try_reserve_range(4096)?;
+    /// assert_eq!(memory.arena_count(), 1);
+    /// memory.allocate(Layout::array::<u8>(4096)?)?;
+    /// assert_eq!(memory.arena_count(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn try_reserve_range(&mut self, len: usize) -> Result<(), AllocError> {
         let units = units_for(len);
         if self.arenas.iter().any(|arena| arena.can_allocate(units)) {
@@ -185,8 +280,22 @@ impl Memory {
         Ok(())
     }
 
-    /// Gives back arenas with nothing allocated, taking them largest first and passing over one
-    /// that would leave less than `min_capacity`.
+    /// Gives back empty arenas, largest first, but keeps at least `min_capacity` bytes.
+    ///
+    /// An arena whose removal would leave less is passed over.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_memory::Memory;
+    ///
+    /// let mut memory = Memory::with_capacity(4096)?;
+    /// memory.shrink_to(1024);
+    /// assert_eq!(memory.capacity(), 4096);
+    /// memory.shrink_to(0);
+    /// assert_eq!(memory.capacity(), 0);
+    /// # Ok::<(), tutti_graph_memory::CapacityError>(())
+    /// ```
     pub fn shrink_to(&mut self, min_capacity: usize) {
         let mut empty: Vec<usize> = (0..self.arenas.len())
             .filter(|&i| self.arenas[i].allocation_count() == 0)
@@ -209,24 +318,24 @@ impl Memory {
         });
     }
 
-    /// Gives back every arena with nothing allocated.
+    /// Gives back every empty arena. See [`Memory`] for an example.
     pub fn shrink_to_fit(&mut self) {
         self.shrink_to(0);
     }
 
-    /// The capacity of every arena together, in bytes.
+    /// Returns the size of all arenas together, in bytes.
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.arenas.iter().map(Arena::capacity).sum()
     }
 
-    /// The bytes of the live allocations, in every arena together.
+    /// Returns the bytes taken by allocations, in all arenas.
     #[must_use]
     pub fn allocated(&self) -> usize {
         self.arenas.iter().map(Arena::allocated).sum()
     }
 
-    /// The longest range [`allocate`](Self::allocate) can give now without growing, in bytes.
+    /// Returns the longest range [`allocate`](Self::allocate) is sure to give without growing.
     #[must_use]
     pub fn largest_free(&self) -> usize {
         self.arenas
@@ -236,17 +345,17 @@ impl Memory {
             .unwrap_or(0)
     }
 
-    /// How many arenas the memory holds now.
+    /// Returns how many arenas there are.
     #[must_use]
     pub fn arena_count(&self) -> usize {
         self.arenas.len()
     }
 
-    /// Makes an arena that gives a range of `units`, for the caller to add: as large as every arena together and at least
-    /// the units' bin, clipped to the room under the limit and to `u32::MAX` units. When the
-    /// global allocator refuses that size, or it is past what a `usize` counts in bytes, it tries
-    /// once more with the units' bin alone. `requested` is the size asked for, in bytes, for the
-    /// error.
+    /// Makes an arena that gives a range of `units`, for the caller to add: as large as every arena
+    /// together and at least the units' bin, clipped to the room under the limit and to `u32::MAX`
+    /// units. When the global allocator refuses that size, or it is past what a `usize` counts in
+    /// bytes, it tries once more with the units' bin alone. `requested` is the size asked for, in
+    /// bytes, for the error.
     fn arena_to_grow_by(&self, units: u64, requested: usize) -> Result<Arena, AllocError> {
         let no_room = AllocError::NoRoom {
             requested,

@@ -1,4 +1,4 @@
-//! [`Arena`], the allocator, and [`Allocation`], a range it hands out.
+//! [`Arena`], a fixed block of memory, and [`Allocation`], a range it hands out.
 
 use crate::block::Block;
 use crate::buffer::Buffer;
@@ -7,12 +7,13 @@ use core::fmt;
 use std::alloc::Layout;
 use std::sync::Arc;
 
-/// The unit of an arena, in bytes: a cache line. Every range starts on a unit and is whole units
-/// long, so two ranges never share a cache line and a type aligned up to a unit fits any range.
+/// The unit of an arena, in bytes: 64, the size of a cache line.
+///
+/// Every range starts on a unit and is a whole number of units long. So two ranges never share a
+/// cache line, and a type aligned to 64 bytes or less fits any range.
 pub const UNIT: usize = 64;
 
-/// The most allocations an arena holds at once. [`Arena::allocate`] refuses one more with
-/// [`AllocError::TooManyAllocations`].
+/// The most allocations one arena has at a time: 65,536.
 pub const MAX_ALLOCATIONS: u32 = 64 * 1024;
 
 /// The nodes of the free-range bookkeeping for `live` allocations at most. A node records a live
@@ -29,15 +30,36 @@ const fn bookkeeping_nodes(units: u32) -> u32 {
     2 * live + 3
 }
 
-/// A fixed arena of zeroed memory: it takes its memory once and hands out ranges of it.
+/// A fixed block of memory, taken once and filled with zeros, that hands out ranges.
 ///
-/// It never grows. [`allocate`](Self::allocate) gives a range of the free memory or refuses by
-/// name; [`free`](Self::free) takes a range back. A range handed out again is zeroed first, so
-/// fresh memory always reads as zeros. Which range an allocation takes is chosen in constant time
-/// over size bins, which bounds how the free memory splits.
+/// Use it when you know how much you need. It never grows; for memory that does, see
+/// [`Memory`](crate::Memory).
 ///
-/// Allocating and freeing take `&mut self`: one thread does them. The memory itself is freed when
-/// the arena and every allocation and buffer over it are gone.
+/// [`allocate`](Self::allocate) gives a range or says why it cannot. [`free`](Self::free) takes it
+/// back. A range handed out again is zeroed first, so fresh memory always reads as zeros.
+///
+/// Both take `&mut self`, so one thread does them. The block is freed when the arena and every
+/// allocation and buffer over it are dropped.
+///
+/// # Examples
+///
+/// ```
+/// use std::alloc::Layout;
+/// use tutti_graph_memory::{AllocError, Arena, UNIT};
+///
+/// let mut arena = Arena::with_capacity(1024)?;
+/// let first = arena.allocate(Layout::array::<u8>(1000)?)?;
+/// // Ranges are whole units, so 1000 bytes took 1024.
+/// assert_eq!(arena.allocated(), 1024);
+///
+/// // It is full, and it does not grow.
+/// let refused = arena.allocate(Layout::array::<u8>(UNIT)?);
+/// assert!(matches!(refused, Err(AllocError::NoRoom { .. })));
+///
+/// arena.free(first)?;
+/// assert_eq!(arena.allocated(), 0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Arena {
     block: Arc<Block>,
     ranges: offset_allocator::Allocator<u32>,
@@ -63,13 +85,23 @@ impl fmt::Debug for Arena {
 }
 
 impl Arena {
-    /// An arena of at least `capacity` bytes, rounded up to whole [`UNIT`]s, zeroed.
+    /// Creates an arena of at least `capacity` bytes, rounded up to whole [`UNIT`]s.
     ///
     /// # Errors
     ///
-    /// [`CapacityError::TooLarge`] past `u32::MAX` units or, rounded up, past what a `usize`
-    /// counts, and [`CapacityError::Refused`] when the
-    /// global allocator does not give the memory.
+    /// - [`CapacityError::TooLarge`] past `u32::MAX` units, or past what a `usize` counts once
+    ///   rounded up.
+    /// - [`CapacityError::Refused`] if the system does not give the memory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// assert_eq!(Arena::with_capacity(100)?.capacity(), 128);
+    /// assert!(Arena::with_capacity(usize::MAX).is_err());
+    /// # Ok::<(), tutti_graph_memory::CapacityError>(())
+    /// ```
     pub fn with_capacity(capacity: usize) -> Result<Self, CapacityError> {
         let too_large = CapacityError::TooLarge { capacity };
         let units = u32::try_from(capacity.div_ceil(UNIT)).map_err(|_| too_large)?;
@@ -86,18 +118,26 @@ impl Arena {
         })
     }
 
-    /// A range for `layout`, zeroed: its size rounded up to whole units, at least one.
+    /// Returns a zeroed range for `layout`: its size rounded up to whole units, at least one.
     ///
-    /// It never grows the arena, waits or panics when it cannot give one. Free ranges are found by
-    /// size bins of eight steps to each doubling, so it takes constant time and may pass over a
-    /// free range less than one step (an eighth) longer than the size asked: what it can always
-    /// give is a range up to [`largest_free`](Self::largest_free). It then zeroes the part of the
-    /// range that was used before, in time linear in its length.
+    /// It never grows the arena, waits or panics.
+    ///
+    /// # How long it takes
+    ///
+    /// Finding a free range takes constant time. Zeroing takes time in proportion to the part of
+    /// the range that was used before.
+    ///
+    /// Free ranges are sorted into sizes, eight to each doubling. So a free range less than an
+    /// eighth longer than the size asked may be passed over. This also bounds how the free memory
+    /// splits. A request up to [`largest_free`](Self::largest_free) always succeeds.
     ///
     /// # Errors
     ///
-    /// [`AllocError::Alignment`] for an alignment past a [`UNIT`], [`AllocError::TooManyAllocations`]
-    /// when [`MAX_ALLOCATIONS`] are live, and [`AllocError::NoRoom`] when no free range is that long.
+    /// - [`AllocError::Alignment`] if the alignment is more than a [`UNIT`].
+    /// - [`AllocError::TooManyAllocations`] if there are already [`MAX_ALLOCATIONS`].
+    /// - [`AllocError::NoRoom`] if no free range is long enough.
+    ///
+    /// See [`Arena`] for an example.
     pub fn allocate(&mut self, layout: Layout) -> Result<Allocation, AllocError> {
         if layout.align() > UNIT {
             return Err(AllocError::Alignment {
@@ -142,13 +182,29 @@ impl Arena {
         })
     }
 
-    /// A range for each of `layouts`, in order, or none of them: when one is refused, the ranges
-    /// already taken are freed and the arena is as it was. The layouts are all read before the
-    /// first range is taken.
+    /// Returns a range for each of `layouts`, in order, or none at all.
+    ///
+    /// If one is refused, the ranges already taken are freed, and the arena is as it was. All
+    /// layouts are read before the first range is taken.
     ///
     /// # Errors
     ///
-    /// The first [`AllocError`] of [`allocate`](Self::allocate).
+    /// Returns the first [`AllocError`] of [`allocate`](Self::allocate).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let small = Layout::array::<u8>(64)?;
+    /// let huge = Layout::array::<u8>(4096)?;
+    /// assert!(arena.allocate_all([small, huge]).is_err());
+    /// assert_eq!(arena.allocated(), 0);
+    /// assert_eq!(arena.allocate_all([small, small])?.len(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn allocate_all(
         &mut self,
         layouts: impl IntoIterator<Item = Layout>,
@@ -170,11 +226,13 @@ impl Arena {
         Ok(taken)
     }
 
-    /// Takes `allocation` back: its range is free for the next [`allocate`](Self::allocate).
+    /// Takes a range back, so that it can be handed out again.
+    ///
+    /// See [`Arena`] for an example.
     ///
     /// # Errors
     ///
-    /// [`ForeignAllocation`], which gives `allocation` back, if another arena made it.
+    /// Returns [`ForeignAllocation`] if another arena made the allocation. The error hands it back.
     pub fn free(&mut self, allocation: Allocation) -> Result<(), ForeignAllocation> {
         if !self.owns(&allocation) {
             return Err(ForeignAllocation(allocation));
@@ -185,26 +243,41 @@ impl Arena {
         Ok(())
     }
 
-    /// The capacity, in bytes: whole units.
+    /// Returns the size of the arena, in bytes.
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.units as usize * UNIT
     }
 
-    /// The bytes of the live allocations: whole units.
+    /// Returns the bytes taken by allocations, in whole units.
     #[must_use]
     pub const fn allocated(&self) -> usize {
         self.allocated as usize * UNIT
     }
 
-    /// The longest range [`allocate`](Self::allocate) can give now, in bytes: the longest free
-    /// range rounded down to its size bin.
+    /// Returns the longest range [`allocate`](Self::allocate) is sure to give now, in bytes.
+    ///
+    /// It is the longest free range, rounded down to one of the sizes ranges are sorted by.
     #[must_use]
     pub fn largest_free(&self) -> usize {
         self.ranges.storage_report().largest_free_region as usize * UNIT
     }
 
-    /// Whether `allocation` is a range of this arena.
+    /// Returns whether this arena made the allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let other = Arena::with_capacity(1024)?;
+    /// let allocation = arena.allocate(Layout::new::<u8>())?;
+    /// assert!(arena.owns(&allocation));
+    /// assert!(!other.owns(&allocation));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn owns(&self, allocation: &Allocation) -> bool {
         Arc::ptr_eq(&allocation.block, &self.block)
@@ -240,10 +313,12 @@ pub(crate) const fn round_up_to_bin(units: u64) -> u64 {
     units.div_ceil(step) * step
 }
 
-/// A range of an [`Arena`], owned: neither `Copy` nor `Clone`, and taken back by
-/// [`Arena::free`]. One dropped instead keeps its range taken for the life of the arena.
+/// A range of an [`Arena`], with one owner.
 ///
-/// Freeing moves it, so a range is freed once:
+/// Turn it into a [`Buffer`] with [`into_buffer`](Self::into_buffer), and give it back with
+/// [`Arena::free`]. If you drop it instead, the range stays taken for as long as the arena lives.
+///
+/// It cannot be copied or cloned. Freeing moves it, so a range is freed only once:
 ///
 /// ```compile_fail,E0382
 /// # use std::alloc::Layout;
@@ -254,7 +329,7 @@ pub(crate) const fn round_up_to_bin(units: u64) -> u64 {
 /// arena.free(allocation);
 /// ```
 ///
-/// and there is no second handle to free:
+/// There is no second handle to free:
 ///
 /// ```compile_fail,E0599
 /// # use std::alloc::Layout;
@@ -282,25 +357,43 @@ impl fmt::Debug for Allocation {
 }
 
 impl Allocation {
-    /// The length of the range, in bytes: whole units.
+    /// Returns the length of the range, in bytes: whole units.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.units as usize * UNIT
     }
 
-    /// Whether the range is empty: never, as a range is at least one unit.
+    /// Returns `false`, as a range is at least one unit.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.units == 0
     }
 
-    /// The range as `len` values of `T`, each zero. A range a buffer used before is zeroed
-    /// first, so a value of one type is never read as another.
+    /// Turns the range into `len` values of `T`, each zero.
+    ///
+    /// A range that a buffer used before is zeroed first, so a value of one type is never read as
+    /// another. A `T` aligned to more than a [`UNIT`] does not compile; see [`Buffer`].
     ///
     /// # Errors
     ///
-    /// [`BufferTooLong`], which gives the allocation back, if `len` values of `T` are longer than
-    /// the range.
+    /// Returns [`BufferTooLong`] if `len` values of `T` do not fit the range. The error hands the
+    /// allocation back.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let allocation = arena.allocate(Layout::array::<f32>(16)?)?;
+    /// // 16 floats were asked for, and the range is one unit: room for 16, not 17.
+    /// let error = allocation.into_buffer::<f32>(17).unwrap_err();
+    /// assert_eq!(error.requested(), 17);
+    /// let buffer = error.into_allocation().into_buffer::<f32>(16)?;
+    /// assert_eq!(buffer.len(), 16);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn into_buffer<T: Zeroable + Copy>(
         mut self,
         len: usize,
@@ -331,21 +424,33 @@ impl Allocation {
     }
 }
 
-/// An allocation given back by [`Arena::free`] or [`Memory::free`](crate::Memory::free): another
-/// arena or memory made it.
+/// An allocation was given to an [`Arena`] or [`Memory`](crate::Memory) that did not make it.
 #[derive(Debug, thiserror::Error)]
 #[error("the allocation was made by another arena")]
 pub struct ForeignAllocation(pub(crate) Allocation);
 
 impl ForeignAllocation {
-    /// The allocation, to free where it was made.
+    /// Returns the allocation, to free where it was made.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let mut other = Arena::with_capacity(1024)?;
+    /// let allocation = arena.allocate(Layout::new::<u8>())?;
+    /// let error = other.free(allocation).unwrap_err();
+    /// arena.free(error.into_allocation())?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn into_allocation(self) -> Allocation {
         self.0
     }
 }
 
-/// An allocation given back by [`Allocation::into_buffer`]: the values asked for are longer than its
-/// range.
+/// [`Allocation::into_buffer`] was asked for more values than the range fits.
 #[derive(Debug, thiserror::Error)]
 #[error("{len} values of {size} bytes do not fit an allocation of {} bytes", allocation.len())]
 pub struct BufferTooLong {
@@ -355,13 +460,15 @@ pub struct BufferTooLong {
 }
 
 impl BufferTooLong {
-    /// The number of values asked for.
+    /// Returns the number of values asked for.
     #[must_use]
     pub const fn requested(&self) -> usize {
         self.len
     }
 
-    /// The allocation, still taken: to free, or to make a shorter buffer of.
+    /// Returns the allocation, still taken: free it, or make a shorter buffer of it.
+    ///
+    /// See [`Allocation::into_buffer`] for an example.
     pub fn into_allocation(self) -> Allocation {
         self.allocation
     }
@@ -371,8 +478,7 @@ impl BufferTooLong {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum CapacityError {
-    /// The capacity is more than `u32::MAX` units, or rounded up to whole units it is more than a
-    /// `usize` counts.
+    /// The capacity is more than `u32::MAX` units, or once rounded up more than a `usize` counts.
     #[error(
         "an arena holds at most {} units of {UNIT} bytes, and {capacity} bytes is more",
         u32::MAX
@@ -381,7 +487,7 @@ pub enum CapacityError {
         /// The capacity asked for, in bytes.
         capacity: usize,
     },
-    /// The global allocator did not give the memory.
+    /// The system did not give the memory.
     #[error("the global allocator refused {capacity} bytes")]
     Refused {
         /// The capacity, rounded up to whole units.
@@ -389,34 +495,35 @@ pub enum CapacityError {
     },
 }
 
-/// Why [`Arena::allocate`] or [`Memory::allocate`](crate::Memory::allocate) gave no range.
+/// Why no range was given, by [`Arena::allocate`] or [`Memory::allocate`](crate::Memory::allocate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum AllocError {
-    /// No free range was found for the size: none is that long, or none is longer by the bin step
-    /// that [`Arena::allocate`] searches by. From a [`Memory`](crate::Memory), growing by an arena
-    /// that would give it passes the memory's limit.
+    /// No free range is long enough.
+    ///
+    /// A range less than an eighth longer than the size asked may be passed over, as
+    /// [`Arena::allocate`] describes. From a [`Memory`](crate::Memory), an arena big enough would
+    /// pass the limit.
     #[error("no free range holds {requested} bytes; the longest given now is {largest_free}")]
     NoRoom {
         /// The size asked for, in bytes.
         requested: usize,
-        /// The longest free range, in bytes, as [`Arena::largest_free`] reads it.
+        /// The longest free range, in bytes, as [`Arena::largest_free`] reports it.
         largest_free: usize,
     },
-    /// [`MAX_ALLOCATIONS`] allocations are live.
+    /// There are already [`MAX_ALLOCATIONS`] allocations.
     #[error("the arena holds {max} allocations, its most")]
     TooManyAllocations {
         /// [`MAX_ALLOCATIONS`].
         max: u32,
     },
-    /// A [`Memory`](crate::Memory) found no room and the global allocator did not give the arena
-    /// it would grow by.
+    /// A [`Memory`](crate::Memory) needed a new arena, and the system did not give it.
     #[error("the global allocator refused an arena of {capacity} bytes")]
     Refused {
-        /// The capacity of the arena, in bytes.
+        /// The capacity of that arena, in bytes.
         capacity: usize,
     },
-    /// The alignment is more than a [`UNIT`].
+    /// The alignment asked for is more than a [`UNIT`].
     #[error("a range is aligned to {UNIT} bytes, and {align} is asked")]
     Alignment {
         /// The alignment asked for.
