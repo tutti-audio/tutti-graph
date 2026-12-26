@@ -80,6 +80,10 @@ the reference states it. A retired entry stays so that its id is never reused. D
 - **Names.** (owner, 2026-12-20) The model is `Topology`, the control half is `Graph<F>` and the audio half `Renderer<F>`
   ([D75](../../reference/src/graph/overview.md#d75)). The in-place port kinds are `AudioInPlace` and `EventInPlace`.
 
+- **An audio input can have a label.** (owner, 2026-12-26) The code that wires a node has to know which input moves which
+  parameter, and only the node knows it. The node gives the input a `PortLabel`, a number the graph never reads. The other choice was to put the parameter's cell into the declaration. It was refused, because the
+  topology holds structure only ([R13](../../reference/src/requirements/nodes-wires.md#r13)).
+
 - **A removed node's last block.** (owner, 2026-12-24) A node that asks gets `Processor::end` once, in one last block of
   the plan that has it, so it releases what it started over the wires as they were; events are what it guarantees, not a
   fade ([R150](../../reference/src/graph/edits.md#r150)).

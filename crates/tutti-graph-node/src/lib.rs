@@ -168,7 +168,7 @@ pub mod testing;
 
 pub use context::PrepareContext;
 pub use declaration::{
-    Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, Ports, TooManyPorts,
+    Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,
     WrongPortCount,
 };
 pub use io::{

@@ -9,7 +9,8 @@ checks it when it accepts the node (`Graph::add`; `Declaration::check`) and refu
 `DeclarationError`, a node with more than `MAX_PORTS_PER_KIND` ports of one kind on one side (`TooManyPorts`), a relative rate that names an
 event input the node does not have (`UnknownRateInput`) and a relative rate that names one input twice (`RepeatedRateInput`). It states the
 audio ports, the count of event inputs, the rate of each event output, the latency and the releases of the final call, and is the only copy of the node's shape. It states no
-tail, cost, param, smoothing, subscription or wake request.
+tail, cost, param, smoothing, subscription or wake request. `declaration.labelled_audio_input(map, label)` adds an audio input with a
+`PortLabel`, a number the graph never reads, by which the code that wires the node finds the input.
 
 <a id="d49"></a>**D49 Port index.** One of `AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`, each a `u8` that is a position
 in its Declaration's list for its kind. It has no public constructor: the port calls of a Declaration, which return the index of the port they add, and `indices` and `iter` of

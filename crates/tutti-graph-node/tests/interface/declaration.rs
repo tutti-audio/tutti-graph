@@ -5,8 +5,8 @@ use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     AudioInput, Declaration, DeclarationError, FixedRate, Io, MAX_PORTS_PER_KIND, Node, OutputRate,
-    PortIndex, PortKind, PrepareContext, PrepareError, Processor, RenderMode, TooManyPorts,
-    WrongPortCount,
+    PortIndex, PortKind, PortLabel, PrepareContext, PrepareError, Processor, RenderMode,
+    TooManyPorts, WrongPortCount,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Latency, Samples};
@@ -287,6 +287,36 @@ fn the_declaration_states_what_it_was_given() {
         declaration.event_outputs().get(out),
         Some(&OutputRate::Fixed(output_rate()))
     );
+}
+
+#[test]
+fn an_input_is_found_by_its_label() {
+    let [one, two, three] = [1, 2, 3].map(PortLabel::new);
+    let mut declaration = Declaration::new();
+    let signal = declaration.audio_input(ChannelMap::STEREO);
+    let first = declaration.labelled_audio_input(ChannelMap::MONO, one);
+    let second = declaration.labelled_audio_input(ChannelMap::STEREO, two);
+    let again = declaration.labelled_audio_input(ChannelMap::MONO, one);
+    let ports = declaration.audio_inputs().indices().unwrap();
+    assert_eq!(ports, [signal, first, second, again]);
+    let maps: Vec<_> = declaration.audio_inputs().iter().map(|(_, m)| *m).collect();
+    let (mono, stereo) = (ChannelMap::MONO, ChannelMap::STEREO);
+    assert_eq!(maps, [stereo, mono, stereo, mono]);
+    let found = [one, two, three].map(|label| declaration.find_audio_input(label));
+    assert_eq!(found, [Some(first), Some(second), None]);
+    let labels = ports.map(|port| declaration.audio_input_label(port));
+    assert_eq!(labels, [None, Some(one), Some(two), Some(one)]);
+}
+
+#[test]
+fn declarations_with_other_labels_are_not_equal() {
+    let with_label = |label| {
+        let mut declaration = Declaration::new();
+        declaration.labelled_audio_input(ChannelMap::MONO, PortLabel::new(label));
+        declaration
+    };
+    assert_eq!(with_label(1), with_label(1));
+    assert_ne!(with_label(1), with_label(2));
 }
 
 #[test]
