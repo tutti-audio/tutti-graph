@@ -2,41 +2,51 @@
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
+[![ci](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml)
 
-The worker pool of the tutti graph. A `Schedule` is a directed acyclic graph of tasks with a priority per task, built from the successors of each task; `ThreadPool::for_each` runs every task once, on the calling thread and on every worker that joins before the block ends, and a task starts when its last predecessor finishes. The pool knows no graph beyond that: a task is its number in the schedule, which the caller's closure turns into work.
+A thread pool for real-time work: it runs a set of tasks, each after the ones it depends on.
 
-```rust
-use tutti_graph_pool::{Schedule, ScheduledTask, TaskIndex, ThreadPoolBuilder};
+**Most programs use [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph)**, which drives this pool for them.
 
-// Tasks 0 and 1 are independent, task 2 runs after both. Priorities are 0.
-let successors = [vec![TaskIndex::new(2)], vec![TaskIndex::new(2)], vec![]];
-let schedule = Schedule::from_successors(successors.map(|list| ScheduledTask { priority: 0, successors: list })).unwrap();
+- Runs independent tasks on several threads at once, the most urgent first.
+- The calling thread works too, and never waits for a worker that has not started.
+- Running the tasks never allocates or takes a lock.
+- You start the threads, so you set their priority.
 
-// No workers: the calling thread runs every task. A pool with workers starts
-// them through `spawn_handler`; the pool starts no thread itself.
-// `.spin_budget(budget)` sets the idle budget; the default is `SpinBudget::default()`.
-let mut pool = ThreadPoolBuilder::new().build().unwrap();
+## Example
 
-let ran = std::sync::atomic::AtomicU32::new(0);
-pool.for_each(&schedule, |_task| {
-    ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-});
-assert_eq!(ran.into_inner(), 3);
+```toml
+[dependencies]
+tutti-graph-pool = { git = "https://github.com/tutti-audio/tutti-graph" }
 ```
 
-Each task counts its unfinished predecessors; the thread that finishes the last one owns the task, continues with the ready successor of highest priority and queues the other ready ones in a bounded queue sized by the schedule. A thread that finds no ready task spins for a `SpinBudget`, in time on a `Clock`: the caller yields after 250 µs and never sleeps, and a worker parks after 15 µs, unless set otherwise; a push wakes at most as many workers as it queued. The default budget reads a `MonotonicClock` (`web_time::Instant`, so it also runs on the web); `ThreadPoolBuilder::spin_budget` sets another. The crate's `testing` module has a clock that steps a fixed time at each read, and a schedule of stages, for tests.
+Two tasks, then a third that needs both:
 
-`for_each` allocates, frees, locks and waits for nothing but the tasks in flight on threads that already entered: it never waits for a worker that has not joined. Dropping the pool stops it and wakes every worker, whose `run` then returns; the executor that started the threads joins them.
+```rust
+use std::sync::atomic::{AtomicU32, Ordering};
+use tutti_graph_pool::{Schedule, ScheduledTask, TaskIndex, ThreadPoolBuilder};
 
-The crate holds `unsafe` in two places, each with its `SAFETY` comments: the `ExclusiveCell` behind a node's processor and each participant's `PerThread` value, and the pool's job, which a worker dereferences while it is counted inside the block, with the panic slot beside it. The loom models in `tests/loom.rs` run the shipped code.
+// Three tasks. Task 2 must wait for tasks 0 and 1; a higher priority is more urgent.
+let task = |successors: Vec<TaskIndex>| ScheduledTask { priority: 0, successors };
+let schedule = Schedule::from_successors([
+    task(vec![TaskIndex::new(2)]),
+    task(vec![TaskIndex::new(2)]),
+    task(vec![]),
+])?;
 
-## Specification and guide
+// A pool with no worker threads: the calling thread runs every task.
+let mut pool = ThreadPoolBuilder::new().build()?;
+let ran = AtomicU32::new(0);
+pool.for_each(&schedule, |_task| {
+    ran.fetch_add(1, Ordering::Relaxed);
+});
+assert_eq!(ran.into_inner(), 3);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
-The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [4.5 The pool](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/pool.md), [6.5 Exclusion of a processor](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/exclusion.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [`tutti-graph-pool`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/pool.md), [How to test](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/testing.md).
+Build the documentation with `cargo doc --open -p tutti-graph-pool`. The rules the pool follows are in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the pool](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/pool.md), [exclusion of a processor](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/exclusion.md)); how it is built and tested is in [the contributor guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/pool.md).
 
-## Minimum Rust version
-
-Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+It needs the standard library and native 64-bit atomics, and Rust 1.100 or later; that minimum is raised only in a minor release.
 
 ## License
 

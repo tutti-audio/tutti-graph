@@ -1,5 +1,8 @@
 //! The idle policy: what a thread does while no task is ready.
 
+// A thread that finds no ready task spins, and the `SpinBudget` says for how long, in time on a
+// `Clock`. A push of ready tasks unparks at most as many sleeping workers as it pushed.
+
 use std::time::Duration;
 
 use std::sync::Arc;
@@ -26,14 +29,28 @@ const CLOCK_EVERY: u32 = 64;
 #[cfg(loom)]
 const CLOCK_EVERY: u32 = 1;
 
-/// A clock the pool reads while a thread spins: the time since a fixed origin, which never goes
-/// back. The session supplies it (a [`SpinBudget`] owns one), so the pool reads the session's
-/// time and not a clock of its own.
+/// A source of time that the pool reads while a thread waits for work.
 ///
-/// `now` is called on the audio thread and on workers, at the first empty wait and every 64 after: it allocates, locks
-/// and blocks on nothing. Any `Fn() -> Duration` that is `Send + Sync` is a `Clock`.
+/// Any closure that returns a [`Duration`] is a `Clock`. Supply your own to make the pool use your
+/// program's time, or a clock you step by hand in a test.
+///
+/// # Examples
+///
+/// A closure as a clock that never moves:
+///
+/// ```
+/// use std::time::Duration;
+/// use tutti_graph_pool::{Clock, SpinBudget};
+///
+/// let frozen = || Duration::ZERO;
+/// assert_eq!(frozen.now(), Duration::ZERO);
+/// let budget = SpinBudget::new(frozen);
+/// ```
 pub trait Clock: Send + Sync {
-    /// The time since the clock's origin.
+    /// Returns the time since some fixed moment. It must never go back.
+    ///
+    /// It is called on the audio thread and on workers while they wait, so it must not allocate,
+    /// lock or block.
     fn now(&self) -> Duration;
 }
 
@@ -46,19 +63,29 @@ where
     }
 }
 
-/// The default [`Clock`]: the time since the clock was made, on a monotonic source that never goes
-/// back. The source is `web_time::Instant`: std's `Instant` on native targets and
-/// `performance.now()` on the web. It is named for the guarantee it gives, which is the one the
-/// pool relies on.
+/// The default [`Clock`]: the time since the clock was made.
 ///
-/// `now` reads the source and allocates, locks and blocks on nothing.
+/// # Platform-specific behavior
+///
+/// It uses [`web_time::Instant`], which is [`std::time::Instant`] on native systems and
+/// `performance.now()` on the web.
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
     origin: Instant,
 }
 
 impl MonotonicClock {
-    /// A clock whose origin is now.
+    /// Creates a clock that counts from now.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_pool::{Clock, MonotonicClock};
+    ///
+    /// let clock = MonotonicClock::new();
+    /// let first = clock.now();
+    /// assert!(clock.now() >= first);
+    /// ```
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -79,23 +106,38 @@ impl Clock for MonotonicClock {
     }
 }
 
-/// How long a thread that finds no ready task spins before it gives way, in time on a [`Clock`].
+/// How long a thread with no task keeps looking before it gives way.
 ///
-/// The caller yields once after [`CALLER_YIELD_AFTER`](Self::CALLER_YIELD_AFTER) of waiting, on
-/// Linux and Android, and spins on elsewhere; it never sleeps while tasks remain. A worker parks
-/// its thread after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER), and a push of a ready task
-/// wakes it. The clock is read at the first empty wait and
-/// then every 64 empty waits (a budget of zero is spent at the first), so a wait overshoots by at
-/// most that many spins.
+/// A thread that *spins* keeps checking for work in a loop, which reacts fastest but uses the
+/// processor. This sets the limit:
 ///
-/// [`SpinBudget::default`] reads a [`MonotonicClock`]; [`SpinBudget::new`] takes the session's own
-/// clock, or a test's. The budget is built on the control side; reading the clock allocates
-/// nothing.
+/// - The calling thread pauses once after [`CALLER_YIELD_AFTER`](Self::CALLER_YIELD_AFTER), then
+///   goes on spinning. It never sleeps while tasks remain.
+/// - A worker sleeps after [`WORKER_LEAVE_AFTER`](Self::WORKER_LEAVE_AFTER) until a new task wakes
+///   it.
 ///
-/// A pool keeps its budget for its life. The caller's yield is a share of the block period, so
-/// the owner builds the budget from the driver's buffer period and builds a new pool when the
-/// device, rate or buffer size changes. The worker's park follows how fast the OS wakes a parked
-/// thread, not the driver.
+/// The calling thread's pause is a share of the time of one audio block. So build the budget from
+/// your audio device's buffer size, and build a new pool when that changes. How long a worker
+/// should spin depends on how fast your system wakes a thread.
+///
+/// The clock is read at the first idle check and then every 64th, so a limit is overshot by up to
+/// that. A limit of zero is reached at the first.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use tutti_graph_pool::{MonotonicClock, SpinBudget};
+///
+/// let budget = SpinBudget::new(MonotonicClock::new())
+///     .caller_yield_after(Duration::from_micros(500))
+///     .worker_leave_after(Duration::from_micros(20));
+/// ```
+///
+/// # Platform-specific behavior
+///
+/// The calling thread yields to the system (`std::thread::yield_now`) on Linux and Android, and
+/// only spins elsewhere.
 #[derive(Clone)]
 pub struct SpinBudget {
     clock: Arc<dyn Clock>,
@@ -104,12 +146,14 @@ pub struct SpinBudget {
 }
 
 impl SpinBudget {
-    /// The time the caller spins before one yield, by default.
+    /// The default time the calling thread spins before it yields once: 250 microseconds.
     pub const CALLER_YIELD_AFTER: Duration = Duration::from_micros(250);
-    /// The time a worker spins with no ready task before it parks, by default.
+    /// The default time a worker spins before it sleeps: 15 microseconds.
     pub const WORKER_LEAVE_AFTER: Duration = Duration::from_micros(15);
 
-    /// A budget with the default times, read from `clock`.
+    /// Creates a budget with the default times, read from `clock`.
+    ///
+    /// See [`SpinBudget`] for an example.
     #[must_use]
     pub fn new(clock: impl Clock + 'static) -> Self {
         Self {
@@ -119,14 +163,18 @@ impl SpinBudget {
         }
     }
 
-    /// The same budget with the caller yielding after `after`.
+    /// Sets how long the calling thread spins before it yields once.
+    ///
+    /// See [`SpinBudget`] for an example.
     #[must_use]
     pub fn caller_yield_after(mut self, after: Duration) -> Self {
         self.caller_yield_after = after;
         self
     }
 
-    /// The same budget with a worker leaving after `after`.
+    /// Sets how long a worker spins before it sleeps.
+    ///
+    /// See [`SpinBudget`] for an example.
     #[must_use]
     pub fn worker_leave_after(mut self, after: Duration) -> Self {
         self.worker_leave_after = after;
@@ -135,7 +183,7 @@ impl SpinBudget {
 }
 
 impl Default for SpinBudget {
-    /// The default times on a [`MonotonicClock`] whose origin is now.
+    /// The default times on a new [`MonotonicClock`].
     fn default() -> Self {
         Self::new(MonotonicClock::new())
     }

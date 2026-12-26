@@ -92,11 +92,11 @@ impl ThreadSlot {
     /// Parks the worker's thread unless `give_up` says there is something to do.
     ///
     /// The worker announces it sleeps, fences, and only then looks at what it waits for through
-    /// `give_up`; a thread that produces what it waits for stores that, fences, and only then
-    /// reads the announcement ([`wake`](Self::wake)). With a `SeqCst` fence between each pair one of
-    /// the two sees the other, so a wake-up is never missed. The loom models
-    /// `a_worker_that_registered_before_the_block_joins_it` and `a_sleeping_worker_is_woken_by_a_push`
-    /// fail without either fence.
+    /// `give_up`; a thread that produces what it waits for stores that, fences, and only then reads
+    /// the announcement ([`wake`](Self::wake)). With a `SeqCst` fence between each pair one of the
+    /// two sees the other, so a wake-up is never missed. The loom models
+    /// `a_worker_that_registered_before_the_block_joins_it` and
+    /// `a_sleeping_worker_is_woken_by_a_push` fail without either fence.
     pub(crate) fn sleep(&self, give_up: impl FnOnce() -> bool) {
         self.sleeping.store(true, Ordering::Release);
         fence(Ordering::SeqCst);
@@ -168,8 +168,8 @@ impl<T> Exclusive<T> {
     ///
     /// # Safety
     ///
-    /// No other thread reads or writes the value until `access` returns, and every earlier access
-    /// by another thread happens before this call.
+    /// - No other thread reads or writes the value until `access` returns.
+    /// - Every earlier access by another thread happens before this call.
     #[cfg(not(loom))]
     pub(crate) unsafe fn with_mut<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
         // SAFETY: the caller guarantees exclusive access for the call.
@@ -180,7 +180,8 @@ impl<T> Exclusive<T> {
     ///
     /// # Safety
     ///
-    /// As off loom.
+    /// - No other thread reads or writes the value until `access` returns.
+    /// - Every earlier access by another thread happens before this call.
     #[cfg(loom)]
     pub(crate) unsafe fn with_mut<R>(&self, access: impl FnOnce(&mut T) -> R) -> R {
         // SAFETY: the caller guarantees exclusive access for the call.

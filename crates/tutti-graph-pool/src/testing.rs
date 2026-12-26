@@ -1,5 +1,5 @@
-//! Helpers for testing code that builds a pool: a clock that steps a fixed time at each read, and
-//! a schedule of stages.
+//! Helpers for testing code that uses a pool: a clock you step by reading it, and a ready-made
+//! schedule.
 
 use std::sync::Arc;
 // std's atomic, not the crate's `sync` one: under `--cfg loom` a model creates the clock inside its
@@ -10,13 +10,24 @@ use std::time::Duration;
 
 use crate::{Clock, Schedule, ScheduledTask, SpinBudget, TaskIndex};
 
-/// A [`Clock`] that advances by a fixed step at every read: the first `now` returns zero, the
-/// second one step, and so on, whichever thread reads. A clone shares the count, so a test keeps
-/// one to read [`reads`](Self::reads) after the budget took the other.
+/// A [`Clock`] that moves forward by a fixed step each time it is read.
 ///
-/// Time passes only when a thread reads the clock, so a [`SpinBudget`] on it is a count of clock
-/// reads: a duration of `n` steps is spent at the read `n` after the first one a thread made, if
-/// it is the only reader.
+/// The first reading is zero, the next one step, and so on, whichever thread reads. So a
+/// [`SpinBudget`] on it is a count of reads, and a test does not depend on real time. Clones share
+/// the count.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use tutti_graph_pool::Clock;
+/// use tutti_graph_pool::testing::StepClock;
+///
+/// let clock = StepClock::new(Duration::from_micros(1));
+/// assert_eq!(clock.now(), Duration::ZERO);
+/// assert_eq!(clock.now(), Duration::from_micros(1));
+/// assert_eq!(clock.reads(), 2);
+/// ```
 #[derive(Clone, Debug)]
 pub struct StepClock {
     reads: Arc<AtomicU64>,
@@ -24,7 +35,13 @@ pub struct StepClock {
 }
 
 impl StepClock {
-    /// A clock that steps by `step` at each read.
+    /// Creates a clock that moves by `step` at each read.
+    ///
+    /// # Panics
+    ///
+    /// Reading it panics once `step` times the number of reads overflows a [`Duration`].
+    ///
+    /// See [`StepClock`] for an example.
     #[must_use]
     pub fn new(step: Duration) -> Self {
         Self {
@@ -33,7 +50,7 @@ impl StepClock {
         }
     }
 
-    /// How many times the clock has been read, by every clone.
+    /// Returns how many times the clock and its clones have been read.
     #[must_use]
     pub fn reads(&self) -> u64 {
         self.reads.load(Ordering::Relaxed)
@@ -47,20 +64,35 @@ impl Clock for StepClock {
     }
 }
 
-/// A [`SpinBudget`] with the default times on a [`StepClock`] of one microsecond: the caller
-/// yields at its 250th clock read after the first and a worker leaves at its 15th.
+/// Returns a [`SpinBudget`] with the default times on a [`StepClock`] of one microsecond.
+///
+/// The calling thread then yields at its 250th clock read after the first, and a worker sleeps at
+/// its 15th.
 #[must_use]
 pub fn step_budget() -> SpinBudget {
     SpinBudget::new(StepClock::new(Duration::from_micros(1)))
 }
 
-/// A schedule of stages that run in order: the tasks are numbered stage by stage, every task of a
-/// stage has an edge to every task of the next, and every priority is 0. An empty stage is
-/// dropped.
+/// Creates a schedule of stages that run one after another.
+///
+/// Each entry of `tasks_per_stage` is a stage with that many tasks. Every task of a stage waits for
+/// all tasks of the one before. Tasks are numbered stage by stage, all with priority 0, and empty
+/// stages are dropped.
 ///
 /// # Panics
 ///
-/// If the stages have more than `u32::MAX` tasks.
+/// Panics if there are more than `u32::MAX` tasks.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_pool::testing::staged_schedule;
+///
+/// // Two tasks, then three that wait for both.
+/// let schedule = staged_schedule([2, 3]);
+/// assert_eq!((schedule.len(), schedule.edge_count()), (5, 6));
+/// assert_eq!(schedule.roots().count(), 2);
+/// ```
 #[must_use]
 pub fn staged_schedule(tasks_per_stage: impl IntoIterator<Item = usize>) -> Schedule {
     let stages: Vec<u32> = tasks_per_stage

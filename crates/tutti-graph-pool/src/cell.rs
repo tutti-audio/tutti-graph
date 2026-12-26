@@ -1,9 +1,9 @@
-//! A cell that one participant at a time may use: the home of a node's processor.
-//!
-//! The graph proves that a node runs once per block, so no two participants of the pool are inside
-//! one cell at once. The cell does not rely on that proof for memory safety: it holds an `AtomicBool`
-//! that the guard sets on entry and clears on exit, and an entry that finds it set panics with a
-//! named message. It never waits.
+//! A cell that one thread at a time may use: the home of a node's processor.
+
+// The graph proves that a node runs once per block, so no two participants of the pool are inside
+// one cell at once. The cell does not rely on that proof for memory safety: it holds an
+// `AtomicBool` that the guard sets on entry and clears on exit, and an entry that finds it set
+// panics with a named message. It never waits.
 
 use crate::sync::{AtomicBool, Ordering};
 use core::marker::PhantomData;
@@ -14,10 +14,24 @@ type Value<T> = std::cell::UnsafeCell<T>;
 #[cfg(loom)]
 type Value<T> = loom::cell::UnsafeCell<T>;
 
-/// A value that at most one participant uses at a time, through a guard.
+/// A value that one thread at a time may use, checked while the program runs.
 ///
-/// It is `Sync` for `T: Send`: a thread that gets the guard has the value as if it were sent the value
-/// for as long as it holds the guard, and the next guard sees every write of the last.
+/// It is like a [`Mutex`](std::sync::Mutex) that never waits: a second user is told no, at once. It
+/// is [`Sync`] when `T` is [`Send`], and each user sees what the previous one wrote.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_pool::ExclusiveCell;
+///
+/// let cell = ExclusiveCell::new(vec![1, 2]);
+/// cell.lock().push(3);
+///
+/// let first = cell.lock();
+/// assert!(cell.try_lock().is_none()); // In use.
+/// drop(first);
+/// assert_eq!(*cell.try_lock().unwrap(), [1, 2, 3]);
+/// ```
 #[derive(Debug)]
 pub struct ExclusiveCell<T> {
     inside: AtomicBool,
@@ -31,7 +45,9 @@ pub struct ExclusiveCell<T> {
 unsafe impl<T: Send> Sync for ExclusiveCell<T> {}
 
 impl<T> ExclusiveCell<T> {
-    /// A cell of `value`.
+    /// Creates a cell that holds `value`.
+    ///
+    /// See [`ExclusiveCell`] for an example.
     #[must_use]
     pub fn new(value: T) -> Self {
         Self {
@@ -40,7 +56,9 @@ impl<T> ExclusiveCell<T> {
         }
     }
 
-    /// The guard of the cell, or `None` if another participant is inside. Never waits.
+    /// Returns a guard to use the value, or `None` if it is in use. It never waits.
+    ///
+    /// See [`ExclusiveCell`] for an example.
     pub fn try_lock(&self) -> Option<ExclusiveGuard<'_, T>> {
         self.inside
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -57,19 +75,28 @@ impl<T> ExclusiveCell<T> {
     ///
     /// # Panics
     ///
-    /// With the message "the cell is in use by another participant: a node runs once per block" if another
-    /// participant is inside. It never waits for it to leave.
+    /// With the message "the cell is in use by another participant: a node runs once per block" if
+    /// another participant is inside. It never waits for it to leave.
     #[must_use]
     #[expect(
         clippy::expect_used,
         reason = "the entry that asserts the once-per-block proof, with a named message, which the audio path takes for a node: a breach is a plan the verifier should have refused"
     )]
+    /// Returns a guard to use the value.
+    ///
+    /// # Panics
+    ///
+    /// Panics with "the cell is in use by another participant: a node runs once per block" if it is
+    /// in use. It never waits.
+    ///
+    /// See [`ExclusiveCell`] for an example.
     pub fn lock(&self) -> ExclusiveGuard<'_, T> {
         self.try_lock()
             .expect("the cell is in use by another participant: a node runs once per block")
     }
 
-    /// The value, through the one reference to the cell.
+    /// Returns the value. No check is needed, since `&mut self` shows that nothing else uses the
+    /// cell.
     pub fn get_mut(&mut self) -> &mut T {
         #[cfg(not(loom))]
         {
@@ -95,10 +122,9 @@ impl<T> From<T> for ExclusiveCell<T> {
     }
 }
 
-/// The use of an [`ExclusiveCell`]: it dereferences to the value and gives the cell up when dropped.
+/// The use of an [`ExclusiveCell`]: it gives access to the value, and frees the cell when dropped.
 ///
-/// It is `Sync` only for `T: Sync`, as std's `MutexGuard` is: a shared reference to the guard gives a
-/// shared reference to the value on whichever thread has it.
+/// Like std's `MutexGuard`, it is `Sync` only when `T` is.
 ///
 /// ```
 /// use tutti_graph_pool::ExclusiveCell;
@@ -108,7 +134,7 @@ impl<T> From<T> for ExclusiveCell<T> {
 /// shared(&cell.lock());
 /// ```
 ///
-/// A value that is `Send` and not `Sync` gives a guard that stays on one thread's references:
+/// A value that is `Send` but not `Sync` gives a guard that cannot be shared between threads:
 ///
 /// ```compile_fail,E0277
 /// use tutti_graph_pool::ExclusiveCell;
@@ -137,7 +163,8 @@ impl<T> Deref for ExclusiveGuard<'_, T> {
         }
         #[cfg(loom)]
         {
-            // SAFETY: as off loom; loom checks that no other access overlaps this guard.
+            // SAFETY: this guard is the only one of the cell (see the `Sync` impl), and the reference
+            // borrows the guard; loom checks that no other access overlaps.
             unsafe { self.pointer.deref() }
         }
     }
@@ -152,7 +179,8 @@ impl<T> DerefMut for ExclusiveGuard<'_, T> {
         }
         #[cfg(loom)]
         {
-            // SAFETY: as off loom; loom checks that no other access overlaps this guard.
+            // SAFETY: this guard is the only one of the cell and is borrowed mutably; loom checks
+            // that no other access overlaps.
             unsafe { self.pointer.deref() }
         }
     }

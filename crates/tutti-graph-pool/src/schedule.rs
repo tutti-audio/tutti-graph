@@ -1,25 +1,37 @@
-//! The dependency graph of one block's tasks, and the state the pool counts it down with.
+//! The tasks of one run and their order, and the counters the pool counts them down with.
 
 use std::fmt;
 
 use crate::queue::ReadyQueue;
 use crate::sync::{AtomicBool, AtomicU32, Ordering, Padded};
 
-/// A task of a [`Schedule`]: its number, counted from 0.
+/// The number of a task in a [`Schedule`], counted from 0.
 ///
-/// The caller of `for_each` turns it into work, usually by indexing the tasks it stored under
-/// that number.
+/// The pool passes it to your closure, which looks up the work, usually in a list of your own.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_pool::TaskIndex;
+///
+/// let tasks = ["mix", "limit"];
+/// assert_eq!(tasks[TaskIndex::new(1).get() as usize], "limit");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskIndex(u32);
 
 impl TaskIndex {
-    /// The task numbered `id`.
+    /// Creates the index of the task numbered `id`.
+    ///
+    /// See [`TaskIndex`] for an example.
     #[must_use]
     pub const fn new(id: u32) -> Self {
         Self(id)
     }
 
-    /// The number.
+    /// Returns the number.
+    ///
+    /// See [`TaskIndex`] for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -32,30 +44,32 @@ impl fmt::Display for TaskIndex {
     }
 }
 
-/// One task of [`Schedule::from_successors`]: its priority and the tasks that wait for it.
+/// One task, as given to [`Schedule::from_successors`].
+///
+/// See [`Schedule`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScheduledTask<S> {
-    /// The priority: a higher number is more urgent.
+    /// How urgent the task is: a higher number is more urgent.
     pub priority: u32,
-    /// The tasks that start only after this one has finished.
+    /// The tasks that wait for this one: they start only after it has finished.
     pub successors: S,
 }
 
-/// A schedule that cannot be built.
+/// The error of building a [`Schedule`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum ScheduleError {
-    /// The schedule has more tasks than a `u32` counts.
+    /// There are more tasks than a `u32` counts.
     #[error("a schedule has at most u32::MAX tasks")]
     TooManyTasks,
-    /// The schedule has more edges than a `u32` counts.
+    /// There are more "waits for" links than a `u32` counts.
     #[error("a schedule has at most u32::MAX edges")]
     TooManyEdges,
-    /// The offsets are not one more than the tasks, starting at 0, never decreasing, and ending at
-    /// the number of targets.
+    /// The list of offsets given to [`Schedule::from_offsets`] is malformed: it must start at 0,
+    /// never decrease, and end at the number of targets.
     #[error("the successor offsets are not a non-decreasing list from 0 to the number of targets")]
     BadOffsets,
-    /// There is not one priority per task.
+    /// There is not exactly one priority per task.
     #[error("{priorities} priorities for {tasks} tasks")]
     PriorityCount {
         /// The number of tasks.
@@ -63,39 +77,59 @@ pub enum ScheduleError {
         /// The number of priorities given.
         priorities: usize,
     },
-    /// An edge leads to a task that does not exist.
+    /// A task is followed by a task that does not exist.
     #[error("task {task} has a successor {target}, past the last task")]
     TargetOutOfRange {
-        /// The task the edge leaves.
+        /// The task waited for.
         task: u32,
-        /// The target of the edge.
+        /// The task named as waiting for it.
         target: u32,
     },
-    /// A task is its own successor.
+    /// A task waits for itself.
     #[error("task {task} is its own successor")]
     SelfLoop {
         /// The task.
         task: u32,
     },
-    /// The edges form a cycle: no task of it could ever start.
+    /// Some tasks wait for each other in a loop, so none of them could ever start.
     #[error("the edges form a cycle")]
     Cycle,
 }
 
-/// The tasks of one block and the order they must run in: a directed acyclic graph with a
-/// priority per task.
+/// A set of tasks and the order they must run in.
 ///
-/// An edge `a -> b` says task `b` starts only after task `a` has finished and sees its writes. The
-/// pool starts a task as soon as every one of its predecessors has finished, on whichever thread is
-/// free. Of the tasks a finished task makes ready, its thread continues with the one of highest
-/// priority (a higher number is more urgent; the first of equals) and queues the others. The edges are taken as given: a schedule does not reduce them, and an edge given twice
-/// counts twice.
+/// An edge from task `a` to task `b` says that `b` starts only after `a` has finished, and sees
+/// everything `a` wrote. The edges must not form a loop. Each task also has a priority: when a
+/// thread finishes a task, it goes on with the most urgent of the tasks this made ready.
 ///
-/// It is built on the control side, and allocates there everything a block counts with: the
-/// counter of each task and the queue of the ready ones. A block resets what it used, so one
-/// schedule takes any number of blocks. The counters are the schedule's, so one `for_each` at a
-/// time may use a schedule (another panics at once, before it touches the pool). A clone has
-/// counters of its own, and two schedules are equal when their tasks, edges and priorities are.
+/// Build it once, on an ordinary thread. Running it again and again allocates nothing. It is run by
+/// one [`ThreadPool::for_each`](crate::ThreadPool::for_each) at a time.
+///
+/// Edges are taken as given: one given twice counts twice. Two schedules are equal when their
+/// tasks, edges and priorities are.
+///
+/// # Examples
+///
+/// Two tasks that run first, and a third that waits for both:
+///
+/// ```
+/// use tutti_graph_pool::{Schedule, ScheduleError, ScheduledTask, TaskIndex};
+///
+/// let task = |successors: Vec<TaskIndex>| ScheduledTask { priority: 0, successors };
+/// let schedule = Schedule::from_successors([
+///     task(vec![TaskIndex::new(2)]),
+///     task(vec![TaskIndex::new(2)]),
+///     task(vec![]),
+/// ])?;
+/// assert_eq!((schedule.len(), schedule.edge_count()), (3, 2));
+/// assert_eq!(schedule.roots().collect::<Vec<_>>(), [TaskIndex::new(0), TaskIndex::new(1)]);
+/// assert_eq!(schedule.predecessor_count(TaskIndex::new(2)), Some(2));
+///
+/// // A loop is refused.
+/// let looped = [task(vec![TaskIndex::new(1)]), task(vec![TaskIndex::new(0)])];
+/// assert_eq!(Schedule::from_successors(looped), Err(ScheduleError::Cycle));
+/// # Ok::<(), ScheduleError>(())
+/// ```
 #[derive(Debug)]
 pub struct Schedule {
     /// `offsets[t]..offsets[t + 1]` is the range of `targets` that are the successors of task `t`;
@@ -112,13 +146,13 @@ pub struct Schedule {
 
 /// What a block counts with.
 ///
-/// Between blocks `unmet_predecessors` equals `predecessor_counts`, `unfinished_tasks` is 0, the queue is empty and `busy` is
-/// false.
+/// Between blocks `unmet_predecessors` equals `predecessor_counts`, `unfinished_tasks` is 0, the
+/// queue is empty and `busy` is false.
 #[derive(Debug)]
 pub(crate) struct BlockCounters {
     /// The predecessors of each task that have not finished in this block. The thread whose
-    /// decrement brings one to 0 owns the task: it stores `predecessor_counts` back, which no other thread
-    /// races with, because every predecessor has already decremented.
+    /// decrement brings one to 0 owns the task: it stores `predecessor_counts` back, which no other
+    /// thread races with, because every predecessor has already decremented.
     unmet_predecessors: Box<[AtomicU32]>,
     /// The tasks not yet finished in this block.
     unfinished_tasks: Padded<AtomicU32>,
@@ -128,15 +162,35 @@ pub(crate) struct BlockCounters {
 }
 
 impl Schedule {
-    /// Builds a schedule from the successors of each task in offset form: the successors of task `t`
-    /// are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry more than the tasks.
-    /// `priorities` has one entry per task, and a higher number is more urgent.
+    /// Creates a schedule from the successors of all tasks, packed into one list.
+    ///
+    /// The successors of task `t` are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one
+    /// entry more than there are tasks. `priorities` has one entry per task, and higher is more
+    /// urgent.
     ///
     /// # Errors
     ///
-    /// [`ScheduleError::TooManyTasks`] for more than `u32::MAX` tasks, [`ScheduleError::BadOffsets`],
-    /// [`ScheduleError::PriorityCount`], [`ScheduleError::TargetOutOfRange`],
-    /// [`ScheduleError::SelfLoop`], and [`ScheduleError::Cycle`].
+    /// - [`ScheduleError::TooManyTasks`] for more than `u32::MAX` tasks.
+    /// - [`ScheduleError::BadOffsets`] if `offsets` is empty, does not start at 0, decreases, or
+    ///   does not end at `targets.len()`.
+    /// - [`ScheduleError::PriorityCount`] if `priorities` has the wrong length.
+    /// - [`ScheduleError::TargetOutOfRange`] if a target is not a task.
+    /// - [`ScheduleError::SelfLoop`] if a task follows itself.
+    /// - [`ScheduleError::Cycle`] if tasks wait for each other in a loop.
+    ///
+    /// # Examples
+    ///
+    /// Task 0, then task 1:
+    ///
+    /// ```
+    /// use tutti_graph_pool::{Schedule, ScheduleError};
+    ///
+    /// let schedule = Schedule::from_offsets(&[0, 1, 1], &[1], &[0, 0])?;
+    /// assert_eq!(schedule.edge_count(), 1);
+    /// assert_eq!(Schedule::from_offsets(&[0], &[], &[5]).unwrap_err(),
+    ///     ScheduleError::PriorityCount { tasks: 0, priorities: 1 });
+    /// # Ok::<(), ScheduleError>(())
+    /// ```
     pub fn from_offsets(
         offsets: &[u32],
         targets: &[u32],
@@ -145,12 +199,14 @@ impl Schedule {
         Self::build(offsets.into(), targets.into(), priorities.into())
     }
 
-    /// Builds a schedule from one [`ScheduledTask`] per task, in task order.
+    /// Creates a schedule from one [`ScheduledTask`] per task, in order of their numbers.
     ///
     /// # Errors
     ///
     /// As [`from_offsets`](Self::from_offsets), and [`ScheduleError::TooManyEdges`] for more than
     /// `u32::MAX` edges.
+    ///
+    /// See [`Schedule`] for an example.
     pub fn from_successors<S>(
         tasks: impl IntoIterator<Item = ScheduledTask<S>>,
     ) -> Result<Self, ScheduleError>
@@ -236,30 +292,44 @@ impl Schedule {
         })
     }
 
-    /// The number of tasks.
+    /// Returns the number of tasks.
     #[must_use]
     pub fn len(&self) -> usize {
         self.predecessor_counts.len()
     }
 
-    /// Whether the schedule has no task.
+    /// Returns `true` if there is no task.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.predecessor_counts.is_empty()
     }
 
-    /// The number of edges.
+    /// Returns the number of edges, which are the "waits for" links.
     #[must_use]
     pub fn edge_count(&self) -> usize {
         self.targets.len()
     }
 
-    /// The tasks that start the block: those with no predecessor, in order.
+    /// Returns the tasks that wait for none, in order. They start first.
     pub fn roots(&self) -> impl ExactSizeIterator<Item = TaskIndex> + '_ {
         self.roots.iter().map(|&task| TaskIndex::new(task))
     }
 
-    /// The successors of `task`, in the order given, or `None` past the last task.
+    /// Returns the tasks that wait for `task`, in the order given, or `None` if there is no such
+    /// task.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_pool::{Schedule, TaskIndex};
+    ///
+    /// let schedule = Schedule::from_offsets(&[0, 1, 1], &[1], &[7, 0])?;
+    /// let first = TaskIndex::new(0);
+    /// assert_eq!(schedule.successors(first).unwrap().collect::<Vec<_>>(), [TaskIndex::new(1)]);
+    /// assert_eq!(schedule.priority(first), Some(7));
+    /// assert!(schedule.successors(TaskIndex::new(2)).is_none());
+    /// # Ok::<(), tutti_graph_pool::ScheduleError>(())
+    /// ```
     #[must_use]
     pub fn successors(
         &self,
@@ -272,13 +342,17 @@ impl Schedule {
         })
     }
 
-    /// The number of predecessors of `task`, or `None` past the last task.
+    /// Returns how many edges lead to `task`, or `None` if there is no such task.
+    ///
+    /// See [`Schedule`] for an example.
     #[must_use]
     pub fn predecessor_count(&self, task: TaskIndex) -> Option<u32> {
         self.predecessor_counts.get(task.get() as usize).copied()
     }
 
-    /// The priority of `task`, or `None` past the last task.
+    /// Returns the priority of `task`, or `None` if there is no such task.
+    ///
+    /// See [`successors`](Self::successors) for an example.
     #[must_use]
     pub fn priority(&self, task: TaskIndex) -> Option<u32> {
         self.priorities.get(task.get() as usize).copied()
@@ -310,8 +384,8 @@ impl Schedule {
     }
 }
 
-/// The successors of `task` in offset form: `targets[offsets[task]..offsets[task + 1]]`, empty for a task past the
-/// offsets or a range past the targets.
+/// The successors of `task` in offset form: `targets[offsets[task]..offsets[task + 1]]`, empty for
+/// a task past the offsets or a range past the targets.
 fn successors_in_offsets<'a>(offsets: &[u32], targets: &'a [u32], task: u32) -> &'a [u32] {
     let index = task as usize;
     match (offsets.get(index), offsets.get(index + 1)) {
@@ -355,8 +429,8 @@ impl BlockCounters {
         );
     }
 
-    /// Starts the block: `unfinished_tasks` is every task, and the roots are ready. The caller makes
-    /// both visible to the workers with the `Release` store that opens the block.
+    /// Starts the block: `unfinished_tasks` is every task, and the roots are ready. The caller
+    /// makes both visible to the workers with the `Release` store that opens the block.
     pub(crate) fn reset(&self, schedule: &Schedule) {
         self.unfinished_tasks
             .0
@@ -382,7 +456,8 @@ impl BlockCounters {
         self.busy.store(false, Ordering::Release);
     }
 
-    /// The counter of the predecessors of `task` not yet finished, `None` for a task the schedule does not have.
+    /// The counter of the predecessors of `task` not yet finished, `None` for a task the schedule
+    /// does not have.
     pub(crate) fn unmet_predecessors(&self, task: u32) -> Option<&AtomicU32> {
         self.unmet_predecessors.get(task as usize)
     }

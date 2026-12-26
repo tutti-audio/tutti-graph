@@ -1,5 +1,20 @@
 //! The dispatcher: hands a schedule's tasks to the threads of a block as their predecessors finish.
 
+// Every task has a counter of the predecessors that have not finished. The thread whose decrement
+// brings it to zero owns the task: it stores the predecessor count back (no other decrement can
+// arrive in this block) and either continues with the task or queues it. After a task, a thread
+// continues with the ready successor of highest priority and pushes the other ready ones to the
+// ready queue, a bounded multi-producer multi-consumer FIFO allocated with the schedule and with
+// room for at least as many items as it has tasks, so a push is never refused. A counter of the
+// tasks not yet finished ends the block at zero. The dispatch is eager and has no work stealing, so
+// it is a greedy list schedule on however many threads join.
+//
+// Unsafe code besides the cells: a worker counted inside a block dereferences the caller's job on
+// the caller's stack, and the caller does not clear the job or return until no worker is counted
+// inside (`pool.rs`). The panic slot is a cell that the first thread to panic writes and the caller
+// reads after the latch, with no lock; a payload that loses the claim is forgotten, never freed on
+// a pool thread.
+
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -64,8 +79,8 @@ pub(crate) struct Worker<'a> {
     pub(crate) slot: Option<&'a ThreadSlot>,
 }
 
-/// What every thread of a block shares: the pool's slots, whom a push wakes, the schedule, the idle budget and
-/// the slot for the first panic.
+/// What every thread of a block shares: the pool's slots, whom a push wakes, the schedule, the idle
+/// budget and the slot for the first panic.
 pub(crate) struct BlockShared<'a> {
     pub(crate) threads: &'a [ThreadSlot],
     pub(crate) schedule: &'a Schedule,
@@ -143,8 +158,8 @@ impl Dispatch {
         self.aborted.store(true, Ordering::Release);
     }
 
-    /// The task the thread runs next: `continuing`, else one from the queue; when there is none it spins, and a
-    /// worker whose budget is spent sleeps. `None` when the block is done or aborted.
+    /// The task the thread runs next: `continuing`, else one from the queue; when there is none it
+    /// spins, and a worker whose budget is spent sleeps. `None` when the block is done or aborted.
     fn next_task(
         &self,
         worker: &Worker<'_>,
@@ -185,8 +200,9 @@ struct HighestPriority {
 }
 
 impl HighestPriority {
-    /// Offers the ready `task`: it becomes the highest when its priority is above the current one's (the first of
-    /// equals stays). Returns the task that is not the highest, for the caller to queue.
+    /// Offers the ready `task`: it becomes the highest when its priority is above the current one's
+    /// (the first of equals stays). Returns the task that is not the highest, for the caller to
+    /// queue.
     fn offer(&mut self, schedule: &Schedule, task: u32) -> Option<u32> {
         match self.task {
             None => {
@@ -283,8 +299,8 @@ mod loom_tests {
     }
 
     /// Two threads run the block of `successors` through `work`, then the model checks the
-    /// protocol: every task ran once and saw its predecessors' writes, `unfinished_tasks` is 0, every
-    /// counter is back at `predecessor_counts`, and the queue is empty.
+    /// protocol: every task ran once and saw its predecessors' writes, `unfinished_tasks` is 0,
+    /// every counter is back at `predecessor_counts`, and the queue is empty.
     fn model_two_threads(successors: &'static [&'static [u32]]) {
         let mut builder = loom::model::Builder::new();
         builder.preemption_bound = Some(3);

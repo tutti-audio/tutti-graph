@@ -1,4 +1,4 @@
-//! The pool: the broadcast of one block to the caller and the workers that join.
+//! The pool: hands one run of a schedule to the caller and the workers that join.
 
 use std::io;
 use std::panic::resume_unwind;
@@ -10,11 +10,11 @@ use crate::schedule::{Schedule, TaskIndex};
 use crate::state::{BroadcastState, ONE_INSIDE, Phase};
 use crate::sync::{Arc, AtomicPtr, AtomicU64, Ordering, Padded, ThreadSlot};
 
-/// A pool that cannot be built.
+/// The error of building a [`ThreadPool`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ThreadPoolBuildError {
-    /// More workers were asked for than the pool counts.
+    /// More workers were asked for than a pool supports.
     #[error("{requested} workers requested, at most {max} are supported")]
     TooManyWorkers {
         /// The number asked for.
@@ -22,18 +22,18 @@ pub enum ThreadPoolBuildError {
         /// The most the pool supports.
         max: usize,
     },
-    /// Workers were asked for and no spawn handler was set: the pool starts no thread itself.
+    /// Workers were asked for, but no spawn handler was set to start them.
     #[error("{workers} workers requested and no spawn handler to start them")]
     NoSpawnHandler {
         /// The number of workers asked for.
         workers: usize,
     },
-    /// The spawn handler refused to start a worker.
+    /// The spawn handler could not start a worker.
     #[error("worker {worker_index} was not started")]
     SpawnFailure {
-        /// The index of the worker.
+        /// The number of the worker.
         worker_index: usize,
-        /// What the handler returned.
+        /// The error the handler returned.
         #[source]
         source: io::Error,
     },
@@ -41,10 +41,31 @@ pub enum ThreadPoolBuildError {
 
 type SpawnHandler = Box<dyn FnMut(ThreadBuilder) -> io::Result<()> + Send>;
 
-/// Builds a [`ThreadPool`].
+/// Chooses the settings of a [`ThreadPool`] and builds it.
 ///
-/// The pool starts no thread: each worker is handed to the spawn handler as a [`ThreadBuilder`],
-/// and the executor that owns the threads calls [`ThreadBuilder::run`] on one.
+/// The pool starts no thread itself. Give it a [`spawn_handler`](Self::spawn_handler) that does.
+///
+/// # Examples
+///
+/// A pool with two workers on ordinary threads:
+///
+/// ```
+/// use std::time::Duration;
+/// use tutti_graph_pool::{SpinBudget, ThreadPoolBuilder};
+///
+/// let pool = ThreadPoolBuilder::new()
+///     .workers(2)
+///     .spin_budget(SpinBudget::default().worker_leave_after(Duration::from_micros(50)))
+///     .spawn_handler(|worker| {
+///         std::thread::Builder::new()
+///             .name(worker.name())
+///             .spawn(move || worker.run())?;
+///         Ok(())
+///     })
+///     .build()?;
+/// assert_eq!((pool.workers(), pool.participants()), (2, 3));
+/// # Ok::<(), tutti_graph_pool::ThreadPoolBuildError>(())
+/// ```
 #[must_use]
 pub struct ThreadPoolBuilder {
     workers: usize,
@@ -69,11 +90,10 @@ impl std::fmt::Debug for ThreadPoolBuilder {
 }
 
 impl ThreadPoolBuilder {
-    /// The most workers a pool supports.
+    /// The most workers a pool supports: 65535.
     pub const MAX_WORKERS: usize = u16::MAX as usize;
 
-    /// A builder for a pool with no worker, whose caller and workers idle by the default
-    /// [`SpinBudget`].
+    /// Returns a builder for a pool with no worker and the default [`SpinBudget`].
     pub fn new() -> Self {
         Self {
             workers: 0,
@@ -82,29 +102,37 @@ impl ThreadPoolBuilder {
         }
     }
 
-    /// The budget by which the caller and the workers idle while no task is ready.
+    /// Sets how long idle threads keep looking for work before they give way.
+    ///
+    /// See [`ThreadPoolBuilder`] for an example.
     pub fn spin_budget(mut self, budget: SpinBudget) -> Self {
         self.spin_budget = budget;
         self
     }
 
-    /// The number of workers, 0 or more. The calling thread of `for_each` works in addition.
-    /// The count is fixed when the pool is built: to change it, drop the pool, whose workers
-    /// return, and build another.
+    /// Sets the number of worker threads. The thread that calls `for_each` works too.
+    ///
+    /// The number is fixed once the pool is built. To change it, drop the pool and build another.
+    ///
+    /// See [`ThreadPoolBuilder`] for an example.
     pub fn workers(mut self, workers: usize) -> Self {
         self.workers = workers;
         self
     }
 
-    /// The function that starts a worker: it receives the worker's [`ThreadBuilder`] and arranges
-    /// for [`ThreadBuilder::run`] to run on a thread of its own, which returns when the pool is
-    /// dropped. Called once per worker, in [`build`](Self::build). The handler is `Send`, so the
-    /// builder can move to the thread that builds the pool.
+    /// Sets the function that starts each worker.
     ///
-    /// The pool sets no thread priority or affinity: the handler does, on the thread it starts,
-    /// before it calls `run`. The wait of the caller at the end of a block is bounded by the
-    /// longest task in flight on a worker, which holds only while the workers run at a priority
-    /// that the system does not preempt below the caller's.
+    /// It is called once per worker by [`build`](Self::build). It takes the worker's
+    /// [`ThreadBuilder`] and runs [`ThreadBuilder::run`] on a thread of its own, which returns when
+    /// the pool is dropped.
+    ///
+    /// The handler is `Send`, so the builder can move to the thread that builds the pool.
+    ///
+    /// The pool sets no thread priority or processor core: do that here, before `run`. Give workers
+    /// a priority no lower than that of the calling thread. Otherwise the caller may wait a long
+    /// time for a worker the system has interrupted.
+    ///
+    /// See [`ThreadPoolBuilder`] for an example.
     pub fn spawn_handler<H>(mut self, spawn: H) -> Self
     where
         H: FnMut(ThreadBuilder) -> io::Result<()> + Send + 'static,
@@ -113,14 +141,28 @@ impl ThreadPoolBuilder {
         self
     }
 
-    /// Builds the pool and hands each worker to the spawn handler. If the handler refuses one,
-    /// the pool is dropped, which stops the workers already handed out.
+    /// Builds the pool, and hands each worker to the spawn handler.
+    ///
+    /// If the handler fails, the workers started so far are stopped.
     ///
     /// # Errors
     ///
-    /// [`ThreadPoolBuildError::TooManyWorkers`] for more than [`MAX_WORKERS`](Self::MAX_WORKERS) workers,
-    /// [`ThreadPoolBuildError::NoSpawnHandler`] for workers with no handler, and [`ThreadPoolBuildError::SpawnFailure`] when
-    /// the handler fails.
+    /// - [`ThreadPoolBuildError::TooManyWorkers`] for more than [`MAX_WORKERS`](Self::MAX_WORKERS)
+    ///   workers.
+    /// - [`ThreadPoolBuildError::NoSpawnHandler`] for workers without a spawn handler.
+    /// - [`ThreadPoolBuildError::SpawnFailure`] if the handler returns an error.
+    ///
+    /// # Examples
+    ///
+    /// Workers need a handler to start them:
+    ///
+    /// ```
+    /// use tutti_graph_pool::{ThreadPoolBuildError, ThreadPoolBuilder};
+    ///
+    /// assert!(ThreadPoolBuilder::new().build().is_ok());
+    /// let error = ThreadPoolBuilder::new().workers(2).build().unwrap_err();
+    /// assert!(matches!(error, ThreadPoolBuildError::NoSpawnHandler { workers: 2 }));
+    /// ```
     pub fn build(self) -> Result<ThreadPool, ThreadPoolBuildError> {
         if self.workers > Self::MAX_WORKERS {
             return Err(ThreadPoolBuildError::TooManyWorkers {
@@ -165,8 +207,9 @@ impl ThreadPoolBuilder {
     }
 }
 
-/// One worker, not yet running. The spawn handler moves it to a thread and calls
-/// [`run`](Self::run) there.
+/// One worker that is not running yet.
+///
+/// The spawn handler moves it to a thread and calls [`run`](Self::run) there.
 #[must_use = "a worker that is never run does nothing"]
 pub struct ThreadBuilder {
     registry: Arc<Registry>,
@@ -182,23 +225,24 @@ impl std::fmt::Debug for ThreadBuilder {
 }
 
 impl ThreadBuilder {
-    /// The worker's number, from 0 to the pool's worker count.
+    /// Returns the worker's number, from 0 up to the number of workers.
     #[must_use]
     pub fn index(&self) -> usize {
         self.index
     }
 
-    /// A name for the worker's thread.
+    /// Returns a name for the worker's thread, such as `tutti-graph-worker-0`.
     #[must_use]
     pub fn name(&self) -> String {
         format!("tutti-graph-worker-{}", self.index)
     }
 
-    /// Runs the worker on the current thread: it joins each block the pool broadcasts and parks
-    /// between blocks. Returns when the [`ThreadPool`] is dropped, or at once if it already is.
+    /// Runs the worker on the current thread until the [`ThreadPool`] is dropped.
     ///
-    /// Joining a block takes no lock and allocates nothing. The worker waits only on its own
-    /// thread's park, and only while it is outside a block.
+    /// It waits, parked, between runs and joins each one. It takes no lock and allocates nothing.
+    /// It returns at once if the pool is already gone.
+    ///
+    /// See [`ThreadPoolBuilder`] for an example.
     pub fn run(self) {
         let registry = &*self.registry;
         let Some(slot) = registry.threads.get(self.index) else {
@@ -256,7 +300,8 @@ struct Registry {
 
 /// The work of one block as a thread runs it, on the caller's stack.
 struct Job<'a> {
-    /// What a thread runs: its participant number, its side of the block and, for a worker, its slot.
+    /// What a thread runs: its participant number, its side of the block and, for a worker, its
+    /// slot.
     work: &'a (dyn for<'s> Fn(usize, Role, Option<&'s ThreadSlot>) + Sync),
 }
 
@@ -343,63 +388,79 @@ impl Drop for Latch<'_> {
     }
 }
 
-/// Runs a schedule's tasks on the calling thread and on the workers that join.
+/// Runs the tasks of a [`Schedule`] on the calling thread and on its workers.
 ///
-/// The number of workers is fixed at build ([`ThreadPoolBuilder::workers`]); changing it
-/// means building a new pool. Worker priority is set by the spawn handler.
+/// The number of workers is fixed when it is built. Dropping the pool wakes every worker, whose
+/// [`ThreadBuilder::run`] then returns. It joins no thread.
 ///
-/// The pool starts no thread; its workers are started by the executor that owns the threads (see
-/// [`ThreadPoolBuilder::spawn_handler`]). Dropping the pool stops it: every worker is woken and
-/// its [`ThreadBuilder::run`] returns. The pool joins no thread.
+/// # Examples
+///
+/// See [`for_each`](Self::for_each) for an example.
 #[derive(Debug)]
 pub struct ThreadPool {
     registry: Arc<Registry>,
 }
 
 impl ThreadPool {
-    /// The number of workers the pool was built for. Which of them are running is not known: a
-    /// worker the executor has not started, or one that has left a block, takes no part.
+    /// Returns the number of workers the pool was built for.
+    ///
+    /// A worker whose thread has not started yet takes no part.
     #[must_use]
     pub fn workers(&self) -> usize {
         self.registry.threads.len()
     }
 
-    /// The most threads that run one block: the workers and the calling thread of `for_each`.
+    /// Returns the most threads that run one schedule: the workers and the caller.
     #[must_use]
     pub fn participants(&self) -> usize {
         self.workers() + 1
     }
 
-    /// Runs `work` once for every task of `schedule`, on the calling thread and on every worker
-    /// that joins before the block finishes, and returns once every task has finished and no
-    /// worker is inside `work`. A task starts only after every predecessor of it in the schedule
-    /// has finished, and its predecessors' writes are visible to it.
+    /// Calls `work` once for every task of `schedule`, and returns when all have finished.
     ///
-    /// A thread that finishes a task continues with the ready successor of highest priority and
-    /// queues the other ready ones; a thread that finds none ready takes from the queue. With no
-    /// worker, or none that joins, the calling thread runs every task.
+    /// A task starts only after every task it waits for has finished, and sees what they wrote. The
+    /// calling thread works too, so with no worker it runs every task itself.
     ///
-    /// The call allocates, frees and locks nothing and never waits for a worker that has not
-    /// entered. Every loop of it is bounded by the schedule: a thread takes each task at most once
-    /// and counts each edge once. It waits only for a task already running on another thread: the
-    /// caller spins (and yields, see [`SpinBudget`]) while no task is ready, and after its own
-    /// share until the workers inside have left. Each wait ends when the slowest task in flight
-    /// on those threads ends, which holds only while the workers run at a priority that the system
-    /// does not preempt below the caller's.
+    /// The call allocates, frees and locks nothing. It never waits for a worker that has not
+    /// joined. It does wait, spinning, for tasks already running on other threads.
     ///
     /// # Panics
     ///
-    /// If another `for_each` is using `schedule`. If `work` panics on any thread, the other
-    /// threads leave the block, the call waits for the workers inside, and the panic of the first
-    /// task to fail resumes on the calling thread. The pool locks nothing to keep it and frees no
-    /// payload: the only allocation is the one made while panicking (SPEC R90), and the payload of
-    /// a second panic in the same block is leaked, because dropping it would run its destructor
-    /// on a pool thread (SPEC R34). The pool and the schedule are usable afterwards.
+    /// - Panics if another `for_each` is using `schedule`.
+    /// - If `work` panics on any thread, the others stop taking tasks, and the first panic resumes
+    ///   on the calling thread once they have left. The pool and schedule can be used again. The
+    ///   message of a second panic in the same run is leaked on purpose, since freeing it would run
+    ///   its destructor on a worker thread.
+    ///
+    /// # Examples
+    ///
+    /// Task 1 sees what task 0 wrote:
+    ///
+    /// ```
+    /// use std::sync::atomic::{AtomicU32, Ordering};
+    /// use tutti_graph_pool::{Schedule, TaskIndex, ThreadPoolBuilder};
+    ///
+    /// let schedule = Schedule::from_offsets(&[0, 1, 1], &[1], &[0, 0])?;
+    /// let mut pool = ThreadPoolBuilder::new().build()?;
+    /// let value = AtomicU32::new(0);
+    /// pool.for_each(&schedule, |task| {
+    ///     if task == TaskIndex::new(0) {
+    ///         value.store(440, Ordering::Relaxed);
+    ///     } else {
+    ///         assert_eq!(value.load(Ordering::Relaxed), 440);
+    ///     }
+    /// });
+    /// assert_eq!(value.into_inner(), 440);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn for_each(&mut self, schedule: &Schedule, work: impl Fn(TaskIndex) + Sync) {
         self.broadcast(schedule, |_| |task| work(task));
     }
 
-    /// One value for each participant of this pool, for [`for_each_with_thread`](Self::for_each_with_thread).
+    /// Creates one value for each thread of this pool, made by `make`.
+    ///
+    /// Use it for scratch space that a task changes without sharing it, with
+    /// [`for_each_with_thread`](Self::for_each_with_thread), whose page has an example.
     pub fn per_thread<T: Send>(&self, mut make: impl FnMut() -> T) -> PerThread<T> {
         PerThread {
             cells: (0..self.participants())
@@ -408,14 +469,31 @@ impl ThreadPool {
         }
     }
 
-    /// Runs `work` once for every task of `schedule` as [`for_each`](Self::for_each) does, and hands each task the
-    /// value of `per_thread` that belongs to the thread that runs it: a worker's own, or the calling thread's. A thread runs
-    /// one task at a time, so the value is the task's alone for its length: a thread claims its value once for the block,
-    /// uncontended, and nothing is searched.
+    /// Like [`for_each`](Self::for_each), but also lends each task the value of its thread.
+    ///
+    /// Each thread has its own value of `per_thread`, and runs one task at a time, so a task has
+    /// the value to itself.
     ///
     /// # Panics
     ///
-    /// As [`for_each`](Self::for_each), and if `per_thread` was made by a pool with another number of participants.
+    /// As [`for_each`](Self::for_each), and if `per_thread` was made by a pool with another number
+    /// of threads.
+    ///
+    /// # Examples
+    ///
+    /// Each thread counts the tasks it ran:
+    ///
+    /// ```
+    /// use tutti_graph_pool::{Schedule, ThreadPoolBuilder};
+    ///
+    /// // Four tasks that wait for nothing.
+    /// let schedule = Schedule::from_offsets(&[0, 0, 0, 0, 0], &[], &[0; 4])?;
+    /// let mut pool = ThreadPoolBuilder::new().build()?;
+    /// let mut counts = pool.per_thread(|| 0u32);
+    /// pool.for_each_with_thread(&schedule, &mut counts, |count, _task| *count += 1);
+    /// assert_eq!(counts.iter_mut().map(|count| *count).sum::<u32>(), 4);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn for_each_with_thread<T: Send>(
         &mut self,
         schedule: &Schedule,
@@ -493,21 +571,26 @@ impl ThreadPool {
         ThreadSlot::wake(&registry.threads, schedule.roots_slice().len() - 1);
         work(participants, Role::Caller, None);
         drop(latch);
+        // The pool locks nothing to keep a panic and frees no payload: the only allocation is the
+        // one made while panicking (SPEC R90), and a second payload is leaked, because dropping
+        // it would run its destructor on a pool thread (SPEC R34).
         if let Some(payload) = registry.panics.take() {
             resume_unwind(payload);
         }
     }
 }
 
-/// One value for each participant of a pool, made by [`ThreadPool::per_thread`] and lent to the tasks by
-/// [`ThreadPool::for_each_with_thread`].
+/// One value for each thread of a pool.
+///
+/// [`ThreadPool::per_thread`] makes it, and [`ThreadPool::for_each_with_thread`] lends it to the
+/// tasks.
 #[derive(Debug)]
 pub struct PerThread<T> {
     cells: Box<[Padded<ExclusiveCell<T>>]>,
 }
 
 impl<T> PerThread<T> {
-    /// The values, between blocks.
+    /// Returns every value, to read or change between runs.
     pub fn iter_mut(
         &mut self,
     ) -> impl ExactSizeIterator<Item = &mut T> + DoubleEndedIterator + core::iter::FusedIterator
@@ -515,8 +598,8 @@ impl<T> PerThread<T> {
         self.cells.iter_mut().map(|cell| cell.0.get_mut())
     }
 
-    /// The value of `participant`, a number below the length of `cells`: the pool numbers its threads from 0 to the
-    /// worker count, and `for_each_with_thread` checked the length.
+    /// The value of `participant`, a number below the length of `cells`: the pool numbers its
+    /// threads from 0 to the worker count, and `for_each_with_thread` checked the length.
     #[expect(
         clippy::indexing_slicing,
         reason = "a participant number is below the number of participants, which `for_each_with_thread` checked against the length"
