@@ -1,42 +1,39 @@
 # tutti-graph
 
-The control half of a tutti audio graph. A [`Graph`] holds the nodes and wires an app wants;
-each commit compiles them into a verified plan and hands it to the [`Renderer`], which runs on the
-audio thread and adopts it at the start of a block, without stopping the audio.
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
+[![ci](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml)
 
-- **Edits change the topology; a commit sends it.** `add`, `add_output`, `remove`, `connect` and
-  `disconnect` change the graph at the call and send nothing; a refused edit changes nothing, and
-  a node `add` refuses comes back in the error. [`Graph::commit`] compiles the whole graph, verifies
-  the plan and sends it, so every edit between two commits takes effect at one block boundary.
-  With no edit it sends nothing.
-- **A commit returns a ticket.** [`Graph::is_running`] reads whether the renderer runs that plan
-  yet, and [`Graph::output_latency`] reads the plan's latency at once. Nothing waits: at most one commit is
-  on its way, and another before it is adopted is refused by name, its edits kept for the next.
-- **Memory is freed when the app says.** The renderer never frees; it gives back what it replaced.
-  [`Graph::reclaim`] frees it, with the delay lines nothing reads, the old values of the
-  `arc_lend` cells the nodes named in `prepare` and the arenas nothing points into. An app calls it now and then, as once per frame.
-- **The memory grows as a `Vec` does, under an optional cap.** With a memory limit, a commit whose
-  plan does not fit is refused by name and the running plan stays.
-- **An edit loses no event and delivers none twice.** A wire a commit disconnects, or whose length
-  it changes, drains: it still delivers what was sent over it, and its rate still counts where it
-  ends, until those events have left the graph. A wire delivers only what was sent while it was
-  there.
-- **The order of the tasks follows the time each node takes,** as measured at each commit. The order
-  shares the work among the threads and never changes a sample.
-- **The log is read apart.** The builder returns a [`LogDrain`]: an app reads the records nodes
-  logged from it, as values, on a timer or a thread of its own, at the level it sets (warnings and
-  errors unless it does). The library logs nothing itself.
-- **The builder starts the workers,** each asking for real-time priority, unless given a spawn
-  handler.
+Connect pieces of audio processing together, play them, and change the connections while they play.
+
+- Build a synthesizer, an effects chain or a mixer out of small parts.
+- Add, remove and rewire parts without a gap or a click from the engine itself.
+- Paths that take longer are matched by delaying the others, so sounds stay in time.
+- Shares the work among processor cores, with the same output on any number of them.
+- The audio thread never allocates, locks or waits.
+
+## Example
+
+```toml
+[dependencies]
+tutti-graph = { git = "https://github.com/tutti-audio/tutti-graph" }
+```
+
+A graph is *nodes* (which make or change sound) joined by *wires*. Here a source writes 1.0 on
+every sample, a gain halves it, and 64 samples are rendered in memory:
 
 ```rust
-use tutti_graph::{AudioOutput, ChannelMap, Declaration, Graph, Io, MaxBlock, Node, NodeKey, Port};
-use tutti_graph::{PrepareContext, PrepareError, Processor, Samples, Wire};
+use tutti_graph::{
+    AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
+    PrepareContext, PrepareError, Processor, Samples, Wire,
+};
 
-/// A node that writes one value on every frame.
+/// A source: the same value on every sample.
 struct Constant(f32);
-
-struct ConstantProcessor(AudioOutput, f32);
+struct ConstantProcessor {
+    output: AudioOutput,
+    value: f32,
+}
 
 impl Node<f32> for Constant {
     fn prepare(
@@ -44,51 +41,83 @@ impl Node<f32> for Constant {
         _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
-        let out = declaration.audio_output(ChannelMap::MONO);
-        Ok((declaration, Box::new(ConstantProcessor(out, self.0))))
+        let output = declaration.audio_output(ChannelMap::MONO);
+        Ok((declaration, Box::new(ConstantProcessor { output, value: self.0 })))
     }
 }
 
 impl Processor<f32> for ConstantProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-        io.audio_output(self.0).plane_mut(0).fill(self.1);
+        io.audio_output(self.output).plane_mut(0).fill(self.value);
     }
 }
 
-let parts = Graph::<f32>::builder()
-    .max_block(MaxBlock::new(Samples::new(64)).unwrap())
-    .workers(0)
-    .build()?;
+/// Multiplies its input by a number.
+struct Gain(f32);
+struct GainProcessor {
+    input: AudioInput,
+    output: AudioOutput,
+    gain: f32,
+}
+
+impl Node<f32> for Gain {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let input = declaration.audio_input(ChannelMap::MONO);
+        let output = declaration.audio_output(ChannelMap::MONO);
+        let processor = GainProcessor { input, output, gain: self.0 };
+        Ok((declaration, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for GainProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let (inputs, mut outputs) = io.audio();
+        let input = inputs.get(self.input);
+        let mut output = outputs.get_mut(self.output);
+        for (out, sample) in output.plane_mut(0).iter_mut().zip(input.plane(0)) {
+            *out = sample * self.gain;
+        }
+    }
+}
+
+// The graph, and the renderer that plays it. No worker threads here.
+let parts = Graph::<f32>::builder().workers(0).build()?;
 let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 
-// Edit, then commit: the edits take effect together at one block boundary.
-let source = NodeKey::new(1);
-let declaration = graph.add(source, Constant(0.5)).map_err(|error| error.to_string())?;
-let [out] = declaration.audio_outputs().indices()?;
-let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
-graph.connect(Wire::audio(Port::new(source, out), speaker))?;
-let ticket = graph.commit()?;
+// Each node gets a key you choose. `add` returns the node's ports.
+let (source, gain) = (NodeKey::new(1), NodeKey::new(2));
+let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
+let gain_ports = graph.add(gain, Gain(0.5))?;
+let [gain_in] = gain_ports.audio_inputs().indices()?;
+let [gain_out] = gain_ports.audio_outputs().indices()?;
 
-// On the audio thread: each block, the renderer lends every output's frames.
+// An *output* is where sound leaves the graph.
+let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
+graph.connect(Wire::audio(Port::new(source, source_out), Port::new(gain, gain_in)))?;
+graph.connect(Wire::audio(Port::new(gain, gain_out), speaker))?;
+
+// Nothing changes for the listener until you commit the edits.
+graph.commit()?;
+
+// On the audio thread: render 64 samples. The closure gets each output's samples.
 let mut heard = Vec::new();
 renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
-assert!(graph.is_running(ticket));
-assert!(heard.iter().all(|&x| x == 0.5));
-
-// Now and then on the control side: free what the renderer let go of.
-graph.reclaim();
+assert_eq!(heard, [0.5; 64]);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-[`Graph`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html
-[`Renderer`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Renderer.html
-[`LogDrain`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.LogDrain.html
-[`Graph::commit`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.commit
-[`Graph::is_running`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.is_running
-[`Graph::output_latency`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.output_latency
-[`Graph::reclaim`]: https://docs.rs/tutti-graph/latest/tutti_graph/struct.Graph.html#method.reclaim
+The [documentation of the crate](https://github.com/tutti-audio/tutti-graph/blob/main/crates/tutti-graph/src/lib.rs) goes on to change the graph while it plays and to read what it reports. Build it with `cargo doc --open -p tutti-graph`.
 
-## Specification and guide
+The rules the graph follows are written down in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the `Graph`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/overview.md), [edits](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/edits.md), [commits](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/commit.md)). How it is built and tested is in [the contributor guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md).
 
-The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [5. The `Graph`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/overview.md), [5.1 Edits](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/edits.md), [5.3 Commit, swap and reuse](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/graph/commit.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [The crates](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/overview.md), [How to test](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/testing.md).
+It needs the standard library and native 64-bit atomics, and Rust 1.100 or later; that minimum is raised only in a minor release.
 
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

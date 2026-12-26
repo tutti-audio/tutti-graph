@@ -1,4 +1,4 @@
-//! [`Graph`], the control half of a running graph.
+//! [`Graph`], the control side of a running graph.
 
 use crate::builder::GraphBuilder;
 use crate::link::Link;
@@ -18,22 +18,81 @@ use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 use tutti_rt_panic::{Fuse, Fused};
 use tutti_rt_seqlock::Generation;
 
-/// The control half of a running audio graph: the nodes and wires an app wants, and the commits
-/// that hand them to the [`Renderer`](crate::Renderer).
+/// An audio graph that you edit while it plays.
 ///
-/// An edit ([`add`](Self::add), [`add_output`](Self::add_output), [`remove`](Self::remove),
-/// [`connect`](Self::connect), [`disconnect`](Self::disconnect)) changes the [`Topology`] at the
-/// call and sends nothing; a refused edit changes nothing. [`commit`](Self::commit) compiles the
-/// whole topology into one verified plan and sends it; the renderer adopts it whole at the start
-/// of a block, so every edit made between two commits takes effect at one block boundary.
+/// It holds the nodes and wires you want. An edit changes this value only; [`commit`](Self::commit)
+/// sends every edit to the [`Renderer`](crate::Renderer), which takes them all at the start of one
+/// block. No method waits for the audio thread.
 ///
-/// Nothing here runs on its own. An app commits when it has edited, and calls
-/// [`reclaim`](Self::reclaim) now and then to free the memory the renderer let go of and the old
-/// values of the cells the nodes read; in a frame
-/// loop, both go in one step at the end of the frame. The records nodes log are drained apart,
-/// through the [`LogDrain`](crate::LogDrain) the builder returns.
+/// Make one with [`Graph::builder`]. `F` is the sample type, `f32` or `f64`. An edit that returns
+/// an error changes nothing.
 ///
-/// Every method takes `&self` or `&mut self` on a control thread; none waits for the audio thread.
+/// Call [`reclaim`](Self::reclaim) now and then, for example once per screen frame, to free what
+/// the renderer has finished with. Nothing in the graph runs on its own.
+///
+/// # Events across a commit
+///
+/// A commit loses no event and delivers none twice. When it removes an event wire, or changes the
+/// delay on one, what was already sent over it still arrives. Until then those events count against
+/// the receiving port's rate. A wire delivers only what was sent while it was there.
+///
+/// # Examples
+///
+/// A sine wave, computed at the sample rate that `prepare` is given:
+///
+/// ```
+/// use std::f32::consts::TAU;
+/// use tutti_graph::{
+///     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
+///     PrepareError, Processor, Samples, Wire,
+/// };
+///
+/// /// A sine wave at this many hertz.
+/// struct Sine(f32);
+///
+/// struct SineProcessor {
+///     out: AudioOutput,
+///     phase: f32,
+///     step: f32,
+/// }
+///
+/// impl Node<f32> for Sine {
+///     fn prepare(
+///         &mut self,
+///         cx: &mut PrepareContext<'_>,
+///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+///         let mut declaration = Declaration::new();
+///         let out = declaration.audio_output(ChannelMap::MONO);
+///         let step = self.0 / cx.config().sample_rate().get() as f32;
+///         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
+///     }
+/// }
+///
+/// impl Processor<f32> for SineProcessor {
+///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+///         let mut out = io.audio_output(self.out);
+///         for sample in out.plane_mut(0) {
+///             *sample = (self.phase * TAU).sin();
+///             self.phase = (self.phase + self.step).fract();
+///         }
+///     }
+/// }
+///
+/// let parts = Graph::<f32>::builder().workers(0).build()?;
+/// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+/// let sine = NodeKey::new(1);
+/// let [out] = graph.add(sine, Sine(440.0))?.audio_outputs().indices()?;
+/// let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+/// graph.connect(Wire::audio(Port::new(sine, out), speaker))?;
+/// graph.commit()?;
+///
+/// let mut heard = Vec::new();
+/// renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+/// assert_eq!(heard.len(), 64);
+/// assert!(heard.iter().any(|&sample| sample > 0.5));
+/// graph.reclaim();
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Graph<F: Float> {
     topology: Topology,
     /// Whether an edit waits for a commit: the topology differs from what was last sent.
@@ -41,8 +100,8 @@ pub struct Graph<F: Float> {
     nodes: Nodes<F>,
     store: Store<F>,
     link: Link<F>,
-    /// The cells the nodes named, each through a weak handle. The lock is for `Sync` alone (a `Collector` is
-    /// not) and only `Debug` takes it.
+    /// The cells the nodes named, each through a weak handle. The lock is for `Sync` alone (a
+    /// `Collector` is not) and only `Debug` takes it.
     cells: Mutex<Collector>,
     workers: Workers,
 }
@@ -64,7 +123,7 @@ impl<F: Float> core::fmt::Debug for Graph<F> {
 }
 
 impl<F: Float> Graph<F> {
-    /// A builder with a default for every setting.
+    /// Returns a builder with a default for every setting.
     pub fn builder() -> GraphBuilder<F> {
         GraphBuilder::new()
     }
@@ -81,26 +140,61 @@ impl<F: Float> Graph<F> {
         }
     }
 
-    /// Prepares `node` for the graph's configuration and adds it under `key`, and returns its
-    /// declaration, from which the caller reads its ports.
+    /// Adds a node under `key`, and returns its ports.
     ///
-    /// `prepare` runs on the calling thread, under a guard: a panic in it is caught. The cell of each
-    /// reader the node builds in it ([`PrepareContext::reader`]) is named for
-    /// [`reclaim`](Self::reclaim). The graph then checks the declaration ([`Declaration::check`]) and drops the processor of one
-    /// that fails.
+    /// You choose the key, and use it to wire or remove the node later. The returned
+    /// [`Declaration`] lists the node's ports.
+    ///
+    /// The node's [`prepare`](Node::prepare) runs now, on this thread, and may allocate. A panic in
+    /// it is caught. Each reader it makes with [`PrepareContext::reader`] is noted, so that
+    /// [`reclaim`](Self::reclaim) frees the old values.
+    ///
+    /// Like every edit, this takes effect at the next [`commit`](Self::commit).
     ///
     /// # Errors
     ///
-    /// [`AddError::Prepare`] when `prepare` fails or panics ([`PrepareError::Panicked`]) or the
-    /// declaration fails its check ([`PrepareError::Declaration`]), and [`AddError::Edit`] with
-    /// [`EditError::DuplicateNode`] when `key` is taken. Each gives `node` back; the graph is
-    /// unchanged. A cell the node named before the
-    /// refusal stays named, through a weak handle.
+    /// Returns [`AddError::Prepare`] if `prepare` fails or panics, or if the declaration fails its
+    /// check ([`Declaration::check`]). Returns [`AddError::Edit`] if `key` is taken.
+    ///
+    /// Both give the node back, and the graph is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// A second node under a taken key is refused, and handed back:
+    ///
+    /// ```
+    /// # use tutti_graph::{ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext,
+    /// #     PrepareError, Processor};
+    /// # struct Silent;
+    /// # struct SilentProcessor;
+    /// # impl Node<f32> for Silent {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         Ok((Declaration::new(), Box::new(SilentProcessor)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for SilentProcessor {
+    /// #     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    /// # }
+    /// use tutti_graph::AddError;
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// // `Silent` is a node with no ports.
+    /// let ports = graph.add(NodeKey::new(1), Silent)?;
+    /// assert!(ports.audio_outputs().is_empty());
+    ///
+    /// let error = graph.add(NodeKey::new(1), Silent).unwrap_err();
+    /// assert!(matches!(error, AddError::Edit(..)));
+    /// let node_again = error.into_node();
+    /// graph.add(NodeKey::new(2), node_again)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn add<N: Node<F> + 'static>(
         &mut self,
         key: NodeKey,
         node: N,
     ) -> Result<Declaration, AddError<F>> {
+        // A cell `prepare` names stays named, through a weak handle, although the node is refused
+        // here; that keeps no cell alive.
         let mut node: Box<dyn Node<F>> = Box::new(node);
         if self.topology.declaration(key).is_some() || self.topology.is_output(key) {
             return Err(AddError::Edit(EditError::DuplicateNode(key), node));
@@ -126,12 +220,27 @@ impl<F: Float> Graph<F> {
         Ok(declaration)
     }
 
-    /// Adds a graph output under `key`, of the channels `map`, and returns the port wires reach it
-    /// through. The renderer lends each output's frames after every block.
+    /// Adds an output of the graph under `key`, with the channels of `map`.
+    ///
+    /// An *output* is where sound leaves the graph, such as your speakers. Wire sources into the
+    /// returned port. The renderer hands you the output's samples after every block. Outputs and
+    /// nodes share one set of keys.
     ///
     /// # Errors
     ///
-    /// [`EditError::DuplicateNode`] when `key` is taken; the graph is unchanged.
+    /// Returns [`EditError::DuplicateNode`] if `key` is taken. The graph is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, EditError, Graph, NodeKey};
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// graph.add_output(NodeKey::new(1), ChannelMap::STEREO)?;
+    /// let taken = graph.add_output(NodeKey::new(1), ChannelMap::MONO);
+    /// assert_eq!(taken.unwrap_err(), EditError::DuplicateNode(NodeKey::new(1)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn add_output(
         &mut self,
         key: NodeKey,
@@ -142,16 +251,32 @@ impl<F: Float> Graph<F> {
         Ok(port)
     }
 
-    /// Removes the node or output `key` and every wire to and from it. Its processor keeps running
-    /// until the next commit is adopted, and is dropped on a control thread after.
+    /// Removes the node or output `key`, and every wire to and from it.
+    ///
+    /// The node keeps playing until the renderer takes the next commit. Its processor is then
+    /// dropped on an ordinary thread, never on the audio thread.
     ///
     /// A node that asked for a [final call](Declaration::set_final_call) gets
-    /// [`Processor::end`](crate::Processor::end) in one last block over the wires as they were,
-    /// so the plan of that commit is adopted one block later than another would be.
+    /// [`Processor::end`](crate::Processor::end) in one last block over the old wires. That commit
+    /// is then taken one block later than usual.
     ///
     /// # Errors
     ///
-    /// [`EditError::UnknownNode`] when there is no such node or output; the graph is unchanged.
+    /// Returns [`EditError::UnknownNode`] if there is no such node or output. The graph is
+    /// unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey};
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// let key = NodeKey::new(1);
+    /// graph.add_output(key, ChannelMap::MONO)?;
+    /// graph.remove(key)?;
+    /// assert!(graph.remove(key).is_err()); // It is already gone.
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use = "a removal of a key that is not in the graph is refused"]
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
@@ -160,53 +285,201 @@ impl<F: Float> Graph<F> {
         Ok(())
     }
 
-    /// Adds `wire`. Wires into one input sum.
+    /// Adds `wire`, from a source to an input.
+    ///
+    /// Several wires into one input are summed, in the order of their sources' keys.
     ///
     /// # Errors
     ///
-    /// The [`EditError`] of [`Topology::connect`]: an unknown node or port, a channel map that
-    /// differs, a wire already there or a cycle. The graph is unchanged.
+    /// Returns [`EditError`] if a node or port is unknown, the channels of the two ends differ, the
+    /// wire is already there, or it would close a loop. The graph is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// Wires carry audio or *events* (MIDI packets). Here one node sends a note-on at the start of
+    /// every block, and another turns each event into a click:
+    ///
+    /// ```
+    /// use tutti_graph::{
+    ///     ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph, Io, MaxBlock, Node,
+    ///     NodeKey, Port, PrepareContext, PrepareError, Processor, Samples, Ump, Wire,
+    /// };
+    ///
+    /// /// A note on at the start of every block.
+    /// struct Notes;
+    ///
+    /// impl Node<f32> for Notes {
+    ///     fn prepare(
+    ///         &mut self,
+    ///         _: &mut PrepareContext<'_>,
+    ///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    ///         let mut declaration = Declaration::new();
+    ///         let out = declaration.event_output(FixedRate::new(1).unwrap());
+    ///         Ok((declaration, Box::new(NotesProcessor(out))))
+    ///     }
+    /// }
+    ///
+    /// struct NotesProcessor(EventOutput);
+    ///
+    /// impl Processor<f32> for NotesProcessor {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         let note_on = Ump::masked([0x2090_3c64, 0, 0, 0]);
+    ///         let _ = io.event_output(self.0).push_at(Samples::ZERO, note_on);
+    ///     }
+    /// }
+    ///
+    /// /// A click on every frame an event arrives at.
+    /// struct Clicks;
+    ///
+    /// impl Node<f32> for Clicks {
+    ///     fn prepare(
+    ///         &mut self,
+    ///         _: &mut PrepareContext<'_>,
+    ///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    ///         let mut declaration = Declaration::new();
+    ///         let input = declaration.event_input();
+    ///         let out = declaration.audio_output(ChannelMap::MONO);
+    ///         Ok((declaration, Box::new(ClicksProcessor(input, out))))
+    ///     }
+    /// }
+    ///
+    /// struct ClicksProcessor(EventInput, tutti_graph::AudioOutput);
+    ///
+    /// impl Processor<f32> for ClicksProcessor {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         let mut frames = [false; 64];
+    ///         for event in io.event_input(self.0).iter() {
+    ///             frames[event.offset.get()] = true;
+    ///         }
+    ///         let mut out = io.audio_output(self.1);
+    ///         for (sample, &click) in out.plane_mut(0).iter_mut().zip(&frames) {
+    ///             *sample = if click { 1.0 } else { 0.0 };
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let parts = Graph::<f32>::builder()
+    ///     .max_block(MaxBlock::new(Samples::new(64)).unwrap())
+    ///     .workers(0)
+    ///     .build()?;
+    /// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+    /// let notes = graph.add(NodeKey::new(1), Notes)?;
+    /// let clicks = graph.add(NodeKey::new(2), Clicks)?;
+    /// let [notes_out] = notes.event_outputs().indices()?;
+    /// let [clicks_in] = clicks.event_inputs().indices()?;
+    /// let [clicks_out] = clicks.audio_outputs().indices()?;
+    /// let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
+    /// graph.connect(Wire::event(
+    ///     Port::new(NodeKey::new(1), notes_out),
+    ///     Port::new(NodeKey::new(2), clicks_in),
+    /// ))?;
+    /// graph.connect(Wire::audio(Port::new(NodeKey::new(2), clicks_out), speaker))?;
+    /// graph.commit()?;
+    ///
+    /// let mut heard = Vec::new();
+    /// renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+    /// assert_eq!(heard[0], 1.0);
+    /// assert!(heard[1..].iter().all(|&sample| sample == 0.0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn connect(&mut self, wire: Wire) -> Result<(), EditError> {
         self.topology.connect(wire)?;
         self.edited = true;
         Ok(())
     }
 
-    /// Removes `wire`, and returns whether it was there.
+    /// Removes `wire`, and returns `false` if it was not there.
     ///
-    /// When `wire` is an event wire out of a node that asked for a
-    /// [final call](Declaration::set_final_call) and stays, the node
-    /// [releases](crate::Processor::release) over it in one last block of the plan that has it, so
-    /// the plan of the next commit is adopted one block later than another would be.
+    /// Events already sent over an event wire still arrive after it is removed. A node that asked
+    /// for a [final call](Declaration::set_final_call), and stays, first gets
+    /// [`release`](crate::Processor::release) on the removed wire, so it can end its notes. That
+    /// commit is then taken one block later than usual.
     ///
     /// # Errors
     ///
-    /// [`EditError::UnknownNode`] or [`EditError::UnknownPort`] when `wire` names what the graph
-    /// does not have; the graph is unchanged.
+    /// Returns [`EditError::UnknownNode`] or [`EditError::UnknownPort`] if `wire` names what the
+    /// graph does not have. The graph is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// Removing a wire that is not there is not an error:
+    ///
+    /// ```
+    /// # use tutti_graph::{ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
+    /// #     PrepareError, Processor, Wire};
+    /// # struct Source;
+    /// # struct SourceProcessor;
+    /// # impl Node<f32> for Source {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut declaration = Declaration::new();
+    /// #         declaration.audio_output(ChannelMap::MONO);
+    /// #         Ok((declaration, Box::new(SourceProcessor)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for SourceProcessor {
+    /// #     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    /// # }
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// // `Source` is a node with one mono output.
+    /// let node = NodeKey::new(1);
+    /// let [out] = graph.add(node, Source)?.audio_outputs().indices()?;
+    /// let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+    /// let wire = Wire::audio(Port::new(node, out), speaker);
+    ///
+    /// graph.connect(wire)?;
+    /// assert!(graph.disconnect(wire)?);
+    /// assert!(!graph.disconnect(wire)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn disconnect(&mut self, wire: Wire) -> Result<bool, EditError> {
         let removed = self.topology.disconnect(wire)?;
         self.edited |= removed;
         Ok(removed)
     }
 
-    /// Sends the graph as it stands to the renderer, and returns the ticket of what was sent:
-    /// once [`is_running`](Self::is_running) answers `true` for it, every edit made before this
-    /// call is heard.
+    /// Sends every edit to the renderer, and returns a ticket for them.
     ///
-    /// The order of the tasks follows the time each node took when last called. It decides how the work
-    /// is shared among the pool's threads, never what they compute.
+    /// The renderer takes them at the start of a block. Ask [`is_running`](Self::is_running) with
+    /// the ticket to know when. With no edit since the last commit, nothing is sent and the last
+    /// ticket comes back.
     ///
-    /// With no edit since the last commit it sends nothing and returns the last ticket. It takes
-    /// back and frees each instance the renderer replaced, which the next send needs; the rest of
-    /// what the renderer let go of waits for [`reclaim`](Self::reclaim).
+    /// Only one commit is on its way at a time. This call also frees the previous version that the
+    /// renderer gave back; [`reclaim`](Self::reclaim) frees the rest.
     ///
     /// # Errors
     ///
-    /// [`CommitError::InFlight`] while the last commit is not adopted, [`CommitError::Compile`] and
-    /// [`CommitError::Build`] when the plan cannot be made or placed in memory (under the memory
-    /// limit, `Build(Alloc(NoRoom))`), and [`CommitError::Disconnected`] once the renderer is
-    /// dropped. On an error nothing is sent, the running plan stays, and the edits wait for the
-    /// next commit.
+    /// On an error nothing is sent, the sound plays on as it was, and your edits wait for the next
+    /// commit.
+    ///
+    /// - [`CommitError::InFlight`] if the renderer has not taken the last commit yet.
+    /// - [`CommitError::Compile`] if the graph cannot be turned into a plan of work.
+    /// - [`CommitError::Build`] if it does not fit in memory, for example past
+    ///   [`memory_limit`](crate::GraphBuilder::memory_limit).
+    /// - [`CommitError::Disconnected`] if the renderer is dropped.
+    ///
+    /// # Examples
+    ///
+    /// A commit made before the renderer took the last one is refused:
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, CommitError, Graph, NodeKey, Samples};
+    ///
+    /// let parts = Graph::<f32>::builder().workers(0).build()?;
+    /// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+    /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+    /// let first = graph.commit()?;
+    /// graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+    /// assert!(matches!(graph.commit(), Err(CommitError::InFlight)));
+    ///
+    /// renderer.render(Samples::new(64), |_, _, _| {});
+    /// assert!(graph.is_running(first));
+    /// let second = graph.commit()?; // Now the second output goes.
+    /// assert!(!graph.is_running(second));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// The order in which nodes are computed follows how long each took last time. It changes how
+    /// the work is shared among threads, never the sound.
     pub fn commit(&mut self) -> Result<Generation, CommitError> {
         if !self.edited {
             return Ok(self.link.sent_generation());
@@ -228,27 +501,87 @@ impl<F: Float> Graph<F> {
         Ok(generation)
     }
 
-    /// Frees what the renderer let go of: instances, lines, and old values of the cells the nodes
-    /// read, and the arenas nothing points into.
+    /// Frees the memory that the renderer has finished with.
     ///
-    /// In this order:
+    /// The renderer never frees. It gives back what it replaced, and this call frees it: removed
+    /// processors, delay buffers that nothing reads, old values that nodes read through
+    /// [`PrepareContext::reader`], and spare memory. It sends nothing and waits for nothing.
     ///
-    /// 1. It takes back and frees the instances the renderer replaced. The last instance to run a
-    ///    removed node drops its processor here, and with it the processor's readers.
-    /// 2. It reclaims each cell a node named ([`PrepareContext::reader`]), so a value only such a
-    ///    reader kept is freed by this call. A cell whose every handle is dropped is forgotten.
-    /// 3. It frees the delay lines nothing reads any more.
-    /// 4. It frees the arenas nothing points into any more.
-    ///
-    /// It sends nothing and waits for nothing. An app calls it now and then, as once per frame;
-    /// until it does, the memory stays taken and is not used again, and an old value of a cell
-    /// stays until the cell's next publish.
+    /// Call it now and then, for example once per screen frame. Until you do, the memory stays
+    /// taken. An old value of a reader also stays until the next publish.
     ///
     /// # Panics
     ///
-    /// If the destructor of an old value of a cell panics, once every cell is reclaimed, as
-    /// `arc_lend::Collector::tick` does. The lines and the memory wait for the next call.
+    /// Panics if dropping an old value panics, after every value has been handled. The delay
+    /// buffers and memory then wait for the next call.
+    ///
+    /// # Examples
+    ///
+    /// A node can read a table that you replace while it plays, through an `arc_lend::Reader`. Its
+    /// old tables are freed here:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use arc_lend::{Publisher, Reader};
+    /// use tutti_graph::{
+    ///     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
+    ///     PrepareError, Processor, Samples, Wire,
+    /// };
+    ///
+    /// /// Writes the first value of a shared table on every sample.
+    /// struct Level(Arc<Publisher<Vec<f32>>>);
+    ///
+    /// struct LevelProcessor {
+    ///     out: AudioOutput,
+    ///     table: Reader<Vec<f32>>,
+    /// }
+    ///
+    /// impl Node<f32> for Level {
+    ///     fn prepare(
+    ///         &mut self,
+    ///         cx: &mut PrepareContext<'_>,
+    ///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    ///         let mut declaration = Declaration::new();
+    ///         let out = declaration.audio_output(ChannelMap::MONO);
+    ///         let table = cx.reader(&self.0);
+    ///         Ok((declaration, Box::new(LevelProcessor { out, table })))
+    ///     }
+    /// }
+    ///
+    /// impl Processor<f32> for LevelProcessor {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         let level = self.table.lend().first().copied().unwrap_or(0.0);
+    ///         io.audio_output(self.out).plane_mut(0).fill(level);
+    ///     }
+    /// }
+    ///
+    /// let table = Arc::new(Publisher::new(vec![0.5]));
+    /// let parts = Graph::<f32>::builder().workers(0).build()?;
+    /// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+    /// let node = NodeKey::new(1);
+    /// let [out] = graph.add(node, Level(Arc::clone(&table)))?.audio_outputs().indices()?;
+    /// let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+    /// graph.connect(Wire::audio(Port::new(node, out), speaker))?;
+    /// graph.commit()?;
+    ///
+    /// let mut heard = Vec::new();
+    /// renderer.render(Samples::new(16), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+    /// assert_eq!(heard, [0.5; 16]);
+    ///
+    /// // No commit is needed: the node reads the new table at its next block.
+    /// table.publish(vec![0.25]);
+    /// heard.clear();
+    /// renderer.render(Samples::new(16), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+    /// assert_eq!(heard, [0.25; 16]);
+    /// graph.reclaim(); // Frees the table of 0.5.
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn reclaim(&mut self) {
+        // In this order. The instances the renderer replaced are freed first; the last one to run
+        // a removed node drops its processor, and with it the processor's readers. Then each cell
+        // a node named is reclaimed, so a value only such a reader kept goes in this call, and a
+        // cell whose every handle is dropped is forgotten. Then the delay lines nothing reads,
+        // then the arenas nothing points into.
         self.link.take_back(&mut self.store);
         self.link.record_adoption();
         // After the take-back, which drops the readers of the processors it frees. What a cell
@@ -261,7 +594,9 @@ impl<F: Float> Graph<F> {
         self.store.reclaim();
     }
 
-    /// Whether the renderer has adopted the plan of `generation`, or a later one.
+    /// Returns `true` once the renderer plays the commit that gave `generation`, or a later one.
+    ///
+    /// See [`commit`](Self::commit) for an example.
     #[must_use]
     pub fn is_running(&self, generation: Generation) -> bool {
         self.link
@@ -270,59 +605,78 @@ impl<F: Float> Graph<F> {
             .has_reached(generation)
     }
 
-    /// The latency of the plan last committed: the arrival of its latest output, which every
-    /// output is aligned to. It is heard once that plan [is adopted](Self::is_running).
+    /// Returns the latency of the last commit: how many frames late every output comes out.
+    ///
+    /// The graph delays each output to match the one with the longest latency. The figure applies
+    /// once that commit [is running](Self::is_running).
     #[must_use]
     pub fn output_latency(&self) -> Alignment {
         self.link.sent_alignment()
     }
 
-    /// The nodes and wires the graph holds, edits included that wait for a commit.
+    /// Returns the nodes and wires, including edits that are not committed yet.
     #[must_use]
     pub fn topology(&self) -> &Topology {
         &self.topology
     }
 
-    /// The configuration every node was prepared for.
+    /// Returns the sample rate, block size and mode that every node was prepared for.
     #[must_use]
     pub const fn config(&self) -> &RenderConfig {
         self.link.config()
     }
 
-    /// The metrics of the node `key`, or `None` when there is no such node.
+    /// Returns the measurements of the node `key`, or `None` if there is no such node.
+    ///
+    /// # Examples
+    ///
+    /// Outputs are not nodes, so they have none:
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey};
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+    /// assert!(graph.node_metrics(NodeKey::new(1)).is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn node_metrics(&self, key: NodeKey) -> Option<&NodeMetrics> {
         self.nodes.metrics(key)
     }
 
-    /// The renderer's metrics.
+    /// Returns the renderer's measurements, such as the frames rendered.
     #[must_use]
     pub const fn metrics(&self) -> &Metrics {
         self.link.metrics()
     }
 
-    /// The memory the instances live in: its capacity, what is allocated and its limit.
+    /// Returns the graph's memory: its size, what is in use and its limit.
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         self.store.memory()
     }
 
-    /// The workers the graph started whose request for real-time priority the system refused.
+    /// Returns how many worker threads the system refused real-time priority.
+    ///
+    /// Such a worker still runs, but may be interrupted more. Only workers that the graph started
+    /// are counted.
     #[must_use]
     pub fn workers_without_priority(&self) -> usize {
         self.workers.without_priority()
     }
 }
 
-/// A node [`Graph::add`] refused, with the node given back.
+/// The error of [`Graph::add`], which gives the node back.
 ///
-/// The node is `Send` and not `Sync`, so the error is too: `?` does not turn it into a
-/// `Box<dyn Error + Send + Sync>`. Take the node back with [`into_node`](Self::into_node), or keep
-/// the error on the thread that made it.
+/// The error is `Send` but not `Sync`, because the node is. So `?` does not turn it into a
+/// `Box<dyn Error + Send + Sync>`; take the node back with [`into_node`](Self::into_node) first, or
+/// keep the error on the thread that made it.
 #[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum AddError<F: Float> {
-    /// The node's `prepare` failed, or panicked ([`PrepareError::Panicked`]).
+    /// The node's `prepare` failed, panicked ([`PrepareError::Panicked`]) or declared ports that
+    /// fail the check.
     #[error("the node could not be prepared")]
     Prepare(#[source] PrepareError, Box<dyn Node<F>>),
     /// The graph refused the node's key.
@@ -331,7 +685,9 @@ pub enum AddError<F: Float> {
 }
 
 impl<F: Float> AddError<F> {
-    /// The node, given back.
+    /// Returns the node, to fix or to add under another key.
+    ///
+    /// See [`Graph::add`] for an example.
     #[must_use]
     pub fn into_node(self) -> Box<dyn Node<F>> {
         match self {
@@ -352,20 +708,20 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
     }
 }
 
-/// A commit that sent nothing. The running plan stays and the edits wait for the next commit.
+/// The error of [`Graph::commit`]: nothing was sent, and your edits wait.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommitError {
-    /// The plan of the last commit is not adopted yet: at most one is on its way.
+    /// The renderer has not taken the last commit yet. Try again after it has rendered a block.
     #[error("the last commit is not adopted yet")]
     InFlight,
-    /// The renderer is dropped.
+    /// The renderer is dropped, so nothing can play the graph.
     #[error("the renderer is dropped")]
     Disconnected,
-    /// The topology could not be compiled.
+    /// The graph could not be turned into a plan of work.
     #[error(transparent)]
     Compile(#[from] CompileError),
-    /// The plan's instance could not be built: under the memory limit, `Alloc(NoRoom)`.
+    /// The new version did not fit in memory. Past the memory limit, this is `Alloc(NoRoom)`.
     #[error(transparent)]
     Build(#[from] BuildError),
 }

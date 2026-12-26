@@ -11,24 +11,33 @@ use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};
 use tutti_graph_render::{LogDrain, Renderer};
 use tutti_units::SampleRate;
 
-/// Builds a [`Graph`] over the float `F`, its [`Renderer`] and its [`LogDrain`], with a default
-/// for every setting. [`Graph::builder`] makes one.
+/// Chooses the settings of a new [`Graph`] and builds it.
 ///
-/// The render settings ([`sample_rate`](Self::sample_rate), [`max_block`](Self::max_block),
-/// [`mode`](Self::mode)) start at [`RenderConfig`]'s defaults: 48 kHz, blocks of at most 512 frames,
-/// realtime.
+/// [`Graph::builder`] makes one. Every setting has a default: 48 kHz, blocks of at most 512
+/// samples, and a worker thread for each spare processor core. `F` is the sample type, `f32` or
+/// `f64`.
+///
+/// Use it when a default does not fit your audio device, or to render offline.
 ///
 /// # Examples
 ///
+/// A graph for a CD-rate device that asks for 256 samples at a time:
+///
 /// ```
-/// use tutti_graph::{Graph, MaxBlock, SampleRate, Samples};
+/// use tutti_graph::{Graph, MaxBlock, RenderMode, SampleRate, Samples};
 ///
 /// let parts = Graph::<f32>::builder()
 ///     .sample_rate(SampleRate::HZ_44100)
 ///     .max_block(MaxBlock::new(Samples::new(256)).unwrap())
+///     .mode(RenderMode::Offline) // No deadline: nodes may block.
 ///     .workers(0)
+///     .memory_limit(16 * 1024 * 1024)
+///     .log_capacity(64)
 ///     .build()?;
+/// assert_eq!(parts.graph.config().sample_rate(), SampleRate::HZ_44100);
 /// assert_eq!(parts.graph.config().max_block().get(), 256);
+/// assert_eq!(parts.graph.config().mode(), RenderMode::Offline);
+/// assert_eq!(parts.graph.memory().limit(), Some(16 * 1024 * 1024));
 /// # Ok::<(), tutti_graph::GraphBuildError>(())
 /// ```
 #[must_use]
@@ -55,10 +64,10 @@ impl<F: Float> core::fmt::Debug for GraphBuilder<F> {
 }
 
 impl<F: Float> GraphBuilder<F> {
-    /// The records each participant of the pool holds between two drains, by default.
+    /// The default room for log records, per thread that renders: 1024.
     pub const DEFAULT_LOG_CAPACITY: usize = 1024;
 
-    /// A builder with every setting at its default.
+    /// Returns a builder with every setting at its default.
     pub(crate) fn new() -> Self {
         Self {
             float: PhantomData,
@@ -73,40 +82,69 @@ impl<F: Float> GraphBuilder<F> {
         }
     }
 
-    /// The sample rate every node is prepared for. The default is 48 kHz.
+    /// Sets the sample rate that every node is prepared for. The default is 48 kHz.
+    ///
+    /// See [`GraphBuilder`] for an example.
     pub fn sample_rate(mut self, sample_rate: SampleRate) -> Self {
         self.config = RenderConfig::new(sample_rate, self.config.max_block(), self.config.mode());
         self
     }
 
-    /// The largest block, in frames, the renderer renders at once: a longer render is cut into
-    /// blocks of at most this many, and every node is prepared for it. The default is 512.
+    /// Sets the longest block, in frames, that a node is called with. The default is 512.
+    ///
+    /// A longer render is cut into blocks of at most this many frames. See [`GraphBuilder`] for an
+    /// example.
     pub fn max_block(mut self, max_block: MaxBlock) -> Self {
         self.config = RenderConfig::new(self.config.sample_rate(), max_block, self.config.mode());
         self
     }
 
-    /// Whether blocks arrive under realtime pressure. The default is [`RenderMode::Realtime`].
+    /// Sets whether blocks have a deadline. The default is [`RenderMode::Realtime`].
+    ///
+    /// Choose [`Offline`](RenderMode::Offline) to render to a file, where a node may block and
+    /// allocate. See [`GraphBuilder`] for an example.
     pub fn mode(mut self, mode: RenderMode) -> Self {
         self.config = RenderConfig::new(self.config.sample_rate(), self.config.max_block(), mode);
         self
     }
 
-    /// The pool's workers besides the thread that renders. The default is the available
-    /// parallelism less one, since the rendering thread works too, or none when the system does
-    /// not say.
+    /// Sets the number of worker threads, besides the thread that renders.
+    ///
+    /// The default is the available parallelism less one, since the rendering thread works too. It
+    /// is none when the system does not say. See [`GraphBuilder`] for an example.
     pub fn workers(mut self, workers: usize) -> Self {
         self.pool.workers = Some(workers);
         self
     }
 
-    /// Starts each worker with `spawn` in place of the graph: it moves the [`ThreadBuilder`] to a
-    /// thread of its own, sets the thread's priority, and calls [`ThreadBuilder::run`] there, which
-    /// returns once the renderer is dropped.
+    /// Sets a function that starts each worker thread, in place of the graph.
     ///
-    /// Without one, the graph starts, names and joins its workers, and each asks for real-time
-    /// priority when it starts; a request the system refuses is counted
-    /// ([`Graph::workers_without_priority`]) and the worker runs at the priority it has.
+    /// Use it to give the threads their own names, priority or processor core. The function moves
+    /// the [`ThreadBuilder`] to a new thread and calls [`ThreadBuilder::run`] there, which returns
+    /// once the renderer is dropped.
+    ///
+    /// Without one, the graph starts and names its workers, and each asks for real-time priority.
+    /// A refusal is counted ([`Graph::workers_without_priority`]) and the worker runs as it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::Graph;
+    ///
+    /// let parts = Graph::<f32>::builder()
+    ///     .workers(2)
+    ///     .spawn_handler(|worker| {
+    ///         // Set the thread's priority here, before `run`.
+    ///         std::thread::Builder::new()
+    ///             .name(worker.name())
+    ///             .spawn(move || worker.run())?;
+    ///         Ok(())
+    ///     })
+    ///     .build()?;
+    /// // The graph started none, so it has none that were refused a priority.
+    /// assert_eq!(parts.graph.workers_without_priority(), 0);
+    /// # Ok::<(), tutti_graph::GraphBuildError>(())
+    /// ```
     pub fn spawn_handler<H>(mut self, spawn: H) -> Self
     where
         H: FnMut(ThreadBuilder) -> io::Result<()> + Send + 'static,
@@ -115,26 +153,41 @@ impl<F: Float> GraphBuilder<F> {
         self
     }
 
-    /// A cap the memory never grows past, in bytes. A commit whose instance does not fit under it
-    /// is refused by name and the running plan stays. The default is none.
+    /// Caps the memory the graph uses for audio, events and delays, in bytes. The default is no
+    /// cap.
+    ///
+    /// A [`commit`](Graph::commit) that does not fit returns an error, and the sound plays on as it
+    /// was. See [`GraphBuilder`] for an example.
     pub fn memory_limit(mut self, bytes: usize) -> Self {
         self.memory_limit = Some(bytes);
         self
     }
 
-    /// The records each participant of the pool holds between two drains; a record past it is
-    /// counted lost. The default is [`DEFAULT_LOG_CAPACITY`](Self::DEFAULT_LOG_CAPACITY).
+    /// Sets how many log records each rendering thread can keep until you read them. The default
+    /// is [`DEFAULT_LOG_CAPACITY`](Self::DEFAULT_LOG_CAPACITY).
+    ///
+    /// A record past it is counted as lost. See [`GraphBuilder`] for an example.
     pub fn log_capacity(mut self, records: usize) -> Self {
         self.log_capacity = records;
         self
     }
 
-    /// Builds the pool and the memory, and returns the graph, the renderer and the drain of the
-    /// records its nodes log.
+    /// Starts the worker threads and returns the graph, the renderer and the log.
     ///
     /// # Errors
     ///
-    /// [`GraphBuildError::Pool`] when the pool cannot be built or a worker not started.
+    /// Returns [`GraphBuildError::Pool`] if more than 65535 workers are asked for, or if a worker
+    /// cannot be started.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::{Graph, GraphBuildError};
+    ///
+    /// assert!(Graph::<f32>::builder().workers(0).build().is_ok());
+    /// let too_many = Graph::<f32>::builder().workers(70_000).build();
+    /// assert!(matches!(too_many, Err(GraphBuildError::Pool(_))));
+    /// ```
     pub fn build(self) -> Result<GraphParts<F>, GraphBuildError> {
         let (pool, workers) = self.pool.start()?;
         let mut memory = Memory::new();
@@ -149,28 +202,41 @@ impl<F: Float> GraphBuilder<F> {
     }
 }
 
-/// What [`GraphBuilder::build`] makes: the two halves of a running graph and the drain of its log.
+/// The three parts of a new graph, which [`GraphBuilder::build`] returns.
 ///
-/// The renderer goes to the thread that renders, typically into an audio device's callback; the
-/// graph and the drain stay on control threads. Drop the renderer before the graph: the graph joins
-/// the workers it started, and a worker returns only once the renderer is dropped.
+/// The renderer goes to the audio thread. The graph and the log stay on ordinary threads.
+///
+/// Drop the renderer before the graph. A worker thread returns once the renderer is dropped, and
+/// dropping the graph then joins those that have returned.
+///
+/// # Examples
+///
+/// Taking the parts apart:
+///
+/// ```
+/// use tutti_graph::{Graph, GraphParts};
+///
+/// let GraphParts { graph, renderer, log, .. } = Graph::<f32>::builder().workers(0).build()?;
+/// # drop((renderer, graph, log));
+/// # Ok::<(), tutti_graph::GraphBuildError>(())
+/// ```
 #[derive(Debug)]
 #[must_use]
 #[non_exhaustive]
 pub struct GraphParts<F: Float> {
-    /// The control half: the nodes and wires, and the commits that send them.
+    /// The graph you edit and commit.
     pub graph: Graph<F>,
-    /// The audio half, which renders the plan last adopted.
+    /// The renderer that plays the graph.
     pub renderer: Renderer<F>,
-    /// The records the nodes log, to drain on a control thread.
+    /// The records the nodes log, to read on an ordinary thread.
     pub log: LogDrain,
 }
 
-/// A graph that cannot be built.
+/// The error of building a graph.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum GraphBuildError {
-    /// The pool cannot be built, or a worker was not started.
+    /// The worker threads could not be set up.
     #[error(transparent)]
     Pool(#[from] ThreadPoolBuildError),
 }

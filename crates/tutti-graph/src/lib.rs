@@ -1,279 +1,346 @@
-//! A realtime audio graph: nodes wired together, edited on a control thread and rendered on
-//! the audio thread without allocating, locking or waiting.
+//! An audio graph: nodes joined by wires, computed block by block, and changed while it plays.
 //!
-//! A graph has two halves. The [`Graph`] holds the nodes and wires an app wants and lives on a
-//! control thread; the [`Renderer`] renders blocks and lives on the audio thread, typically in a
-//! device's callback. An edit changes the graph at once and sends nothing. A
-//! [`commit`](Graph::commit) compiles the whole graph into a verified plan and sends it, and the
-//! renderer adopts it whole at the start of a block, so every edit between two commits takes
-//! effect at one block boundary.
+//! Picture boxes joined by cables. Each box (a *node*) makes or changes sound, and each cable (a
+//! *wire*) carries it on. The graph computes the sound a *block* (a short run of samples) at a
+//! time, on an audio thread that must never wait.
 //!
-//! # Building a graph
+//! You build and edit the [`Graph`] on one thread. A [`Renderer`] plays it on another, typically
+//! inside an audio device's callback.
 //!
-//! [`Graph::builder`] makes both halves and the [`LogDrain`] of what nodes log. Every setting has a
-//! default: 48 kHz, blocks of at most 512 frames, a worker thread per spare core.
+//! # Quick start
 //!
-//! ```
-//! use tutti_graph::{Graph, MaxBlock, SampleRate, Samples};
-//!
-//! let parts = Graph::<f32>::builder()
-//!     .sample_rate(SampleRate::HZ_44100)
-//!     .max_block(MaxBlock::new(Samples::new(256)).unwrap())
-//!     .build()?;
-//! let (graph, renderer, log) = (parts.graph, parts.renderer, parts.log);
-//! # drop((renderer, graph, log));
-//! # Ok::<(), tutti_graph::GraphBuildError>(())
-//! ```
-//!
-//! # Writing a node
-//!
-//! A node is a [`Node`]: its [`prepare`](Node::prepare) states its ports in a [`Declaration`] and
-//! returns the [`Processor`] the renderer calls once a block. `prepare` may allocate and fail;
-//! [`process`](Processor::process) runs on the audio thread and reads and writes only through its
-//! [`Io`].
+//! Two nodes: a source that writes one value on every sample, and a gain that multiplies it.
+//! Writing a node takes two types: a [`Node`], which names its ports and builds its DSP, and a
+//! [`Processor`], which the audio thread calls once a block:
 //!
 //! ```
-//! use std::f32::consts::TAU;
 //! use tutti_graph::{
-//!     AudioOutput, ChannelMap, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+//!     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
+//!     PrepareContext, PrepareError, Processor, Samples, Wire,
 //! };
 //!
-//! /// A sine wave at the frequency it holds, in hertz.
-//! struct Sine(f32);
-//!
-//! struct SineProcessor {
-//!     out: AudioOutput,
-//!     phase: f32,
-//!     step: f32,
+//! /// A source: the same value on every sample.
+//! struct Constant(f32);
+//! struct ConstantProcessor {
+//!     output: AudioOutput,
+//!     value: f32,
 //! }
 //!
-//! impl Node<f32> for Sine {
+//! impl Node<f32> for Constant {
 //!     fn prepare(
 //!         &mut self,
-//!         cx: &mut PrepareContext<'_>,
+//!         _: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
-//!         let out = declaration.audio_output(ChannelMap::MONO);
-//!         let step = self.0 / cx.config().sample_rate().get() as f32;
-//!         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         Ok((declaration, Box::new(ConstantProcessor { output, value: self.0 })))
 //!     }
 //! }
 //!
-//! impl Processor<f32> for SineProcessor {
+//! impl Processor<f32> for ConstantProcessor {
 //!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//!         let mut out = io.audio_output(self.out);
-//!         for sample in out.plane_mut(0) {
-//!             *sample = (self.phase * TAU).sin();
-//!             self.phase = (self.phase + self.step).fract();
+//!         io.audio_output(self.output).plane_mut(0).fill(self.value);
+//!     }
+//! }
+//!
+//! /// Multiplies its input by a number.
+//! struct Gain(f32);
+//! struct GainProcessor {
+//!     input: AudioInput,
+//!     output: AudioOutput,
+//!     gain: f32,
+//! }
+//!
+//! impl Node<f32> for Gain {
+//!     fn prepare(
+//!         &mut self,
+//!         _: &mut PrepareContext<'_>,
+//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//!         let mut declaration = Declaration::new();
+//!         let input = declaration.audio_input(ChannelMap::MONO);
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         let processor = GainProcessor { input, output, gain: self.0 };
+//!         Ok((declaration, Box::new(processor)))
+//!     }
+//! }
+//!
+//! impl Processor<f32> for GainProcessor {
+//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//!         let (inputs, mut outputs) = io.audio();
+//!         let input = inputs.get(self.input);
+//!         let mut output = outputs.get_mut(self.output);
+//!         for (out, sample) in output.plane_mut(0).iter_mut().zip(input.plane(0)) {
+//!             *out = sample * self.gain;
 //!         }
 //!     }
 //! }
+//!
+//! // The graph, and the renderer that plays it. No worker threads here.
+//! let parts = Graph::<f32>::builder().workers(0).build()?;
+//! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+//!
+//! // Each node gets a key you choose. `add` returns the node's ports.
+//! let (source, gain) = (NodeKey::new(1), NodeKey::new(2));
+//! let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
+//! let gain_ports = graph.add(gain, Gain(0.5))?;
+//! let [gain_in] = gain_ports.audio_inputs().indices()?;
+//! let [gain_out] = gain_ports.audio_outputs().indices()?;
+//!
+//! // An *output* is where sound leaves the graph.
+//! let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
+//! graph.connect(Wire::audio(Port::new(source, source_out), Port::new(gain, gain_in)))?;
+//! graph.connect(Wire::audio(Port::new(gain, gain_out), speaker))?;
+//!
+//! // Nothing changes for the listener until you commit the edits.
+//! graph.commit()?;
+//!
+//! // On the audio thread: render 64 samples. The closure gets each output's samples.
+//! let mut heard = Vec::new();
+//! renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+//! assert_eq!(heard, [0.5; 64]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A processor reads non-scalar state, such as a table, through an `arc_lend::Reader`, which
-//! `prepare` builds with [`PrepareContext::reader`]. That names the reader's cell, and
-//! [`Graph::reclaim`] then frees the cell's old values:
+//! # Changing it while it plays
+//!
+//! An *edit* (add, remove, connect, disconnect) changes the graph on your thread only.
+//! [`commit`](Graph::commit) sends every edit since the last one, and the renderer takes them all
+//! at the start of one block. The sound never stops in between.
+//!
+//! Here a second source joins the gain's input, where the two wires are summed:
 //!
 //! ```
-//! use arc_lend::{Publisher, Reader};
-//! use tutti_graph::{
-//!     AudioOutput, ChannelMap, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
-//! };
-//!
-//! /// The first value of a table the app publishes, on every frame.
-//! struct Level(Publisher<Vec<f32>>);
-//!
-//! struct LevelProcessor {
-//!     out: AudioOutput,
-//!     table: Reader<Vec<f32>>,
-//! }
-//!
-//! impl Node<f32> for Level {
-//!     fn prepare(
-//!         &mut self,
-//!         cx: &mut PrepareContext<'_>,
-//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut declaration = Declaration::new();
-//!         let out = declaration.audio_output(ChannelMap::MONO);
-//!         let table = cx.reader(&self.0);
-//!         Ok((declaration, Box::new(LevelProcessor { out, table })))
-//!     }
-//! }
-//!
-//! impl Processor<f32> for LevelProcessor {
-//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//!         let level = self.table.lend().first().copied().unwrap_or(0.0);
-//!         io.audio_output(self.out).plane_mut(0).fill(level);
-//!     }
-//! }
-//! ```
-//!
-//! # Wiring, committing and rendering
-//!
-//! A node is added under a [`NodeKey`] the app chooses, and wired by its ports. Wires into one input
-//! sum, in the order of their sources' keys.
-//!
-//! ```
-//! # use std::f32::consts::TAU;
-//! # use tutti_graph::{AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor};
-//! # struct Sine(f32);
-//! # struct SineProcessor { out: AudioOutput, phase: f32, step: f32 }
-//! # impl Node<f32> for Sine {
-//! #     fn prepare(&mut self, cx: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//! # use tutti_graph::{
+//! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
+//! #     PrepareContext, PrepareError, Processor, Samples, Wire,
+//! # };
+//! # struct Constant(f32);
+//! # struct ConstantProcessor { output: AudioOutput, value: f32 }
+//! # impl Node<f32> for Constant {
+//! #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //! #         let mut declaration = Declaration::new();
-//! #         let out = declaration.audio_output(ChannelMap::MONO);
-//! #         let step = self.0 / cx.config().sample_rate().get() as f32;
-//! #         Ok((declaration, Box::new(SineProcessor { out, phase: 0.0, step })))
+//! #         let output = declaration.audio_output(ChannelMap::MONO);
+//! #         Ok((declaration, Box::new(ConstantProcessor { output, value: self.0 })))
 //! #     }
 //! # }
-//! # impl Processor<f32> for SineProcessor {
+//! # impl Processor<f32> for ConstantProcessor {
 //! #     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//! #         let mut out = io.audio_output(self.out);
-//! #         for sample in out.plane_mut(0) {
-//! #             *sample = (self.phase * TAU).sin();
-//! #             self.phase = (self.phase + self.step).fract();
+//! #         io.audio_output(self.output).plane_mut(0).fill(self.value);
+//! #     }
+//! # }
+//! # struct Gain(f32);
+//! # struct GainProcessor { input: AudioInput, output: AudioOutput, gain: f32 }
+//! # impl Node<f32> for Gain {
+//! #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//! #         let mut declaration = Declaration::new();
+//! #         let input = declaration.audio_input(ChannelMap::MONO);
+//! #         let output = declaration.audio_output(ChannelMap::MONO);
+//! #         Ok((declaration, Box::new(GainProcessor { input, output, gain: self.0 })))
+//! #     }
+//! # }
+//! # impl Processor<f32> for GainProcessor {
+//! #     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//! #         let (inputs, mut outputs) = io.audio();
+//! #         let input = inputs.get(self.input);
+//! #         let mut output = outputs.get_mut(self.output);
+//! #         for (out, sample) in output.plane_mut(0).iter_mut().zip(input.plane(0)) {
+//! #             *out = sample * self.gain;
 //! #         }
 //! #     }
 //! # }
-//! use tutti_graph::{ChannelMap, Graph, MaxBlock, NodeKey, Port, Samples, Wire};
-//!
-//! let parts = Graph::<f32>::builder()
-//!     .max_block(MaxBlock::new(Samples::new(64)).unwrap())
-//!     .workers(0)
-//!     .build()?;
-//! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-//!
-//! // Edits: a sine wave into a mono output.
-//! let sine = NodeKey::new(1);
-//! let declaration = graph.add(sine, Sine(440.0)).map_err(|error| error.to_string())?;
-//! let [out] = declaration.audio_outputs().indices()?;
-//! let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
-//! graph.connect(Wire::audio(Port::new(sine, out), speaker))?;
-//!
-//! // The edits take effect together at the next block the renderer starts.
+//! # let parts = Graph::<f32>::builder().workers(0).build()?;
+//! # let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+//! # let (source, gain) = (NodeKey::new(1), NodeKey::new(2));
+//! # let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
+//! # let gain_ports = graph.add(gain, Gain(0.5))?;
+//! # let [gain_in] = gain_ports.audio_inputs().indices()?;
+//! # let [gain_out] = gain_ports.audio_outputs().indices()?;
+//! # let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
+//! # graph.connect(Wire::audio(Port::new(source, source_out), Port::new(gain, gain_in)))?;
+//! # graph.connect(Wire::audio(Port::new(gain, gain_out), speaker))?;
+//! # graph.commit()?;
+//! # renderer.render(Samples::new(64), |_, _, _| {});
+//! // ...the graph of the quick start, playing. Add a second source into the gain.
+//! let second = NodeKey::new(4);
+//! let [second_out] = graph.add(second, Constant(0.25))?.audio_outputs().indices()?;
+//! graph.connect(Wire::audio(Port::new(second, second_out), Port::new(gain, gain_in)))?;
 //! let ticket = graph.commit()?;
+//! assert!(!graph.is_running(ticket)); // Sent, but no block has started since.
 //!
-//! // On the audio thread: the renderer lends each output's frames, block by block.
 //! let mut heard = Vec::new();
 //! renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
 //! assert!(graph.is_running(ticket));
-//! assert_eq!(heard.len(), 64);
-//! assert!(heard.iter().any(|&sample| sample > 0.5));
+//! assert_eq!(heard, [(1.0 + 0.25) * 0.5; 64]);
 //!
-//! // Now and then on the control thread: free what the renderer let go of.
+//! // Removing a node removes its wires too.
+//! graph.remove(source)?;
+//! graph.commit()?;
+//! heard.clear();
+//! renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+//! assert_eq!(heard, [0.25 * 0.5; 64]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Reading what it reports
+//!
+//! The library prints and logs nothing. It reports numbers you read when you like:
+//!
+//! ```
+//! # use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
+//! # let parts = Graph::<f32>::builder().workers(0).build()?;
+//! # let (mut graph, mut renderer, log) = (parts.graph, parts.renderer, parts.log);
+//! # graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+//! # graph.commit()?;
+//! renderer.render(Samples::new(64), |_, _, _| {});
+//! assert_eq!(graph.metrics().frames_rendered(), 64);
+//! assert_eq!(graph.output_latency().get(), Samples::ZERO);
+//! assert_eq!(log.try_iter().count(), 0); // No node logged anything.
+//!
+//! // Free what the renderer has finished with: call this now and then.
 //! graph.reclaim();
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Events
+//! [`node_metrics`](Graph::node_metrics) says how long one node's last call took and whether it
+//! panicked. A node that panics is silenced, and the rest of the graph plays on.
 //!
-//! Events are MIDI 2.0 universal packets ([`Ump`]) with a frame offset in the block ([`Timed`]).
-//! Every event output states a rate: at most that many events in any window of
-//! [`max_block`](RenderConfig::max_block) frames. A [`FixedRate`] is a source's own; a
-//! [`RelativeRate`] follows the node's inputs, for a node that passes events on. The graph sizes
-//! every buffer from the rates, and refuses and counts a push past one
-//! ([`NodeMetrics::refused_events`]).
+//! Nodes may also log records, which you read from the [`LogDrain`]. Unless you set another level,
+//! only warnings and errors are kept.
+//!
+//! # Latency compensation
+//!
+//! Some nodes are late: a look-ahead limiter gives out each sample a few samples after it came in.
+//! That delay is its *latency*. The graph delays the other paths to match, so that sounds that
+//! started together still arrive together.
+//!
+//! A source here reaches the output twice, directly and through a node of 4 samples of latency:
 //!
 //! ```
-//! use tutti_graph::{
-//!     ChannelMap, Declaration, EventInput, EventOutput, FixedRate, Graph, Io, MaxBlock, Node,
-//!     NodeKey, Port, PrepareContext, PrepareError, Processor, Samples, Ump, Wire,
-//! };
+//! # use tutti_graph::{AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
+//! #     PrepareContext, PrepareError, Processor, Samples, Wire};
+//! use tutti_graph::Latency;
+//! # struct Constant(f32);
+//! # struct ConstantProcessor { output: AudioOutput, value: f32 }
+//! # impl Node<f32> for Constant {
+//! #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//! #         let mut declaration = Declaration::new();
+//! #         let output = declaration.audio_output(ChannelMap::MONO);
+//! #         Ok((declaration, Box::new(ConstantProcessor { output, value: self.0 })))
+//! #     }
+//! # }
+//! # impl Processor<f32> for ConstantProcessor {
+//! #     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//! #         io.audio_output(self.output).plane_mut(0).fill(self.value);
+//! #     }
+//! # }
 //!
-//! /// A note on at the start of every block.
-//! struct Notes;
+//! /// Gives its input out 4 samples late, and says so.
+//! struct Late;
+//! struct LateProcessor {
+//!     input: AudioInput,
+//!     output: AudioOutput,
+//!     waiting: [f32; 4],
+//!     next: usize,
+//! }
 //!
-//! impl Node<f32> for Notes {
+//! impl Node<f32> for Late {
 //!     fn prepare(
 //!         &mut self,
 //!         _: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
-//!         let out = declaration.event_output(FixedRate::new(1).unwrap());
-//!         Ok((declaration, Box::new(NotesProcessor(out))))
+//!         let input = declaration.audio_input(ChannelMap::MONO);
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         declaration.set_latency(Latency::new(Samples::new(4)).unwrap());
+//!         let processor = LateProcessor { input, output, waiting: [0.0; 4], next: 0 };
+//!         Ok((declaration, Box::new(processor)))
 //!     }
 //! }
-//!
-//! struct NotesProcessor(EventOutput);
-//!
-//! impl Processor<f32> for NotesProcessor {
+//! // `process` swaps each input sample with the one that came in 4 samples before.
+//! impl Processor<f32> for LateProcessor {
 //!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//!         let note_on = Ump::masked([0x2090_3c64, 0, 0, 0]);
-//!         let _ = io.event_output(self.0).push_at(Samples::ZERO, note_on);
-//!     }
-//! }
-//!
-//! /// A click on every frame an event arrives at.
-//! struct Clicks;
-//!
-//! impl Node<f32> for Clicks {
-//!     fn prepare(
-//!         &mut self,
-//!         _: &mut PrepareContext<'_>,
-//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
-//!         let mut declaration = Declaration::new();
-//!         let input = declaration.event_input();
-//!         let out = declaration.audio_output(ChannelMap::MONO);
-//!         Ok((declaration, Box::new(ClicksProcessor(input, out))))
-//!     }
-//! }
-//!
-//! struct ClicksProcessor(EventInput, tutti_graph::AudioOutput);
-//!
-//! impl Processor<f32> for ClicksProcessor {
-//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//!         let mut frames = [false; 64];
-//!         for event in io.event_input(self.0).iter() {
-//!             frames[event.offset.get()] = true;
-//!         }
-//!         let mut out = io.audio_output(self.1);
-//!         for (sample, &click) in out.plane_mut(0).iter_mut().zip(&frames) {
-//!             *sample = if click { 1.0 } else { 0.0 };
+//!         let (inputs, mut outputs) = io.audio();
+//!         let input = inputs.get(self.input);
+//!         let mut output = outputs.get_mut(self.output);
+//!         for (out, &sample) in output.plane_mut(0).iter_mut().zip(input.plane(0)) {
+//!             *out = core::mem::replace(&mut self.waiting[self.next], sample);
+//!             self.next = (self.next + 1) % 4;
 //!         }
 //!     }
 //! }
 //!
-//! let parts = Graph::<f32>::builder()
-//!     .max_block(MaxBlock::new(Samples::new(64)).unwrap())
-//!     .workers(0)
-//!     .build()?;
-//! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-//! let notes = graph.add(NodeKey::new(1), Notes).map_err(|error| error.to_string())?;
-//! let clicks = graph.add(NodeKey::new(2), Clicks).map_err(|error| error.to_string())?;
-//! let [notes_out] = notes.event_outputs().indices()?;
-//! let [clicks_in] = clicks.event_inputs().indices()?;
-//! let [clicks_out] = clicks.audio_outputs().indices()?;
+//! # let parts = Graph::<f32>::builder().workers(0).build()?;
+//! # let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+//! let (source, late) = (NodeKey::new(1), NodeKey::new(2));
+//! let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
+//! let late_ports = graph.add(late, Late)?;
+//! let [late_in] = late_ports.audio_inputs().indices()?;
+//! let [late_out] = late_ports.audio_outputs().indices()?;
 //! let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
-//! graph.connect(Wire::event(
-//!     Port::new(NodeKey::new(1), notes_out),
-//!     Port::new(NodeKey::new(2), clicks_in),
-//! ))?;
-//! graph.connect(Wire::audio(Port::new(NodeKey::new(2), clicks_out), speaker))?;
+//! graph.connect(Wire::audio(Port::new(source, source_out), Port::new(late, late_in)))?;
+//! graph.connect(Wire::audio(Port::new(late, late_out), speaker))?;
+//! graph.connect(Wire::audio(Port::new(source, source_out), speaker))?;
 //! graph.commit()?;
 //!
 //! let mut heard = Vec::new();
-//! renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
-//! assert_eq!(heard[0], 1.0);
-//! assert!(heard[1..].iter().all(|&sample| sample == 0.0));
+//! renderer.render(Samples::new(16), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+//! // The direct path waits too: nothing for 4 samples, then both at once.
+//! assert_eq!(heard[..4], [0.0; 4]);
+//! assert_eq!(heard[4..], [2.0; 12]);
+//! assert_eq!(graph.output_latency().get(), Samples::new(4));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Time, tempo and transport
+//!
+//! The graph has no *transport* (play, stop, position, tempo or loop). It counts frames only (a
+//! *frame* is one sample on every channel).
+//!
+//! A node that follows your transport reads it at [`Io::output_frame`], the frame at which its
+//! block is heard. [`Io::output_follows_on`] tells it when that frame has jumped.
+//!
+//! # What do you want to do?
+//!
+//! - **Write a node.** Implement [`Node`] and [`Processor`]. The ports and latency go in a
+//!   [`Declaration`], and the audio thread reads and writes through an [`Io`].
+//! - **Change the graph.** [`add`](Graph::add), [`add_output`](Graph::add_output),
+//!   [`connect`](Graph::connect), [`disconnect`](Graph::disconnect) and
+//!   [`remove`](Graph::remove), then [`commit`](Graph::commit).
+//! - **Send MIDI between nodes.** Wires also carry *events*; see
+//!   the example of [sending events](Graph::connect).
+//! - **Change a node's table or file while it plays.** See
+//!   the example of [reading a shared table](Graph::reclaim).
+//! - **Set the sample rate, block size or threads.** Use [`GraphBuilder`].
+//!
+//! # Events
+//!
+//! An *event* is a MIDI 2.0 packet ([`Ump`]) at a sample position in a block ([`Timed`]). Each
+//! event output states a *rate*: the most events it gives in any stretch of
+//! [`max_block`](RenderConfig::max_block) samples.
+//!
+//! A [`FixedRate`] is a number of its own. A [`RelativeRate`] follows the node's event inputs, for
+//! a node that passes events on. The graph sizes its buffers from the rates, and refuses and
+//! counts a push past one ([`NodeMetrics::refused_events`]).
+//!
 //! # Threads
 //!
-//! [`Graph`] and [`LogDrain`] are `Send + Sync` and stay on control threads; [`Renderer`] is `Send`
-//! and goes to the thread that renders. None of the graph's methods waits for the audio thread: a
-//! commit made while the last one is not adopted yet is refused ([`CommitError::InFlight`]) and its
-//! edits wait for the next. The renderer shares each block with the workers the builder started,
-//! and a render is the same, sample for sample, on any number of them. Drop the renderer before the
-//! graph: the graph joins its workers, and a worker returns once the renderer is dropped.
+//! [`Graph`] and [`LogDrain`] are `Send` and `Sync` and stay on ordinary threads. The
+//! [`Renderer`] is `Send` and goes to the audio thread. No method of the graph waits for it.
+//!
+//! The renderer shares each block with worker threads, which the builder starts. The output is the
+//! same, sample for sample, with any number of them.
 //!
 //! # Memory
 //!
-//! Every value, delay line and buffer of a plan lives in one memory the graph owns, which grows as a
-//! `Vec` does, under an optional limit ([`GraphBuilder::memory_limit`]); a commit whose plan does not
-//! fit is refused by name and the running plan stays. The renderer never frees: it gives back what
-//! it replaced, and [`Graph::reclaim`] frees it, with the old values of the `arc_lend` cells the
-//! nodes read through ([`PrepareContext::reader`]).
+//! The renderer never allocates or frees. What it has finished with comes back to the graph, and
+//! [`Graph::reclaim`] frees it.
+//!
+//! The graph's memory grows as it needs, as a `Vec` does. You can cap it with
+//! [`GraphBuilder::memory_limit`].
+//!
+//! # Crate features
+//!
+//! None. The crate needs the standard library and native 64-bit atomics.
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_has_atomic = "64"))]
@@ -311,12 +378,12 @@ pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
 pub use tutti_units::{Frame, Latency, SampleRate, Samples, Seconds};
 
-/// The ends a wire joins and the lists of a node's ports.
+/// The two ends of a wire, and the lists of a node's ports.
 ///
-/// A node's ports are the concrete kinds at the crate root ([`AudioInput`], [`AudioOutput`],
-/// [`AudioInPlace`], [`EventInput`], [`EventOutput`], [`EventInPlace`]). A wire runs from a source end to a
-/// sink end: an output or the output side of an in-place port, to an input or the input side of an
-/// in-place port.
+/// A wire starts at a *source* and ends at a *sink*. A source is an output, and a sink is an
+/// input. An *in-place* port, one buffer that is both input and output, can be either.
+///
+/// The ports themselves are at the crate root, such as [`AudioInput`] and [`EventOutput`].
 pub mod port {
     pub use tutti_graph_node::{
         AudioSink, AudioSource, EventSink, EventSource, MAX_PORTS_PER_KIND, PortIndex, PortKind,
@@ -324,26 +391,27 @@ pub mod port {
     };
 }
 
-/// The graph as data: what [`Graph::topology`] returns, and the timing and
-/// rates it computes.
+/// The graph as data, which [`Graph::topology`] returns.
+///
+/// A [`Topology`](topology::Topology) holds the nodes and wires, and computes when each input
+/// arrives and how many events each port carries.
 pub mod topology {
     pub use tutti_graph_spec::{
         DrainingWire, EventRates, GenerationRange, Lifetimes, Site, Timing, Topology,
     };
 }
 
-/// The records nodes log, which a [`LogDrain`] hands to the app.
+/// The records that nodes log, which a [`LogDrain`] hands you.
 pub mod log {
     pub use tutti_rt_log::{Level, LevelFilter, Lost, Record, Value};
 }
 
-/// The pool of worker threads, for an app that starts the workers itself
-/// ([`GraphBuilder::spawn_handler`]).
+/// Types for starting the worker threads yourself, with [`GraphBuilder::spawn_handler`].
 pub mod pool {
     pub use tutti_graph_pool::{ThreadBuilder, ThreadPoolBuildError};
 }
 
-// The graph is a resource a control thread owns and others read, as an ECS world holds one.
+// A control thread owns the graph and others may read it, so it is `Send + Sync`.
 const _: () = {
     const fn send_sync<T: Send + Sync>() {}
     send_sync::<Graph<f32>>();
