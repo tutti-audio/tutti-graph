@@ -178,6 +178,24 @@ impl<T: Zeroable + Copy> Buffer<T> {
     /// Returns the allocation, to free it or to use it for values of another type.
     ///
     /// The next buffer made from it is zeroed first.
+    ///
+    /// # Examples
+    ///
+    /// The same eight bytes, first as two `i32`s and then as eight `u8`s:
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let allocation = arena.allocate(Layout::array::<i32>(2)?)?;
+    /// let mut numbers = allocation.into_buffer::<i32>(2)?;
+    /// numbers.as_mut_slice().fill(-1);
+    ///
+    /// let bytes = numbers.into_allocation().into_buffer::<u8>(8)?;
+    /// assert_eq!(bytes.as_slice(), [0; 8]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn into_allocation(self) -> Allocation {
         self.allocation
     }

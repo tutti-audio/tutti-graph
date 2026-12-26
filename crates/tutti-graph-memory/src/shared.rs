@@ -283,6 +283,24 @@ impl<T: Zeroable + Copy> SharedBuffer<T> {
     }
 
     /// Turns it back into a [`Buffer`] with one owner.
+    ///
+    /// The values stay as they are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::alloc::Layout;
+    /// use tutti_graph_memory::Arena;
+    ///
+    /// let mut arena = Arena::with_capacity(1024)?;
+    /// let allocation = arena.allocate(Layout::array::<u8>(4)?)?;
+    /// let shared = allocation.into_buffer::<u8>(4)?.into_shared([2]);
+    /// shared.borrow_mut(&shared.region(2..4)).fill(7);
+    ///
+    /// let buffer = shared.into_buffer();
+    /// assert_eq!(buffer.as_slice(), [0, 0, 7, 7]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn into_buffer(self) -> Buffer<T> {
         self.buffer
     }
