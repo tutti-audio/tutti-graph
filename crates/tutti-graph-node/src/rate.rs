@@ -28,6 +28,7 @@ use tutti_units::Unit;
 /// use tutti_graph_node::Rate;
 ///
 /// assert_eq!(Rate::new(3).saturating_add(Rate::new(4)), Rate::new(7));
+/// assert_eq!(Rate::new(7).get(), 7);
 /// assert!(Rate::SATURATED.saturating_add(Rate::new(1)).is_saturated());
 /// ```
 ///
@@ -49,12 +50,16 @@ impl Rate {
     }
 
     /// Returns the number of events.
+    ///
+    /// See [`Rate`] for an example.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 
     /// Returns whether the arithmetic stopped at [`Rate::SATURATED`].
+    ///
+    /// See [`Rate`] for an example.
     #[must_use]
     pub const fn is_saturated(self) -> bool {
         self.0 == u64::MAX

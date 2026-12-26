@@ -272,6 +272,7 @@ pub struct Declaration {
 /// let mut declaration = Declaration::new();
 /// let signal = declaration.audio_input(ChannelMap::STEREO);
 /// let cutoff = declaration.labelled_audio_input(ChannelMap::MONO, CUTOFF);
+/// assert_eq!(CUTOFF.get(), 1);
 /// assert_eq!(declaration.find_audio_input(CUTOFF), Some(cutoff));
 /// assert_eq!(declaration.audio_input_label(cutoff), Some(CUTOFF));
 /// assert_eq!(declaration.audio_input_label(signal), None);
@@ -287,6 +288,8 @@ impl PortLabel {
     }
 
     /// Returns the number.
+    ///
+    /// See [`PortLabel`] for an example.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0

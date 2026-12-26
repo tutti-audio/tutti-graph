@@ -85,6 +85,8 @@ impl Alignment {
     }
 
     /// Returns the alignment in frames.
+    ///
+    /// See [`Alignment`] for an example.
     #[must_use]
     pub const fn get(self) -> Samples {
         self.0
@@ -117,6 +119,8 @@ impl Arrival {
     }
 
     /// Returns the arrival in frames.
+    ///
+    /// See [`Arrival`] for an example.
     #[must_use]
     pub const fn get(self) -> Samples {
         self.0
@@ -144,6 +148,7 @@ impl Arrival {
 ///     Alignment::new(Samples::new(256)),
 ///     Arrival::new(Samples::new(192)),
 /// );
+/// assert_eq!(output.block_start(), Frame::new(1_000));
 /// assert_eq!(output.frame(), Frame::new(1_064));
 /// ```
 ///
@@ -209,6 +214,8 @@ impl OutputFrame {
     }
 
     /// Returns the frame the block starts at.
+    ///
+    /// See [`OutputFrame`] for an example.
     #[must_use]
     pub const fn block_start(self) -> Frame {
         self.block_start
