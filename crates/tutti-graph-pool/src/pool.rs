@@ -422,7 +422,10 @@ impl ThreadPool {
     /// calling thread works too, so with no worker it runs every task itself.
     ///
     /// The call allocates, frees and locks nothing. It never waits for a worker that has not
-    /// joined. It does wait, spinning, for tasks already running on other threads.
+    /// joined. It does wait, spinning, for tasks already running on other threads, so it takes as
+    /// long as the slowest of them. That is short only while the workers run at a priority no
+    /// lower than the caller's. Apart from that waiting, its work is bounded by the number of
+    /// tasks and edges.
     ///
     /// # Panics
     ///

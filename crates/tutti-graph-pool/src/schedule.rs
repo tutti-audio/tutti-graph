@@ -108,6 +108,8 @@ pub enum ScheduleError {
 /// Edges are taken as given: one given twice counts twice. Two schedules are equal when their
 /// tasks, edges and priorities are.
 ///
+/// A clone has counters of its own, so it can be run while the original is.
+///
 /// # Examples
 ///
 /// Two tasks that run first, and a third that waits for both:
