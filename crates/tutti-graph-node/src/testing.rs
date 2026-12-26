@@ -1,33 +1,20 @@
-//! A rig that runs a node the way the renderer does, for the tests of a node and of the crates above.
+//! Run one node without a graph, to test it.
 //!
-//! [`NodeRig`] owns the buffers of one node's ports. Each [`run`](NodeRig::run) fills every audio output with
-//! NaN, empties every event output, builds the node's [`PortViews`] and [`Io`] and calls `process` under
-//! a [`Fuse`]; a panic silences the outputs and counts one fault, and the node
-//! is skipped from then on. It is built on the public API of this crate only.
+//! [`NodeRig`] holds a node's buffers. Fill the inputs, call [`run`](NodeRig::run) and read the
+//! outputs. It calls the node the way a graph does. It needs the `testing` feature.
 //!
-//! A test marks an audio input or an in-place port silent for the next call
-//! ([`silence_audio_input`](NodeRig::silence_audio_input), [`silence_audio_in_place`](NodeRig::silence_audio_in_place)):
-//! the rig zeroes its buffer and the node reads it as silent through [`Io`]. With
-//! [`honour_idle`](NodeRig::honour_idle) on, a call is skipped as the renderer skips a call: the node
-//! reported idle in its last call, every audio input and in-place port is marked silent, no event
-//! arrives and the node's [`wakes`](Processor::wakes) answers `false`. A skipped node gets no call to
-//! `process`, leaves its outputs silent and is reported by [`is_skipped`](NodeRig::is_skipped). With it
-//! off the node is called every block.
+//! # Examples
 //!
-//! The NaN fill is the oracle of the rule that a node writes every sample of every audio output:
-//! with finite inputs, [`has_finite_outputs`](NodeRig::has_finite_outputs) is false after a call that skipped one.
-//! An output the node marked silent with [`Io::silence_audio_output`] counts as written, as in the
-//! renderer, where a reader of a silent value reads zeros: the rig zeroes it after the call. R79's
-//! rule holds for every output not marked.
+//! A node that writes ones:
 //!
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
 //! use tutti_graph_node::testing::NodeRig;
-//! use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderConfig, RenderMode};
-//! use tutti_buffers::MaxBlock;
-//! use tutti_units::{Frame, Latency, SampleRate, Samples};
+//! use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderConfig};
+//! use tutti_units::{Frame, Real, Samples};
 //!
 //! struct Ones;
+//!
 //! impl<F: Float> Processor<F> for Ones {
 //!     fn process(&mut self, io: &mut Io<'_, '_, F>) {
 //!         let (_, mut outputs) = io.audio();
@@ -37,18 +24,29 @@
 //!     }
 //! }
 //!
-//! let config = RenderConfig::new(
-//!     SampleRate::HZ_48000,
-//!     MaxBlock::new(Samples::new(64)).unwrap(),
-//!     RenderMode::Realtime,
-//! );
 //! let mut declaration = Declaration::new();
 //! let out = declaration.audio_output(ChannelMap::MONO);
-//! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), config)?;
-//! rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::new(Samples::ZERO), Arrival::new(Samples::ZERO)))?;
-//! assert_eq!(rig.audio_output(out).plane(0), &[1.0; 8]);
+//! let mut rig = NodeRig::<f32>::new(declaration, Box::new(Ones), RenderConfig::default())?;
+//! let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+//! rig.run(Samples::new(8), start)?;
+//! assert_eq!(rig.audio_output(out).plane(0), [1.0; 8]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Catching an output that was not written
+//!
+//! Before each call every audio output is filled with NaN. A node that skips a sample leaves it
+//! there, and [`has_finite_outputs`](NodeRig::has_finite_outputs) returns `false`. An output
+//! marked with [`Io::silence_audio_output`] counts as written, and reads as zeros.
+//!
+//! # Silence, skipping and panics
+//!
+//! Mark an input silent for the next call with
+//! [`silence_audio_input`](NodeRig::silence_audio_input). With
+//! [`honour_idle`](NodeRig::honour_idle) on, the rig skips a resting node as a graph does.
+//!
+//! A panic in the node is caught, as in a graph. Its outputs are silent from then on, and
+//! [`panic_message`](NodeRig::panic_message) returns the text.
 
 use crate::MAX_PORTS_PER_KIND;
 use crate::{
@@ -64,26 +62,31 @@ use tutti_rt_panic::{Fuse, Fused, Payload};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-/// Prepares `node` for `config` outside a graph, and returns what [`Node::prepare`] returns: for a
-/// test that reads a node's [`Declaration`] or its refusal. A test that runs the processor takes a
-/// [`NodeRig`].
+/// Calls [`Node::prepare`] outside a graph and returns what it returns.
 ///
-/// The cells the node names go to a collector that is dropped before this returns, so none is
-/// reclaimed: an old value of one is freed by the cell's next publish. The declaration is not
-/// checked ([`Declaration::check`]); [`NodeRig::prepare`] checks it.
+/// Use it to test a node's declaration, or that it refuses to be built. To run the processor, use
+/// a [`NodeRig`].
+///
+/// The declaration is not checked here ([`Declaration::check`]); [`NodeRig::prepare`] checks it.
+/// Data the node reads through [`PrepareContext::reader`] is not reclaimed: an old version is
+/// freed when the data is next replaced.
 ///
 /// # Errors
 ///
-/// The node's [`PrepareError`].
+/// Returns the node's [`PrepareError`].
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_graph_node::testing::prepare_alone;
 /// use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig};
 ///
 /// struct Idle;
+///
 /// impl Processor<f32> for Idle {
 ///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
 /// }
+///
 /// impl Node<f32> for Idle {
 ///     fn prepare(
 ///         &mut self,
@@ -105,8 +108,10 @@ pub fn prepare_alone<F: Float>(
     node.prepare(&mut PrepareContext::new(config, &mut collector))
 }
 
-/// The events of one event port of a [`NodeRig`]: slots of a fixed count and the number of events
-/// stored in them, as the renderer keeps an event value.
+/// The events of one event port of a [`NodeRig`]: a fixed number of places and how many are used.
+///
+/// [`NodeRig::event_input_mut`] gives one to fill. See the gate on the
+/// [crate page](crate#events) for an example.
 #[derive(Clone, Debug)]
 pub struct EventSlots {
     slots: Box<[Timed<Ump>]>,
@@ -114,7 +119,15 @@ pub struct EventSlots {
 }
 
 impl EventSlots {
-    /// Room for `capacity` events, none stored.
+    /// Creates room for `capacity` events, with none stored.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::testing::EventSlots;
+    ///
+    /// assert!(EventSlots::with_capacity(4).is_empty());
+    /// ```
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -130,13 +143,13 @@ impl EventSlots {
         }
     }
 
-    /// The number of events stored.
+    /// Returns the number of events stored.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether no event is stored.
+    /// Returns whether no event is stored.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -147,21 +160,32 @@ impl EventSlots {
         self.len = 0;
     }
 
-    /// The events stored, in a block of `frames` frames.
+    /// Returns the events stored, for a block of `frames` frames.
     ///
     /// # Panics
     ///
-    /// If an event is at or past `frames`.
+    /// Panics if an event is at or past `frames`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::testing::EventSlots;
+    /// use tutti_units::Samples;
+    ///
+    /// assert_eq!(EventSlots::with_capacity(4).events(Samples::new(64)).len(), 0);
+    /// ```
     #[must_use]
     pub fn events(&self, frames: Samples) -> Events<'_, Ump> {
         Events::new(self.stored(), frames).expect("the events are inside the block")
     }
 
-    /// The events stored, to add to in a block of `frames` frames.
+    /// Returns the events to add to, for a block of `frames` frames.
     ///
     /// # Panics
     ///
-    /// If an event is at or past `frames`.
+    /// Panics if a stored event is at or past `frames`.
+    ///
+    /// See the gate on the [crate page](crate#events) for an example.
     pub fn events_mut(&mut self, frames: Samples) -> EventsMut<'_, Ump> {
         EventsMut::new(&mut self.slots, &mut self.len, frames)
             .expect("the events are inside the block")
@@ -185,7 +209,9 @@ struct EventOut {
     state: EventPortState,
 }
 
-/// One node and the buffers of its ports, run block by block as the renderer runs it.
+/// One node and the buffers of its ports, run one block at a time.
+///
+/// See the [module page](self) for an example.
 pub struct NodeRig<F: Float> {
     declaration: Declaration,
     config: RenderConfig,
@@ -221,13 +247,14 @@ impl<F: Float> std::fmt::Debug for NodeRig<F> {
     }
 }
 
-/// The slots of an event buffer of rate `rate`. A rate too large for memory cannot be allocated, so it
-/// is cut to what `usize` counts; the allocation then fails as any too-large one does.
+/// The slots of an event buffer of rate `rate`. A rate too large for memory cannot be allocated, so
+/// it is cut to what `usize` counts; the allocation then fails as any too-large one does.
 fn slot_count(rate: Rate) -> usize {
     usize::try_from(rate.get()).unwrap_or(usize::MAX)
 }
 
-/// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds no frame.
+/// A buffer of `channels` channels and `frames` frames of silence; a buffer with no channel holds
+/// no frame.
 fn silent_buffer<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf<F> {
     if channels == ChannelCount::EMPTY {
         PlanesBuf::new(channels)
@@ -237,20 +264,22 @@ fn silent_buffer<F: Float>(channels: ChannelCount, frames: Samples) -> PlanesBuf
 }
 
 impl<F: Float> NodeRig<F> {
-    /// A rig over `processor`, with a buffer for each port of `declaration`, each as long as
-    /// `config`'s largest block. Input audio starts as silence and event inputs start empty.
+    /// Creates a rig over a processor, with a buffer for each port of `declaration`.
     ///
-    /// An event input and the input side of an in-place event port hold one event per frame of the
-    /// largest block, and an event output holds its rate with every input at that rate.
+    /// Each buffer is as long as the largest block. Input audio starts silent and event inputs
+    /// start empty. An event input holds one event per frame of the largest block. An event output
+    /// holds its rate with every input at that rate.
     ///
     /// # Errors
     ///
-    /// [`DeclarationError`] when `declaration` fails [`Declaration::check`]; no buffer is built
-    /// and `processor` is dropped unrun.
+    /// Returns [`DeclarationError`] if the declaration fails [`Declaration::check`]. The processor
+    /// is then dropped without being run.
     ///
     /// # Panics
     ///
-    /// If an event port's rate is more than memory gives.
+    /// Panics if an event port's rate needs more memory than there is.
+    ///
+    /// See the [module page](self) for an example.
     pub fn new(
         declaration: Declaration,
         processor: Box<dyn Processor<F>>,
@@ -334,113 +363,158 @@ impl<F: Float> NodeRig<F> {
         })
     }
 
-    /// A rig over what `node` prepares for `config`. The rig reclaims no cell the node names: an
-    /// old value of one is freed by the cell's next publish.
+    /// Calls [`Node::prepare`] and creates a rig over the result.
+    ///
+    /// See the [crate page](crate#testing-it) for an example.
     ///
     /// # Errors
     ///
-    /// The node's [`PrepareError`], which is [`PrepareError::Declaration`] when its declaration
+    /// Returns the node's [`PrepareError`], or [`PrepareError::Declaration`] if its declaration
     /// fails [`Declaration::check`].
     pub fn prepare(node: &mut impl Node<F>, config: RenderConfig) -> Result<Self, PrepareError> {
         let (declaration, processor) = prepare_alone(node, &config)?;
         Ok(Self::new(declaration, processor, config)?)
     }
 
-    /// The node's declaration.
+    /// Returns the node's declaration.
     #[must_use]
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
     }
 
-    /// The config the node was prepared with.
+    /// Returns the configuration the node was prepared with.
     #[must_use]
     pub fn config(&self) -> &RenderConfig {
         &self.config
     }
 
-    /// The whole buffer of audio input `port`, to fill before a [`run`](Self::run).
+    /// Returns the whole buffer of an audio input, to fill before [`run`](Self::run).
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See the [crate page](crate#testing-it) for an example.
     pub fn audio_input_mut(&mut self, port: AudioInput) -> PlanesMut<'_, F> {
         self.audio_inputs[port.position()].buffer.as_planes_mut()
     }
 
-    /// Marks audio input `port` silent for the next [`run`](Self::run) call, which zeroes its buffer: the
-    /// node reads zeros and [`Io::audio_input_is_silent`] is true, as for a silent value in the
-    /// renderer. The mark ends with that call.
+    /// Marks an audio input silent for the next call.
+    ///
+    /// Its buffer is zeroed, and the node sees [`Io::audio_input_is_silent`] as `true`. The mark
+    /// lasts one call.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See the [crate page](crate#latency-and-sound-that-outlasts-the-input) for an example.
     pub fn silence_audio_input(&mut self, port: AudioInput) {
         self.audio_inputs[port.position()].silent_next = true;
     }
 
-    /// Marks in-place audio port `port` silent for the next [`run`](Self::run) call, which zeroes its
-    /// buffer: [`Io::audio_in_place_is_silent`] is true and the node finds zeros in it. The mark ends
-    /// with that call.
+    /// Marks an in-place audio port silent for the next call.
+    ///
+    /// Its buffer is zeroed, and the node sees [`Io::audio_in_place_is_silent`] as `true`. The mark
+    /// lasts one call.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelMap;
+    /// # use tutti_graph_node::testing::NodeRig;
+    /// # use tutti_graph_node::{Declaration, Io, Processor, RenderConfig};
+    /// # struct Nothing;
+    /// # impl Processor<f32> for Nothing { fn process(&mut self, _: &mut Io<'_, '_, f32>) {} }
+    /// let mut declaration = Declaration::new();
+    /// let port = declaration.audio_in_place(ChannelMap::MONO);
+    /// let mut rig = NodeRig::new(declaration, Box::new(Nothing), RenderConfig::default())?;
+    /// rig.silence_audio_in_place(port);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn silence_audio_in_place(&mut self, port: AudioInPlace) {
         self.audio_in_place[port.position()].silent_next = true;
     }
 
-    /// Whether [`run`](Self::run) skips the node as the renderer does, when the node's last call
-    /// reported idle, every audio input and in-place port is marked silent, no event input or
-    /// in-place event port holds an event and the node's [`wakes`](Processor::wakes), asked only
-    /// then, answers `false`. Off when the rig is made: the node is called every block and never
-    /// asked.
+    /// Sets whether [`run`](Self::run) skips a resting node, as a graph does.
+    ///
+    /// A node is skipped when its last call reported idle, every audio input is marked silent, no
+    /// event is waiting and [`wakes`](Processor::wakes) returns `false`. It is off when the rig is
+    /// made: the node is then called every time.
+    ///
+    /// See the [crate page](crate#latency-and-sound-that-outlasts-the-input) for an example.
     pub const fn honour_idle(&mut self, honour: bool) {
         self.honour_idle = honour;
     }
 
-    /// Whether the last [`run`](Self::run) skipped the node: it was not called, its outputs and
-    /// in-place ports are silent, its event ports are empty and [`audio_output_is_silent`](Self::audio_output_is_silent)
-    /// is true for every output.
+    /// Returns whether the last [`run`](Self::run) skipped the node.
+    ///
+    /// A skipped node was not called, and its outputs read their rest values.
     #[must_use]
     pub const fn is_skipped(&self) -> bool {
         self.skipped
     }
 
-    /// The events at event input `port`, to fill before a [`run`](Self::run) through
-    /// [`EventSlots::events_mut`].
+    /// Returns the events of an event input, to fill before [`run`](Self::run).
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See the gate on the [crate page](crate#events) for an example.
     pub fn event_input_mut(&mut self, port: EventInput) -> &mut EventSlots {
         &mut self.event_inputs[port.position()]
     }
 
-    /// The whole buffer of in-place audio port `port`: fill it before a [`run`](Self::run), and read
-    /// what the call left in it after.
+    /// Returns the whole buffer of an in-place audio port.
+    ///
+    /// Fill it before [`run`](Self::run), and read what the node left in it after.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`Declaration::audio_in_place`] for an example.
     pub fn audio_in_place(&mut self, port: AudioInPlace) -> PlanesMut<'_, F> {
         self.audio_in_place[port.position()].buffer.as_planes_mut()
     }
 
-    /// The events of in-place event port `port`: fill them before a [`run`](Self::run), and read
-    /// what the call left after.
+    /// Returns the events of an in-place event port.
+    ///
+    /// Fill them before [`run`](Self::run), and read what the node left after.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_graph_node::testing::NodeRig;
+    /// # use tutti_graph_node::{Declaration, FixedRate, Io, Processor, RenderConfig};
+    /// # struct Nothing;
+    /// # impl Processor<f32> for Nothing { fn process(&mut self, _: &mut Io<'_, '_, f32>) {} }
+    /// let mut declaration = Declaration::new();
+    /// let port = declaration.event_in_place(FixedRate::ZERO);
+    /// let mut rig = NodeRig::new(declaration, Box::new(Nothing), RenderConfig::default())?;
+    /// assert!(rig.event_in_place(port).is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn event_in_place(&mut self, port: EventInPlace) -> &mut EventSlots {
         &mut self.event_in_place[port.position()].events
     }
 
-    /// Audio output `port` over the frames of the last block, as the call left it.
+    /// Returns an audio output as the last call left it, over that block's frames.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See the [crate page](crate#testing-it) for an example.
     #[must_use]
     pub fn audio_output(&self, port: AudioOutput) -> Planes<'_, F> {
         let buffer = self.audio_outputs[port.position()].as_planes();
@@ -450,33 +524,59 @@ impl<F: Float> NodeRig<F> {
         buffer.slice(..self.last_block_frames.get())
     }
 
-    /// The events at event output `port`, as the last call left them.
+    /// Returns the events the last call sent to an event output.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`Processor::end`] for an example.
     #[must_use]
     pub fn event_output(&self, port: EventOutput) -> &EventSlots {
         &self.event_outputs[port.position()].events
     }
 
-    /// Whether the last call marked audio output `port` silent.
+    /// Returns whether the last call marked an audio output silent.
     ///
     /// # Panics
     ///
-    /// If `port` is not a port of this rig's declaration, or no call has run.
+    /// Panics if the node has no such port, or nothing has been run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelMap;
+    /// # use tutti_graph_node::testing::NodeRig;
+    /// # use tutti_graph_node::{Alignment, Arrival, AudioOutput, Declaration, Io, OutputFrame, Processor, RenderConfig};
+    /// # use tutti_units::{Frame, Samples};
+    /// struct Mute(AudioOutput);
+    ///
+    /// impl Processor<f32> for Mute {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         io.silence_audio_output(self.0);
+    ///     }
+    /// }
+    ///
+    /// # let mut declaration = Declaration::new();
+    /// # let out = declaration.audio_output(ChannelMap::MONO);
+    /// let mut rig = NodeRig::new(declaration, Box::new(Mute(out)), RenderConfig::default())?;
+    /// let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+    /// rig.run(Samples::new(8), start)?;
+    /// assert!(rig.audio_output_is_silent(out));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn audio_output_is_silent(&self, port: AudioOutput) -> bool {
         self.marked_silent[port.position()]
     }
 
-    /// Whether the last call reported idle.
+    /// Returns whether the last call reported idle.
     #[must_use]
     pub const fn has_reported_idle(&self) -> bool {
         self.idle
     }
 
-    /// The events every event port of the node refused past its rate since the rig was made.
+    /// Returns how many events all the node's ports have refused past their rates.
     #[must_use]
     pub fn refused_events(&self) -> u64 {
         self.event_outputs
@@ -486,47 +586,36 @@ impl<F: Float> NodeRig<F> {
             .sum()
     }
 
-    /// Calls the node once for a block of `frames` frames output as `output` says.
+    /// Calls the node once, for a block of `frames` frames placed in time by `output`.
     ///
-    /// The calls of this rig are taken as those of consecutive blocks, so
-    /// [`Io::output_follows_on`] reads as the renderer gives it: `true` when `output` starts where
-    /// the last call's output frames ended, `false` on the first call and after a skip. What
-    /// [`OutputFrame::following`] set on `output` is replaced.
+    /// The calls of one rig count as consecutive blocks. So [`Io::output_follows_on`] is `true`
+    /// when `output` starts where the last call ended, and `false` on the first call and after a
+    /// skip. Whatever [`OutputFrame::following`] set on `output` is replaced.
     ///
-    /// Before the call every audio output holds NaN and every event output is empty. A panic in the
-    /// node blows the fuse, silences every output of this call and counts one fault; a node that is
-    /// already fused is not called and its outputs are silent.
+    /// Before the call every audio output holds NaN and every event output is empty. A panic
+    /// silences every output, and the node is not called again.
     ///
     /// # Errors
     ///
-    /// [`RunError::BlockTooLong`] when `frames` is longer than the config's largest block, and
-    /// [`RunError::Io`] with the [`IoError`] of [`Io::new`], such as [`IoError::EmptyBlock`] when
-    /// `frames` is zero. A refused call changes nothing: the outputs, the events and the last block's
-    /// length are as the call before left them.
+    /// Returns [`RunError::BlockTooLong`] if `frames` is longer than the largest block, and
+    /// [`RunError::Io`] if [`Io::new`] refuses, as for zero frames. A refused call changes nothing.
     ///
-    /// # Panics
-    ///
-    /// Never: a declaration holds at most [`MAX_PORTS_PER_KIND`] ports
-    /// of a kind, which is what the view table holds.
+    /// See the [crate page](crate#testing-it) for an example.
     pub fn run(&mut self, frames: Samples, output: OutputFrame) -> Result<(), RunError> {
         self.call(frames, output, false)
     }
 
-    /// Makes the node's [final call](Processor::end) for a block of `frames` frames output as
-    /// `output` says, as the renderer makes it: the node is called although it reported idle, and
-    /// each event port takes the releases of
-    /// [`Declaration::set_final_call`](crate::Declaration::set_final_call) on top of its rate.
+    /// Makes the node's [final call](Processor::end), for a block of `frames` frames.
     ///
-    /// The renderer makes it only for a node that asked for it; the rig makes it for any node, with
-    /// no releases for one that did not.
+    /// The node is called although it reported idle. Each event port takes the extra events of
+    /// [`Declaration::set_final_call`]. A graph makes this call only for a node that asked; the rig
+    /// makes it for any node.
     ///
     /// # Errors
     ///
     /// As [`run`](Self::run).
     ///
-    /// # Panics
-    ///
-    /// As [`run`](Self::run).
+    /// See [`Processor::end`] for an example.
     pub fn end(&mut self, frames: Samples, output: OutputFrame) -> Result<(), RunError> {
         let releases = self.declaration.final_call().unwrap_or(FixedRate::ZERO);
         self.set_releases(releases);
@@ -745,10 +834,27 @@ impl<F: Float> NodeRig<F> {
         silent
     }
 
-    /// Whether every sample of every audio output over the last block is finite.
+    /// Returns whether every sample of every audio output in the last block is finite.
     ///
-    /// After a call with finite inputs it is the check that the node wrote every sample, because the
-    /// outputs were NaN on entry.
+    /// After a call with finite inputs, it checks that the node wrote every sample.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_buffers::ChannelMap;
+    /// # use tutti_graph_node::testing::NodeRig;
+    /// # use tutti_graph_node::{Alignment, Arrival, Declaration, Io, OutputFrame, Processor, RenderConfig};
+    /// # use tutti_units::{Frame, Samples};
+    /// # struct Forgets;
+    /// # impl Processor<f32> for Forgets { fn process(&mut self, _: &mut Io<'_, '_, f32>) {} }
+    /// # let mut declaration = Declaration::new();
+    /// # declaration.audio_output(ChannelMap::MONO);
+    /// // `Forgets` writes nothing to its output.
+    /// let mut rig = NodeRig::new(declaration, Box::new(Forgets), RenderConfig::default())?;
+    /// rig.run(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO))?;
+    /// assert!(!rig.has_finite_outputs());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn has_finite_outputs(&self) -> bool {
         self.audio_outputs.iter().all(|buffer| {
@@ -761,26 +867,26 @@ impl<F: Float> NodeRig<F> {
         })
     }
 
-    /// The message of the panic that fused the node, if one did.
+    /// Returns the text of the panic that stopped the node, if one did.
     #[must_use]
     pub fn panic_message(&self) -> Option<&str> {
         self.panic_payload.as_ref().map(Payload::message)
     }
 }
 
-/// Why [`NodeRig::run`] made no call.
+/// Why [`NodeRig::run`] did not call the node.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RunError {
-    /// The block is longer than the config's largest block.
+    /// The block is longer than the largest block.
     #[error("a block of {frames} frames is longer than the render's largest, {max}")]
     BlockTooLong {
         /// The frames asked for.
         frames: usize,
-        /// The config's largest block.
+        /// The largest block.
         max: usize,
     },
-    /// [`Io::new`] refused the call's views.
+    /// [`Io::new`] refused the block.
     #[error(transparent)]
     Io(#[from] IoError),
 }

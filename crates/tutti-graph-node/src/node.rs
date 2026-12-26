@@ -1,4 +1,4 @@
-//! [`Node`] and [`Processor`], the two halves of a node, and what builds them.
+//! The two halves of a node, [`Node`] and [`Processor`], and what they are built from.
 
 use crate::context::PrepareContext;
 use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
@@ -9,32 +9,87 @@ use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
 use tutti_units::{Frame, SampleRate, Samples};
 
-/// A node as the control side builds it: one `prepare` makes its [`Declaration`] and the
-/// [`Processor`] that runs it.
+/// A sound generator or effect, as your program creates it before a graph runs it.
 ///
-/// `F` is the graph's float, `f32` or `f64`; an `f32` graph and an `f64` graph never mix. A node
-/// implements this trait and nothing else of the graph's: its ports are data in the declaration,
-/// because a plugin's ports are known only at run time.
+/// [`prepare`](Self::prepare) turns it into the two things a graph needs: a [`Declaration`] of its
+/// ports, and the [`Processor`] that computes its sound. The [crate page](crate) builds several
+/// nodes, step by step.
+///
+/// `F` is the graph's sample type, `f32` or `f64`. One graph uses one of them.
+///
+/// The ports are data in the declaration, not part of the type. That is because a plugin only
+/// learns its ports while the program runs.
 pub trait Node<F: Float>: Send {
-    /// Builds the node's DSP for the configuration of `cx` ([`PrepareContext::config`]) and returns
-    /// its declaration and the processor that runs it.
+    /// Builds the node's processor and lists its ports.
     ///
-    /// It may allocate, lock and fail, and it is never called from the audio thread. A node has one
-    /// `prepare` per processor: a new processor is a new `prepare`.
+    /// **When and where:** the graph calls it when the node is added (`Graph::add` of
+    /// `tutti-graph`), on the thread that adds it. That is never the audio thread, so it may
+    /// allocate, lock, read files and fail. Each processor comes from its own call.
     ///
-    /// A processor that reads non-scalar state through an `arc_lend::Reader` is given that reader
-    /// here, built with [`PrepareContext::reader`], which names the reader's cell, so that
-    /// `Graph::reclaim` of `tutti-graph` frees the cell's old values and the app ticks no collector
-    /// for it (R17 of the
-    /// [reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/nodes-wires.md#r17)).
-    /// A cell stays named although this call then fails or the node is refused. That keeps no cell
-    /// alive.
+    /// The sample rate, the largest block and the render mode are in [`PrepareContext::config`].
+    /// Size every buffer here, so that the processor never has to.
+    ///
+    /// A panic here is caught by the graph and reported as [`PrepareError::Panicked`].
     ///
     /// # Errors
     ///
-    /// [`PrepareError`], with the node's own reason in [`Failed`](PrepareError::Failed). A wrong port count reaches it through `?`. The
-    /// caller that accepts the declaration runs [`Declaration::check`] and refuses it with
-    /// [`PrepareError::Declaration`] before it runs the processor.
+    /// Returns a [`PrepareError`]. Put a reason of your own in it with [`PrepareError::failed`]. A
+    /// [`WrongPortCount`] converts into it with `?`.
+    ///
+    /// The graph also checks the returned declaration with [`Declaration::check`], and refuses one
+    /// that fails with [`PrepareError::Declaration`].
+    ///
+    /// # Examples
+    ///
+    /// This oscillator reads its waveform from a table that the program can replace while it plays.
+    /// It asks [`PrepareContext::reader`] for its view of the table:
+    ///
+    /// ```
+    /// use arc_lend::{Publisher, Reader};
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::{
+    ///     AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+    /// };
+    ///
+    /// /// Plays the table `hertz` times a second.
+    /// struct Wavetable {
+    ///     table: Publisher<Vec<f32>>,
+    ///     hertz: f64,
+    /// }
+    ///
+    /// struct WavetableProcessor {
+    ///     out: AudioOutput,
+    ///     table: Reader<Vec<f32>>,
+    ///     /// Where in the table, from 0 to 1.
+    ///     phase: f64,
+    ///     step: f64,
+    /// }
+    ///
+    /// impl Node<f32> for Wavetable {
+    ///     fn prepare(
+    ///         &mut self,
+    ///         cx: &mut PrepareContext<'_>,
+    ///     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    ///         let mut declaration = Declaration::new();
+    ///         let out = declaration.audio_output(ChannelMap::MONO);
+    ///         let step = self.hertz / cx.config().sample_rate().get();
+    ///         let table = cx.reader(&self.table);
+    ///         let processor = WavetableProcessor { out, table, phase: 0.0, step };
+    ///         Ok((declaration, Box::new(processor)))
+    ///     }
+    /// }
+    ///
+    /// impl Processor<f32> for WavetableProcessor {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         let table = self.table.lend();
+    ///         for sample in io.audio_output(self.out).plane_mut(0) {
+    ///             let index = (self.phase * table.len() as f64) as usize;
+    ///             *sample = table.get(index).copied().unwrap_or(0.0);
+    ///             self.phase = (self.phase + self.step).fract();
+    ///         }
+    ///     }
+    /// }
+    /// ```
     fn prepare(
         &mut self,
         cx: &mut PrepareContext<'_>,
@@ -51,106 +106,226 @@ impl<F: Float, N: Node<F> + ?Sized> Node<F> for Box<N> {
     }
 }
 
-/// The audio half of a node: renders one block per call.
+/// The part of a node that computes its sound, one block per call, on the audio thread.
+///
+/// [`Node::prepare`] makes it. Only [`process`](Self::process) is required. The other methods are
+/// for nodes that rest while there is nothing to do, or that have something to end when removed.
+///
+/// The *audio thread* here is the thread that renders the graph, or one of the worker threads that
+/// help it. None of these methods may allocate, free, lock, wait, log or print. A panic in one is
+/// caught, and the node is silent from then on.
+///
+/// A processor is dropped on an ordinary thread, not the audio thread, so its `Drop` may free
+/// memory.
 pub trait Processor<F: Float>: Send {
-    /// Reads `io`'s inputs and events and writes every sample of every audio output, on every call.
+    /// Computes one block: reads the inputs and events, and writes the outputs.
     ///
-    /// It is never called with no frames. It does not allocate, lock, wait, log, or keep a reference
-    /// from `io` past the call.
+    /// **When and where:** once per block, on the audio thread, unless the node
+    /// [reported idle](Io::report_idle) and is being skipped. A block has at least one frame and at
+    /// most [`RenderConfig::max_block`], and its length can differ from call to call.
     ///
-    /// The one wait allowed is a node's whose block is made in another process (a plugin in a
-    /// server): it may wait for that block until a time limit the app gave the node. Past the limit
-    /// it writes silence and counts the block as lost, and it does not wait for that block again.
+    /// # What it must do
+    ///
+    /// Write every sample of every audio output, on every call, or mark an output silent with
+    /// [`Io::silence_audio_output`]. An output holds garbage, possibly NaN, when the call starts.
+    ///
+    /// # What it must not do
+    ///
+    /// It must not allocate, lock, wait, log or print, or keep a reference from `io` after it
+    /// returns. It must not store a NaN or an infinity from its input in its own state, where it
+    /// would stay. Every loop needs a bound that was fixed when the node was built.
+    ///
+    /// One wait is allowed, for a node whose sound is made in another process, such as a plugin in
+    /// a server. It may wait for that block up to a time limit the app gave the node. Past the
+    /// limit it writes silence, counts the block as lost and does not wait for that block again.
+    ///
+    /// # Examples
+    ///
+    /// See the gain on the [crate page](crate#the-smallest-node-a-gain).
     fn process(&mut self, io: &mut Io<'_, '_, F>);
 
-    /// The last call of a node that asked for one
-    /// ([`Declaration::set_final_call`](crate::Declaration::set_final_call)), made once after the
-    /// node was removed, so that it releases what it started: a note-off for each note it has
-    /// sounding, on the ports the note-on went out of.
+    /// The node's last call, after it was removed, to end what it started.
     ///
-    /// The renderer makes it in one last block of the plan that still has the node, so every wire
-    /// is as it was, although the same commit disconnected or rewired it. The next plan takes over
-    /// from the block after. Every other node, one removed without a final call included, gets
-    /// [`process`](Self::process) in that block. It is called although the node reported idle,
-    /// [`wakes`](Self::wakes) is not asked, and a [report of idle](Io::report_idle) in it is ignored.
-    /// A node that panicked before is not called. Dropping the renderer or the graph makes no final
-    /// call.
+    /// A synthesizer's note sender uses it to send a note-off for every note still sounding.
     ///
-    /// It keeps the rules of `process`: it writes every sample of every audio output, allocates,
-    /// locks and waits on nothing. It reads this block's inputs, and it starts no note.
+    /// **When and where:** once, on the audio thread, only for a node that called
+    /// [`Declaration::set_final_call`]. It takes the place of [`process`](Self::process) in that
+    /// block. A node that panicked earlier is not called. Dropping the graph or its renderer makes
+    /// no such call.
     ///
-    /// **Events are what it guarantees.** It may fade its audio, but the block is from one frame to
-    /// the largest block, so no length of fade is certain, and on a wire delayed for latency only
-    /// the frames that leave the delay in this block are heard. Fading a node out before it is
-    /// removed stays the app's.
+    /// The wires are still connected as they were, even if the same edit changed them. The call
+    /// happens although the node reported idle, [`wakes`](Self::wakes) is not asked, and
+    /// [`Io::report_idle`] is ignored.
     ///
-    /// The default writes silence to every audio output and in-place port and gives no event: it
+    /// It follows the rules of `process`, including writing every output. It starts no new note.
+    ///
+    /// Only events are certain to arrive. The block may be a single frame, so a fade-out may not
+    /// fit. On a wire delayed for latency, only the frames that leave the delay in this block are
+    /// heard. Fade a node out before removing it.
+    ///
+    /// The default writes silence to every audio output and in-place port. It sends no event and
     /// empties the in-place event ports.
+    ///
+    /// # Examples
+    ///
+    /// A node that has a note sounding ends it here:
+    ///
+    /// ```
+    /// use tutti_graph_node::{Declaration, EventOutput, FixedRate, Io, Processor};
+    /// use tutti_ump::Ump;
+    /// use tutti_units::Samples;
+    ///
+    /// struct Notes {
+    ///     out: EventOutput,
+    ///     sounding: bool,
+    /// }
+    ///
+    /// impl Processor<f32> for Notes {
+    ///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    ///
+    ///     fn end(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         if self.sounding {
+    ///             let note_off = Ump::masked([0x2080_3C00, 0, 0, 0]);
+    ///             // There is room: `set_final_call` asked for one event.
+    ///             let _ = io.event_output(self.out).push_at(Samples::ZERO, note_off);
+    ///             self.sounding = false;
+    ///         }
+    ///     }
+    /// }
+    /// #
+    /// # use tutti_graph_node::testing::NodeRig;
+    /// # use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
+    /// # use tutti_units::Frame;
+    /// # let mut declaration = Declaration::new();
+    /// # let out = declaration.event_output(FixedRate::new(1).unwrap());
+    /// # declaration.set_final_call(FixedRate::new(1).unwrap());
+    /// # let processor = Box::new(Notes { out, sounding: true });
+    /// # let mut rig = NodeRig::new(declaration, processor, RenderConfig::default())?;
+    /// # rig.end(Samples::new(8), OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO))?;
+    /// # assert_eq!(rig.event_output(out).len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     fn end(&mut self, io: &mut Io<'_, '_, F>) {
         io.release_nothing();
     }
 
-    /// Releases what the node sent over an event wire a commit removes, while the node itself
-    /// stays: a note-off for each note that wire's receiver has sounding from this node. It is made
-    /// only for a node that asked for a
-    /// [final call](crate::Declaration::set_final_call), once for each event output a removed wire
-    /// leaves, in the last block of the plan that has the wire, after that block's
-    /// [`process`](Self::process).
+    /// Ends what the node sent down one cable that is being removed, while the node stays.
     ///
-    /// What it writes into `events` reaches the removed wires and no other: a wire the port keeps
-    /// gets none of it, and the node goes on as it was. On a removed wire it arrives after the
-    /// block's own events (an offset before the last of them is moved up to it), through the wire's
-    /// delay if it has one. `events` takes the releases of `set_final_call` in all, and counts what
-    /// it refuses past them. The same port may have a new wire from the next block on.
+    /// For example, the receiver at the other end has a note sounding and needs its note-off.
     ///
-    /// A wire out of an in-place event port is not released. The default writes nothing. It keeps
-    /// the rules of `process`.
+    /// **When and where:** on the audio thread, after [`process`](Self::process), in the last block
+    /// in which the wire exists. It is called once for each event output that lost a wire, and only
+    /// for a node that called [`Declaration::set_final_call`].
+    ///
+    /// What it writes to `events` reaches only the removed wires. Other wires of the port get none
+    /// of it, and the node goes on as before. It arrives after the block's own events, moved later
+    /// if its offset is before the last of them, and through the wire's delay if it has one.
+    ///
+    /// `events` has room for as many events as `set_final_call` asked for, and counts what it
+    /// refuses past that. The same port may have a new wire from the next block on.
+    ///
+    /// A wire out of an in-place event port is not released. The default writes nothing. The rules
+    /// of `process` apply.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{EventOutput, EventWriter, Io, Processor};
+    /// use tutti_ump::Ump;
+    /// use tutti_units::Samples;
+    ///
+    /// struct Notes {
+    ///     sounding: bool,
+    /// }
+    ///
+    /// impl Processor<f32> for Notes {
+    ///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    ///
+    ///     fn release(&mut self, _: EventOutput, events: &mut EventWriter<'_>) {
+    ///         // The node keeps playing: only the removed wire is told to stop.
+    ///         if self.sounding {
+    ///             let note_off = Ump::masked([0x2080_3C00, 0, 0, 0]);
+    ///             let _ = events.push_at(Samples::ZERO, note_off);
+    ///         }
+    ///     }
+    /// }
+    /// ```
     fn release(&mut self, port: EventOutput, events: &mut EventWriter<'_>) {
         let _ = (port, events);
     }
 
-    /// Whether something the node reads outside its ports is no longer what it last read, so it has
-    /// to be called although it reported idle and every input is silent. It returns `false` unless
-    /// the node overrides it, which is right for a node that reads nothing outside its ports.
+    /// Returns whether a resting node has to be called again although nothing arrived at its ports.
+    ///
+    /// A node needs this if it [reports idle](Io::report_idle) and also watches something outside
+    /// its ports, such as a parameter the program writes. Keep the value last read, and compare it
+    /// here. A value left out of the comparison is one whose changes a skipped node does not
+    /// notice.
+    ///
+    /// **When and where:** on the audio thread, only in a block where the node would otherwise be
+    /// skipped, and then once. A node is skipped if its last call reported idle, every audio input
+    /// is silent and no event arrives. On `true` it is called in that same block.
     ///
     /// `output_frame` and `block_frames` are what [`Io::output_frame`] and [`Io::block_frames`]
-    /// would give a call of the node in this block: the output frame, with the alignment and the
-    /// node's arrival in it, and the block's length. A node that knows the output frame it next has
-    /// something to do at reports idle in a call and answers `true` for the block that has that
-    /// frame. A committed latency change may move the node's output frame past it while the node
-    /// sleeps, so the answer is `true` for every block that does not end at or before the frame
-    /// (`frame < output_frame + block_frames`), until the node is called.
+    /// would return in that call. A node waiting for a certain frame, such as the start of a clip,
+    /// answers `true` when `frame < output_frame + block_frames`. A change of latency can move the
+    /// output frame past `frame` while the node sleeps, and this test still catches it.
     ///
-    /// The renderer asks it in a block it would otherwise skip the node in, exactly once for that
-    /// node in that block, and in no other block: not of a node whose last call did not
-    /// [report idle](Io::report_idle), and not of one with sound at an audio input or an event at an
-    /// event input. On `true` the node is called in that same block; on `false` it is skipped.
+    /// A change written between two blocks is seen by the next one. A change written while a block
+    /// runs may be seen by that block or the next, so a skipped node and a called one may differ
+    /// then. A value changed and changed back between two calls is no change.
     ///
-    /// A node that reports idle and reads cells of its own (a parameter the app writes) keeps the
-    /// value it last read of each, and here compares every cell it aims at against that value. A
-    /// cell left out of the comparison is one whose writes a skipped node does not hear.
+    /// It follows the rules of `process`, with every loop bounded. The default returns `false`,
+    /// which is right for a node that reads nothing outside its ports.
     ///
-    /// For a write that completes between two blocks the answer is exact: the next block asks,
-    /// and a node that answers `true` reads the value in the block a node called all along reads it
-    /// in. A write that races a running block has no guarantee: that block or the next one sees
-    /// it, and a skipped node and a called one may differ. A value written and written back between
-    /// two asks is no change.
+    /// # Examples
     ///
-    /// It runs on the audio thread, under the node's fuse as [`process`](Self::process) does. It does
-    /// not allocate, lock, wait or log, and every loop in it has a bound fixed when the node is
-    /// built.
+    /// This node sends a constant value, and wakes when the program changes it:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicU32, Ordering};
+    /// use tutti_graph_node::{AudioOutput, Io, Processor};
+    /// use tutti_units::{Frame, Samples};
+    ///
+    /// struct Constant {
+    ///     out: AudioOutput,
+    ///     value: Arc<AtomicU32>,
+    ///     last: f32,
+    /// }
+    ///
+    /// impl Constant {
+    ///     fn read(&self) -> f32 {
+    ///         f32::from_bits(self.value.load(Ordering::Relaxed))
+    ///     }
+    /// }
+    ///
+    /// impl Processor<f32> for Constant {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         self.last = self.read();
+    ///         io.audio_output(self.out).plane_mut(0).fill(self.last);
+    ///         // While skipped, the output reads as this value on every frame.
+    ///         io.rest_audio(self.out, 0, self.last);
+    ///         io.report_idle();
+    ///     }
+    ///
+    ///     fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+    ///         self.read() != self.last
+    ///     }
+    /// }
+    /// ```
     fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {
         let _ = (output_frame, block_frames);
         false
     }
 }
 
-/// What every node and the renderer read when they are built: the sample rate, the largest block
-/// and the render mode.
+/// The sample rate, the largest block and the render mode a graph runs with.
 ///
-/// One value is given to every node's [`prepare`](Node::prepare) and kept by the graph, so every
-/// node and the renderer agree on it. Make one with [`RenderConfig::new`], or take the
-/// [`Default`]: 48 kHz, blocks of at most 512 frames, [`RenderMode::Realtime`].
+/// Every node's [`prepare`](Node::prepare) is given the same one, so all of them agree. Read it
+/// to size buffers and to turn seconds into frames.
+///
+/// Make one with [`RenderConfig::new`], or take the [`Default`]: 48 kHz, blocks of at most 512
+/// frames, [`RenderMode::Realtime`].
 ///
 /// # Examples
 ///
@@ -164,6 +339,8 @@ pub trait Processor<F: Float>: Send {
 /// assert_eq!(config.sample_rate(), SampleRate::HZ_44100);
 /// assert_eq!(config.max_block().get(), 256);
 /// assert_eq!(config.mode(), RenderMode::Offline);
+///
+/// assert_eq!(RenderConfig::default().max_block().get(), 512);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderConfig {
@@ -173,16 +350,16 @@ pub struct RenderConfig {
 }
 
 impl RenderConfig {
-    /// The sample rate of the default configuration: 48 kHz.
+    /// The default sample rate: 48 kHz.
     pub const DEFAULT_SAMPLE_RATE: SampleRate = SampleRate::HZ_48000;
 
-    /// The largest block of the default configuration: 512 frames.
+    /// The default largest block: 512 frames.
     pub const DEFAULT_MAX_BLOCK: MaxBlock = match MaxBlock::new(Samples::new(512)) {
         Some(block) => block,
         None => panic!("the default largest block is from 1 to u32::MAX frames"),
     };
 
-    /// A configuration with this sample rate, largest block and render mode.
+    /// Creates a configuration. See [`RenderConfig`] for an example.
     #[must_use]
     pub const fn new(sample_rate: SampleRate, max_block: MaxBlock, mode: RenderMode) -> Self {
         Self {
@@ -192,19 +369,19 @@ impl RenderConfig {
         }
     }
 
-    /// The graph's sample rate.
+    /// Returns the sample rate, in frames per second.
     #[must_use]
     pub const fn sample_rate(&self) -> SampleRate {
         self.sample_rate
     }
 
-    /// The largest block, in frames, that [`Processor::process`] is called with.
+    /// Returns the largest block [`Processor::process`] is called with, in frames.
     #[must_use]
     pub const fn max_block(&self) -> MaxBlock {
         self.max_block
     }
 
-    /// Whether blocks arrive under realtime pressure.
+    /// Returns whether blocks have a deadline.
     #[must_use]
     pub const fn mode(&self) -> RenderMode {
         self.mode
@@ -212,7 +389,7 @@ impl RenderConfig {
 }
 
 impl Default for RenderConfig {
-    /// 48 kHz, blocks of at most 512 frames, [`RenderMode::Realtime`].
+    /// Returns 48 kHz, blocks of at most 512 frames, [`RenderMode::Realtime`].
     fn default() -> Self {
         Self::new(
             Self::DEFAULT_SAMPLE_RATE,
@@ -222,10 +399,10 @@ impl Default for RenderConfig {
     }
 }
 
-/// Whether blocks arrive under realtime pressure.
+/// Whether the graph is playing live or rendering to a file.
 ///
-/// The mode is fixed when a node is prepared. A node that picks an algorithm, a buffer size or a way
-/// of waiting by it does so in [`Node::prepare`]; a change of mode is a new `prepare`.
+/// The mode is fixed when a node is prepared. A node that picks an algorithm or a buffer size by
+/// it does so in [`Node::prepare`]. A new mode means a new call to `prepare`.
 ///
 /// ```
 /// use tutti_graph_node::RenderMode;
@@ -234,13 +411,15 @@ impl Default for RenderConfig {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RenderMode {
-    /// Blocks arrive at a realtime cadence: a processor finishes each block in its slice and never
-    /// waits. A render prepared this way runs inside a real-time scope, so an allocation or a free
-    /// is a bug. The default, because a node told nothing behaves as it does live.
+    /// Blocks arrive at the speed of playback, and each has a deadline.
+    ///
+    /// A processor never waits, and an allocation or a free on the audio thread is a bug. This is
+    /// the default, so that a node told nothing behaves as it does live.
     #[default]
     Realtime,
-    /// Blocks arrive without time pressure (a bounce or a freewheeling render). A node may wait for
-    /// its inputs, allocate, and spend more per block for higher quality.
+    /// Blocks have no deadline, as when rendering to a file faster or slower than playback.
+    ///
+    /// A node may wait for its inputs, allocate, and spend more time on higher quality.
     Offline,
 }
 
@@ -248,14 +427,13 @@ pub enum RenderMode {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PrepareError {
-    /// The node's declaration was refused.
+    /// The node's list of ports was refused. See [`Declaration::check`].
     #[error(transparent)]
     Declaration(#[from] DeclarationError),
-    /// The node asked a port list for a count of indices it does not hold.
+    /// The node asked for a number of port indices that it does not have.
     #[error(transparent)]
     PortCount(#[from] WrongPortCount),
-    /// The node panicked while it was prepared. The caller that runs `prepare` under a fuse
-    /// reports it with this variant.
+    /// The node panicked in [`Node::prepare`].
     #[error("the node panicked while it was prepared")]
     Panicked,
     /// The node's own reason.
@@ -264,7 +442,16 @@ pub enum PrepareError {
 }
 
 impl PrepareError {
-    /// The node's own reason `cause`.
+    /// Creates a [`PrepareError::Failed`] from the node's own error or message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::PrepareError;
+    ///
+    /// let error = PrepareError::failed("the impulse response is empty");
+    /// assert_eq!(error.to_string(), "the node could not be prepared: the impulse response is empty");
+    /// ```
     pub fn failed(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self::Failed(cause.into())
     }

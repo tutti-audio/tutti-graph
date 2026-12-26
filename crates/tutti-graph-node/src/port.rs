@@ -1,4 +1,4 @@
-//! The port index types, and the ends of a wire.
+//! Port indices, and the two ends of a wire.
 
 use crate::declaration::PortKind;
 use core::fmt;
@@ -12,14 +12,17 @@ mod sealed {
     }
 }
 
-/// A port index: one of [`AudioInput`], [`AudioOutput`], [`AudioInPlace`], [`EventInput`],
-/// [`EventOutput`] and [`EventInPlace`].
+/// The number of a port: how a processor says which of its ports it means.
 ///
-/// An index is the position of a port in the [`Declaration`](crate::Declaration) of the node that
-/// holds it, among the ports of its kind, and means nothing else. Its sources are the
-/// calls that add a port to a declaration, which return one as they add it, and a declaration
-/// ([`Ports::indices`](crate::Ports::indices) and [`Ports::iter`](crate::Ports::iter)).
-/// The trait is sealed: only these six types implement it.
+/// There is one type per kind of port: [`AudioInput`], [`AudioOutput`], [`AudioInPlace`],
+/// [`EventInput`], [`EventOutput`] and [`EventInPlace`]. So an input cannot be used where an output
+/// is meant.
+///
+/// An index is the port's position in the node's own [`Declaration`](crate::Declaration), among
+/// ports of that kind. You get one when you add the port, or from
+/// [`Ports::indices`](crate::Ports::indices).
+///
+/// The trait is sealed, so only these six types implement it:
 ///
 /// ```compile_fail
 /// use tutti_graph_node::PortIndex;
@@ -39,40 +42,38 @@ pub trait PortIndex:
     /// The kind of port the index names.
     const PORT_KIND: PortKind;
 
-    /// The position in the declaration's list of ports of this kind.
+    /// Returns the position among the node's ports of this kind, from 0.
     fn position(self) -> usize;
 }
 
-/// The index of an audio input port of a node: a position in its declaration. It prints as, for
-/// instance, `audio input 0`.
+/// The index of an audio input. It prints as `audio input 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AudioInput(u8);
 
-/// The index of an audio output port of a node: a position in its declaration.
+/// The index of an audio output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AudioOutput(u8);
 
-/// The index of an in-place audio port of a node: a position in its declaration.
+/// The index of an in-place audio port: one buffer that is both input and output.
 ///
-/// The port is one buffer that is both an input and an output: it holds the sum of the wires that
-/// end at it when the node is called, and what the node leaves in it is its output. So it is the end
-/// of a wire ([`AudioSink::InPlace`]) and the start of one ([`AudioSource::InPlace`]).
+/// When the node is called it holds the sum of the wires into it, and what the node leaves in it
+/// is the output. So a wire can end at it ([`AudioSink::InPlace`]) and start at it
+/// ([`AudioSource::InPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AudioInPlace(u8);
 
-/// The index of an event input port of a node: a position in its declaration.
+/// The index of an event input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventInput(u8);
 
-/// The index of an event output port of a node: a position in its declaration.
+/// The index of an event output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventOutput(u8);
 
-/// The index of an in-place event port of a node: a position in its declaration.
+/// The index of an in-place event port: one list of events that is both input and output.
 ///
-/// The port is one list of events that is both an input and an output: it holds the events of the
-/// wires that end at it, merged, when the node is called, and what the node leaves in it is its
-/// output. So it is the end of a wire ([`EventSink::InPlace`]) and the start of one
+/// When the node is called it holds the merged events of the wires into it, and what the node
+/// leaves in it is the output. So a wire can end at it ([`EventSink::InPlace`]) and start at it
 /// ([`EventSource::InPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventInPlace(u8);
@@ -112,10 +113,10 @@ port_index!(
     EventInPlace
 );
 
-/// The port an audio wire starts at: an audio output, or an in-place audio port.
+/// Where an audio wire starts: an audio output or an in-place audio port.
 ///
-/// A wire never starts at an [`AudioInput`]: no variant names one. Each port index converts into
-/// the variant that holds it.
+/// No variant names an input, so a wire cannot start at one. A port index converts into the
+/// variant that holds it:
 ///
 /// ```
 /// use tutti_buffers::ChannelMap;
@@ -129,39 +130,39 @@ port_index!(
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AudioSource {
-    /// An audio output port.
+    /// An audio output.
     Output(AudioOutput),
     /// An in-place audio port, read after the node's call.
     InPlace(AudioInPlace),
 }
 
-/// The port an audio wire ends at: an audio input, or an in-place audio port.
+/// Where an audio wire ends: an audio input or an in-place audio port.
 ///
-/// A wire never ends at an [`AudioOutput`]: no variant names one.
+/// No variant names an output, so a wire cannot end at one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AudioSink {
-    /// An audio input port.
+    /// An audio input.
     Input(AudioInput),
     /// An in-place audio port, filled before the node's call.
     InPlace(AudioInPlace),
 }
 
-/// The port an event wire starts at: an event output, or an in-place event port.
+/// Where an event wire starts: an event output or an in-place event port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EventSource {
-    /// An event output port.
+    /// An event output.
     Output(EventOutput),
     /// An in-place event port, read after the node's call.
     InPlace(EventInPlace),
 }
 
-/// The port an event wire ends at: an event input, or an in-place event port.
+/// Where an event wire ends: an event input or an in-place event port.
 ///
-/// It is also what a relative rate is relative to ([`RelativeRate::with_term`](crate::RelativeRate::with_term)):
-/// the events that arrive at a sink are the events of its wires.
+/// A [`RelativeRate`](crate::RelativeRate) also follows one, with
+/// [`with_term`](crate::RelativeRate::with_term).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EventSink {
-    /// An event input port.
+    /// An event input.
     Input(EventInput),
     /// An in-place event port, filled before the node's call.
     InPlace(EventInPlace),
@@ -194,8 +195,8 @@ wire_end!(AudioSink { Input(AudioInput), InPlace(AudioInPlace) });
 wire_end!(EventSource { Output(EventOutput), InPlace(EventInPlace) });
 wire_end!(EventSink { Input(EventInput), InPlace(EventInPlace) });
 
-/// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND) because the lists it
-/// numbers hold no more.
+/// The index at `position`, a number below [`MAX_PORTS_PER_KIND`](crate::MAX_PORTS_PER_KIND)
+/// because the lists it numbers hold no more.
 pub(crate) fn index<P: PortIndex>(position: u8) -> P {
     P::from_position(position)
 }

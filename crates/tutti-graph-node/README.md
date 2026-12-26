@@ -1,19 +1,50 @@
 # tutti-graph-node
 
-The node interface of the tutti audio graph: what a node implements, what it states and what it is given to render one block.
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
+[![CI](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml)
 
-A node is a `Node<F>` on the control side. Its `prepare` is given a `PrepareContext`, builds the node's DSP for the context's `RenderConfig` (`cx.config()`: sample rate, largest block, realtime or offline) and returns, together, a `Declaration` and a `Processor<F>`. The declaration is the node's whole shape: the channel map of each audio port, the number of event inputs, the rate of each event output (its own, or relative to its inputs), the events each in-place event port may add and the processing latency. It is a plain value: each call that adds a port returns the port index (`AudioInput`, `AudioOutput`, `AudioInPlace`, `EventInput`, `EventOutput`, `EventInPlace`) of the port as it is added, and the graph checks the declaration when it accepts the node, refusing one with more than `MAX_PORTS_PER_KIND` ports of a kind, so an index reaches an `Io` only through a declaration that passed the check. The processor renders one block per `process` call through an `Io`: the node's audio views, its events (`Timed<Ump>`) and the one fact of time it is given, the output frame. An event output is written through an `EventWriter`, which refuses a push past the port's rate and gives the event back; the port's `RateLimiter` keeps the frames of its last events across blocks. A node may read whether an audio input is silent, mark an audio output silent and leave it unwritten, and report idle at the end of a call, naming with `Io::rest_audio` the value a channel then rests at when it is not zero, after which the renderer skips it while its inputs stay silent and its `wakes`, given the block's output frame and length, answers `false`; a node that reads cells of its own compares them there. A processor reads non-scalar state through an `arc_lend::Reader`, which `prepare` builds with `cx.reader(&publisher)`: that names the reader's cell, and the graph's `reclaim` frees the cell's old values.
+Write your own sound generator or effect, and plug it into a tutti audio graph.
+
+- Read and write audio on any number of ports.
+- Receive and send MIDI events, on the exact frame.
+- Declare latency, so that the graph keeps other sounds in step.
+- Rest while there is nothing to play.
+- Test a node on its own, without a graph or a sound card.
+
+To build and run a graph, start from [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph). It re-exports the types of this crate.
+
+## Example
+
+```toml
+[dependencies]
+tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
+
+[dev-dependencies]
+tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", features = ["testing"] }
+```
+
+Each `rev` must be the one in tutti-graph's [`Cargo.toml`](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
+
+A node that multiplies its input by a number, and a check that it does. The check uses the `testing` feature:
 
 ```rust
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
+use tutti_units::Real;
+use tutti_graph_node::testing::NodeRig;
+use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
+use tutti_units::{Frame, Samples};
 
-/// Copies its stereo input to its stereo output.
-struct Thru;
+struct Gain(f64);
 
-struct ThruProcessor;
+struct GainProcessor<F> {
+    gain: F,
+}
 
-impl<F: Float> Node<F> for Thru {
+impl<F: Float> Node<F> for Gain {
     fn prepare(
         &mut self,
         _: &mut PrepareContext<'_>,
@@ -21,32 +52,45 @@ impl<F: Float> Node<F> for Thru {
         let mut declaration = Declaration::new();
         declaration.audio_input(ChannelMap::STEREO);
         declaration.audio_output(ChannelMap::STEREO);
-        Ok((declaration, Box::new(ThruProcessor)))
+        let gain = F::from_design(self.0);
+        Ok((declaration, Box::new(GainProcessor { gain })))
     }
 }
 
-impl<F: Float> Processor<F> for ThruProcessor {
+impl<F: Float> Processor<F> for GainProcessor<F> {
     fn process(&mut self, io: &mut Io<'_, '_, F>) {
         let (inputs, mut outputs) = io.audio();
+        // Each port, then each channel (a "plane") of it, then each sample.
         for ((_, input), (_, mut output)) in inputs.iter().zip(outputs.iter_mut()) {
-            for (source, target) in input.iter().zip(output.iter_mut()) {
-                target.copy_from_slice(source);
+            for (from, to) in input.iter().zip(output.iter_mut()) {
+                for (x, y) in from.iter().zip(to.iter_mut()) {
+                    *y = *x * self.gain;
+                }
             }
         }
     }
 }
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rig = NodeRig::<f32>::prepare(&mut Gain(0.5), RenderConfig::default())?;
+    let [input] = rig.declaration().audio_inputs().indices()?;
+    let [output] = rig.declaration().audio_outputs().indices()?;
+    rig.audio_input_mut(input).plane_mut(0).fill(1.0);
+    rig.audio_input_mut(input).plane_mut(1).fill(-1.0);
+
+    // Where the block sits in time. Zero everywhere: the start of a graph with no latency.
+    let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+    rig.run(Samples::new(4), start)?;
+    assert_eq!(rig.audio_output(output).plane(0), [0.5; 4]);
+    assert_eq!(rig.audio_output(output).plane(1), [-0.5; 4]);
+    Ok(())
+}
 ```
 
-A node that is removed while something it started is still going, as a note with no note-off yet, asks for a final call with `Declaration::set_final_call(releases)`: `Processor::end` is then called once, in one last block over the wires as they were, with room for `releases` events on each event port on top of its rate. When only an event wire out of it is removed, `Processor::release` writes to that wire alone.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-graph/blob/main/crates/tutti-graph-node/src/lib.rs) goes on to add a parameter, events, latency and tail. Build it with `cargo doc --open --all-features -p tutti-graph-node`.
 
-A port index is a position in the declaration of the node that holds it and is resolved through that node's own table, with one bounds compare that is the same in every build. A panic in `process` is the renderer's to contain: it runs each call under a fuse.
+The rules a node follows are numbered in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md), and [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md) says how it is built. It needs Rust 1.100 or later.
 
-The `testing` feature adds `testing::NodeRig`, which runs a node the way the renderer does (poisons the outputs, clears the event outputs, runs `process` under a fuse) so the tests of a node and of the crates above can check that a node follows the rules of `process`. `testing::prepare_alone` prepares a node outside a graph, for a test of its declaration or its refusal.
+## License
 
-## Specification and guide
-
-The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [The node interface](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/node-interface.md), [4.6 The node contract](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/node-contract.md), [4.8 Event rates](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/event-rates.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [The crates](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/overview.md).
-
-## Licence
-
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT licence](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.

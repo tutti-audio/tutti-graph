@@ -1,41 +1,33 @@
-#![doc = include_str!("../README.md")]
+//! Write your own sound generator or effect for a tutti audio graph.
 //!
-//! # Terms
+//! An *audio graph* is boxes (*nodes*) joined by cables. It is computed a block of samples at a
+//! time, on a thread that must never wait. This crate is what a node implements.
 //!
-//! - A *node* is a [`Node`] on the control side and the [`Processor`] its [`prepare`](Node::prepare)
-//!   returns on the audio side.
-//! - A *port* is an attachment point of a node: an input, an output or an *in-place* port, of audio
-//!   or of events. An in-place port is one buffer that is both the node's input and its output. Its
-//!   position in the node's [`Declaration`] is its *port index* ([`AudioInput`], [`AudioOutput`],
-//!   [`AudioInPlace`], [`EventInput`], [`EventOutput`], [`EventInPlace`]).
-//! - A wire starts at a *source* ([`AudioSource`], [`EventSource`]: an output or an in-place port)
-//!   and ends at a *sink* ([`AudioSink`], [`EventSink`]: an input or an in-place port).
-//! - The *rate* of a stream of events is the most events it holds in any window of
-//!   [`RenderConfig::max_block`] frames ([`Rate`]). A node states the rate of each event output,
-//!   its own or relative to its inputs ([`OutputRate`]); the graph computes the rest from the wiring.
-//! - A *block* is the frames a processor renders in one call, from one to
-//!   [`RenderConfig::max_block`].
-//! - The *output frame* of a call is the frame of the graph's outputs at which the block's first
-//!   input frame comes out ([`Io::output_frame`]).
+//! Most programs depend on [`tutti-graph`], which builds and runs graphs and re-exports these
+//! types. Depend on this crate alone to publish nodes without the graph itself.
 //!
-//! # Writing a node
+//! [`tutti-graph`]: https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph
 //!
-//! `prepare` builds the node's DSP for the [`RenderConfig`] of its [`PrepareContext`] and returns, together, its
-//! [`Declaration`] and its [`Processor`]. The declaration is the only copy of the node's shape: the
-//! graph reads the channel map of each audio port, the count of event inputs, the rate of each event
-//! output, the events each in-place event port may add and the latency from it, and from nothing
-//! else. A [`Declaration`] is a plain value: each call that adds a port returns the port's index, and
-//! the graph checks the declaration when it accepts the node, refusing one with more ports of a kind
-//! than [`MAX_PORTS_PER_KIND`] (or a rate that names a port the node lacks) with
-//! [`PrepareError::Declaration`], so an index reaches a processor only through a declaration that
-//! passed the check.
+//! # A node in two halves
+//!
+//! A [`Node`] is what your program creates and adds to a graph. Its [`prepare`](Node::prepare)
+//! method returns two things:
+//!
+//! - a [`Declaration`], the list of the node's ports (where cables plug in);
+//! - a [`Processor`], which computes the sound, one block per call.
+//!
+//! The split is about threads. `prepare` runs where allocating memory is fine. The processor runs
+//! on the audio thread, where it is not.
+//!
+//! # The smallest node: a gain
+//!
+//! This node multiplies its stereo input by a fixed number. `F` is the sample type, `f32` or
+//! `f64`:
 //!
 //! ```
 //! use tutti_buffers::{ChannelMap, Float};
+//! use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
 //! use tutti_units::Real;
-//! use tutti_graph_node::{
-//!     Declaration, Io, Node, PrepareContext, PrepareError, Processor,
-//! };
 //!
 //! struct Gain(f64);
 //!
@@ -51,106 +43,392 @@
 //!         let mut declaration = Declaration::new();
 //!         declaration.audio_input(ChannelMap::STEREO);
 //!         declaration.audio_output(ChannelMap::STEREO);
-//!         Ok((declaration, Box::new(GainProcessor { gain: F::from_design(self.0) })))
+//!         let gain = F::from_design(self.0);
+//!         Ok((declaration, Box::new(GainProcessor { gain })))
 //!     }
 //! }
 //!
 //! impl<F: Float> Processor<F> for GainProcessor<F> {
 //!     fn process(&mut self, io: &mut Io<'_, '_, F>) {
-//!         // A node with run-time ports need not store its indices: it iterates.
 //!         let (inputs, mut outputs) = io.audio();
+//!         // Each port, then each channel (a "plane") of it, then each sample.
 //!         for ((_, input), (_, mut output)) in inputs.iter().zip(outputs.iter_mut()) {
-//!             for (src, dst) in input.iter().zip(output.iter_mut()) {
-//!                 for (x, y) in src.iter().zip(dst.iter_mut()) {
+//!             for (from, to) in input.iter().zip(output.iter_mut()) {
+//!                 for (x, y) in from.iter().zip(to.iter_mut()) {
 //!                     *y = *x * self.gain;
 //!                 }
 //!             }
 //!         }
 //!     }
 //! }
+//! #
+//! # use tutti_graph_node::testing::NodeRig;
+//! # use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
+//! # use tutti_units::{Frame, Samples};
+//! # let mut rig = NodeRig::<f32>::prepare(&mut Gain(0.5), RenderConfig::default())?;
+//! # let [input] = rig.declaration().audio_inputs().indices()?;
+//! # let [output] = rig.declaration().audio_outputs().indices()?;
+//! # rig.audio_input_mut(input).plane_mut(0).fill(1.0);
+//! # rig.run(Samples::new(4), OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO))?;
+//! # assert_eq!(rig.audio_output(output).plane(0), [0.5; 4]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A processor reads non-scalar state, such as a table, through an `arc_lend::Reader`, which
-//! `prepare` builds with [`PrepareContext::reader`]. That names the reader's cell, so the graph
-//! frees the cell's old values:
+//! ## Testing it
+//!
+//! [`NodeRig`](testing::NodeRig) runs one node without a graph. It is behind the `testing`
+//! feature, so turn that on in `[dev-dependencies]`.
+//!
+//! Fill the input, run one block of four frames and read the output (a *frame* is one sample for
+//! each channel):
 //!
 //! ```
-//! use arc_lend::{Publisher, Reader};
+//! # use tutti_buffers::{ChannelMap, Float};
+//! # use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
+//! # use tutti_units::Real;
+//! # struct Gain(f64);
+//! # struct GainProcessor<F> { gain: F }
+//! # impl<F: Float> Node<F> for Gain {
+//! #     fn prepare(&mut self, _: &mut PrepareContext<'_>)
+//! #         -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
+//! #         let mut declaration = Declaration::new();
+//! #         declaration.audio_input(ChannelMap::STEREO);
+//! #         declaration.audio_output(ChannelMap::STEREO);
+//! #         Ok((declaration, Box::new(GainProcessor { gain: F::from_design(self.0) })))
+//! #     }
+//! # }
+//! # impl<F: Float> Processor<F> for GainProcessor<F> {
+//! #     fn process(&mut self, io: &mut Io<'_, '_, F>) {
+//! #         let (inputs, mut outputs) = io.audio();
+//! #         for ((_, input), (_, mut output)) in inputs.iter().zip(outputs.iter_mut()) {
+//! #             for (from, to) in input.iter().zip(output.iter_mut()) {
+//! #                 for (x, y) in from.iter().zip(to.iter_mut()) { *y = *x * self.gain; }
+//! #             }
+//! #         }
+//! #     }
+//! # }
+//! use tutti_graph_node::testing::NodeRig;
+//! use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
+//! use tutti_units::{Frame, Samples};
+//!
+//! let mut rig = NodeRig::<f32>::prepare(&mut Gain(0.5), RenderConfig::default())?;
+//! let [input] = rig.declaration().audio_inputs().indices()?;
+//! let [output] = rig.declaration().audio_outputs().indices()?;
+//! rig.audio_input_mut(input).plane_mut(0).fill(1.0);
+//! rig.audio_input_mut(input).plane_mut(1).fill(-1.0);
+//!
+//! // Where the block sits in time. Zero everywhere: the start of a graph with no latency.
+//! let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+//! rig.run(Samples::new(4), start)?;
+//! assert_eq!(rig.audio_output(output).plane(0), [0.5; 4]);
+//! assert_eq!(rig.audio_output(output).plane(1), [-0.5; 4]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # A parameter you can change while it plays
+//!
+//! A processor cannot be reached from outside once the graph has it. So the node and the
+//! processor share a value, and your program keeps a handle to it. For one number an atomic is
+//! enough. It is read once per block, and nothing locks:
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::sync::atomic::{AtomicU32, Ordering};
 //! use tutti_buffers::ChannelMap;
+//! use tutti_graph_node::testing::NodeRig;
 //! use tutti_graph_node::{
-//!     AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+//!     Alignment, Arrival, AudioInput, AudioOutput, Declaration, Io, Node, OutputFrame,
+//!     PrepareContext, PrepareError, Processor, RenderConfig,
 //! };
+//! use tutti_units::{Frame, Samples};
 //!
-//! /// A wavetable oscillator at `hertz`, over a table the app publishes.
-//! struct Wavetable {
-//!     table: Publisher<Vec<f32>>,
-//!     hertz: f64,
+//! /// The gain, as the bits of an `f32`. Clone it to keep a handle.
+//! struct Gain(Arc<AtomicU32>);
+//!
+//! struct GainProcessor {
+//!     input: AudioInput,
+//!     output: AudioOutput,
+//!     gain: Arc<AtomicU32>,
 //! }
 //!
-//! struct WavetableProcessor {
-//!     out: AudioOutput,
-//!     table: Reader<Vec<f32>>,
-//!     /// Cycles, from 0 to 1.
-//!     phase: f64,
-//!     step: f64,
+//! impl Node<f32> for Gain {
+//!     fn prepare(
+//!         &mut self,
+//!         _: &mut PrepareContext<'_>,
+//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//!         let mut declaration = Declaration::new();
+//!         // Each call that adds a port returns its index. Keep it to find the port again.
+//!         let input = declaration.audio_input(ChannelMap::MONO);
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         let gain = Arc::clone(&self.0);
+//!         Ok((declaration, Box::new(GainProcessor { input, output, gain })))
+//!     }
 //! }
 //!
-//! impl Node<f32> for Wavetable {
+//! impl Processor<f32> for GainProcessor {
+//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//!         let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
+//!         let (inputs, mut outputs) = io.audio();
+//!         let input = inputs.get(self.input);
+//!         let mut output = outputs.get_mut(self.output);
+//!         for (x, y) in input.plane(0).iter().zip(output.plane_mut(0)) {
+//!             *y = x * gain;
+//!         }
+//!     }
+//! }
+//!
+//! let handle = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+//! let mut node = Gain(Arc::clone(&handle));
+//! let mut rig = NodeRig::prepare(&mut node, RenderConfig::default())?;
+//! let [input] = rig.declaration().audio_inputs().indices()?;
+//! let [output] = rig.declaration().audio_outputs().indices()?;
+//! rig.audio_input_mut(input).plane_mut(0).fill(1.0);
+//! let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+//!
+//! rig.run(Samples::new(4), start)?;
+//! assert_eq!(rig.audio_output(output).plane(0), [1.0; 4]);
+//!
+//! // Turn it down. The next block hears it.
+//! handle.store(0.25f32.to_bits(), Ordering::Relaxed);
+//! rig.run(Samples::new(4), start)?;
+//! assert_eq!(rig.audio_output(output).plane(0), [0.25; 4]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! A real gain would glide to the new value over a few milliseconds, to avoid a click. For a
+//! larger value, such as a table, see [`PrepareContext::reader`].
+//!
+//! # Events
+//!
+//! *Events* are MIDI 2.0 universal packets ([`Ump`](tutti_ump::Ump)), each with its *offset*, the
+//! frame of the block it happens at. A declaration adds event ports as it adds audio ports.
+//!
+//! This gate passes audio while a note is on, at a volume set by the note's velocity. It changes
+//! on the exact frame of each event:
+//!
+//! ```
+//! use tutti_buffers::{ChannelMap, MaxBlock};
+//! use tutti_events::Timed;
+//! use tutti_graph_node::testing::NodeRig;
+//! use tutti_graph_node::{
+//!     Alignment, Arrival, AudioInput, AudioOutput, Declaration, EventInput, Io, Node,
+//!     OutputFrame, PrepareContext, PrepareError, Processor, RenderConfig,
+//! };
+//! use tutti_ump::Ump;
+//! use tutti_units::{Frame, Samples};
+//!
+//! struct Gate;
+//!
+//! struct GateProcessor {
+//!     notes: EventInput,
+//!     input: AudioInput,
+//!     output: AudioOutput,
+//!     /// The volume now. It carries over from one block to the next.
+//!     volume: f32,
+//!     /// The volume at each frame of a block, allocated in `prepare`.
+//!     volumes: Vec<f32>,
+//! }
+//!
+//! impl Node<f32> for Gate {
 //!     fn prepare(
 //!         &mut self,
 //!         cx: &mut PrepareContext<'_>,
 //!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
 //!         let mut declaration = Declaration::new();
-//!         let out = declaration.audio_output(ChannelMap::MONO);
-//!         let step = self.hertz / cx.config().sample_rate().get();
-//!         let table = cx.reader(&self.table);
-//!         let processor = WavetableProcessor { out, table, phase: 0.0, step };
+//!         let notes = declaration.event_input();
+//!         let input = declaration.audio_input(ChannelMap::MONO);
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         // No block is longer than this, so `process` never needs to grow the buffer.
+//!         let longest = cx.config().max_block().samples().get();
+//!         let volumes = vec![0.0; longest];
+//!         let processor = GateProcessor { notes, input, output, volume: 0.0, volumes };
 //!         Ok((declaration, Box::new(processor)))
 //!     }
 //! }
 //!
-//! impl Processor<f32> for WavetableProcessor {
+//! impl Processor<f32> for GateProcessor {
 //!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
-//!         let table = self.table.lend();
-//!         for sample in io.audio_output(self.out).plane_mut(0) {
-//!             let index = (self.phase * table.len() as f64) as usize;
-//!             *sample = table.get(index).copied().unwrap_or(0.0);
-//!             self.phase = (self.phase + self.step).fract();
+//!         let volumes = &mut self.volumes[..io.block_frames().get()];
+//!         // Events come sorted by offset.
+//!         let mut from = 0;
+//!         for event in io.event_input(self.notes).iter() {
+//!             let at = event.offset.get();
+//!             volumes[from..at].fill(self.volume);
+//!             from = at;
+//!             // A MIDI 1.0 voice message: status in bits 20 to 23, velocity in the low 7 bits.
+//!             let word = event.value.words()[0];
+//!             match (word >> 20) & 0xF {
+//!                 0x9 => self.volume = (word & 0x7F) as f32 / 127.0,
+//!                 0x8 => self.volume = 0.0,
+//!                 _ => {}
+//!             }
+//!         }
+//!         volumes[from..].fill(self.volume);
+//!
+//!         let (inputs, mut outputs) = io.audio();
+//!         let input = inputs.get(self.input);
+//!         let mut output = outputs.get_mut(self.output);
+//!         for ((x, y), volume) in input.plane(0).iter().zip(output.plane_mut(0)).zip(&*volumes) {
+//!             *y = x * volume;
 //!         }
 //!     }
 //! }
+//!
+//! let mut rig = NodeRig::prepare(&mut Gate, RenderConfig::default())?;
+//! let [notes] = rig.declaration().event_inputs().indices()?;
+//! let [input] = rig.declaration().audio_inputs().indices()?;
+//! let [output] = rig.declaration().audio_outputs().indices()?;
+//! rig.audio_input_mut(input).plane_mut(0).fill(1.0);
+//!
+//! // Note 60 on at full velocity on frame 2, off on frame 4.
+//! let frames = Samples::new(6);
+//! let mut events = rig.event_input_mut(notes).events_mut(frames);
+//! for (at, word) in [(2, 0x2090_3C7F), (4, 0x2080_3C00)] {
+//!     let value = Ump::masked([word, 0, 0, 0]);
+//!     events.push(Timed { offset: Samples::new(at), value })?;
+//! }
+//! rig.run(frames, OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO))?;
+//! assert_eq!(rig.audio_output(output).plane(0), [0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # A node that rests
+//! A node can also send events, or edit the ones passing through it. See [`Io::event_output`] and
+//! [`Io::event_in_place`]. An output states its *rate*, the most events it sends in any span of one
+//! largest block ([`Rate`]).
 //!
-//! A node with nothing to do reports idle with [`Io::report_idle`] and is not called again while its
-//! inputs stay silent, no event arrives and [`Processor::wakes`] answers `false`. A node whose
-//! outputs are then not zero, as a constant source or a gate that stays high, names each value with
-//! [`Io::rest_audio`] in the same call, and its outputs read as those values in every block it is
-//! skipped for, bit for bit what it would have written.
+//! # Latency, and sound that outlasts the input
 //!
-//! # When a node is removed
+//! *Latency* is how many frames late a node's output is because of its processing. A limiter that
+//! looks ahead has latency. An echo does not, since its delay is meant to be heard. The graph
+//! delays other paths to match.
 //!
-//! A node that has started something others act on, as a note-on whose note-off it still has to
-//! send, asks for a final call with [`Declaration::set_final_call`] and releases it in
-//! [`Processor::end`]. The renderer calls `end` once, after the node was removed, in one last block
-//! over the wires as they were; the argument of `set_final_call` is the room `end` has on each event
-//! port on top of the port's rate. Events arrive; audio is best effort, since the block may be as
-//! short as one frame. Dropping the renderer or the graph makes no final call.
+//! A node's *tail* is what it still plays after its input stops. No method declares it. A node
+//! keeps being called, and says when it has nothing left with [`Io::report_idle`].
 //!
-//! The same node is asked when an event wire out of it is removed and it stays: [`Processor::release`]
-//! writes, after that block's `process`, what the removed wire's receiver needs, as a note-off for
-//! each of the node's notes it has sounding, and only that wire gets it.
+//! This node plays its input four frames late, and declares that as latency:
 //!
-//! # What a processor never does
+//! ```
+//! use tutti_buffers::ChannelMap;
+//! use tutti_graph_node::testing::NodeRig;
+//! use tutti_graph_node::{
+//!     Alignment, Arrival, AudioInput, AudioOutput, Declaration, Io, Node, OutputFrame,
+//!     PrepareContext, PrepareError, Processor, RenderConfig,
+//! };
+//! use tutti_units::{Frame, Latency, Samples};
 //!
-//! `process` never allocates, locks, waits, calls `tracing`, `log` or a print macro, or keeps a
-//! reference from its [`Io`] past the call. It writes every sample of every audio output on every
-//! call, because the contents of an output on entry are unspecified, any bits including NaN. It never
-//! latches a NaN or an infinity from its input.
+//! struct Lookahead;
 //!
-//! The renderer, not this crate, runs `process` under a panic fuse: a node that panics is silent
-//! from then on. A node needs no type for it; the fuse is `tutti_rt_panic::Fuse` and wraps the call.
+//! struct LookaheadProcessor {
+//!     input: AudioInput,
+//!     output: AudioOutput,
+//!     /// The last four input samples, oldest at `next`.
+//!     ring: [f32; 4],
+//!     next: usize,
+//!     /// How many frames of silence have gone in since the last sound.
+//!     quiet: usize,
+//! }
+//!
+//! impl Node<f32> for Lookahead {
+//!     fn prepare(
+//!         &mut self,
+//!         _: &mut PrepareContext<'_>,
+//!     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+//!         let mut declaration = Declaration::new();
+//!         let input = declaration.audio_input(ChannelMap::MONO);
+//!         let output = declaration.audio_output(ChannelMap::MONO);
+//!         declaration.set_latency(Latency::new(Samples::new(4)).unwrap());
+//!         let processor = LookaheadProcessor { input, output, ring: [0.0; 4], next: 0, quiet: 0 };
+//!         Ok((declaration, Box::new(processor)))
+//!     }
+//! }
+//!
+//! impl Processor<f32> for LookaheadProcessor {
+//!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+//!         let silent = io.audio_input_is_silent(self.input);
+//!         let frames = io.block_frames().get();
+//!         let (inputs, mut outputs) = io.audio();
+//!         let input = inputs.get(self.input);
+//!         let mut output = outputs.get_mut(self.output);
+//!         for (x, y) in input.plane(0).iter().zip(output.plane_mut(0)) {
+//!             *y = self.ring[self.next];
+//!             self.ring[self.next] = *x;
+//!             self.next = (self.next + 1) % self.ring.len();
+//!         }
+//!         // Once four silent frames are in, the ring holds only zeros.
+//!         self.quiet = if silent { self.quiet.saturating_add(frames) } else { 0 };
+//!         if self.quiet >= self.ring.len() {
+//!             io.report_idle();
+//!         }
+//!     }
+//! }
+//!
+//! let mut rig = NodeRig::prepare(&mut Lookahead, RenderConfig::default())?;
+//! assert_eq!(rig.declaration().latency().get(), Samples::new(4));
+//! let [input] = rig.declaration().audio_inputs().indices()?;
+//! let [output] = rig.declaration().audio_outputs().indices()?;
+//! let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+//! // Let the rig skip the node when a graph would.
+//! rig.honour_idle(true);
+//!
+//! // One click in on frame 0 comes out on frame 4.
+//! rig.audio_input_mut(input).plane_mut(0)[0] = 1.0;
+//! rig.run(Samples::new(8), start)?;
+//! assert_eq!(rig.audio_output(output).plane(0), [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+//!
+//! // Silence in: one more call, in which the node reports idle. After that it is skipped.
+//! rig.silence_audio_input(input);
+//! rig.run(Samples::new(8), start)?;
+//! assert!(!rig.is_skipped() && rig.has_reported_idle());
+//! rig.silence_audio_input(input);
+//! rig.run(Samples::new(8), start)?;
+//! assert!(rig.is_skipped());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # What `process` must not do
+//!
+//! The audio thread has a deadline, so [`Processor::process`] never:
+//!
+//! - allocates or frees memory;
+//! - locks, or waits for anything;
+//! - logs or prints (`tracing`, `log`, `println!`);
+//! - keeps a reference from its [`Io`] after it returns.
+//!
+//! It also writes every sample of every audio output, on every call. An output holds garbage,
+//! possibly NaN, when the call starts. It must not keep a NaN or an infinity from its input in its
+//! own state.
+//!
+//! A panic does not stop the graph. The graph catches it, and the node is silent from then on.
+//!
+//! # Which type do you need?
+//!
+//! - To list your ports and latency: [`Declaration`].
+//! - To read and write one block: [`Io`].
+//! - To know the sample rate and the largest block: [`RenderConfig`], from
+//!   [`PrepareContext::config`].
+//! - To send events: [`EventWriter`].
+//! - To rest while there is nothing to do: [`Io::report_idle`], [`Io::rest_audio`] and
+//!   [`Processor::wakes`].
+//! - To end notes when your node is removed: [`Declaration::set_final_call`] and
+//!   [`Processor::end`].
+//! - To test a node: [`testing`].
+//!
+//! # Words used here
+//!
+//! - A *port* is where a cable plugs in: an input, an output, or an *in-place* port, which is one
+//!   buffer used as both. Its number is its *port index*, such as [`AudioInput`].
+//! - A cable, or *wire*, starts at a *source* and ends at a *sink*.
+//! - A *block* is the frames computed in one call: at least one, at most
+//!   [`RenderConfig::max_block`].
+//! - The *output frame* of a block is when its first input frame is heard at the graph's outputs
+//!   ([`Io::output_frame`]).
+//!
+//! # Crate features
+//!
+//! - `testing` (off by default): the [`testing`] module, which runs one node without a graph. Do
+//!   not turn it on in a shipped build.
+//!
+//! The crate needs `std`. It has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -195,3 +473,8 @@ const _: () = {
     send_sync::<DeclarationError>();
     send_sync::<RingTooLarge>();
 };
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

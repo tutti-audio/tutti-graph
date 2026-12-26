@@ -1,4 +1,8 @@
-//! [`Io`], the views and the time of one call of [`Processor::process`](crate::Processor::process).
+//! [`Io`], what a processor reads and writes in one call of
+//! [`Processor::process`](crate::Processor::process).
+//!
+//! A node author uses [`Io`], [`AudioInputs`] and [`AudioOutputs`]. The other types are for code
+//! that renders a graph.
 
 use crate::AudioSource;
 use crate::declaration::{MAX_PORTS_PER_KIND, PortKind, TooManyPorts};
@@ -12,36 +16,36 @@ use tutti_events::{Events, EventsError, EventsMut, Timed};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-/// Why [`PortViews::set_rest_slots`] took no slots: there is not one for each channel.
+/// [`PortViews::set_rest_slots`] was not given one slot for each output channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{slots} rest slots for the {channels} channels of the audio outputs and in-place ports")]
 pub struct RestSlotsError {
-    /// The channels of the audio outputs and in-place audio ports.
+    /// The channels of the audio outputs and in-place ports.
     pub channels: usize,
     /// The slots given.
     pub slots: usize,
 }
 
-/// Why [`Io::new`] made no `Io`: the block or a view of the table does not hold the call.
+/// Why [`Io::new`] made no [`Io`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum IoError {
-    /// The block has no frames: a processor is never called with none.
+    /// The block has no frames. A processor is never called with none.
     #[error("a block holds at least one frame")]
     EmptyBlock,
-    /// An audio view is shorter than the block.
+    /// An audio buffer is shorter than the block.
     #[error("{kind} port {port} has {len} frames, fewer than the block's {frames}")]
     ShortBuffer {
         /// The kind of the port.
         kind: PortKind,
         /// Its position among the ports of that kind.
         port: usize,
-        /// The frames of its view.
+        /// The frames in its buffer.
         len: usize,
         /// The frames of the block.
         frames: usize,
     },
-    /// The events stored at an event port are not sorted, inside the block and within its slots.
+    /// The events at a port are out of order, outside the block or too many for its buffer.
     #[error("the events of {kind} port {port} do not fit the block")]
     Events {
         /// The kind of the port.
@@ -54,10 +58,11 @@ pub enum IoError {
     },
 }
 
-/// The output alignment `A`: the arrival every output of the graph is delayed to.
+/// The delay, in frames, that every output of a graph is brought up to.
 ///
-/// It is a count of frames, the largest arrival over the outputs, the one latency of the graph. It
-/// is a type of its own so that it cannot be passed where an [`Arrival`] is wanted.
+/// It is the graph's one overall latency: the largest [`Arrival`] at any output. It is its own
+/// type so that it cannot be passed where an
+/// [`Arrival`] is wanted. A node author needs it only to build an [`OutputFrame`] in a test.
 ///
 /// ```
 /// use tutti_graph_node::Alignment;
@@ -70,26 +75,26 @@ pub enum IoError {
 pub struct Alignment(Samples);
 
 impl Alignment {
-    /// No alignment: the graph has no latency.
+    /// The graph has no latency.
     pub const ZERO: Self = Self(Samples::ZERO);
 
-    /// The alignment of `frames` frames.
+    /// Creates an alignment of `frames` frames. See [`Alignment`] for an example.
     #[must_use]
     pub const fn new(frames: Samples) -> Self {
         Self(frames)
     }
 
-    /// The alignment in frames.
+    /// Returns the alignment in frames.
     #[must_use]
     pub const fn get(self) -> Samples {
         self.0
     }
 }
 
-/// The arrival `a(n)` of a node: the largest accumulated latency over its direct input paths.
+/// How late, in frames, the sound reaching a node already is.
 ///
-/// It is a count of frames. It is a type of its own so that it cannot be passed where an
-/// [`Alignment`] is wanted.
+/// It is the largest total latency along any path into the node. It is its own type so that it
+/// cannot be passed where an [`Alignment`] is wanted.
 ///
 /// ```
 /// use tutti_graph_node::Arrival;
@@ -102,38 +107,38 @@ impl Alignment {
 pub struct Arrival(Samples);
 
 impl Arrival {
-    /// No arrival: a node with no direct input wire.
+    /// A node with nothing wired into it.
     pub const ZERO: Self = Self(Samples::ZERO);
 
-    /// The arrival of `frames` frames.
+    /// Creates an arrival of `frames` frames. See [`Arrival`] for an example.
     #[must_use]
     pub const fn new(frames: Samples) -> Self {
         Self(frames)
     }
 
-    /// The arrival in frames.
+    /// Returns the arrival in frames.
     #[must_use]
     pub const fn get(self) -> Samples {
         self.0
     }
 }
 
-/// What the renderer keeps about a node's time, and the output frame it gives.
+/// Where a block sits in time: what [`Io::output_frame`] is worked out from.
 ///
-/// - `block_start` is the frames the renderer has rendered before this block (`f`);
-/// - `alignment` is the output alignment, the arrival every output is delayed to (`A`);
-/// - `arrival` is the arrival of the node, the largest accumulated latency over its direct input
-///   paths (`a(n)`).
+/// A node author builds one only to test a node. Zero for all three parts means the start of a
+/// graph with no latency.
 ///
-/// The three are three types, so a swap of two does not compile. Beside them,
-/// [`following`](Self::following) names where the output frames of the node's call in the block
-/// before ended, which [`Io::output_follows_on`] compares with this block's.
+/// The parts are the frames rendered before this block, the graph's [`Alignment`] and the node's
+/// [`Arrival`]. They have three types, so swapping two does not compile.
+///
+/// # Examples
+///
+/// A node whose input is 64 frames ahead of the latest path comes out 64 frames later:
 ///
 /// ```
 /// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
 /// use tutti_units::{Frame, Samples};
 ///
-/// // A node that arrives 64 frames before the outputs are aligned comes out 64 frames later.
 /// let output = OutputFrame::new(
 ///     Frame::new(1_000),
 ///     Alignment::new(Samples::new(256)),
@@ -142,7 +147,7 @@ impl Arrival {
 /// assert_eq!(output.frame(), Frame::new(1_064));
 /// ```
 ///
-/// An alignment where an arrival goes, and the other way round, is a type error:
+/// Passing an arrival where the alignment goes is a type error:
 ///
 /// ```compile_fail
 /// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
@@ -164,7 +169,9 @@ pub struct OutputFrame {
 }
 
 impl OutputFrame {
-    /// The facts `block_start` (`f`), `alignment` (`A`) and `arrival` (`a(n)`).
+    /// Creates the facts of one block. See [`OutputFrame`] for an example.
+    ///
+    /// `block_start` is the number of frames rendered before this block.
     #[must_use]
     pub const fn new(block_start: Frame, alignment: Alignment, arrival: Arrival) -> Self {
         Self {
@@ -175,10 +182,24 @@ impl OutputFrame {
         }
     }
 
-    /// The same facts for a call whose node was also called in the block before, with `end` the
-    /// output frame after the last one of that call: its [`frame`](Self::frame) and its frames.
-    /// `None`, as [`new`](Self::new) leaves it, when the node had no call in the block before: its
-    /// first call, and the first after a skip.
+    /// Records where the node's call in the block before ended.
+    ///
+    /// `end` is the output frame after the last frame of that call. It is `None`, as
+    /// [`new`](Self::new) leaves it, on a node's first call and after it was skipped.
+    /// [`Io::output_follows_on`] compares it with this block's frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{Alignment, Arrival, OutputFrame};
+    /// use tutti_units::Frame;
+    ///
+    /// let first = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+    /// // The next block, 64 frames on, of a node that was called in the first one.
+    /// let second = OutputFrame::new(Frame::new(64), Alignment::ZERO, Arrival::ZERO)
+    ///     .following(Some(Frame::new(64)));
+    /// assert_ne!(first, second);
+    /// ```
     #[must_use]
     pub const fn following(self, end: Option<Frame>) -> Self {
         Self {
@@ -187,18 +208,19 @@ impl OutputFrame {
         }
     }
 
-    /// The frame the block starts at, `f`.
+    /// Returns the frame the block starts at.
     #[must_use]
     pub const fn block_start(self) -> Frame {
         self.block_start
     }
 
-    /// The output frame: `(f + A)` less `a(n)`, saturating at frame 0.
+    /// Returns the output frame: the block start plus the alignment, less the arrival.
     ///
-    /// It is `f + (A - a(n))` while `a(n)` is no more than `f + A`. An output has `a(n) = A`, so its
-    /// frame is `f`; a node with no input wire has `a(n) = 0`, so its frame is `f + A`. A node that
-    /// arrives after the alignment comes out at `f - (a(n) - A)`, and at frame 0 until the render is
-    /// that far in.
+    /// An output of the graph gets the block's own start. A node with nothing wired into it gets
+    /// the block start plus the alignment.
+    ///
+    /// The result stops at frame 0. So a node whose input arrives later than the alignment reads 0
+    /// until the render is that far in. See [`OutputFrame`] for an example.
     #[must_use]
     pub const fn frame(self) -> Frame {
         let ahead = self
@@ -209,14 +231,36 @@ impl OutputFrame {
     }
 }
 
-/// The ports of one call: the table every port index of the node is resolved through.
+/// The buffers of a node's ports for one call. Code that renders a graph builds it.
 ///
-/// The renderer builds one per call from the buffers of the node's `NodeCall` op, an input and an output
-/// for each port of the node's [`Declaration`](crate::Declaration), in the order of the declaration.
-/// A position in a list is a port index. The views are the whole buffers; [`Io`] narrows each to the
-/// block's frames when a node asks for it. After the call the renderer reads what the node reported:
-/// the audio outputs it [marked silent](Self::audio_output_silent_flags) and whether it
+/// A node author never sees it: a processor gets an [`Io`] over it.
+///
+/// The buffers are pushed one port at a time, in the order of the node's
+/// [`Declaration`](crate::Declaration), so a position in a list is a port index. [`Io`] narrows
+/// each buffer to the block's frames.
+///
+/// After the call, read what the node reported: which outputs it
+/// [marked silent](Self::audio_output_silent_flags) and whether it
 /// [reported idle](Self::has_reported_idle).
+///
+/// # Examples
+///
+/// One call of a node with a mono output, built by hand:
+///
+/// ```
+/// use tutti_buffers::{ChannelCount, PlanesMut};
+/// use tutti_graph_node::{Alignment, Arrival, Io, OutputFrame, PortViews};
+/// use tutti_units::{Frame, Samples};
+///
+/// let mut samples = [0.0f32; 8];
+/// let mut views = PortViews::new();
+/// views.push_audio_output(PlanesMut::new(&mut samples, ChannelCount::MONO).unwrap())?;
+/// let start = OutputFrame::new(Frame::ZERO, Alignment::ZERO, Arrival::ZERO);
+/// let io = Io::new(&mut views, Samples::new(8), start)?;
+/// assert_eq!(io.block_frames(), Samples::new(8));
+/// assert!(!views.has_reported_idle());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct PortViews<'b, F: Float> {
     audio_inputs: ArrayVec<Planes<'b, F>, MAX_PORTS_PER_KIND>,
@@ -324,7 +368,15 @@ impl<F: Float> PortViews<'_, F> {
 }
 
 impl<'b, F: Float> PortViews<'b, F> {
-    /// A table with no port.
+    /// Creates the `Io` of one call. Code that renders a graph calls this, not a node.
+    ///
+    /// It checks every buffer once and allocates nothing. See [`PortViews`] for an example.
+    ///
+    /// # Errors
+    ///
+    /// - [`IoError::EmptyBlock`] if `frames` is zero.
+    /// - [`IoError::ShortBuffer`] if an audio buffer is shorter than the block.
+    /// - [`IoError::Events`] if the events at a port do not fit the block.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -343,13 +395,16 @@ impl<'b, F: Float> PortViews<'b, F> {
         }
     }
 
-    /// Appends the next audio input port, whose buffer is `buffer`, and whether the value it reads
-    /// is silent this block. A silent input's `buffer` reads as exact zeros over the block: the
-    /// renderer gives the shared silence buffer, never the memory of the value.
+    /// Adds the next audio input: its buffer, and whether it is silent in this block.
+    ///
+    /// A silent input's buffer must read as exact zeros over the block. A renderer passes one
+    /// shared buffer of silence.
+    ///
+    /// See [`PortViews`] for an example of building a table.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] audio inputs.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] audio inputs.
     pub fn push_audio_input(
         &mut self,
         buffer: Planes<'b, F>,
@@ -362,11 +417,11 @@ impl<'b, F: Float> PortViews<'b, F> {
         Ok(())
     }
 
-    /// Appends the next audio output port, whose buffer is `buffer`.
+    /// Adds the next audio output's buffer. See [`PortViews`] for an example.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] audio outputs.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] audio outputs.
     pub fn push_audio_output(&mut self, buffer: PlanesMut<'b, F>) -> Result<(), TooManyPorts> {
         self.audio_outputs
             .try_push(buffer)
@@ -374,24 +429,28 @@ impl<'b, F: Float> PortViews<'b, F> {
         Ok(())
     }
 
-    /// Appends the next event input port, whose events are `stored`: sorted, and each before the
-    /// end of the block.
+    /// Adds the next event input: its events, sorted and each before the end of the block.
+    ///
+    /// See [`PortViews`] for an example of building a table.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] event inputs.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] event inputs.
     pub fn push_event_input(&mut self, stored: &'b [Timed<Ump>]) -> Result<(), TooManyPorts> {
         self.event_inputs
             .try_push(stored)
             .map_err(|_| too_many_ports(PortKind::EventInput))
     }
 
-    /// Appends the next event output port: its `slots` and its `state`, whose count is zero on
-    /// entry and whose rate the pushes are checked against.
+    /// Adds the next event output: its buffer and its state.
+    ///
+    /// The state's count is zero on entry. Pushes are checked against its rate. See [`PortViews`]
+    /// for an example of building a table, and [`RateLimiter`](crate::RateLimiter) for a port's
+    /// state.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] event outputs.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] event outputs.
     pub fn push_event_output(
         &mut self,
         slots: &'b mut [Timed<Ump>],
@@ -402,13 +461,16 @@ impl<'b, F: Float> PortViews<'b, F> {
             .map_err(|_| too_many_ports(PortKind::EventOutput))
     }
 
-    /// Appends the buffer of the next in-place audio port, and whether its input is silent this
-    /// block. It holds the sum of the port's wires and is where the node leaves its output; a silent
-    /// input's buffer is zero-filled over the block.
+    /// Adds the next in-place audio port: its buffer, and whether its input is silent.
+    ///
+    /// The buffer holds the sum of the port's wires, and the node leaves its output there. A silent
+    /// input's buffer is filled with zeros over the block. See [`PortViews`] for an example of
+    /// building a table.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place audio ports.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] in-place audio
+    /// ports.
     pub fn push_audio_in_place(
         &mut self,
         buffer: PlanesMut<'b, F>,
@@ -422,16 +484,18 @@ impl<'b, F: Float> PortViews<'b, F> {
         Ok(())
     }
 
-    /// Appends the next in-place event port: its `slots` and its `state`, whose count is that of the
-    /// events of the port's wires stored in the slots, sorted, and whose rate is its input's plus the
-    /// events it adds.
-    /// The node leaves its output there. The events stored there count against the rate, once,
-    /// when the first [`Io`] over this table is made, so the node's pushes are checked against what
-    /// is left.
+    /// Adds the next in-place event port: its buffer and its state.
+    ///
+    /// The buffer holds the merged events of the port's wires, and the state's count says how many.
+    /// The node leaves its output there. The stored events count against the port's rate, once,
+    /// when the first [`Io`] over this table is made. So the node can push only what is left.
+    ///
+    /// See [`PortViews`] for an example of building a table.
     ///
     /// # Errors
     ///
-    /// [`TooManyPorts`] when the table already holds [`MAX_PORTS_PER_KIND`] in-place event ports.
+    /// Returns [`TooManyPorts`] if the table already has [`MAX_PORTS_PER_KIND`] in-place event
+    /// ports.
     pub fn push_event_in_place(
         &mut self,
         slots: &'b mut [Timed<Ump>],
@@ -442,23 +506,40 @@ impl<'b, F: Float> PortViews<'b, F> {
             .map_err(|_| too_many_ports(PortKind::EventInPlace))
     }
 
-    /// Whether the node marked each audio output silent during the call, in the order of the ports.
-    /// A marked output was left unwritten and counts as written, as silence.
+    /// Returns, for each audio output in order, whether the node marked it silent.
+    ///
+    /// A marked output was left unwritten, and reads as silence.
     pub fn audio_output_silent_flags(&self) -> impl ExactSizeIterator<Item = bool> + '_ {
         let flags = self.output_silent;
         (0..self.audio_outputs.len()).map(move |port| flags.get(port))
     }
 
-    /// Lends the slots the node's [rest values](Io::rest_audio) go into: one for each channel of
-    /// each audio output, in port order, then of each in-place audio port, in port order. Call it
-    /// after the audio ports are pushed, with every slot `+0.0`, the rest of a channel the node
-    /// does not name. A table with no slots keeps no rest value, so a caller that skips an idle node
-    /// lends them.
+    /// Lends the slots that the node's [rest values](Io::rest_audio) go into.
+    ///
+    /// There is one for each channel of each audio output, in port order, then of each in-place
+    /// audio port. Call it after the audio ports are pushed, with every slot `+0.0`. A table with
+    /// no slots keeps no rest value, so a renderer that skips idle nodes lends them.
     ///
     /// # Errors
     ///
-    /// [`RestSlotsError`] when the number of slots is not the number of channels; the table is
-    /// unchanged.
+    /// Returns [`RestSlotsError`] if the number of slots is not the number of channels. The table
+    /// is then unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, PlanesMut};
+    /// use tutti_graph_node::PortViews;
+    ///
+    /// let mut samples = [0.0f32; 16];
+    /// let mut slots = [0.0f32; 2];
+    /// let mut wrong = [0.0f32; 3];
+    /// let mut views = PortViews::new();
+    /// views.push_audio_output(PlanesMut::new(&mut samples, ChannelCount::STEREO).unwrap())?;
+    /// assert!(views.set_rest_slots(&mut wrong).is_err());
+    /// assert!(views.set_rest_slots(&mut slots).is_ok());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn set_rest_slots(&mut self, slots: &'b mut [F]) -> Result<(), RestSlotsError> {
         let channels = self
             .audio_outputs
@@ -476,7 +557,7 @@ impl<'b, F: Float> PortViews<'b, F> {
         Ok(())
     }
 
-    /// Whether the node reported idle during the call.
+    /// Returns whether the node reported idle in the call.
     #[must_use]
     pub const fn has_reported_idle(&self) -> bool {
         self.idle
@@ -568,15 +649,23 @@ fn narrow_planes_mut<'p, F: Float>(
     planes.slice_mut(..frames.get())
 }
 
-/// One call's views of the block: the node's ports and its time.
+/// The inputs, outputs, events and time of one block, as a processor sees them.
 ///
-/// A processor gets one in [`process`](crate::Processor::process) and keeps nothing from it past the
-/// call. The renderer builds it with [`Io::new`]; a node author never does.
+/// A processor gets one in [`process`](crate::Processor::process) and keeps nothing from it after
+/// the call. Ask for a port by the index its declaration gave you.
 ///
-/// Every view has exactly the width of its port's channel map and [`frames`](Self::block_frames) frames. A
-/// port index is looked up in the node's own [`PortViews`] and in nothing else, with one bounds compare
-/// that is the same in every build: an index that is out of range panics, and the node's fuse turns
-/// the panic into silence. An index that is in range names this node's own port at that position.
+/// Every audio buffer is a set of *planes*, one slice of samples per channel. Each is as long as
+/// [the block](Self::block_frames).
+///
+/// # Examples
+///
+/// See the nodes on the [crate page](crate#the-smallest-node-a-gain).
+///
+/// # Port indices
+///
+/// An index is looked up in this node's own ports, with one bounds check that is the same in every
+/// build. An index that is out of range panics, and the graph catches the panic and silences the
+/// node. An index in range means the node's own port at that position.
 #[derive(Debug)]
 pub struct Io<'a, 'b, F: Float> {
     views: &'a mut PortViews<'b, F>,
@@ -589,7 +678,8 @@ pub struct Io<'a, 'b, F: Float> {
 }
 
 impl<'a, 'b, F: Float> Io<'a, 'b, F> {
-    /// The `Io` of a call over `views`, for a block of `frames` frames whose output frame is `output`.
+    /// The `Io` of a call over `views`, for a block of `frames` frames whose output frame is
+    /// `output`.
     ///
     /// The renderer's constructor. It checks every view once, with no allocation: each audio view
     /// holds `frames` frames, and the events stored at each event port are sorted, inside the block
@@ -626,58 +716,61 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         })
     }
 
-    /// The block's length in frames, from one to the render's largest block.
+    /// Returns the block's length in frames, from one to the render's largest block.
     #[must_use]
     pub const fn block_frames(&self) -> Samples {
         self.frames
     }
 
-    /// The output frame: the frame of the graph's outputs at which this block's first input frame
-    /// comes out. It is the one frame `Io` gives;
-    /// [`output_follows_on`](Self::output_follows_on) says whether it continues the last one.
+    /// Returns the frame at which this block's first input frame is heard at the graph's outputs.
     ///
-    /// A node reads the session's published transport at this frame, stamps a meter or recorder
-    /// reading with it, and places a scheduled event by it. It is the same for every node whose audio
-    /// reaches the outputs together. For a node with no outputs of its own it is the frame at which its input
-    /// comes out, whatever the node's own latency. The rate and render mode are in
-    /// [`RenderConfig`](crate::RenderConfig); the block is never split for transport, loop or tempo.
+    /// Use it to place things in time: to start a clip, read a transport position or stamp a meter
+    /// reading. Nodes whose sound arrives at the outputs together get the same value. For a node
+    /// with no output, it is when its input is heard, whatever its own latency.
+    ///
+    /// The block is never split for a loop or a tempo change. The sample rate is in
+    /// [`RenderConfig`](crate::RenderConfig).
+    ///
+    /// See [`OutputFrame`] for how it is worked out.
     #[must_use]
     pub const fn output_frame(&self) -> Frame {
         self.frame
     }
 
-    /// Whether this block's output frames follow on from the last block the node processed: the
-    /// node was called in the block before this one, and [`output_frame`](Self::output_frame) is
-    /// the frame after that call's last one. A node that reads something at its output frame (a
-    /// clip, a metronome, a synced delay) starts afresh from that frame when it is `false`, and
-    /// need not remember the frame it expected.
+    /// Returns whether this block carries straight on from the last one the node processed.
+    ///
+    /// That is, the node was called in the block before, and [`output_frame`](Self::output_frame)
+    /// is the frame after that call's last. When it is `false`, a node that reads something by its
+    /// output frame (a clip, a metronome, a synced delay) starts afresh from that frame.
     ///
     /// It is `false`:
     ///
-    /// - on the first call of a processor, which has no block before it;
+    /// - on a processor's first call;
     /// - on the first call after the node was [skipped](Self::report_idle);
-    /// - on the first call after a committed latency change moved the node's output frame: a
-    ///   change of the alignment or of the node's arrival. A commit that changes both by the same
-    ///   count moves nothing, and nor does one that changes no latency, whatever else it edits;
-    /// - while the output frame stays at 0, for a node that arrives after the alignment in the
-    ///   first blocks of a render ([`OutputFrame::frame`]), and in the block that leaves 0 unless
-    ///   it starts where the last one ended.
+    /// - on the first call after a latency change moved the node's output frame. A change to the
+    ///   graph that moves no latency, or adds the same to the alignment and the arrival, does not
+    ///   count;
+    /// - while the output frame stays at 0 (see [`OutputFrame::frame`]), and in the block that
+    ///   leaves 0 unless it starts where the last one ended.
     ///
-    /// It says nothing of the session's transport: a locate or a loop moves what a frame means,
-    /// not the frame.
+    /// It says nothing about the transport. A locate or a loop changes what a frame means, not the
+    /// frame.
     #[must_use]
     pub const fn output_follows_on(&self) -> bool {
         self.follows_on
     }
 
-    /// Whether audio input `port` is silent in this block: every sample reads as exact zero. A
-    /// silent input's planes are the shared silence buffer, so a node that never asks computes what
-    /// it would on zeros. A node that holds [`audio`](Self::audio) reads the same flag from
-    /// [`AudioInputs::is_silent`].
+    /// Returns whether an audio input is silent in this block: every sample is exactly zero.
+    ///
+    /// A silent input still has planes, full of zeros. So a node that never asks gets the same
+    /// result. Use it to skip work, or to know when to [report idle](Self::report_idle). With
+    /// [`audio`](Self::audio) in hand, use [`AudioInputs::is_silent`].
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`report_idle`](Self::report_idle) for an example.
     #[must_use]
     #[track_caller]
     pub fn audio_input_is_silent(&self, port: AudioInput) -> bool {
@@ -690,12 +783,28 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.input_silent.get(port.position())
     }
 
-    /// Whether the input of in-place audio port `port` is silent in this block: the buffer was
-    /// zero-filled for the call.
+    /// Returns whether the input of an in-place audio port is silent in this block.
+    ///
+    /// Its buffer is then full of zeros.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInPlace, Io};
+    ///
+    /// fn halve(io: &mut Io<'_, '_, f32>, port: AudioInPlace) {
+    ///     if io.audio_in_place_is_silent(port) {
+    ///         return; // Zeros stay zeros.
+    ///     }
+    ///     for sample in io.audio_in_place(port).plane_mut(0) {
+    ///         *sample *= 0.5;
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn audio_in_place_is_silent(&self, port: AudioInPlace) -> bool {
@@ -707,14 +816,33 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.in_place_silent.get(port.position())
     }
 
-    /// Marks audio output `port` silent for this block and leaves it unwritten: it counts as
-    /// written, as exact zeros, and every reader sees the shared silence buffer, never the output's
-    /// memory. A node marks an output only when every sample it would write is `+0.0`; one written
-    /// after the mark is still read as silence.
+    /// Marks an audio output silent for this block, so that it need not be written.
+    ///
+    /// Everything that reads it gets exact zeros. Mark it only when every sample you would write is
+    /// `+0.0`. A sample written after the mark is not read.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, AudioOutput, Io};
+    ///
+    /// fn halve(io: &mut Io<'_, '_, f32>, input: AudioInput, output: AudioOutput) {
+    ///     if io.audio_input_is_silent(input) {
+    ///         io.silence_audio_output(output);
+    ///         return;
+    ///     }
+    ///     let (inputs, mut outputs) = io.audio();
+    ///     let from = inputs.get(input);
+    ///     let mut to = outputs.get_mut(output);
+    ///     for (x, y) in from.plane(0).iter().zip(to.plane_mut(0)) {
+    ///         *y = x * 0.5;
+    ///     }
+    /// }
+    /// ```
     #[track_caller]
     pub fn silence_audio_output(&mut self, port: AudioOutput) {
         let _ = port_at(
@@ -725,18 +853,20 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         self.views.output_silent.set(port.position(), true);
     }
 
-    /// Names, with [`report_idle`](Self::report_idle), the value `channel` of an audio output or
-    /// in-place port rests at: from the next call on, every sample of it would be `value`, bit for
-    /// bit. A channel not named rests at `+0.0`. A report lasts one call.
+    /// Says what value an output channel stays at while the node is skipped.
     ///
-    /// A skipped node's outputs then read as these values, so a source of a constant, a gate that
-    /// stays high or a pitch CV, need not be called. This block's samples are what the node writes:
-    /// it may be the ramp that arrives at `value`. A node that only approaches a value reaches it
-    /// exactly in its calls before it reports.
+    /// Call it with [`report_idle`](Self::report_idle), in the same call. From the next block on,
+    /// every sample of the channel reads as `value`, exactly. A channel not named rests at `+0.0`.
+    ///
+    /// It lets a source of a constant, or a gate that stays high, be skipped. The samples of this
+    /// block are still what the node writes, so they may ramp towards `value`. A node that only
+    /// approaches a value must reach it exactly before it reports.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node, or `channel` for the port.
+    /// Panics if the node has no such port, or the port has no such channel.
+    ///
+    /// See [`Processor::wakes`](crate::Processor::wakes) for an example.
     #[track_caller]
     pub fn rest_audio<S: Into<AudioSource>>(&mut self, port: S, channel: usize, value: F) {
         let views = &mut *self.views;
@@ -772,39 +902,69 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         }
     }
 
-    /// Reports, at the end of a call, that the node is idle: while every audio input stays
-    /// silent, no event arrives at any event input, nothing the node reads outside its ports
-    /// changes and no output frame it is waiting for has come, its outputs stay silent, or at the values it names with
-    /// [`rest_audio`](Self::rest_audio), it gives no event and its state does not change.
+    /// Says that the node has nothing to do until something changes, so it need not be called.
     ///
-    /// It is CLAP's `CLAP_PROCESS_SLEEP`. A report lasts one call, and the default is not idle.
-    /// A node that waits for a frame it knows as it reports, the start of a clip say, answers
-    /// `true` from [`wakes`](crate::Processor::wakes) in the block that reaches it.
+    /// A report lasts for one call: by not calling this, a node says it is not idle. By calling it,
+    /// the node promises this. While its audio inputs stay silent and no event arrives, and nothing
+    /// it watches changes and no frame it waits for comes:
     ///
-    /// The renderer then skips the node, with its audio outputs silent or at their rest values and
-    /// no event at any event output or in-place event port, until a block in which an audio input
-    /// has sound, an event input has an event or the node's
-    /// [`wakes`](crate::Processor::wakes) answers `true`. A skipped node is not called, so a node
-    /// that keeps time resynchronizes from [`output_frame`](Self::output_frame) on its next call,
-    /// in which [`output_follows_on`](Self::output_follows_on) is `false`.
+    /// - its outputs stay silent, or at the values given to [`rest_audio`](Self::rest_audio);
+    /// - it sends no event;
+    /// - its state does not change.
     ///
-    /// A skipped node's outputs do not read as the last block it wrote: a node keeping a non-zero
-    /// output names its value with [`rest_audio`](Self::rest_audio) in the call that reports. Nor
-    /// does a node that has an event left to give report idle: a skipped
-    /// node gives none. A node may report idle in the call in which its sound ends or it gives its
-    /// last event. A debug build of the renderer checks a report made over sound, and every report
-    /// of a node with an event output or in-place event port: the block that would first skip the
-    /// node calls it instead. A node that writes anything but its rest value into an audio output then, or
-    /// pushes an event, is counted in its metrics and logged as an error, and its outputs are a
-    /// skipped node's.
+    /// The graph then skips it. It is called again when an input has sound, an event arrives or
+    /// [`wakes`](crate::Processor::wakes) returns `true`. A node that keeps time catches up from
+    /// [`output_frame`](Self::output_frame), and [`output_follows_on`](Self::output_follows_on) is
+    /// `false` in that call.
     ///
-    /// Something that moves by itself (a ramp, a ring-out) is a change of state: a node reports idle
-    /// only once it has ended, or where it can move it on in its next call by the frames it was
-    /// skipped for. What the node reads outside its ports is compared in
-    /// [`wakes`](crate::Processor::wakes), every cell it aims at against the value it last read; a
-    /// node that reports idle and leaves `wakes` at its default hears no write while it is skipped.
-    /// The wake is exact for a write that completes between two blocks, and a write that races a
-    /// running block has no guarantee.
+    /// # Examples
+    ///
+    /// A gain with nothing to do while its input is silent:
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, AudioOutput, Io, Processor};
+    ///
+    /// struct Halve {
+    ///     input: AudioInput,
+    ///     output: AudioOutput,
+    /// }
+    ///
+    /// impl Processor<f32> for Halve {
+    ///     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    ///         let silent = io.audio_input_is_silent(self.input);
+    ///         let (inputs, mut outputs) = io.audio();
+    ///         let from = inputs.get(self.input);
+    ///         let mut to = outputs.get_mut(self.output);
+    ///         for (x, y) in from.plane(0).iter().zip(to.plane_mut(0)) {
+    ///             *y = x * 0.5;
+    ///         }
+    ///         if silent {
+    ///             io.report_idle();
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # When not to report it
+    ///
+    /// - While something is still moving, such as a fade or an echo dying away. Report once it has
+    ///   ended, or if the next call can move it on by the frames skipped.
+    /// - While an output should stay at a value other than zero, unless you name it with
+    ///   `rest_audio`. A skipped node's outputs do not repeat its last block.
+    /// - While an event is still to be sent. A skipped node sends none.
+    /// - When it watches something outside its ports and does not override `wakes`. It would never
+    ///   hear a change.
+    ///
+    /// A node may report idle in the call in which its sound ends or it sends its last event.
+    ///
+    /// # How a mistake is caught
+    ///
+    /// In a debug build, the graph checks some reports: one made while there is sound, and any from
+    /// a node with an event output. It calls the node once more instead of skipping it. If the node
+    /// then writes anything but its rest value, or sends an event, the graph counts it in its
+    /// metrics and logs an error. Its outputs are still those of a skipped node.
+    ///
+    /// It is the same idea as `CLAP_PROCESS_SLEEP` in the CLAP plugin format.
     pub fn report_idle(&mut self) {
         self.views.idle = true;
     }
@@ -825,8 +985,19 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         }
     }
 
-    /// Every audio input, with whether each is silent, and every audio output, for a node that
-    /// visits several ports.
+    /// Returns all the audio inputs and all the audio outputs, to use at the same time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, AudioOutput, Io};
+    ///
+    /// fn copy(io: &mut Io<'_, '_, f32>, input: AudioInput, output: AudioOutput) {
+    ///     let (inputs, mut outputs) = io.audio();
+    ///     let from = inputs.get(input);
+    ///     outputs.get_mut(output).plane_mut(0).copy_from_slice(from.plane(0));
+    /// }
+    /// ```
     pub fn audio(&mut self) -> (AudioInputs<'_, 'b, F>, AudioOutputs<'_, 'b, F>) {
         let frames = self.frames;
         let PortViews {
@@ -848,16 +1019,25 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         )
     }
 
-    /// The planes of the audio input `port`, one per channel, each [`block_frames`](Self::block_frames)
-    /// long.
+    /// Returns one audio input: a slice of samples for each channel.
     ///
-    /// It borrows the `Io` while the planes live, so a node that reads one port while it writes
-    /// another takes both at once through [`audio_block`](Self::audio_block) or
-    /// [`audio`](Self::audio).
+    /// It borrows the `Io`, so to read one port while you write another, use
+    /// [`audio`](Self::audio) or [`audio_block`](Self::audio_block).
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, Io};
+    ///
+    /// /// Returns the loudest sample of the first channel.
+    /// fn peak(io: &Io<'_, '_, f32>, input: AudioInput) -> f32 {
+    ///     io.audio_input(input).plane(0).iter().fold(0.0, |peak, x| peak.max(x.abs()))
+    /// }
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn audio_input(&self, port: AudioInput) -> Planes<'_, F> {
@@ -869,12 +1049,15 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         narrow_planes(planes, self.frames)
     }
 
-    /// The planes of the audio output `port` to write, one per channel, each
-    /// [`block_frames`](Self::block_frames) long.
+    /// Returns one audio output to write: a slice of samples for each channel.
+    ///
+    /// Its contents on entry are garbage, so write every sample.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// See the oscillator on [`Node::prepare`](crate::Node::prepare) for an example.
     #[track_caller]
     pub fn audio_output(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
         let frames = self.frames;
@@ -886,11 +1069,21 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         narrow_planes_mut(planes, frames)
     }
 
-    /// One input and one output as a [`Block`], for a node with one of each.
+    /// Returns one input and one output together as a [`Block`].
     ///
     /// # Panics
     ///
-    /// If `input` or `output` is out of range for this node.
+    /// Panics if the node has no such input or output.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, AudioOutput, Io};
+    ///
+    /// fn frames_of(io: &mut Io<'_, '_, f32>, input: AudioInput, output: AudioOutput) -> usize {
+    ///     io.audio_block(input, output).frames().get()
+    /// }
+    /// ```
     #[track_caller]
     pub fn audio_block(&mut self, input: AudioInput, output: AudioOutput) -> Block<'_, F> {
         let frames = self.frames;
@@ -913,11 +1106,15 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         Block::new(input, output).expect("Io::new checked that every view holds the block's frames")
     }
 
-    /// The events at an event input port, sorted by offset, every offset before [`frames`](Self::block_frames).
+    /// Returns the events at an event input, sorted by offset.
+    ///
+    /// Every offset is before [the block's end](Self::block_frames). It borrows the `Io`, so finish
+    /// with the events before you write audio. See the gate on the
+    /// [crate page](crate#events) for an example.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
     #[must_use]
     #[track_caller]
     pub fn event_input(&self, port: EventInput) -> Events<'_, Ump> {
@@ -930,15 +1127,17 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
             .expect("Io::new checked that an input's events are sorted and inside the block")
     }
 
-    /// The write view of an event output port.
+    /// Returns a writer for an event output. The port starts each block empty.
     ///
-    /// A push is refused, and returned in the error, past the block, out of order, past the port's
-    /// buffer or past the port's computed rate: that many events in any window of
-    /// [`MaxBlock`](tutti_buffers::MaxBlock) frames. The port is empty on entry.
+    /// A push fails if it is past the block, out of order, past the buffer, or past the port's
+    /// rate: that many events in any span of one largest block
+    /// ([`MaxBlock`](tutti_buffers::MaxBlock)).
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`EventWriter`] for an example.
     #[track_caller]
     pub fn event_output(&mut self, port: EventOutput) -> EventWriter<'_> {
         let (frames, block_start) = (self.frames, self.block_start);
@@ -950,13 +1149,15 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         .writer(frames, block_start)
     }
 
-    /// The buffer of the in-place audio port `port`, cut to the block: on entry it holds the sum of
-    /// the port's wires, and what the node leaves in it is the port's output.
+    /// Returns the buffer of an in-place audio port.
+    ///
+    /// On entry it holds the sum of the port's wires. What the node leaves in it is its output.
     ///
     /// # Panics
     ///
-    /// If the node has no such port: a port index comes from the node's own declaration, so this is
-    /// a bug in the node, which the renderer's fuse catches.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`Declaration::audio_in_place`](crate::Declaration::audio_in_place) for an example.
     #[track_caller]
     pub fn audio_in_place(&mut self, port: AudioInPlace) -> PlanesMut<'_, F> {
         let frames = self.frames;
@@ -970,14 +1171,18 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
         )
     }
 
-    /// The events of the in-place event port `port`: on entry they are the events of the port's
-    /// wires, merged in order, and what the node leaves is the port's output. The node edits them
-    /// in place ([`EventWriter::values_mut`], [`EventWriter::retain`]) and may push the events its
-    /// declaration lets it add; a push past the port's rate is refused.
+    /// Returns the events of an in-place event port, to edit.
+    ///
+    /// On entry they are the events of the port's wires, merged in order. What the node leaves is
+    /// its output. It can change them ([`EventWriter::values_mut`]), drop them
+    /// ([`EventWriter::retain`]) and add as many as its declaration allows. A push past the port's
+    /// rate fails.
     ///
     /// # Panics
     ///
-    /// If the node has no such port, as [`audio_in_place`](Self::audio_in_place).
+    /// Panics if the node has no such port.
+    ///
+    /// See [`EventWriter::retain`] for an example.
     #[track_caller]
     pub fn event_in_place(&mut self, port: EventInPlace) -> EventWriter<'_> {
         let (frames, block_start) = (self.frames, self.block_start);
@@ -990,7 +1195,7 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
     }
 }
 
-/// The audio inputs of one call, as [`Io::audio`] gives them.
+/// All the audio inputs of one call, as [`Io::audio`] returns them.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioInputs<'a, 'b, F: Float> {
     buffers: &'a [Planes<'b, F>],
@@ -1000,23 +1205,25 @@ pub struct AudioInputs<'a, 'b, F: Float> {
 }
 
 impl<'b, F: Float> AudioInputs<'_, 'b, F> {
-    /// The number of audio input ports.
+    /// Returns the number of audio inputs.
     #[must_use]
     pub fn len(&self) -> usize {
         self.buffers.len()
     }
 
-    /// Whether the node has no audio input port.
+    /// Returns whether the node has no audio input.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty()
     }
 
-    /// The input at `port`, as many channels as its map and as many frames as the block.
+    /// Returns one input: a slice for each of its channels, as long as the block.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`Io::audio`] for an example.
     #[must_use]
     #[track_caller]
     pub fn get(&self, port: AudioInput) -> Planes<'b, F> {
@@ -1026,12 +1233,22 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
         )
     }
 
-    /// Whether the input at `port` is silent in this block, as [`Io::audio_input_is_silent`]: its
-    /// planes read as exact zeros.
+    /// Returns whether an input is silent in this block, as [`Io::audio_input_is_silent`] does.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{AudioInput, Io};
+    ///
+    /// fn nothing_coming_in(io: &mut Io<'_, '_, f32>, input: AudioInput) -> bool {
+    ///     let (inputs, _) = io.audio();
+    ///     inputs.is_silent(input)
+    /// }
+    /// ```
     #[must_use]
     #[track_caller]
     pub fn is_silent(&self, port: AudioInput) -> bool {
@@ -1040,7 +1257,7 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
         self.silent.get(port.position())
     }
 
-    /// Every input in port order.
+    /// Returns every input in port order, with its index.
     pub fn iter(
         &self,
     ) -> impl ExactSizeIterator<Item = (AudioInput, Planes<'b, F>)>
@@ -1055,7 +1272,7 @@ impl<'b, F: Float> AudioInputs<'_, 'b, F> {
     }
 }
 
-/// The audio outputs of one call, as [`Io::audio`] gives them.
+/// All the audio outputs of one call, as [`Io::audio`] returns them.
 #[derive(Debug)]
 pub struct AudioOutputs<'a, 'b, F: Float> {
     buffers: &'a mut [PlanesMut<'b, F>],
@@ -1063,24 +1280,25 @@ pub struct AudioOutputs<'a, 'b, F: Float> {
 }
 
 impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
-    /// The number of audio output ports.
+    /// Returns the number of audio outputs.
     #[must_use]
     pub fn len(&self) -> usize {
         self.buffers.len()
     }
 
-    /// Whether the node has no audio output port.
+    /// Returns whether the node has no audio output.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty()
     }
 
-    /// The output at `port`, as many channels as its map and as many frames as the block. Its
-    /// contents on entry are unspecified.
+    /// Returns one output to write. Its contents on entry are garbage.
     ///
     /// # Panics
     ///
-    /// If `port` is out of range for this node.
+    /// Panics if the node has no such port.
+    ///
+    /// See [`Io::audio`] for an example.
     #[track_caller]
     pub fn get_mut(&mut self, port: AudioOutput) -> PlanesMut<'_, F> {
         narrow_planes_mut(
@@ -1089,7 +1307,7 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
         )
     }
 
-    /// Every output in port order.
+    /// Returns every output in port order, with its index.
     pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (AudioOutput, PlanesMut<'_, F>)> {
         let frames = self.frames;
         self.buffers
@@ -1103,8 +1321,8 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
 mod tests {
     use super::*;
 
-    /// The table lives on the audio thread's stack: with [`MAX_PORTS_PER_KIND`] ports of each kind it
-    /// stays within 12 KiB.
+    /// The table lives on the audio thread's stack: with [`MAX_PORTS_PER_KIND`] ports of each kind
+    /// it stays within 12 KiB.
     #[test]
     fn a_table_of_six_lists_of_buffers_is_not_larger_than_the_stack_budget() {
         let size = core::mem::size_of::<PortViews<'static, f64>>();
