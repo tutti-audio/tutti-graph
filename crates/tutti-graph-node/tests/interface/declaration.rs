@@ -302,7 +302,7 @@ fn an_input_is_found_by_its_label() {
     let maps: Vec<_> = declaration.audio_inputs().iter().map(|(_, m)| *m).collect();
     let (mono, stereo) = (ChannelMap::MONO, ChannelMap::STEREO);
     assert_eq!(maps, [stereo, mono, stereo, mono]);
-    let found = [one, two, three].map(|label| declaration.audio_input_labelled(label));
+    let found = [one, two, three].map(|label| declaration.find_audio_input(label));
     assert_eq!(found, [Some(first), Some(second), None]);
     let labels = ports.map(|port| declaration.audio_input_label(port));
     assert_eq!(labels, [None, Some(one), Some(two), Some(one)]);

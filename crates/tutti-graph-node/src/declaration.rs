@@ -194,7 +194,8 @@ impl<P: PortIndex, V> Ports<P, V> {
 /// It is the only copy of the shape the graph reads: the [`ChannelMap`] of each audio port, the
 /// count of event inputs, the rate of each event output, the events each in-place event port may add,
 /// the latency, and whether the node wants a final call when it is removed. Its fields are private.
-/// It states no tail, cost, param, smoothing, subscription or wake request.
+/// It states no tail, cost, param, smoothing, subscription or wake request. An audio input can also
+/// have a [`PortLabel`], which the graph does not read, but by which two declarations can differ.
 ///
 /// The index of a port is the position among the ports of its kind. An index past the bound (the
 /// 65th port of a kind) is returned too, but then `check` returns
@@ -251,7 +252,7 @@ pub struct Declaration {
 /// let mut declaration = Declaration::new();
 /// let signal = declaration.audio_input(ChannelMap::STEREO);
 /// let cutoff = declaration.labelled_audio_input(ChannelMap::MONO, CUTOFF);
-/// assert_eq!(declaration.audio_input_labelled(CUTOFF), Some(cutoff));
+/// assert_eq!(declaration.find_audio_input(CUTOFF), Some(cutoff));
 /// assert_eq!(declaration.audio_input_label(cutoff), Some(CUTOFF));
 /// assert_eq!(declaration.audio_input_label(signal), None);
 /// ```
@@ -334,7 +335,7 @@ impl Declaration {
 
     /// Adds an audio input port of `map` with the label `label`, and returns its index.
     ///
-    /// Give each input a label of its own: [`audio_input_labelled`](Self::audio_input_labelled)
+    /// Give each input a label of its own: [`find_audio_input`](Self::find_audio_input)
     /// finds the first.
     pub fn labelled_audio_input(&mut self, map: ChannelMap, label: PortLabel) -> AudioInput {
         let port = self.audio_input(map);
@@ -423,7 +424,7 @@ impl Declaration {
 
     /// The first audio input with the label `label`, or `None` if no input has it.
     #[must_use]
-    pub fn audio_input_labelled(&self, label: PortLabel) -> Option<AudioInput> {
+    pub fn find_audio_input(&self, label: PortLabel) -> Option<AudioInput> {
         let mut labels = self.labels.iter();
         labels.find_map(|&(port, given)| (given == label).then_some(port))
     }
