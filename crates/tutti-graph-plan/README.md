@@ -32,19 +32,21 @@ use tutti_graph_node::Declaration;
 use tutti_graph_plan::{Weights, compile};
 use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
 
-// A graph: a stereo source wired to an output.
-let mut topology = Topology::new();
-let mut source = Declaration::new();
-let from = source.audio_output(ChannelMap::STEREO);
-topology.add_node(NodeKey::new(1), source)?;
-let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
-topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A graph: a stereo source wired to an output.
+    let mut topology = Topology::new();
+    let mut source = Declaration::new();
+    let from = source.audio_output(ChannelMap::STEREO);
+    topology.add_node(NodeKey::new(1), source)?;
+    let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+    topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
 
-// No earlier plans (`Lifetimes`), and no timings of the nodes (`Weights`).
-let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
-// Inputs with no wire read a shared buffer of silence, as wide as the widest port.
-assert_eq!(plan.silence_width(), ChannelCount::STEREO);
-# Ok::<(), Box<dyn std::error::Error>>(())
+    // No earlier plans (`Lifetimes`), and no timings of the nodes (`Weights`).
+    let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+    // Inputs with no wire read a shared buffer of silence, as wide as the widest port.
+    assert_eq!(plan.silence_width(), ChannelCount::STEREO);
+    Ok(())
+}
 ```
 
 Build the documentation with `cargo doc --open -p tutti-graph-plan`. The rules the compiler follows are in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the compiler](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/compiler.md), [tasks](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/tasks.md), [storage](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/storage.md)); how it is built is in [the contributor guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/plan.md).
