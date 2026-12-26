@@ -76,7 +76,7 @@
 //!
 //! ## Testing it
 //!
-//! [`NodeRig`](testing::NodeRig) runs one node without a graph. It is behind the `testing`
+//! `testing::NodeRig` runs one node without a graph. It is behind the `testing`
 //! feature, so turn that on in `[dev-dependencies]`.
 //!
 //! Fill the input, run one block of four frames and read the output (a *frame* is one sample for
@@ -413,7 +413,7 @@
 //!   [`Processor::wakes`].
 //! - To end notes when your node is removed: [`Declaration::set_final_call`] and
 //!   [`Processor::end`].
-//! - To test a node: [`testing`].
+//! - To test a node: the `testing` module.
 //!
 //! # Words used here
 //!
@@ -427,7 +427,7 @@
 //!
 //! # Crate features
 //!
-//! - `testing` (off by default): the [`testing`] module, which runs one node without a graph. Do
+//! - `testing` (off by default): the `testing` module, which runs one node without a graph. Do
 //!   not turn it on in a shipped build.
 //!
 //! The crate needs `std`. It has no `unsafe` code.
