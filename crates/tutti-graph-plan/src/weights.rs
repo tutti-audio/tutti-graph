@@ -1,28 +1,41 @@
-//! The weights that set the priorities of the tasks.
+//! The node timings that decide which tasks start first.
 
 use core::time::Duration;
 use std::collections::BTreeMap;
 use tutti_graph_spec::{NodeKey, Operation, Task};
 
-/// The measured process time of each node: the weights that set the priorities of the tasks.
+/// How long each node took to compute, used to decide which tasks start first.
 ///
-/// It is plain data the caller builds with `from_iter` and passes to [`compile`](crate::compile); nothing
-/// reads a gauge, a clock or a declaration for it. A node with no entry was never measured and weighs
-/// [`UNMEASURED`](Self::UNMEASURED), `Duration::MAX`: more than every measured time, so a list sorted
-/// longest first starts with it. An operation that is not a `NodeCall` weighs zero, and a task weighs the
-/// sum of its operations in nanoseconds, so a task with an unmeasured operation weighs at least `UNMEASURED`. The
-/// head of a task is the tie-break when the compiler orders tasks of equal weight.
+/// When several tasks are ready, the one with the most work after it starts first. A node with no
+/// entry was never measured and counts as [`UNMEASURED`](Self::UNMEASURED), longer than any
+/// measured time.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use tutti_graph_plan::Weights;
+/// use tutti_graph_spec::NodeKey;
+///
+/// let mut weights = Weights::from_iter([(NodeKey::new(1), Duration::from_micros(20))]);
+/// assert_eq!(weights.get(NodeKey::new(1)), Duration::from_micros(20));
+/// assert_eq!(weights.get(NodeKey::new(2)), Weights::UNMEASURED);
+///
+/// weights.extend([(NodeKey::new(2), Duration::from_micros(5))]);
+/// assert_eq!(weights.get(NodeKey::new(2)), Duration::from_micros(5));
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Weights {
     measured: BTreeMap<NodeKey, Duration>,
 }
 
 impl Weights {
-    /// The weight of a node that was never measured: more than every measured time.
+    /// The time taken to stand for a node that was never measured: [`Duration::MAX`].
     pub const UNMEASURED: Duration = Duration::MAX;
 
-    /// The weight of the node `node`: its measured time, or [`UNMEASURED`](Self::UNMEASURED) if it
-    /// has none.
+    /// Returns the time of `node`, or [`UNMEASURED`](Self::UNMEASURED) if it has none.
+    ///
+    /// See [`Weights`] for an example.
     #[must_use]
     pub fn get(&self, node: NodeKey) -> Duration {
         self.measured

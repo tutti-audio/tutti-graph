@@ -1,7 +1,25 @@
 # tutti-graph-plan
 
-The compiler of the tutti graph: it turns a `Topology` into a `Plan` that the verifier of
-`tutti-graph-spec` accepted.
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
+[![ci](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/tutti-audio/tutti-graph/actions/workflows/ci.yml)
+
+Turns an audio graph into a plan of work: what to compute, in what order, and in which memory.
+
+**Most programs use [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph)**, which calls this crate for you.
+
+- Finds which parts of a graph can be computed at the same time.
+- Reuses memory between signals that are never needed together.
+- Checks every plan with separate code before it may be played.
+
+## Example
+
+```toml
+[dependencies]
+tutti-graph-plan = { git = "https://github.com/tutti-audio/tutti-graph" }
+```
+
+The example also uses the other crates of this repository, and `tutti-buffers`, at the revision in the [workspace manifest](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml).
 
 ```rust
 use tutti_buffers::{ChannelCount, ChannelMap};
@@ -9,7 +27,7 @@ use tutti_graph_node::Declaration;
 use tutti_graph_plan::{Weights, compile};
 use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
 
-// A stereo source wired to an output.
+// A graph: a stereo source wired to an output.
 let mut topology = Topology::new();
 let mut source = Declaration::new();
 let from = source.audio_output(ChannelMap::STEREO);
@@ -17,26 +35,19 @@ topology.add_node(NodeKey::new(1), source)?;
 let to = topology.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
 topology.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
 
+// No earlier plans (`Lifetimes`), and no timings of the nodes (`Weights`).
 let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+// Inputs with no wire read a shared buffer of silence, as wide as the widest port.
 assert_eq!(plan.silence_width(), ChannelCount::STEREO);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`compile(&topology, &lifetimes, &weights)` runs these steps, and `draft` stops before the last. `lifetimes` (`Lifetimes`) states the plan each event wire entered at and the draining wires whose events may still be on a line or inside the nodes after it: each has a delay of its own and its rate counts at its sink.
+Build the documentation with `cargo doc --open -p tutti-graph-plan`. The rules the compiler follows are in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the compiler](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/compiler.md), [tasks](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/tasks.md), [storage](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/storage.md)); how it is built is in [the contributor guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/plan.md).
 
-1. `lower`: one group of operations for each node and output, in `Topology::topological_order`. A port with no wire reads silence, a port with one wire its source's value or a delay of it, a port with several their sum, and the delays of its draining wires come after its wires. A delay several groups read sits at the end of the group that feeds its line; a draining wire's delay that comes before the group feeding its line makes that group wait for it. An in-place port changes its input when nothing else reads it, and a copy otherwise.
-2. The groups are cut into tasks: maximal chains join `u` to `v` where `u` has one edge out and `v` one edge in.
-3. The `TaskGraph` keeps the transitive reduction of the edges the data needs, and ranks each task by its b-level under the `Weights`: the weight of the heaviest path from it to the end.
-4. Every value gets an offset: best fit places the longest first in the smallest gap among the values it may be live with, so memory is reused along the order of the task graph and no edge is added for it.
-5. `Plan::verify`, which shares no code with the compiler.
+It needs the standard library and native 64-bit atomics, and Rust 1.100 or later; that minimum is raised only in a minor release.
 
-The weights change only the priorities: the tasks, their edges and the offsets are functions of the graph alone.
+## License
 
-A plan counts audio in planes and events in slots and holds for any block length; the renderer multiplies by its own. The compiler checks no limit beyond what an address can count: memory is the editor's to bound.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-MIT) at your option.
 
-The crate has no I/O, no thread and no `unsafe`.
-
-## Specification and guide
-
-The rules this crate follows are in [The tutti-graph Reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md): [4.3 The compiler](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/compiler.md), [2.5 Tasks and the task graph](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/tasks.md), [2.6 Storage](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/model/storage.md). How it is built and tested is in [The Contributor Guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/README.md): [`tutti-graph-plan`](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/plan.md), [The simplifications](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/simplifications.md), [Strategies](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/strategies/policy.md).
-
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
