@@ -26,22 +26,24 @@ Two tasks, then a third that needs both:
 use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_graph_pool::{Schedule, ScheduledTask, TaskIndex, ThreadPoolBuilder};
 
-// Three tasks. Task 2 must wait for tasks 0 and 1; a higher priority is more urgent.
-let task = |successors: Vec<TaskIndex>| ScheduledTask { priority: 0, successors };
-let schedule = Schedule::from_successors([
-    task(vec![TaskIndex::new(2)]),
-    task(vec![TaskIndex::new(2)]),
-    task(vec![]),
-])?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Three tasks. Task 2 must wait for tasks 0 and 1; a higher priority is more urgent.
+    let task = |successors: Vec<TaskIndex>| ScheduledTask { priority: 0, successors };
+    let schedule = Schedule::from_successors([
+        task(vec![TaskIndex::new(2)]),
+        task(vec![TaskIndex::new(2)]),
+        task(vec![]),
+    ])?;
 
-// A pool with no worker threads: the calling thread runs every task.
-let mut pool = ThreadPoolBuilder::new().build()?;
-let ran = AtomicU32::new(0);
-pool.for_each(&schedule, |_task| {
-    ran.fetch_add(1, Ordering::Relaxed);
-});
-assert_eq!(ran.into_inner(), 3);
-# Ok::<(), Box<dyn std::error::Error>>(())
+    // A pool with no worker threads: the calling thread runs every task.
+    let mut pool = ThreadPoolBuilder::new().build()?;
+    let ran = AtomicU32::new(0);
+    pool.for_each(&schedule, |_task| {
+        ran.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(ran.into_inner(), 3);
+    Ok(())
+}
 ```
 
 Build the documentation with `cargo doc --open -p tutti-graph-pool`. The rules the pool follows are in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the pool](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/pool.md), [exclusion of a processor](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/exclusion.md)); how it is built and tested is in [the contributor guide](https://github.com/tutti-audio/tutti-graph/blob/main/docs/dev-guide/src/crates/pool.md).
