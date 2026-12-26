@@ -15,11 +15,20 @@ use tutti_rt_seqlock::Generation;
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
 use tutti_units::{Frame, Samples};
 
-/// The audio half of a graph: it renders the instance the control side sent last, block by block,
-/// over its thread pool.
+/// Plays a graph on the audio thread.
 ///
-/// It allocates, frees, locks and waits on nothing while it renders. The instance it replaces goes
-/// back to the control side whole, through [`Control::take_back`].
+/// It renders the [`Instance`] that its [`Control`] sent last, block by block, over a thread pool.
+/// While it renders, it allocates, frees, locks and waits on nothing. The instance it replaces goes
+/// back through [`Control::take_back`].
+///
+/// The same graph gives the same output, sample for sample, on any number of threads.
+///
+/// A node is skipped while it says it is idle and its inputs are silent. A node that panics is not
+/// called again, and its outputs are silent from then on.
+///
+/// # Examples
+///
+/// See the [crate's quick start](crate#quick-start) for an example.
 pub struct Renderer<F: Float> {
     receiver: SlotReceiver<Box<Instance<F>>>,
     adopted_writer: GaugeWriter<Generation>,
@@ -71,8 +80,13 @@ impl<F: Float> core::fmt::Debug for Renderer<F> {
     }
 }
 
-/// The control side's end of a [`Renderer`]: it sends instances, takes the replaced ones back and
-/// reads the renderer's metrics.
+/// The ordinary thread's end of a [`Renderer`].
+///
+/// It sends new instances, takes replaced ones back and reads the renderer's [`Metrics`].
+///
+/// # Examples
+///
+/// See the [crate's quick start](crate#quick-start) for an example.
 pub struct Control<F: Float> {
     sender: SlotSender<Box<Instance<F>>>,
     metrics: Metrics,
@@ -88,8 +102,9 @@ impl<F: Float> core::fmt::Debug for Control<F> {
     }
 }
 
-/// What the control side reads of a renderer, written by the audio thread. Each `Clone` reads the
-/// same cells.
+/// Counts and readings of a [`Renderer`], written by the audio thread.
+///
+/// Every clone reads the same values.
 #[derive(Clone, Debug)]
 pub struct Metrics {
     frames: Gauge<u64>,
@@ -99,27 +114,29 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// The frames rendered since the renderer was made.
+    /// Returns the number of frames rendered since the renderer was made.
     #[must_use]
     pub fn frames_rendered(&self) -> u64 {
         self.frames.get()
     }
 
-    /// The ticket of the instance the renderer runs, published after it adopted it.
+    /// Returns the ticket of the instance that the renderer is playing.
     #[must_use]
     pub fn running_generation(&self) -> Generation {
         self.adopted.get()
     }
 
-    /// The calls of nodes skipped because the node was idle and its inputs silent, since the
-    /// renderer was made: cumulative, never reset on read.
+    /// Returns how many calls of idle nodes were skipped.
+    ///
+    /// A node is skipped when it said it was idle and its inputs are silent. The count only grows.
     #[must_use]
     pub fn skipped_calls(&self) -> u64 {
         self.skipped.get()
     }
 
-    /// The events a delay line could not keep or a delay could not hold, since the renderer was
-    /// made: cumulative, never reset on read. A source within its rate loses none.
+    /// Returns how many events a delay could not keep.
+    ///
+    /// The count only grows. A source that stays within its rate loses none.
     #[must_use]
     pub fn lost_line_events(&self) -> u64 {
         self.lost_line_events.get()
@@ -127,13 +144,17 @@ impl Metrics {
 }
 
 impl<F: Float> Renderer<F> {
-    /// A renderer that runs over `pool`, for blocks of `config`, its control end, and the drain of
-    /// the records its nodes log.
+    /// Creates a renderer over `pool`, its control end, and the log of its nodes.
     ///
-    /// Each participant of the pool logs into a ring of `log_capacity` records, at the level the
-    /// [`LogDrain`] sets, read when a block starts; until the app sets one it is
-    /// [`WARN`](LevelFilter::WARN). The renderer has no instance until the control end sends one; a
-    /// block it renders before that has no output.
+    /// Each thread of the pool keeps up to `log_capacity` log records until they are read, and
+    /// counts the ones past that as lost. Only warnings and errors are logged until
+    /// [`LogDrain::set_max_level`] says otherwise.
+    ///
+    /// A block rendered before the first instance arrives calls no output.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     #[must_use = "the renderer renders nothing and the control end sends nothing unless both are kept"]
     pub fn new(
         pool: ThreadPool,
@@ -188,30 +209,41 @@ impl<F: Float> Renderer<F> {
         (renderer, control, drain)
     }
 
-    /// The configuration the renderer was made with: the sample rate and largest block every node
-    /// is prepared for, and whether it renders in real time.
+    /// Returns the sample rate, largest block and mode that the renderer was made with.
     #[must_use]
     pub const fn config(&self) -> &RenderConfig {
         &self.config
     }
 
-    /// The frames rendered since the renderer was made: the first frame of the next block. A block
-    /// rendered before the first instance arrives does not count. [`Metrics::frames_rendered`]
-    /// reads the same figure from the control side.
+    /// Returns the number of frames rendered, which is also the first frame of the next block.
+    ///
+    /// Blocks rendered before the first instance arrives do not count. [`Metrics::frames_rendered`]
+    /// reads the same number from another thread.
     #[must_use]
     pub const fn frames_rendered(&self) -> u64 {
         self.clock.frame.get()
     }
 
-    /// Renders `frames` frames, as blocks of at most the largest block of the configuration.
+    /// Renders `frames` frames.
     ///
-    /// After each block, `outputs` is called once for each output of the graph, with the offset of
-    /// the block in this call, the output's key and its frames. Zero frames render nothing.
+    /// The frames are cut into blocks no longer than the configuration's largest block. After each
+    /// block, `outputs` is called once per output of the graph, with the block's position in this
+    /// call, the output's key and its samples. Zero frames render nothing.
     ///
-    /// Every participant, the calling thread and each worker, works with denormal floats flushed
-    /// to zero. Prepared [`Realtime`](RenderMode::Realtime), each works inside a
-    /// [`RealtimeScope`], so a checking allocator or lock refuses an allocation, a free or a wait
-    /// there; prepared [`Offline`](RenderMode::Offline), a node may block and allocate.
+    /// A new instance is taken at the start of a block.
+    ///
+    /// While they work, all threads round denormal numbers (tiny floats that are slow to compute
+    /// with) to zero.
+    ///
+    /// # Real-time checks
+    ///
+    /// In [`Realtime`](RenderMode::Realtime) mode each thread also works inside a
+    /// [`RealtimeScope`], so that a checking allocator or lock can refuse an allocation, a free or
+    /// a wait there. In [`Offline`](RenderMode::Offline) mode a node may block and allocate.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     pub fn render(
         &mut self,
         frames: Samples,
@@ -336,12 +368,16 @@ fn render_instance<F: Float>(
 }
 
 impl<F: Float> Control<F> {
-    /// Sends `instance` to the renderer, which adopts it at its next block.
+    /// Sends `instance` to the renderer, which takes it at its next block.
     ///
     /// # Errors
     ///
-    /// `instance` back when one sent earlier is not adopted yet, or when it was built
-    /// ([`Instance::new`]) through the control end of a renderer of another largest block.
+    /// Returns `instance` back if the one sent before has not been taken yet, or if it was built
+    /// for a renderer with another largest block.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     pub fn send(&mut self, instance: Box<Instance<F>>) -> Result<(), Box<Instance<F>>> {
         // This renderer cuts its own blocks, which the instance's values must be as long as.
         if instance.arenas.block != self.config.max_block().samples().get() {
@@ -350,25 +386,29 @@ impl<F: Float> Control<F> {
         self.sender.send(instance)
     }
 
-    /// Whether an instance sent is not yet adopted: a send is refused until it is.
+    /// Returns `true` while a sent instance waits to be taken. Until then [`send`](Self::send) is
+    /// refused.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         self.sender.is_pending()
     }
 
-    /// An instance the renderer gave back: one it replaced, or each one it had once it is dropped.
+    /// Returns an instance that the renderer gave back, or `None` if there is none.
+    ///
+    /// That is one it replaced or, after it is dropped, each one it still had. Free it with
+    /// [`Instance::free`].
     pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
         self.sender.take_back().map(Returned::into_inner)
     }
 
-    /// The configuration the renderer renders with: what every node of an instance sent to it is
-    /// prepared for.
+    /// Returns the renderer's configuration, which every node of an instance sent to it is prepared
+    /// for.
     #[must_use]
     pub const fn config(&self) -> &RenderConfig {
         &self.config
     }
 
-    /// The renderer's metrics.
+    /// Returns the renderer's metrics.
     #[must_use]
     pub const fn metrics(&self) -> &Metrics {
         &self.metrics

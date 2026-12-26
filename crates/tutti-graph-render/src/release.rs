@@ -1,11 +1,10 @@
-//! The releases of removed event wires: what
-//! [`Processor::release`](tutti_graph_node::Processor::release) writes reaches the sinks of the
-//! wires a commit removes, and no others.
+//! What [`Processor::release`](tutti_graph_node::Processor::release) writes, delivered to the
+//! wires a commit removes and to no others.
 //!
-//! A node writes into a buffer of its port in the last block of the instance it was wired in. A sink
-//! whose wire has a delay shorter than the block reads that buffer in the same block, through an
-//! edge of the plan. What leaves a longer delay later waits in the wire's queue, which every later
-//! instance holds while the wire drains.
+//! A node writes into a buffer of its port in the last block of the instance it was wired in. A
+//! sink whose wire has a delay shorter than the block reads that buffer in the same block, through
+//! an edge of the plan. What leaves a longer delay later waits in the wire's queue, which every
+//! later instance holds while the wire drains.
 
 use std::sync::Arc;
 
@@ -18,8 +17,9 @@ use tutti_graph_spec::{NodeKey, Port};
 use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-/// The events of one removed wire that are still to arrive, each with its frame. A clone is the same
-/// queue: every instance built while the wire drains holds one.
+/// The events still on their way down one removed wire.
+///
+/// A clone is the same queue: every instance built while the wire empties holds one.
 #[derive(Clone, Debug)]
 pub struct ReleaseQueue(Arc<AtomicRefCell<Queue>>);
 
@@ -31,7 +31,21 @@ struct Queue {
 }
 
 impl ReleaseQueue {
-    /// An empty queue with room for the `releases` of one call.
+    /// Creates an empty queue with room for the `releases` of one call.
+    ///
+    /// # Examples
+    ///
+    /// A clone is the same queue, and another queue is not:
+    ///
+    /// ```
+    /// use tutti_graph_node::FixedRate;
+    /// use tutti_graph_render::ReleaseQueue;
+    ///
+    /// let room = FixedRate::new(16).unwrap();
+    /// let queue = ReleaseQueue::new(room);
+    /// assert!(queue.is_same(&queue.clone()));
+    /// assert!(!queue.is_same(&ReleaseQueue::new(room)));
+    /// ```
     #[must_use]
     pub fn new(releases: FixedRate) -> Self {
         let room = usize::try_from(releases.get()).unwrap_or(usize::MAX);
@@ -42,7 +56,9 @@ impl ReleaseQueue {
         })))
     }
 
-    /// Whether `other` is this queue.
+    /// Returns `true` if `other` is this same queue.
+    ///
+    /// See [`new`](Self::new) for an example.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -77,28 +93,30 @@ impl ReleaseQueue {
     }
 }
 
-/// One removed event wire an instance delivers the releases of.
+/// An event wire that a commit removed, whose last events an instance delivers.
+///
+/// Give these to [`Instance::set_releases`](crate::Instance::set_releases).
 #[derive(Debug)]
 pub struct Release {
-    /// The sink the wire ended at.
+    /// The input the wire ended at.
     pub sink: Port<EventSink>,
-    /// The wire's delay for latency compensation.
+    /// The wire's delay, which lines it up with slower paths.
     pub delay: Samples,
-    /// What writes the releases, in the last block of the instance this one replaces; `None` once
-    /// that block is past and the wire only drains.
+    /// The output that writes the last events, in one more block of the old instance. `None` once
+    /// that block is past, when the wire only empties.
     pub source: Option<ReleaseSource>,
-    /// The events of the wire still to arrive.
+    /// The events still to arrive.
     pub queue: ReleaseQueue,
-    /// The events the sink's port holds in a block without this wire's releases, and the releases.
+    /// The room the input needs in one block: its usual events and this wire's last ones.
     pub room: Rate,
 }
 
-/// The port a removed wire left, of a node the next plan keeps.
+/// The event output that a removed wire left, on a node that stays.
 #[derive(Clone, Copy, Debug)]
 pub struct ReleaseSource {
     /// The event output.
     pub port: Port<EventOutput>,
-    /// The releases the node asked for
+    /// The room the node asked for
     /// ([`Declaration::set_final_call`](tutti_graph_node::Declaration::set_final_call)).
     pub releases: FixedRate,
 }

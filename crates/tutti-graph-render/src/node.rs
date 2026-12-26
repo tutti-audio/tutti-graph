@@ -1,5 +1,5 @@
-//! [`NodeState`], what a node keeps across blocks and instances, and [`NodeMetrics`], what the
-//! control side reads of it.
+//! [`NodeState`], which a node keeps across blocks and instances, and [`NodeMetrics`], which
+//! other threads read of it.
 
 use std::sync::Arc;
 use tutti_buffers::Float;
@@ -9,11 +9,10 @@ use tutti_rt_metrics::{Counter, CounterWriter, Gauge, GaugeWriter, counter, gaug
 use tutti_rt_panic::{Fuse, Payload};
 use tutti_units::{Frame, Seconds};
 
-/// The state of one node: its processor, the fuse that stops it after a panic, and the writers of
-/// its metrics.
+/// What one node keeps across every change of the graph: its processor and its measurements.
 ///
-/// It outlives every instance that runs the node: the graph keeps it in a [`NodeHandle`] for the
-/// life of the node, and each instance that lists the node holds a clone of the handle.
+/// Wrap it in a [`NodeHandle`] with [`into_handle`](Self::into_handle). Keep the handle for as long
+/// as the node exists; each [`Instance`](crate::Instance) that runs the node holds a clone.
 pub struct NodeState<F: Float> {
     pub(crate) processor: Box<dyn Processor<F>>,
     pub(crate) fuse: Fuse,
@@ -46,17 +45,21 @@ impl<F: Float> core::fmt::Debug for NodeState<F> {
     }
 }
 
-/// A node's state, shared by the graph and every instance that lists the node. One participant at
-/// a time uses it: the plan runs a node once per block, and the cell panics by name if two
-/// participants ever meet in it.
+/// A shared [`NodeState`], which the graph and every instance that runs the node share.
+///
+/// Only one thread at a time uses it, since a plan runs each node once per block. If two ever do,
+/// it panics.
 pub type NodeHandle<F> = Arc<ExclusiveCell<NodeState<F>>>;
 
 impl<F: Float> NodeState<F> {
-    /// The state of a node that runs `processor`, the one `prepare` returned beside `declaration`,
-    /// and the metrics of it.
+    /// Creates the state of a node that runs `processor`, and the metrics that read it.
     ///
-    /// It allocates the cells of the metrics and the slots of the node's
-    /// [rest values](tutti_graph_node::Io::rest_audio), on the control side.
+    /// `declaration` is the one that `prepare` returned beside the processor. This allocates, so
+    /// call it on an ordinary thread.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     #[must_use]
     pub fn new(processor: Box<dyn Processor<F>>, declaration: &Declaration) -> (Self, NodeMetrics) {
         let outputs = declaration.audio_outputs().iter().map(|(_, map)| map);
@@ -97,7 +100,11 @@ impl<F: Float> NodeState<F> {
         self.rest.get(..self.rest.len() / 2).unwrap_or_default()
     }
 
-    /// The state in a handle, which the graph keeps for the life of the node.
+    /// Puts the state in a shared handle, which [`Instance::new`](crate::Instance::new) takes.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     #[must_use]
     pub fn into_handle(self) -> NodeHandle<F> {
         Arc::new(ExclusiveCell::new(self))
@@ -112,8 +119,9 @@ pub(crate) struct NodeMetricsWriters {
     pub(crate) idle_breaches: CounterWriter<u64>,
 }
 
-/// What the control side reads of a node, written by the audio thread. Each `Clone` reads the same
-/// cells.
+/// Readings of one node, written by the audio thread.
+///
+/// Every clone reads the same values.
 #[derive(Clone, Debug)]
 pub struct NodeMetrics {
     last_call_time: Gauge<Seconds>,
@@ -123,31 +131,37 @@ pub struct NodeMetrics {
 }
 
 impl NodeMetrics {
-    /// How long the node's last call took.
+    /// Returns how long the node's last call took.
     #[must_use]
     pub fn last_call_time(&self) -> Seconds {
         self.last_call_time.get()
     }
 
-    /// Whether the node panicked. A node that panics is not called again: its outputs are silent
-    /// from that block on.
+    /// Returns `true` if the node panicked.
+    ///
+    /// A node that panics is not called again, and its outputs are silent from that block on. The
+    /// panic is logged, so it reaches the [`LogDrain`](crate::LogDrain).
     #[must_use]
     pub fn has_panicked(&self) -> bool {
         self.panicked.get()
     }
 
-    /// The events the node pushed past the rate of an event port and that the push refused, since
-    /// the node was made: cumulative, never reset on read.
+    /// Returns how many events the node sent past the rate of an output, which were refused.
+    ///
+    /// The count only grows.
     #[must_use]
     pub fn refused_events(&self) -> u64 {
         self.refused_events.get()
     }
 
-    /// The times a debug build found that the node reported idle and then wrote sound or gave an
-    /// event, on silent inputs, no input event and no wake, since the node was made: cumulative,
-    /// never reset on read. One call that does both is counted once. Its outputs read silence and
-    /// hold no event all the same, and each time is logged as an error. A release build checks
-    /// nothing and leaves it at zero.
+    /// Returns how many times the node said it was idle and then turned out not to be.
+    ///
+    /// A node that reports idle must give silence and no events while its inputs are silent. Debug
+    /// builds check this once before the first skip, by calling the node one extra time. The events
+    /// of that call are discarded. A node that writes sound or gives an event then is counted here
+    /// and logged as an error. Its outputs stay silent all the same.
+    ///
+    /// Release builds check nothing, and the count stays zero.
     #[must_use]
     pub fn idle_breaches(&self) -> u64 {
         self.idle_breaches.get()

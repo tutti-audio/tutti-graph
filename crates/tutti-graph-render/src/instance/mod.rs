@@ -1,13 +1,13 @@
 //! [`Instance`], a verified plan with its memory and every record its operations need, built on the
 //! control side.
 //!
-//! [`Instance::new`] is a pipeline of steps, each one function or type of a submodule: `operations`,
-//! `lines` and `values`.
+//! [`Instance::new`] is a pipeline of steps, each one function or type of a submodule:
+//! `operations`, `lines` and `values`.
 //!
 //! 1. [`event_port_states`] checks every node has a state and makes the rate of each event port.
 //! 2. [`ArenaSizes`] sizes the audio and event arenas.
-//! 3. [`LinePlans`] decides, for each delay line, to keep the ring or list of the instance before or
-//!    to grow a new one, and builds the lines from the memory taken for them.
+//! 3. [`LinePlans`] decides, for each delay line, to keep the ring or list of the instance before
+//!    or to grow a new one, and builds the lines from the memory taken for them.
 //! 4. [`Values`] resolves a value id to its region of memory and its cell.
 //! 5. [`Feeds`] finds the value each line is fed from.
 //! 6. [`OperationBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
@@ -41,15 +41,18 @@ use tutti_rt_scope::ControlDrop;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 
-/// A [`Plan`] made ready to run: its values placed in memory, its schedule built, and every
-/// operation resolved to the ranges, cells and node states it touches.
+/// A compiled graph made ready to play: a [`Plan`] with its memory.
 ///
-/// The graph builds one per commit, on the control side, and sends it to the [`Renderer`]; the
-/// renderer gives the one it replaces back. The memory of its values comes from the graph's
-/// [`Memory`] and goes back to it with [`free`](Self::free): an instance that is dropped instead
-/// keeps its ranges taken.
+/// A plan says what to compute and in what order. An instance adds the memory for every signal and
+/// delay, and looks up everything in advance, so the audio thread looks nothing up.
 ///
-/// [`Renderer`]: crate::Renderer
+/// Build one on an ordinary thread with [`new`](Self::new), and send it with
+/// [`Control::send`](crate::Control::send). The renderer gives the replaced one back; free it with
+/// [`free`](Self::free). One that is only dropped keeps its memory taken.
+///
+/// # Examples
+///
+/// See the [crate's quick start](crate#quick-start) for an example.
 #[must_use = "an instance holds ranges of the memory: give them back with `Instance::free`"]
 pub struct Instance<F: Float> {
     plan: Plan,
@@ -98,30 +101,35 @@ impl<F: Float> core::fmt::Debug for Instance<F> {
 }
 
 impl<F: Float> Instance<F> {
-    /// Builds the instance of `plan` for the blocks of the renderer whose control end is `control`,
-    /// with the ticket `generation`.
+    /// Makes `plan` ready to play on the renderer whose control end is `control`.
     ///
-    /// Every node of the plan is prepared for [`Control::config`].
+    /// `generation` is a ticket you choose;
+    /// [`Metrics::running_generation`](crate::Metrics::running_generation) shows it once the
+    /// renderer plays this instance. `nodes` holds the state of each node of the plan, each
+    /// prepared for [`Control::config`]. Signals and delays take their space from `memory`.
     ///
-    /// `nodes` holds the state of each node of the plan, and `lines` the delay lines of the instances
-    /// before it. A line whose ring is wide and long enough is kept, contents and all; a line that
-    /// must be longer gets a larger ring that reads the older frames from the one before it; a new
-    /// line, or an audio line of a new width, starts silent. The values take two ranges of `memory`,
-    /// one for audio and one for events, and each new ring or list its own; `lines` then holds this
-    /// plan's lines and releases the rest.
+    /// # Delays across a change
+    ///
+    /// `lines` holds the delay lines (buffers that play sound later) of the instances before this
+    /// one. A line that is still long enough keeps its contents. One that must be longer gets a
+    /// larger buffer, which reads older frames from the old one, so nothing stored is lost. A new
+    /// line, or an audio line with a new number of channels, starts silent.
+    ///
+    /// Likewise each event output keeps count of what it sent lately, so it does not exceed its
+    /// rate across the change. A new node starts fresh.
     ///
     /// # Errors
     ///
-    /// [`BuildError::MissingNode`] if `nodes` lacks the state of a node of the plan,
-    /// [`BuildError::TooLarge`] if a buffer of the plan is larger than an address counts,
-    /// [`BuildError::Ring`] if an event port's rate ring is larger than memory gives, and
-    /// [`BuildError::Alloc`] when `memory` cannot give every range. Nothing is taken then, and `lines`
-    /// is unchanged.
+    /// Nothing is taken from `memory`, and `lines` is unchanged, on an error:
     ///
-    /// # Panics
+    /// - [`BuildError::MissingNode`] if `nodes` lacks a node of the plan.
+    /// - [`BuildError::TooLarge`] if a buffer would be larger than an address can count.
+    /// - [`BuildError::Ring`] if an event output's rate needs more room than can be had.
+    /// - [`BuildError::Alloc`] if `memory` cannot give the space.
     ///
-    /// Never for a plan `Plan::verify` made: each lookup of a value, line or arrival is one the
-    /// verified plan has.
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     pub fn new(
         plan: Plan,
         control: &Control<F>,
@@ -202,15 +210,44 @@ impl<F: Float> Instance<F> {
         })
     }
 
-    /// Gives the instance the removed event wires whose releases it delivers. An instance with a
-    /// wire that has a [source](Release::source) makes the one it replaces render a last block, in
-    /// which the source releases. The graph calls it on the control side, before it sends the
-    /// instance.
+    /// Tells the instance which event wires were removed while their source node stays.
+    ///
+    /// The source then gets one last call,
+    /// [`Processor::release`](tutti_graph_node::Processor::release), to end what it started, such
+    /// as sounding notes. That happens in one more block of the old instance. Call this before
+    /// [`Control::send`](crate::Control::send).
     ///
     /// # Errors
     ///
-    /// [`BuildError::Ring`] if the rate ring of a releasing port is larger than memory gives; the
-    /// instance keeps what it had.
+    /// Returns [`BuildError::Ring`] if a releasing output's rate needs more room than can be had.
+    /// The instance then keeps what it had.
+    ///
+    /// # Examples
+    ///
+    /// Giving an instance no removed wires changes nothing, and `tutti-graph` calls this on every
+    /// commit:
+    ///
+    /// ```
+    /// # use std::collections::BTreeMap;
+    /// # use tutti_graph_memory::Memory;
+    /// # use tutti_graph_node::RenderConfig;
+    /// # use tutti_graph_plan::{Weights, compile};
+    /// # use tutti_graph_pool::ThreadPoolBuilder;
+    /// # use tutti_graph_render::{Instance, LineStorage, Renderer};
+    /// # use tutti_graph_spec::{Lifetimes, Topology};
+    /// # use tutti_rt_seqlock::Generation;
+    /// # let pool = ThreadPoolBuilder::new().build()?;
+    /// # let (_renderer, control, _log) = Renderer::<f32>::new(pool, RenderConfig::default(), 64);
+    /// # let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
+    /// # let plan = compile(&Topology::new(), &Lifetimes::new(), &Weights::default())?;
+    /// // An instance of an empty graph, built as in the crate's quick start.
+    /// let mut instance = Instance::new(
+    ///     plan, &control, &BTreeMap::new(), &mut lines, &mut memory, Generation::new(1),
+    /// )?;
+    /// instance.set_releases(Vec::new())?;
+    /// assert!(instance.free(&mut memory).is_ok());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn set_releases(&mut self, releases: Vec<Release>) -> Result<(), BuildError> {
         self.releases = Releases::new(releases, self.max_block).map_err(BuildError::Ring)?;
         Ok(())
@@ -219,8 +256,8 @@ impl<F: Float> Instance<F> {
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at
     /// `start`. Each event list takes what the list it replaces holds, and an event a list cannot
     /// keep is counted in `lost`. Each event port's rate window carries the frames the same port of
-    /// `old` kept, so a port's window spans the swap; a node `old` did not have, by its state and not
-    /// its key, starts with empty rates.
+    /// `old` kept, so a port's window spans the swap; a node `old` did not have, by its state and
+    /// not its key, starts with empty rates.
     ///
     /// Runs on the audio thread at adoption: it allocates nothing, and its work is bounded by the
     /// calls and ports of the two instances.
@@ -231,24 +268,27 @@ impl<F: Float> Instance<F> {
         self.operations.carry_rates_from(&old.operations);
     }
 
-    /// The plan this instance runs.
+    /// Returns the plan that this instance runs.
     #[must_use]
     pub const fn plan(&self) -> &Plan {
         &self.plan
     }
 
-    /// The ticket the instance was built with, which the renderer publishes once it adopts it.
+    /// Returns the ticket that the instance was built with.
     #[must_use]
     pub const fn generation(&self) -> Generation {
         self.generation
     }
 
-    /// Gives the instance's ranges back to `memory`, the one it was built from.
+    /// Gives the instance's space back to `memory`, the one it was built from.
     ///
     /// # Errors
     ///
-    /// The instance itself, untouched, if `memory` is not the memory it was built from: to free in
-    /// its own.
+    /// Returns the instance itself, untouched, if `memory` is not the one it was built from.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
     pub fn free(self, memory: &mut Memory) -> Result<(), Box<Self>> {
         if !self.arenas.is_in(memory) {
             return Err(Box::new(self));
@@ -258,26 +298,26 @@ impl<F: Float> Instance<F> {
     }
 }
 
-/// Why [`Instance::new`] made no instance. Nothing of the memory is taken then.
+/// The error of [`Instance::new`]. No memory is taken.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BuildError {
-    /// The plan has a node whose state the caller did not give.
+    /// No state was given for a node of the plan.
     #[error("the plan has node {0}, but no state was given for it")]
     MissingNode(NodeKey),
-    /// A buffer of the plan, for the largest block, is larger than an address counts.
+    /// A buffer for the largest block would be larger than an address can count.
     #[error("a buffer of the plan is larger than an address counts")]
     TooLarge(#[source] Option<LayoutError>),
-    /// An event port's rate ring is larger than memory gives.
+    /// An event output's rate needs more room than can be had.
     #[error(transparent)]
     Ring(#[from] RingTooLarge),
-    /// The memory could not give a range.
+    /// The memory had no room.
     #[error(transparent)]
     Alloc(#[from] AllocError),
 }
 
-/// The ranges `memory` gave an instance, one for each layout in the order the layouts were asked: the audio
-/// arena, the event arena, then the lines `LinePlans` grows.
+/// The ranges `memory` gave an instance, one for each layout in the order the layouts were asked:
+/// the audio arena, the event arena, then the lines `LinePlans` grows.
 struct ArenaRanges {
     audio: Allocation,
     events: Allocation,

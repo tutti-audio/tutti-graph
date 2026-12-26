@@ -1,9 +1,9 @@
 //! The delay lines: an audio ring and an event list for each line source, which outlive the
 //! instances that use them, and [`LineStorage`], which keeps them on the control side.
 //!
-//! A line is fed once per block by the operation right after its feeder, and read by its delays after
-//! that. Its state is in an `AtomicRefCell`: the feed borrows it to write, a delay to read, and the
-//! plan proves the two never meet.
+//! A line is fed once per block by the operation right after its feeder, and read by its delays
+//! after that. Its state is in an `AtomicRefCell`: the feed borrows it to write, a delay to read,
+//! and the plan proves the two never meet.
 
 use atomic_refcell::AtomicRefCell;
 use bytemuck::Zeroable;
@@ -22,9 +22,10 @@ use tutti_units::Samples;
 /// The ring of an audio delay line: `capacity` frames of each of `channels` planes, frame `u` in
 /// slot `u % capacity`.
 ///
-/// One ring is used by every instance of its line while it is wide and long enough, so a plan that only
-/// moves a delay keeps the line's contents. A line that must be longer gets a larger ring that reads
-/// the frames before its first feed from the ring before it, until its delays no longer reach them.
+/// One ring is used by every instance of its line while it is wide and long enough, so a plan that
+/// only moves a delay keeps the line's contents. A line that must be longer gets a larger ring that
+/// reads the frames before its first feed from the ring before it, until its delays no longer reach
+/// them.
 pub(crate) struct AudioRing<F: Float> {
     capacity: usize,
     /// The rings in the chain from this one back, this one included, when it was built.
@@ -84,13 +85,14 @@ impl<F: Float> AudioRing<F> {
         })
     }
 
-    /// Whether this ring holds a line of `length` frames at `channels`, with `block` frames being fed.
+    /// Whether this ring holds a line of `length` frames at `channels`, with `block` frames being
+    /// fed.
     pub(crate) fn fits(&self, channels: ChannelCount, length: usize, block: usize) -> bool {
         self.channels == channels && self.capacity >= length + block
     }
 
-    /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The link
-    /// to the older ring is let go once no delay of this ring can reach before `switch`.
+    /// Feeds `frames` frames starting at frame `start`: the planes of `source`, or silence. The
+    /// link to the older ring is let go once no delay of this ring can reach before `switch`.
     pub(crate) fn feed(&self, start: u64, frames: usize, source: Option<Planes<'_, F>>) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -136,7 +138,8 @@ impl<F: Float> AudioRing<F> {
         }
     }
 
-    /// Whether the `frames` frames that a delay of `length` reads at block start `start` may hold sound.
+    /// Whether the `frames` frames that a delay of `length` reads at block start `start` may hold
+    /// sound.
     pub(crate) fn has_sound(&self, start: u64, frames: usize, length: usize) -> bool {
         let span = ReadSpan::new(start, frames, length);
         let mut sound = false;
@@ -148,8 +151,8 @@ impl<F: Float> AudioRing<F> {
         sound
     }
 
-    /// Writes into `target` the `frames` frames that a delay of `length` reads at block start `start`:
-    /// frame `start + i - length` of the stream, or silence where no ring has it.
+    /// Writes into `target` the `frames` frames that a delay of `length` reads at block start
+    /// `start`: frame `start + i - length` of the stream, or silence where no ring has it.
     pub(crate) fn read(
         &self,
         start: u64,
@@ -188,9 +191,10 @@ impl<F: Float> AudioRing<F> {
     }
 
     /// Visits the frames `from..to` of the stream, newest ring first: what this ring holds, then
-    /// silence for what it has let go, then the older ring for the frames before its first feed. The
-    /// chain holds only rings that were fed, as a first feed links past the rest; each link goes once
-    /// no delay of its ring reaches past it. Every ring of a chain has the width of the newest.
+    /// silence for what it has let go, then the older ring for the frames before its first feed.
+    /// The chain holds only rings that were fed, as a first feed links past the rest; each link
+    /// goes once no delay of its ring reaches past it. Every ring of a chain has the width of the
+    /// newest.
     ///
     /// The chain is walked by a loop of at most `depth` steps, the length it had when this ring was
     /// built.
@@ -225,8 +229,8 @@ impl<F: Float> AudioRing<F> {
         }
     }
 
-    /// Visits the frames of `from..to` that this ring holds or has let go, and returns the end of the
-    /// frames before its first feed, which an older ring reads, when there are any.
+    /// Visits the frames of `from..to` that this ring holds or has let go, and returns the end of
+    /// the frames before its first feed, which an older ring reads, when there are any.
     fn visit_own(
         &self,
         state: &AudioRingState<F>,
@@ -358,7 +362,8 @@ fn ring_plane<F>(data: &mut [F], channel: usize, capacity: usize) -> &mut [F] {
 pub(crate) struct StoredEvent {
     /// The frame it was fed at.
     frame: u64,
-    /// The raw generation of the plan that fed it: a stored event is zeroable, a `Generation` is not.
+    /// The raw generation of the plan that fed it: a stored event is zeroable, a `Generation` is
+    /// not.
     generation: u32,
     event: Ump,
 }
@@ -373,9 +378,9 @@ struct KeepLimits<'a> {
     lost: &'a SharedCounter<u64>,
 }
 
-/// The list of an event delay line: the events fed, with the frame each was fed at and the plan that
-/// fed it, oldest first, in a ring of `capacity` slots. A delay delivers only the events of the
-/// plans its wire was in.
+/// The list of an event delay line: the events fed, with the frame each was fed at and the plan
+/// that fed it, oldest first, in a ring of `capacity` slots. A delay delivers only the events of
+/// the plans its wire was in.
 pub(crate) struct EventList {
     capacity: usize,
     /// The line's length in the plan that made the list.
@@ -392,8 +397,8 @@ struct EventListState {
     head: usize,
     len: usize,
     /// The longest length the line has had: an event is kept this long while there is room, so a
-    /// longer delay finds it. A full list lets go first of the events no delay of the line's present
-    /// length reaches.
+    /// longer delay finds it. A full list lets go first of the events no delay of the line's
+    /// present length reaches.
     horizon: u64,
     /// The list this one replaced, whose events and horizon the adoption of its instance takes.
     older: Option<Arc<EventList>>,
@@ -457,8 +462,8 @@ impl EventListState {
         }
     }
 
-    /// Keeps `event`. A full list lets its oldest event go when no delay of the line's length reaches
-    /// it any more; otherwise the event is lost and counted.
+    /// Keeps `event`. A full list lets its oldest event go when no delay of the line's length
+    /// reaches it any more; otherwise the event is lost and counted.
     fn push_or_expire(&mut self, event: StoredEvent, limits: KeepLimits<'_>) {
         if self.push(event, limits.capacity) {
             return;
@@ -558,9 +563,9 @@ impl EventList {
         }
     }
 
-    /// Feeds the events of the block at `start` that the plan of `generation` sent, for a line of `length`:
-    /// events past the horizon go, and each event is kept. An event the list cannot keep is counted
-    /// in `lost`.
+    /// Feeds the events of the block at `start` that the plan of `generation` sent, for a line of
+    /// `length`: events past the horizon go, and each event is kept. An event the list cannot keep
+    /// is counted in `lost`.
     ///
     /// The list keeps every event its line's source sends, and the line is sized for the larger of
     /// that source's rate and the rates of the draining wires from it, which deliver only events of
@@ -594,9 +599,9 @@ impl EventList {
         }
     }
 
-    /// Writes into `slots` the events of the plans in `generations` that a delay of `length` reads in the
-    /// `frames` frames of the block at `start`, in order, and returns how many. An event past the
-    /// slots is counted in `lost`.
+    /// Writes into `slots` the events of the plans in `generations` that a delay of `length` reads
+    /// in the `frames` frames of the block at `start`, in order, and returns how many. An event
+    /// past the slots is counted in `lost`.
     pub(crate) fn read(
         &self,
         start: u64,
@@ -644,13 +649,15 @@ impl EventList {
     }
 }
 
-/// The delay lines of a graph, by line source: what outlives every instance that uses them. The
-/// graph keeps it on the control side and lends it to [`Instance::new`](crate::Instance::new),
-/// which takes the lines a plan needs from it and adds the ones it lacks.
+/// The delay buffers of a graph, which outlive the instances that use them.
 ///
-/// A ring or list that a larger one replaced, or that no plan uses any more, waits here until
-/// nothing else holds it: [`reclaim`](Self::reclaim) then gives its memory back. The audio thread
-/// never frees one.
+/// A *delay line* plays a signal some frames after it came in. The graph uses one where a wire must
+/// be delayed to match a slower path. Keeping the lines apart from instances is what lets delayed
+/// sound carry over when the graph changes.
+///
+/// Keep one beside your [`Memory`] and lend it to [`Instance::new`](crate::Instance::new). A buffer
+/// that was replaced, or that no plan uses any more, waits until [`reclaim`](Self::reclaim) frees
+/// it. The audio thread never frees one.
 pub struct LineStorage<F: Float> {
     pub(crate) audio: LineSet<AudioLineSource, AudioRing<F>>,
     pub(crate) events: LineSet<Port<EventSource>, EventList>,
@@ -736,7 +743,7 @@ impl<F: Float> Default for LineStorage<F> {
 }
 
 impl<F: Float> LineStorage<F> {
-    /// No line.
+    /// Creates an empty set of lines.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -745,31 +752,46 @@ impl<F: Float> LineStorage<F> {
         }
     }
 
-    /// The number of audio and event lines of the last instance built.
+    /// Returns the number of delay lines of the last instance built.
     #[must_use]
     pub fn len(&self) -> usize {
         self.audio.live.len() + self.events.live.len()
     }
 
-    /// Whether the last instance built has no line.
+    /// Returns `true` if the last instance built has no delay line.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The rings and lists replaced or unused that [`reclaim`](Self::reclaim) has not freed yet.
+    /// Returns the number of buffers that are no longer used but not yet freed.
     #[must_use]
     pub fn unused_len(&self) -> usize {
         self.audio.unused.len() + self.events.unused.len()
     }
 
-    /// Gives back to `memory` every unused ring and list that nothing else holds any more: no
-    /// instance, and no newer ring that still reads it.
+    /// Frees to `memory` every unused buffer that nothing reads any more.
+    ///
+    /// A buffer is still read while an instance holds it, or while a newer buffer reads old frames
+    /// from it.
     ///
     /// # Errors
     ///
-    /// [`ForeignAllocation`] if `memory` is not the memory the lines were made from. The rings and
-    /// lists not yet freed then stay unused.
+    /// Returns [`ForeignAllocation`] if `memory` is not the one the buffers came from. Those not
+    /// yet freed stay unused.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_memory::Memory;
+    /// use tutti_graph_render::LineStorage;
+    ///
+    /// let mut lines = LineStorage::<f32>::new();
+    /// lines.release_all(); // Nothing to release yet.
+    /// lines.reclaim(&mut Memory::new())?;
+    /// assert_eq!(lines.unused_len(), 0);
+    /// # Ok::<(), tutti_graph_memory::ForeignAllocation>(())
+    /// ```
     pub fn reclaim(&mut self, memory: &mut Memory) -> Result<(), ForeignAllocation> {
         self.audio
             .reclaim(|ring| memory.free(ring.state.into_inner().data.into_allocation()))?;
@@ -777,7 +799,8 @@ impl<F: Float> LineStorage<F> {
             .reclaim(|list| memory.free(list.state.into_inner().kept.into_allocation()))
     }
 
-    /// Releases every line, so that [`reclaim`](Self::reclaim) frees each once no instance holds it.
+    /// Marks every line unused, so that [`reclaim`](Self::reclaim) frees each once no instance
+    /// holds it.
     pub fn release_all(&mut self) {
         self.audio.release_all();
         self.events.release_all();
@@ -801,13 +824,14 @@ fn is_delivered(wire_generations: &[GenerationRange], generation: Generation) ->
         .any(|generations| generations.contains(generation))
 }
 
-/// The frames at which the events a delay of `length` frames reads in the block of `frames` frames at `start` were
-/// fed: each leaves the line `length` frames later.
+/// The frames at which the events a delay of `length` frames reads in the block of `frames` frames
+/// at `start` were fed: each leaves the line `length` frames later.
 fn delivery_window(start: u64, frames: usize, length: u64) -> std::ops::Range<u64> {
     start.saturating_sub(length)..(start + frames as u64).saturating_sub(length)
 }
 
-/// The offset in the block at `start` of an event fed at `frame`, which a delay of `length` frames delivers.
+/// The offset in the block at `start` of an event fed at `frame`, which a delay of `length` frames
+/// delivers.
 fn delay_offset(frame: u64, length: u64, start: u64) -> Samples {
     Samples::new((frame + length - start) as usize)
 }
