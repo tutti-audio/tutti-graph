@@ -1,5 +1,6 @@
 //! The values of an instance as the audio path finds them: each resolved once, on the control side,
-//! to its range of memory and its id in the instance's [`Flags`], which say whether it holds anything this block.
+//! to its range of memory and its id in the instance's [`Flags`], which say whether it holds
+//! anything this block.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tutti_buffers::ChannelCount;
@@ -27,7 +28,8 @@ pub(crate) struct Flags {
 struct FlagCell<T>(T);
 
 impl Flags {
-    /// The tables for `audio` audio values, none silent, and `events` event values, none holding an event.
+    /// The tables for `audio` audio values, none silent, and `events` event values, none holding an
+    /// event.
     pub(crate) fn new(audio: usize, events: usize) -> Self {
         Self {
             silent: (0..audio)

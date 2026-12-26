@@ -33,9 +33,11 @@ struct ConnectedWire {
 /// What a new plan does with a connected wire of the plan last sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WireFate {
-    /// The new plan has the wire as it was (same ends, same nodes, same length): it stays connected.
+    /// The new plan has the wire as it was (same ends, same nodes, same length): it stays
+    /// connected.
     Keep,
-    /// The wire is gone or changed, and its sink node is still the same: its events may still be in the graph.
+    /// The wire is gone or changed, and its sink node is still the same: its events may still be in
+    /// the graph.
     Drain,
     /// The wire's sink node was removed or added again: nothing reads the wire.
     Drop,
@@ -98,7 +100,8 @@ pub(crate) struct WireHistory {
     downstream_frames: BTreeMap<NodeKey, usize>,
 }
 
-/// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is sent.
+/// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is
+/// sent.
 pub(crate) struct PendingWires {
     lifetimes: Lifetimes,
     /// The wires as they are once the plan is sent, with no rate until it is read.
@@ -186,12 +189,13 @@ impl WireHistory {
     }
 
     /// The wires of the plan of `generation` over `topology`, whose nodes have the add numbers
-    /// `add_of` gives, at `frames` rendered, for blocks of at most `largest` frames. The plan last sent is `last`.
+    /// `add_of` gives, at `frames` rendered, for blocks of at most `largest` frames. The plan last
+    /// sent is `last`.
     ///
-    /// Three steps, each over the state of the plan last sent: the draining wires that still deliver
-    /// stay draining ([`Self::still_draining`]); the connected wires that stay as they were keep
-    /// their `since`, and the rest start draining ([`Self::drain_changed`]); the wires of the new plan are
-    /// connected ([`connect_wires`]).
+    /// Three steps, each over the state of the plan last sent: the draining wires that still
+    /// deliver stay draining ([`Self::still_draining`]); the connected wires that stay as they were
+    /// keep their `since`, and the rest start draining ([`Self::drain_changed`]); the wires of the
+    /// new plan are connected ([`connect_wires`]).
     pub(crate) fn prepare(
         &self,
         topology: &Topology,
@@ -223,13 +227,13 @@ impl WireHistory {
         }
     }
 
-    /// The draining wires that can still have an event in the graph at `frames`, each with its `downstream_frames`
-    /// and `last_frame` brought up to date.
+    /// The draining wires that can still have an event in the graph at `frames`, each with its
+    /// `downstream_frames` and `last_frame` brought up to date.
     ///
     /// A wire whose sink node is gone or was added again is dropped: nothing reads it. A wire that
-    /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever grows.
-    /// The wires `plan` removes from an event output whose node it keeps and which asked for a
-    /// final call.
+    /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever
+    /// grows. The wires `plan` removes from an event output whose node it keeps and which asked for
+    /// a final call.
     fn released(&self, plan: &NextPlan) -> Vec<ReleasedWire> {
         let removed = self.connected.iter().filter_map(|wire| {
             let EventSource::Output(port) = wire.from.index else {
@@ -327,8 +331,8 @@ impl WireHistory {
         kept
     }
 
-    /// `wire` as a draining wire of the plan last sent, `last`, replaced by `generation`. Its `downstream_frames`
-    /// is the longer of its path in the plan last sent and in the new one.
+    /// `wire` as a draining wire of the plan last sent, `last`, replaced by `generation`. Its
+    /// `downstream_frames` is the longer of its path in the plan last sent and in the new one.
     fn start_draining(
         &self,
         wire: &ConnectedWire,
@@ -362,10 +366,10 @@ impl WireHistory {
     }
 }
 
-/// The frame from which no event of a draining wire is in the graph: the wire was replaced by a plan adopted at
-/// frame `adopted_at`, and its last event leaves its line `wire_length` frames after, crosses its sink
-/// (`sink_latency` frames), the nodes after it (`downstream_frames`) and a block of at most `largest_block`
-/// frames. Every term saturates.
+/// The frame from which no event of a draining wire is in the graph: the wire was replaced by a
+/// plan adopted at frame `adopted_at`, and its last event leaves its line `wire_length` frames
+/// after, crosses its sink (`sink_latency` frames), the nodes after it (`downstream_frames`) and a
+/// block of at most `largest_block` frames. Every term saturates.
 fn last_frame(
     adopted_at: u64,
     sink_latency: usize,
@@ -380,8 +384,8 @@ fn last_frame(
         .saturating_add(saturating_u64(largest_block))
 }
 
-/// The plan being made by [`WireHistory::prepare`]: its topology, the add numbers of its nodes and the longest path
-/// after each node.
+/// The plan being made by [`WireHistory::prepare`]: its topology, the add numbers of its nodes and
+/// the longest path after each node.
 struct NextPlan<'a> {
     topology: &'a Topology,
     /// The number of each node's add.

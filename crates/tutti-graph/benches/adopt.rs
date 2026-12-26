@@ -1,4 +1,5 @@
-//! The first block after a commit, which adopts the new plan, on the random graph with event and delayed wires.
+//! The first block after a commit, which adopts the new plan, on the random graph with event and
+//! delayed wires.
 
 mod rig;
 

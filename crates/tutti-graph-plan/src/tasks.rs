@@ -8,8 +8,9 @@ use tutti_graph_spec::{AudioSignal, EventSignal, Input, NodeKey, Task, TaskId, V
 
 /// The edges between the groups of a lowered program: what the chains are cut from.
 ///
-/// An edge joins a group to another that reads a value it writes, reads an output's value from it, or delays a line
-/// it feeds. Two groups have at most one edge between them: a group that reads two values of one writer has one.
+/// An edge joins a group to another that reads a value it writes, reads an output's value from it,
+/// or delays a line it feeds. Two groups have at most one edge between them: a group that reads two
+/// values of one writer has one.
 #[derive(Clone, Debug)]
 pub(crate) struct GroupEdges {
     /// For each group, the group at the start of each edge into it, in group order.
@@ -137,18 +138,19 @@ impl GroupEdges {
 /// reduces them: what becomes the [`TaskGraph`](tutti_graph_spec::TaskGraph).
 #[derive(Clone, Debug)]
 pub(crate) struct Dependencies {
-    /// The tasks, each of at least one operation, in a topological order of the edges (Kahn's algorithm, ties by
-    /// the order of their first group), so every edge leads to a higher number.
+    /// The tasks, each of at least one operation, in a topological order of the edges (Kahn's
+    /// algorithm, ties by the order of their first group), so every edge leads to a higher number.
     pub tasks: Vec<Task>,
-    /// For each task, the tasks that read what it writes or follow the group that feeds a line it delays, each once,
-    /// in task order. Every data edge of the program between two tasks is one of these, so any order that
-    /// contains them all is safe; most of them may be implied by others.
+    /// For each task, the tasks that read what it writes or follow the group that feeds a line it
+    /// delays, each once, in task order. Every data edge of the program between two tasks is one of
+    /// these, so any order that contains them all is safe; most of them may be implied by others.
     pub successors: Vec<Vec<TaskId>>,
 }
 
 impl Dependencies {
-    /// The tasks of `chains`, which partition the groups of `lowering`, and the edges `edges` induces between them.
-    /// A chain that holds no operation (an output with no delay and no sum) is dropped.
+    /// The tasks of `chains`, which partition the groups of `lowering`, and the edges `edges`
+    /// induces between them. A chain that holds no operation (an output with no delay and no sum)
+    /// is dropped.
     #[must_use]
     pub(crate) fn new(lowering: &Lowering, edges: &GroupEdges, chains: &[Vec<GroupId>]) -> Self {
         let mut task_of_group: Vec<Option<usize>> = vec![None; lowering.groups.len()];

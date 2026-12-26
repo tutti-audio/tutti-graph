@@ -6,8 +6,8 @@ use crate::weights::Weights;
 use std::collections::BTreeSet;
 use tutti_graph_spec::{BitMatrix, Priority, Task, TaskGraph, TaskHandle};
 
-/// A task graph of `tasks` whose edges are `successors` (indices into `tasks`, every edge leading to a higher index)
-/// and whose priority is `priority`. The tasks keep their numbers.
+/// A task graph of `tasks` whose edges are `successors` (indices into `tasks`, every edge leading
+/// to a higher index) and whose priority is `priority`. The tasks keep their numbers.
 fn assemble(tasks: Vec<Task>, successors: &[Vec<usize>], priority: Vec<Priority>) -> TaskGraph {
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); tasks.len()];
     for (from, list) in successors.iter().enumerate() {
@@ -43,8 +43,8 @@ fn dense_ranks<T: Ord + Copy>(values: &[T]) -> Vec<Priority> {
 
 /// `successors` without the edges another path implies, over the tasks `reach` covers.
 ///
-/// An edge is implied when another successor of its source leads to its target. A successor that another leads to
-/// has a higher number, so one pass in that order finds them.
+/// An edge is implied when another successor of its source leads to its target. A successor that
+/// another leads to has a higher number, so one pass in that order finds them.
 fn transitive_reduction(successors: &[Vec<usize>], reach: &Reach) -> Vec<Vec<usize>> {
     let mut reduced: Vec<Vec<usize>> = Vec::with_capacity(successors.len());
     let mut covered = BitMatrix::new(1, successors.len());
@@ -63,8 +63,8 @@ fn transitive_reduction(successors: &[Vec<usize>], reach: &Reach) -> Vec<Vec<usi
     reduced
 }
 
-/// The weight of each task and of the heaviest path after it, in nanoseconds, over the edges `successors`, every
-/// one leading to a higher number: one pass from the last task back finds each.
+/// The weight of each task and of the heaviest path after it, in nanoseconds, over the edges
+/// `successors`, every one leading to a higher number: one pass from the last task back finds each.
 fn heaviest_paths(tasks: &[Task], successors: &[Vec<usize>], weights: &Weights) -> Vec<u128> {
     let mut heaviest = vec![0u128; tasks.len()];
     for task in (0..tasks.len()).rev() {
@@ -78,12 +78,14 @@ fn heaviest_paths(tasks: &[Task], successors: &[Vec<usize>], weights: &Weights) 
     heaviest
 }
 
-/// The task graph of `dependencies`: the same tasks, with edges that are the transitive reduction of the edges the
-/// data induces between tasks, so a block waits on nothing a path does not already imply, and the priority of a task
-/// is the rank of its b-level, the weight of the heaviest path from it to the end. `reach` is the reachability of
-/// `dependencies`, which the reduction reaches too.
+/// The task graph of `dependencies`: the same tasks, with edges that are the transitive reduction
+/// of the edges the data induces between tasks, so a block waits on nothing a path does not already
+/// imply, and the priority of a task is the rank of its b-level, the weight of the heaviest path
+/// from it to the end. `reach` is the reachability of `dependencies`, which the reduction reaches
+/// too.
 ///
-/// No edge is added for the sake of memory, so the critical path of the task graph is the critical path of the data.
+/// No edge is added for the sake of memory, so the critical path of the task graph is the critical
+/// path of the data.
 pub(crate) fn prioritized_task_graph(
     dependencies: Dependencies,
     reach: &Reach,

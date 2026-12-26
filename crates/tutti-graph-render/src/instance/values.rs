@@ -50,7 +50,8 @@ pub(super) struct Values<'a> {
     storage: &'a Storage,
     block: usize,
     flags: Flags,
-    /// The region of each audio value in the audio arena, once [`place`](Self::place) has found them.
+    /// The region of each audio value in the audio arena, once [`place`](Self::place) has found
+    /// them.
     audio_regions: Vec<Region>,
     /// The region of each event value in the event arena.
     event_regions: Vec<Region>,

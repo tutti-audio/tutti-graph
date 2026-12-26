@@ -5,9 +5,9 @@ use thread_priority::{
     set_thread_priority_and_policy, thread_native_id,
 };
 
-/// The priority a worker asks for, or the policy's highest where that is lower: Linux has 1 to 99, and macOS 15 to 47.
-/// It is high, and not the highest of Linux, where a user's limit is often lower than that and a request above the
-/// limit is refused.
+/// The priority a worker asks for, or the policy's highest where that is lower: Linux has 1 to 99,
+/// and macOS 15 to 47. It is high, and not the highest of Linux, where a user's limit is often
+/// lower than that and a request above the limit is refused.
 const PRIORITY: u8 = 70;
 
 /// Asks for real-time priority for the calling thread; `false` when the system refuses it, as it

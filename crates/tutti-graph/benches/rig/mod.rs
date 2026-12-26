@@ -1,4 +1,5 @@
-//! The graphs the benches build: bench-local nodes, the shapes of graph and a rig that owns both halves.
+//! The graphs the benches build: bench-local nodes, the shapes of graph and a rig that owns both
+//! halves.
 #![allow(dead_code, reason = "each bench uses part of the rig")]
 
 use criterion::Criterion;
@@ -246,7 +247,8 @@ pub(crate) enum Shape {
     Mixer,
     /// A random acyclic graph of sources and gains.
     Dag,
-    /// A random acyclic graph with event wires and nodes of latency, so the graph builds delay lines.
+    /// A random acyclic graph with event wires and nodes of latency, so the graph builds delay
+    /// lines.
     DagEvents,
     /// Sources that are silent every other block, each through a gain, summed by one gain.
     Gated,
@@ -314,8 +316,8 @@ const OUTPUTS: usize = 4;
 const OUTPUT_KEY: u64 = 1_000_000;
 
 impl Rig {
-    /// A graph of about `nodes` nodes in `shape`, for blocks of `frames` frames and `workers` workers; the first commit is
-    /// adopted and a few blocks are rendered.
+    /// A graph of about `nodes` nodes in `shape`, for blocks of `frames` frames and `workers`
+    /// workers; the first commit is adopted and a few blocks are rendered.
     pub(crate) fn new(shape: Shape, nodes: usize, frames: usize, workers: usize) -> Self {
         let parts = Graph::<f32>::builder()
             .max_block(MaxBlock::new(Samples::new(frames)).unwrap())
@@ -358,7 +360,8 @@ impl Rig {
             });
     }
 
-    /// Toggles the one wire the edits own: removes it when it is there, adds it back when it is not.
+    /// Toggles the one wire the edits own: removes it when it is there, adds it back when it is
+    /// not.
     pub(crate) fn edit(&mut self) {
         let wire = self.wires[self.toggled];
         if self.connected {

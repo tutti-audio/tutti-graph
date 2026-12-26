@@ -1,17 +1,17 @@
-//! Lowering: the nodes and wires of a graph become values and operations, in one group for each node
-//! and output.
+//! Lowering: the nodes and wires of a graph become values and operations, in one group for each
+//! node and output.
 //!
 //! A port with no wire reads silence, a port with one wire reads its source's value (or a delay of
-//! it, when the wire has slack), and a port with several reads their sum. The delays of the draining
-//! wires into a port that still deliver come after its wires. A delay of a line is made once for
-//! each line, length and range of plans it delivers. A delay one group reads is in that group, after the group that
-//! feeds its line; a delay several groups read is at the end of the group that feeds its line, so no
-//! reader waits for anything but the feeder. An output that waits does so on one line: its source's
-//! when it has one wire, else the line of its sum.
+//! it, when the wire has slack), and a port with several reads their sum. The delays of the
+//! draining wires into a port that still deliver come after its wires. A delay of a line is made
+//! once for each line, length and range of plans it delivers. A delay one group reads is in that
+//! group, after the group that feeds its line; a delay several groups read is at the end of the
+//! group that feeds its line, so no reader waits for anything but the feeder. An output that waits
+//! does so on one line: its source's when it has one wire, else the line of its sum.
 //!
 //! An in-place port changes its input when nothing else needs it: when the call is the input's only
-//! reader, no output reads it and it feeds no line. Otherwise, and always for a port with no wire, the
-//! port changes a copy made just before the call.
+//! reader, no output reads it and it feeds no line. Otherwise, and always for a port with no wire,
+//! the port changes a copy made just before the call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use tutti_buffers::ChannelCount;
@@ -53,8 +53,8 @@ pub(crate) struct GroupOperation {
     pub waits_for: Vec<GroupId>,
 }
 
-/// The operations that are of one node or output, in the order they run: the delays, sums and copies
-/// of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
+/// The operations that are of one node or output, in the order they run: the delays, sums and
+/// copies of its ports, then its `NodeCall`, then the delays it feeds that several groups read.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeGroup {
     /// The node or output.
@@ -381,8 +381,8 @@ impl Lowerer<'_> {
         }
     }
 
-    /// What the audio sink `port` of width `width` reads: silence, its one wire's value, or the sum of
-    /// its wires, made in `group`.
+    /// What the audio sink `port` of width `width` reads: silence, its one wire's value, or the sum
+    /// of its wires, made in `group`.
     fn audio_input(
         &mut self,
         group: usize,
@@ -518,8 +518,8 @@ impl Lowerer<'_> {
         self.event_delay(group, line, rate)
     }
 
-    /// The delay on the event line `line`, as large as `rate`, the rate of the wire it delays; made in
-    /// `group`, the first reader's, if there is none yet. It runs after the group that feeds the
+    /// The delay on the event line `line`, as large as `rate`, the rate of the wire it delays; made
+    /// in `group`, the first reader's, if there is none yet. It runs after the group that feeds the
     /// line.
     fn event_delay(&mut self, group: usize, line: EventLine, rate: Rate) -> ValueId<EventSignal> {
         if let Some(&delay) = self.delays.events.get(&line) {
@@ -614,8 +614,9 @@ impl Lowerer<'_> {
         Input::Value(self.audio_delay(group, line, fed, feeder, slack))
     }
 
-    /// Moves each delay that several groups read to the end of the group that feeds its line, which is
-    /// then the end of its task: that group has an edge to each reader, so no chain goes on past it.
+    /// Moves each delay that several groups read to the end of the group that feeds its line, which
+    /// is then the end of its task: that group has an edge to each reader, so no chain goes on past
+    /// it.
     fn move_shared_delays(&mut self) {
         let readers = self.readers();
         for index in 0..self.out.groups.len() {
@@ -662,9 +663,9 @@ impl Lowerer<'_> {
         readers
     }
 
-    /// Gives an in-place port a copy of its input when the call cannot change the input itself: when
-    /// something else reads it, an output reads it, or it feeds a line. The copy is made in the call's
-    /// group, just before the call.
+    /// Gives an in-place port a copy of its input when the call cannot change the input itself:
+    /// when something else reads it, an output reads it, or it feeds a line. The copy is made in
+    /// the call's group, just before the call.
     fn copy_inputs_still_read(&mut self) {
         let reads = self.read_counts();
         for index in 0..self.out.groups.len() {
@@ -696,7 +697,8 @@ impl Lowerer<'_> {
         reads
     }
 
-    /// Copies the kept inputs of the `NodeCall` of group `index`, if it has one, just before the call.
+    /// Copies the kept inputs of the `NodeCall` of group `index`, if it has one, just before the
+    /// call.
     fn copy_inputs_still_read_of(&mut self, index: usize, reads: &ReadCounts) {
         let Some(at) = self.out.groups[index]
             .operations
@@ -788,8 +790,8 @@ struct EventLine {
     generations: GenerationRange,
 }
 
-/// The groups a delay in `group` waits for: the group `feeder` that feeds its line, unless it is the
-/// same group.
+/// The groups a delay in `group` waits for: the group `feeder` that feeds its line, unless it is
+/// the same group.
 fn feeder_dependencies(feeder: usize, group: usize) -> Vec<usize> {
     if feeder == group {
         Vec::new()

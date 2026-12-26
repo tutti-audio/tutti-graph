@@ -1,4 +1,5 @@
-//! One block of a committed graph in steady state: the chain, the wide mixer and the random graphs, at 0, 1 and 3 workers.
+//! One block of a committed graph in steady state: the chain, the wide mixer and the random graphs,
+//! at 0, 1 and 3 workers.
 
 mod rig;
 

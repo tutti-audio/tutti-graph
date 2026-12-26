@@ -35,8 +35,9 @@ impl Phase {
 
 /// The state of the broadcast: the phase, the number of the block, and the workers inside it.
 ///
-/// It packs into one `u64`, so each transition is one atomic operation: the phase in bits 0 and 1, the
-/// workers inside from bit 2 and the epoch from bit 32. `epoch` is compared only for equality and wraps.
+/// It packs into one `u64`, so each transition is one atomic operation: the phase in bits 0 and 1,
+/// the workers inside from bit 2 and the epoch from bit 32. `epoch` is compared only for equality
+/// and wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BroadcastState {
     pub(crate) phase: Phase,

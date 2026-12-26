@@ -244,8 +244,8 @@ impl<F: Float> OperationBuilder<'_, F> {
         }
     }
 
-    /// The operations of `task`, the `position`th, each followed by the feeds of the lines it writes.
-    /// A node's call is recorded in `calls`.
+    /// The operations of `task`, the `position`th, each followed by the feeds of the lines it
+    /// writes. A node's call is recorded in `calls`.
     pub(super) fn resolve_task(
         &mut self,
         position: usize,
@@ -353,9 +353,9 @@ impl<F: Float> OperationBuilder<'_, F> {
         }
     }
 
-    /// Pushes the feed of each line fed by a value `operation` writes. A line is fed right after the
-    /// operation that writes its value, so every delay that reads the line this block finds what the
-    /// operation wrote.
+    /// Pushes the feed of each line fed by a value `operation` writes. A line is fed right after
+    /// the operation that writes its value, so every delay that reads the line this block finds
+    /// what the operation wrote.
     pub(super) fn push_feeds(
         &self,
         operation: &Operation,

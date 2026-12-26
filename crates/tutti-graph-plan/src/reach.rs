@@ -2,8 +2,8 @@
 
 use tutti_graph_spec::BitMatrix;
 
-/// An order of the tasks in which every task follows the tasks that lead to it directly: Kahn's algorithm, ties by
-/// index.
+/// An order of the tasks in which every task follows the tasks that lead to it directly: Kahn's
+/// algorithm, ties by index.
 ///
 /// # Panics
 ///
@@ -35,8 +35,9 @@ pub(crate) fn topological_order(successors: &[Vec<usize>]) -> Vec<usize> {
 
 /// The tasks reachable from each task by one edge or more, one bit for each pair.
 ///
-/// A compile builds it once, over the [`Dependencies`](crate::tasks::Dependencies) of the program. The task graph's
-/// edges are their transitive reduction, which reaches what the dependencies reach, so placement reads the same one.
+/// A compile builds it once, over the [`Dependencies`](crate::tasks::Dependencies) of the program.
+/// The task graph's edges are their transitive reduction, which reaches what the dependencies
+/// reach, so placement reads the same one.
 #[derive(Clone, Debug)]
 pub(crate) struct Reach {
     leads_to: BitMatrix,

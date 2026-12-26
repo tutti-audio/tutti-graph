@@ -68,7 +68,8 @@ impl<F: Float> Nodes<F> {
         self.entries.get(&key).map(|entry| &entry.metrics)
     }
 
-    /// The time each node's last call took, for the nodes that were measured: the compiler's weights.
+    /// The time each node's last call took, for the nodes that were measured: the compiler's
+    /// weights.
     pub(crate) fn weights(&self) -> Weights {
         self.entries
             .iter()

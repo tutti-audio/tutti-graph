@@ -14,8 +14,8 @@ struct TaskPosition {
     position: usize,
 }
 
-/// What placement needs of one value: how long it is, where its writer is, where its readers are, and whether an
-/// output reads it after the last task.
+/// What placement needs of one value: how long it is, where its writer is, where its readers are,
+/// and whether an output reads it after the last task.
 struct PlacedValue {
     len: usize,
     /// The place of the writer.
@@ -68,8 +68,8 @@ fn placed_values_of<K: SignalKind>(
     values
 }
 
-/// The in-place chains of one signal: a union-find forest in which an in-place port's input and output
-/// have one root, and which values are the output of an in-place port.
+/// The in-place chains of one signal: a union-find forest in which an in-place port's input and
+/// output have one root, and which values are the output of an in-place port.
 struct Chains {
     sets: DisjointSets,
     in_place_output: Vec<bool>,
@@ -96,9 +96,10 @@ impl Chains {
     }
 }
 
-/// Joins the values of the in-place ports of `tasks`: a port's input and output share one range, so they are one
-/// occupant. Returns the occupants, with the length of the longest member, the writer of the head of the chain of
-/// in-place ports, the uses of every member and whether any member is pinned, and the occupant of each value.
+/// Joins the values of the in-place ports of `tasks`: a port's input and output share one range, so
+/// they are one occupant. Returns the occupants, with the length of the longest member, the writer
+/// of the head of the chain of in-place ports, the uses of every member and whether any member is
+/// pinned, and the occupant of each value.
 fn occupants_of<K: SignalKind>(
     tasks: &TaskGraph,
     values: Vec<PlacedValue>,
@@ -147,8 +148,8 @@ fn place_values<K: SignalKind>(
     (occupant_of.iter().map(|&at| offsets[at]).collect(), len)
 }
 
-/// The tasks that every use of a value leads to, as a one-row bit matrix: a value is free before a task writes
-/// only if the task is in it, or is one of the tasks the value is used in.
+/// The tasks that every use of a value leads to, as a one-row bit matrix: a value is free before a
+/// task writes only if the task is in it, or is one of the tasks the value is used in.
 fn tasks_after_all_uses(reach: &Reach, value: &PlacedValue) -> BitMatrix {
     let table = reach.table();
     let mut after = BitMatrix::new(1, table.columns());
@@ -159,8 +160,8 @@ fn tasks_after_all_uses(reach: &Reach, value: &PlacedValue) -> BitMatrix {
     after
 }
 
-/// Whether the memory of `earlier` is free before `later` is written, under the order of `reach`. `after` is
-/// [`tasks_after_all_uses`] of `earlier`.
+/// Whether the memory of `earlier` is free before `later` is written, under the order of `reach`.
+/// `after` is [`tasks_after_all_uses`] of `earlier`.
 ///
 /// `Plan::verify` checks the placement by the same rule, stated plainly in code of its own.
 fn freed_before(
@@ -188,14 +189,15 @@ fn freed_before(
         })
 }
 
-/// For each value, the set of values it may share memory with, as a row of a bit matrix: the values that one of
-/// the two is free before the other is written.
+/// For each value, the set of values it may share memory with, as a row of a bit matrix: the values
+/// that one of the two is free before the other is written.
 ///
-/// A value `v` may share with `w` when `w` is free before `v` is written (see [`freed_before`]): the task that
-/// writes `v` is in [`tasks_after_all_uses`] of `w`, or `w` is used in that task and the rule of [`freed_before`]
-/// holds. One pass over the tasks in `tasks_after_all_uses` of each `w` sets the first case for every value written
-/// there, and the second case is tested only for the values `w` is used with in a task, so no pair of unrelated
-/// values is tested. The relation is symmetric: the matrix has both bits of a pair.
+/// A value `v` may share with `w` when `w` is free before `v` is written (see [`freed_before`]):
+/// the task that writes `v` is in [`tasks_after_all_uses`] of `w`, or `w` is used in that task and
+/// the rule of [`freed_before`] holds. One pass over the tasks in `tasks_after_all_uses` of each
+/// `w` sets the first case for every value written there, and the second case is tested only for
+/// the values `w` is used with in a task, so no pair of unrelated values is tested. The relation is
+/// symmetric: the matrix has both bits of a pair.
 struct Sharing {
     may_share: BitMatrix,
 }
@@ -247,9 +249,9 @@ struct PlacedRange {
     value: usize,
 }
 
-/// The offset for a value of `len` among `placed`, which is sorted by start: the start of the smallest gap that is
-/// long enough between the ranges it may not share with, or the end of those ranges. A value in `may_share` takes
-/// no room from it.
+/// The offset for a value of `len` among `placed`, which is sorted by start: the start of the
+/// smallest gap that is long enough between the ranges it may not share with, or the end of those
+/// ranges. A value in `may_share` takes no room from it.
 fn smallest_gap(placed: &[PlacedRange], may_share: BitRow<'_>, len: usize) -> usize {
     let mut cursor = 0;
     // The size of the best gap so far and where it starts.
@@ -275,12 +277,14 @@ fn smallest_gap(placed: &[PlacedRange], may_share: BitRow<'_>, len: usize) -> us
 
 /// Greedy by size, best fit: the offset of each value and the length of the arena.
 ///
-/// The values are placed longest first. A value takes the smallest gap among the ranges of the placed values it may
-/// not share memory with that is long enough, or the end of those ranges. Values it may share with take no room
-/// from it, so memory is reused along the order of the task graph and no edge is added for it.
+/// The values are placed longest first. A value takes the smallest gap among the ranges of the
+/// placed values it may not share memory with that is long enough, or the end of those ranges.
+/// Values it may share with take no room from it, so memory is reused along the order of the task
+/// graph and no edge is added for it.
 ///
-/// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it: the rule of [`freed_before`] is
-/// evaluated once for each value and the task it is used in, never for each pair.
+/// A placed value is skipped by one bit of the matrix [`Sharing`] holds for it: the rule of
+/// [`freed_before`] is evaluated once for each value and the task it is used in, never for each
+/// pair.
 fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
     let mut by_size: Vec<usize> = (0..values.len()).collect();
     by_size.sort_by_key(|&value| {
@@ -303,8 +307,8 @@ fn best_fit(values: &[PlacedValue], reach: &Reach) -> (Vec<usize>, usize) {
     (offsets, top)
 }
 
-/// The offset of each value of `lengths`, placed in `order`: each takes [`smallest_gap`] among the ranges placed
-/// before it, with the values in its row of `may_share` taking no room.
+/// The offset of each value of `lengths`, placed in `order`: each takes [`smallest_gap`] among the
+/// ranges placed before it, with the values in its row of `may_share` taking no room.
 fn pack(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
     let mut offsets = vec![0usize; lengths.len()];
     // The placed values, sorted by start and then by end.
@@ -326,7 +330,8 @@ fn pack(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize>
     offsets
 }
 
-/// The lengths of the audio values, the lengths of the event values, and which audio values an output reads.
+/// The lengths of the audio values, the lengths of the event values, and which audio values an
+/// output reads.
 ///
 /// An event value's length is its rate; `draft` checked that the rates together fit a `usize`.
 fn value_sizes(lowering: &Lowering) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
@@ -349,12 +354,12 @@ fn value_sizes(lowering: &Lowering) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
     (audio, events, pinned)
 }
 
-/// The storage of the program: greedy by size, best fit, with the reuse of memory decided by the order of the task
-/// graph.
+/// The storage of the program: greedy by size, best fit, with the reuse of memory decided by the
+/// order of the task graph.
 ///
-/// Two values share memory only when one of them is free before the other is written: its writer and every
-/// reader come before the writer of the other, by a path between their tasks (`reach`, the reachability of `tasks`)
-/// or by position within one task.
+/// Two values share memory only when one of them is free before the other is written: its writer
+/// and every reader come before the writer of the other, by a path between their tasks (`reach`,
+/// the reachability of `tasks`) or by position within one task.
 pub(crate) fn place(lowering: &Lowering, tasks: &TaskGraph, reach: &Reach) -> Storage {
     let (audio, events, pinned) = value_sizes(lowering);
     let (audio_offsets, audio_len) = place_values::<AudioSignal>(
@@ -378,8 +383,8 @@ pub(crate) fn place(lowering: &Lowering, tasks: &TaskGraph, reach: &Reach) -> St
 ///
 /// # Panics
 ///
-/// If `len` passes `u32::MAX`: draft checked that the values fit an arena side by side, and no placement
-/// is longer than that.
+/// If `len` passes `u32::MAX`: draft checked that the values fit an arena side by side, and no
+/// placement is longer than that.
 fn value_layout<K: SignalKind>(len: usize, offsets: Vec<usize>) -> ValueLayout<K> {
     let unit =
         |count: usize| u32::try_from(count).expect("draft checked that the arena fits a u32");
@@ -402,9 +407,10 @@ mod tests {
         }
     }
 
-    /// The rule in plain words, over the units of the arena: a unit is taken when a placed value that the new value
-    /// may not share with covers it. A gap is a stretch of free units with a taken unit after it; the value takes the
-    /// start of the shortest gap that is long enough, the lowest of equals, else the unit after the last taken one.
+    /// The rule in plain words, over the units of the arena: a unit is taken when a placed value
+    /// that the new value may not share with covers it. A gap is a stretch of free units with a
+    /// taken unit after it; the value takes the start of the shortest gap that is long enough, the
+    /// lowest of equals, else the unit after the last taken one.
     fn plain_offsets(order: &[usize], lengths: &[usize], may_share: &BitMatrix) -> Vec<usize> {
         let mut offsets = vec![0usize; lengths.len()];
         let mut placed: Vec<usize> = Vec::new();
@@ -441,8 +447,8 @@ mod tests {
         offsets
     }
 
-    /// The placement equals the plain rule over random lengths and random sets of values that take no room from
-    /// each other, with lengths small enough that gaps tie and ranges touch.
+    /// The placement equals the plain rule over random lengths and random sets of values that take
+    /// no room from each other, with lengths small enough that gaps tie and ranges touch.
     #[test]
     fn placement_equals_the_plain_best_fit_rule() {
         let mut random = Random(0x9e37_79b9_7f4a_7c15);

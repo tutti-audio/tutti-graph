@@ -195,8 +195,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A real gain would glide to the new value over a few milliseconds, to avoid a click. For a
-//! larger value, such as a table, see [`PrepareContext::reader`].
+//! A real gain would glide to the new value over a few milliseconds, to avoid a click. The `Param`
+//! type of [`tutti-param`](https://github.com/tutti-audio/tutti-units/tree/main/crates/tutti-param)
+//! is such an atomic for a value with a unit, such as a gain or a frequency. For a larger value,
+//! such as a table, see [`PrepareContext::reader`].
 //!
 //! # Events
 //!

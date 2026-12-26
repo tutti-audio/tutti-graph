@@ -1,5 +1,5 @@
-//! The audio path of an instance: its operations, resolved by `Instance::new`, and what each does in a
-//! block.
+//! The audio path of an instance: its operations, resolved by `Instance::new`, and what each does
+//! in a block.
 //!
 //! An operation indexes nothing and looks nothing up: every range and cell it touches is in its
 //! record. What can fail is a borrow of memory or of a node's state that the plan proves never
@@ -326,7 +326,8 @@ impl<F: Float> Arenas<F> {
         }
     }
 
-    /// The events `value` holds this block: its whole region is borrowed, and the filled slots read.
+    /// The events `value` holds this block: its whole region is borrowed, and the filled slots
+    /// read.
     fn read_events(&self, value: &EventValue) -> EventsRead<'_> {
         EventsRead::Value {
             slots: self.events.borrow(&value.slots),
@@ -449,8 +450,8 @@ impl<F: Float> Arenas<F> {
 
     /// The sum of the sound inputs, folded in the order of `inputs`: the first is copied and each
     /// later one added. A silent input is left out of the fold, and when one is, `+0.0` is added to
-    /// the result, so a `-0.0` becomes `+0.0` as adding the silent input's zeros would make it. With
-    /// no sound input the output is silent and unwritten.
+    /// the result, so a `-0.0` becomes `+0.0` as adding the silent input's zeros would make it.
+    /// With no sound input the output is silent and unwritten.
     fn sum_audio(&self, inputs: &[AudioValue], output: &AudioValue, frames: Samples) {
         let any = inputs.iter().any(|input| !input.is_silent(&self.flags));
         output.set_silent(&self.flags, !any);
@@ -482,9 +483,9 @@ impl<F: Float> Arenas<F> {
     }
 
     /// The merge of the inputs' events into one sorted list. Events at one offset keep the order of
-    /// `inputs`: each input is merged into what the earlier ones gave, from the back, so an event of
-    /// a later input goes after the earlier events at its offset. The output's rate is the sum of
-    /// the inputs', so its slots hold them all.
+    /// `inputs`: each input is merged into what the earlier ones gave, from the back, so an event
+    /// of a later input goes after the earlier events at its offset. The output's rate is the sum
+    /// of the inputs', so its slots hold them all.
     fn sum_events(&self, inputs: &[EventValue], output: &EventValue) {
         let mut slots = self.events.borrow_mut(&output.slots);
         let mut len = 0usize;
@@ -800,8 +801,8 @@ impl<F: Float> Instance<F> {
         participant.sender.flush(call.key.get(), block.start.get());
     }
 
-    /// Processes, or in a final call ends, `node` over views of the `borrowed` ports and the event port states `ports`, and
-    /// reports what it did.
+    /// Processes, or in a final call ends, `node` over views of the `borrowed` ports and the event
+    /// port states `ports`, and reports what it did.
     #[inline]
     fn process(
         &self,
@@ -945,7 +946,8 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// Lends each graph output's view of the `frames` frames just rendered, at `offset` in the call.
+    /// Lends each graph output's view of the `frames` frames just rendered, at `offset` in the
+    /// call.
     pub(crate) fn lend_outputs(
         &self,
         offset: Samples,

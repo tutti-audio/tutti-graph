@@ -15,10 +15,10 @@ struct Cell {
 /// that fails only when another thread's push or pop of the same end succeeded, so neither
 /// allocates, locks or waits for another thread to finish.
 ///
-/// The capacity is a power of two of at least 2 and not below the number of tasks of the schedule that owns the
-/// queue. A block pushes each task at most once and pops every one it pushes before it ends (or
-/// the schedule drains the queue after an aborted block), so within a block a push finds a free
-/// cell and is never refused.
+/// The capacity is a power of two of at least 2 and not below the number of tasks of the schedule
+/// that owns the queue. A block pushes each task at most once and pops every one it pushes before
+/// it ends (or the schedule drains the queue after an aborted block), so within a block a push
+/// finds a free cell and is never refused.
 #[derive(Debug)]
 pub(crate) struct ReadyQueue {
     cells: Box<[Cell]>,
