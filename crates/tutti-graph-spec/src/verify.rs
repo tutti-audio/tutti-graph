@@ -155,9 +155,9 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     fn facts(dataflow: &Dataflow) -> &SignalFacts<Self>;
     /// The delays the graph needs of this signal and the lines they read.
     fn delay_needs(derived: &GraphFacts) -> &SignalDelays<Self>;
-    /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line; an
-    /// event delay as large as its wire's rate, the source's for a connected wire and its own for a
-    /// draining one, since it delivers only that wire's events.
+    /// The size, in units, of the value of the delay `key`: an audio delay is as wide as its line;
+    /// an event delay as large as its wire's rate, the source's for a connected wire and its own
+    /// for a draining one, since it delivers only that wire's events.
     fn delay_size(derived: &GraphFacts, key: DelayKey<Self>) -> u64;
     /// What a wire from `from` to `to` delivers.
     fn wire_generations(

@@ -6,8 +6,9 @@ use tutti_graph_node::{EventSink, EventSource, Rate};
 
 /// The rate of every event port of a graph: what arrives at each sink and what leaves each source.
 ///
-/// Made by [`Topology::event_rates`](crate::Topology::event_rates). A rate is the most events in any window
-/// of the largest block; every event value, line and buffer of a plan is sized from it.
+/// A *rate* is the most events in any span of one largest block. Every event buffer and delay line
+/// of a plan is sized from it. [`Topology::event_rates`](crate::Topology::event_rates) makes one;
+/// see it for an example.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventRates {
     sources: BTreeMap<Port<EventSource>, Rate>,
@@ -23,30 +24,33 @@ impl EventRates {
         self.sinks.insert(port, rate);
     }
 
-    /// The rate of what leaves `port`, an output or in-place port or the `EventSource` that holds
-    /// one: what its node states over the rates of the node's sinks. The node may push that many
-    /// events in any window, and every value of it is sized from it. `None` if the graph has no such
-    /// port.
+    /// Returns the rate of what leaves `port`, or `None` if the graph has no such port.
+    ///
+    /// It is what the node states, worked out from the rates at its sinks, plus the releases of its
+    /// final call. Every value of the port is sized from it.
+    ///
+    /// See [`Topology::event_rates`](crate::Topology::event_rates) for an example.
     #[must_use]
     pub fn source<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
         self.sources.get(&port.to_end()).copied()
     }
 
-    /// The rate of what arrives at `port`, an input or in-place port or the `EventSink` that holds
-    /// one: the sum of the rates of its wires and of the draining wires into it, or `None` if the
-    /// graph has no such port.
+    /// Returns the rate of what arrives at `port`, or `None` if the graph has no such port.
+    ///
+    /// It is the sum of the rates of the wires into it, draining wires included.
+    ///
+    /// See [`Topology::event_rates`](crate::Topology::event_rates) for an example.
     #[must_use]
     pub fn sink<P: Into<EventSink>>(&self, port: Port<P>) -> Option<Rate> {
         self.sinks.get(&port.to_end()).copied()
     }
 
-    /// Every source and its rate, in port order.
+    /// Returns every source and its rate, in port order.
     pub fn sources(&self) -> impl ExactSizeIterator<Item = (Port<EventSource>, Rate)> + '_ {
         self.sources.iter().map(|(&port, &rate)| (port, rate))
     }
 
-    /// The smallest key of a node with a saturated rate, at a source or at a sink: a rate too large
-    /// for any buffer. `None` when no rate saturated.
+    /// Returns the smallest key of a node with a rate too large for any buffer, or `None`.
     #[must_use]
     pub fn first_saturated(&self) -> Option<NodeKey> {
         let sources = self

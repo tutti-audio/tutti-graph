@@ -35,8 +35,9 @@ struct Occupant<K> {
 
 /// Whether `earlier` is done with its units before `later` is first written.
 ///
-/// The compiler places memory by the same rule with a faster test of its own; this one states the rule
-/// plainly and shares no code with it, so a fault in the compiler's test cannot pass the check.
+/// The compiler places memory by the same rule with a faster test of its own; this one states the
+/// rule plainly and shares no code with it, so a fault in the compiler's test cannot pass the
+/// check.
 fn is_freed_before<K>(reach: &TaskReach, earlier: &Occupant<K>, later: &Occupant<K>) -> bool {
     !earlier.pinned
         && earlier

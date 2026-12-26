@@ -1,5 +1,5 @@
-//! What a declaration says about the ends of a wire: whether a port exists, its channel map, and the
-//! name of a missing one.
+//! What a declaration says about the ends of a wire: whether a port exists, its channel map, and
+//! the name of a missing one.
 
 use super::EditError;
 use crate::wire::NodeKey;

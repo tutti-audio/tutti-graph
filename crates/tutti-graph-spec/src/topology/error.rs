@@ -1,4 +1,4 @@
-//! [`EditError`], the refusal of an edit of a [`Topology`](crate::Topology).
+//! [`EditError`], why an edit of a [`Topology`](crate::Topology) was refused.
 
 use crate::wire::{NodeKey, Wire};
 use tutti_buffers::ChannelMap;
@@ -19,25 +19,25 @@ pub enum EditError {
     UnknownPort {
         /// The node the wire names.
         node: NodeKey,
-        /// The kind of the port the wire names.
+        /// The kind of port the wire names.
         port_kind: PortKind,
         /// The position the wire names.
         position: usize,
         /// How many ports of that kind the node has.
         port_count: usize,
     },
-    /// An audio wire joins two ports of different channel maps.
+    /// An audio wire joins two ports with different channel maps.
     #[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
     ChannelMismatch {
-        /// The map of the source.
+        /// The channel map of the source.
         from: Box<ChannelMap>,
-        /// The map of the sink.
+        /// The channel map of the sink.
         to: Box<ChannelMap>,
     },
-    /// The graph already holds the wire.
+    /// The graph already has the wire.
     #[error("the wire {0} is already in the graph")]
     DuplicateWire(Wire),
-    /// The wire would close a cycle.
+    /// The wire would close a loop.
     #[error("the wire {0} would close a cycle")]
     Cycle(Wire),
 }

@@ -38,8 +38,8 @@ impl TaskReach {
         self.leads_to.contains(from.index(), to.index())
     }
 
-    /// Whether `first` ends before `second` starts, on any number of threads: earlier in one task, or
-    /// in a task that leads to the other's.
+    /// Whether `first` ends before `second` starts, on any number of threads: earlier in one task,
+    /// or in a task that leads to the other's.
     pub(super) fn is_before(&self, first: OperationId, second: OperationId) -> bool {
         if first.task == second.task {
             first.index() < second.index()
@@ -184,8 +184,8 @@ struct Feeds {
 }
 
 impl Feeds {
-    /// The feeds of the lines the graph needs: a source's line is fed by its node's call, an output's
-    /// line by the sum of its wires.
+    /// The feeds of the lines the graph needs: a source's line is fed by its node's call, an
+    /// output's line by the sum of its wires.
     fn new(
         topology: &Topology,
         draft: &Draft,

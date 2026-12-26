@@ -218,8 +218,8 @@ struct Expected {
     sizes: Vec<u64>,
 }
 
-/// What a node call's ports of one signal need: inputs (`None` where an input's size is its writer's),
-/// outputs and in-place ports.
+/// What a node call's ports of one signal need: inputs (`None` where an input's size is its
+/// writer's), outputs and in-place ports.
 struct Needs {
     inputs: Expected,
     check_inputs: bool,
@@ -298,8 +298,8 @@ fn check_event_ports(
     check_ports(draft, operation_id, call.node, &call.events, &needs)
 }
 
-/// The ports of one signal of a node call have the counts and sizes the declaration needs. The input
-/// of an in-place port is no larger than its output, and as large for audio.
+/// The ports of one signal of a node call have the counts and sizes the declaration needs. The
+/// input of an in-place port is no larger than its output, and as large for audio.
 fn check_ports<K: PerSignal>(
     draft: &Draft,
     operation_id: OperationId,
@@ -431,7 +431,8 @@ fn check_operation_size<K: PerSignal>(
 
 /// Every sum writes the size of what it adds, and no two sums fill one sink.
 ///
-/// An audio sum adds values of its own width; an event sum holds as many slots as its inputs together.
+/// An audio sum adds values of its own width; an event sum holds as many slots as its inputs
+/// together.
 fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, OperationId>, VerifyError> {
     let mut sums = BTreeMap::new();
     for (operation_id, operation) in draft.tasks.operations() {
@@ -463,8 +464,8 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
     Ok(sums)
 }
 
-/// Every delay reads a line the graph needs, within its length, writes the size of what it delivers,
-/// and no two read one line the same length back for the same plans.
+/// Every delay reads a line the graph needs, within its length, writes the size of what it
+/// delivers, and no two read one line the same length back for the same plans.
 fn check_delay_form<K: PerSignal>(
     draft: &Draft,
     derived: &GraphFacts,

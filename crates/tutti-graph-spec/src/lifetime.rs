@@ -1,12 +1,5 @@
-//! [`Lifetimes`]: when each event wire entered the plans, and the wires that left them while their
-//! events may still be in the graph.
-//!
-//! A wire lives from the commit that connects it until its last event has left the graph. A
-//! disconnect drains it: a [`DrainingWire`] delivers the events sent over it while it was connected,
-//! and its rate counts at its sink until the graph drops it. Every event a line keeps carries the
-//! generation of the plan that fed it, and a delay delivers an event only when that generation is
-//! one of its wire's ([`GenerationRange`]). So no event is delivered twice or skipped when a wire's length
-//! changes, and a wire connected to a line that holds older events never delivers them.
+//! [`Lifetimes`]: when each event wire entered the graph, and the wires that left it while their
+//! events are still on the way.
 
 use crate::wire::Port;
 use core::cmp::Ordering;
@@ -15,15 +8,29 @@ use tutti_graph_node::{EventSink, EventSource, Rate};
 use tutti_rt_seqlock::Generation;
 use tutti_units::Samples;
 
-/// The plans whose events a delayed event wire delivers: those of generation `since` and later, up
-/// to `until` once the wire is draining.
+/// The plans whose events a delayed event wire delivers, from a first plan to a last one.
 ///
-/// A bound that is `None` is open: a wire of a graph whose plans carry no generations delivers every
-/// event, as [`ALL`](Self::ALL) does. Generations wrap; a range compares by
-/// [`Generation::has_reached`], so it holds while it spans fewer than `2^31` plans.
+/// A graph is compiled again after each edit, and each plan has a number, its *generation*. A delay
+/// line remembers which plan put each event in it. That way no event is delivered twice or lost
+/// when a wire's delay changes, and a new wire never delivers events sent before it existed.
 ///
-/// The order of `GenerationRange` values is the order of their raw numbers. It keys maps and means nothing about
-/// time.
+/// A bound that is `None` is open. [`ALL`](Self::ALL) delivers every event. Generations wrap
+/// round, so a range must span fewer than `2^31` plans.
+///
+/// The ordering of ranges is only for use as a map key. It says nothing about time.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_spec::GenerationRange;
+/// use tutti_rt_seqlock::Generation;
+///
+/// let range = GenerationRange::starting_at(Generation::new(5));
+/// assert!(!range.contains(Generation::new(4)));
+/// assert!(range.contains(Generation::new(5)));
+/// assert_eq!((range.start(), range.end()), (Some(Generation::new(5)), None));
+/// assert!(GenerationRange::default().contains(Generation::new(4)));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GenerationRange {
     since: Option<Generation>,
@@ -38,13 +45,16 @@ impl Default for GenerationRange {
 }
 
 impl GenerationRange {
-    /// Every plan: the wire of a graph that never had another plan.
+    /// Every plan.
     pub const ALL: Self = Self {
         since: None,
         until: None,
     };
 
-    /// The plans from `start` on: a connected wire that entered the plan of generation `start`.
+    /// Creates the range from `start` on: that of a wire that entered the plan of generation
+    /// `start`.
+    ///
+    /// See [`GenerationRange`] for an example.
     #[must_use]
     pub const fn starting_at(start: Generation) -> Self {
         Self {
@@ -53,19 +63,21 @@ impl GenerationRange {
         }
     }
 
-    /// The first plan the wire delivers the events of, or `None` for every plan before the end.
+    /// Returns the first plan whose events are delivered, or `None` for no lower bound.
     #[must_use]
     pub const fn start(self) -> Option<Generation> {
         self.since
     }
 
-    /// The last plan the wire delivers the events of: `None` while it is connected.
+    /// Returns the last plan whose events are delivered, or `None` while the wire is connected.
     #[must_use]
     pub const fn end(self) -> Option<Generation> {
         self.until
     }
 
-    /// Whether the wire delivers an event a plan of `generation` fed into its line.
+    /// Returns whether an event that a plan of `generation` put in the line is delivered.
+    ///
+    /// See [`GenerationRange`] for an example.
     #[must_use]
     pub const fn contains(self, generation: Generation) -> bool {
         let after = match self.since {
@@ -99,11 +111,10 @@ impl PartialOrd for GenerationRange {
     }
 }
 
-/// An event wire the graph no longer has whose events may still be on its line or inside the nodes
-/// after it.
+/// A removed event wire whose events may still be on their way.
 ///
-/// It delivers, `length` frames late, the events sent over it while it was connected, and its sink
-/// counts `rate` for it. The graph drops it once its last event has left the graph.
+/// It delivers, `length` frames late, the events sent over it while it was connected. Its sink
+/// counts its rate until the graph drops it, once the last event has left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DrainingWire {
     source: Port<EventSource>,
@@ -114,9 +125,13 @@ pub struct DrainingWire {
 }
 
 impl DrainingWire {
-    /// The wire from `from` to `to`, `length` frames long, whose sink received at most `rate` events
-    /// in a window over it, and which entered the plan of generation `since` (`None`: every plan
-    /// before) and was last in the plan of generation `until`.
+    /// Creates the wire from `from` to `to`.
+    ///
+    /// `length` is its delay in frames, and `rate` the most events its sink got over it in one
+    /// span. `since` is the generation of the first plan it was in (`None` for every earlier one),
+    /// and `until` that of the last.
+    ///
+    /// See [`Lifetimes`] for an example.
     #[must_use]
     pub fn new<S: Into<EventSource>, K: Into<EventSink>>(
         from: Port<S>,
@@ -138,42 +153,68 @@ impl DrainingWire {
         }
     }
 
-    /// The source the wire started at.
+    /// Returns the source the wire started at.
     #[must_use]
     pub const fn source(&self) -> Port<EventSource> {
         self.source
     }
 
-    /// The sink the wire ends at.
+    /// Returns the sink the wire ends at.
     #[must_use]
     pub const fn sink(&self) -> Port<EventSink> {
         self.sink
     }
 
-    /// How late it delivers, in frames: 0 for a wire with no line, which delivers nothing more.
+    /// Returns how late it delivers, in frames. A wire with 0 has no delay line and delivers
+    /// nothing more.
     #[must_use]
     pub const fn length(&self) -> Samples {
         self.length
     }
 
-    /// The most events its sink received over it in a window.
+    /// Returns the most events its sink got over it in one span.
     #[must_use]
     pub const fn rate(&self) -> Rate {
         self.rate
     }
 
-    /// The plans whose events it delivers.
+    /// Returns the plans whose events it delivers.
     #[must_use]
     pub const fn generations(&self) -> GenerationRange {
         self.generations
     }
 }
 
-/// What the plans before a compile leave in the graph: the generation each connected event wire
-/// entered at, and the draining wires.
+/// What earlier plans leave behind: when each connected event wire entered, and the draining wires.
 ///
-/// The compiler's `compile` and [`Plan::verify`](crate::Plan::verify) take it.
-/// A graph that never had another plan has none: [`Lifetimes::new`].
+/// A compiler and [`Plan::verify`](crate::Plan::verify) take it. A graph compiled for the first
+/// time passes [`Lifetimes::new`].
+///
+/// # Examples
+///
+/// A wire connected in plan 3, and one removed after plan 5:
+///
+/// ```
+/// use tutti_graph_node::{Declaration, Rate};
+/// use tutti_graph_spec::{DrainingWire, GenerationRange, Lifetimes, NodeKey, Port};
+/// use tutti_rt_seqlock::Generation;
+/// use tutti_units::Samples;
+///
+/// let mut declaration = Declaration::new();
+/// let out = declaration.event_output(tutti_graph_node::FixedRate::ZERO);
+/// let input = declaration.event_input();
+/// let (from, to) = (Port::new(NodeKey::new(1), out), Port::new(NodeKey::new(2), input));
+///
+/// let mut lifetimes = Lifetimes::new();
+/// lifetimes.record_connection(from, to, Generation::new(3));
+/// assert_eq!(lifetimes.generations(from, to), GenerationRange::starting_at(Generation::new(3)));
+///
+/// let old = DrainingWire::new(from, to, Samples::new(64), Rate::new(4), None, Generation::new(5));
+/// lifetimes.add_draining(old);
+/// assert_eq!(lifetimes.draining().count(), 1);
+/// assert_eq!(lifetimes.draining_into(to).count(), 1);
+/// assert_eq!(lifetimes.draining_from(from).count(), 1);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Lifetimes {
     since: BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
@@ -181,7 +222,7 @@ pub struct Lifetimes {
 }
 
 impl Lifetimes {
-    /// No generation and no draining wire.
+    /// Creates an empty record: no wire with a generation and no draining wire.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -190,7 +231,9 @@ impl Lifetimes {
         }
     }
 
-    /// Records that the connected wire from `from` to `to` entered the plan of generation `since`.
+    /// Records that the wire from `from` to `to` entered the plan of generation `since`.
+    ///
+    /// See [`Lifetimes`] for an example.
     pub fn record_connection<S: Into<EventSource>, K: Into<EventSink>>(
         &mut self,
         from: Port<S>,
@@ -200,7 +243,9 @@ impl Lifetimes {
         self.since.insert((from.to_end(), to.to_end()), since);
     }
 
-    /// The plans whose events the connected wire from `from` to `to` delivers.
+    /// Returns the plans whose events the connected wire from `from` to `to` delivers.
+    ///
+    /// A wire with no record delivers every plan's. See [`Lifetimes`] for an example.
     #[must_use]
     pub fn generations<S: Into<EventSource>, K: Into<EventSink>>(
         &self,
@@ -214,17 +259,17 @@ impl Lifetimes {
             })
     }
 
-    /// Adds a draining wire.
+    /// Adds a draining wire. See [`Lifetimes`] for an example.
     pub fn add_draining(&mut self, wire: DrainingWire) {
         self.draining.push(wire);
     }
 
-    /// Every draining wire, in the order they were added.
+    /// Returns every draining wire, in the order they were added.
     pub fn draining(&self) -> impl ExactSizeIterator<Item = &DrainingWire> + '_ {
         self.draining.iter()
     }
 
-    /// The draining wires into `port`.
+    /// Returns the draining wires into `port`. See [`Lifetimes`] for an example.
     pub fn draining_into<K: Into<EventSink>>(
         &self,
         port: Port<K>,
@@ -233,7 +278,7 @@ impl Lifetimes {
         self.draining.iter().filter(move |wire| wire.sink == port)
     }
 
-    /// The draining wires from `port`.
+    /// Returns the draining wires from `port`. See [`Lifetimes`] for an example.
     pub fn draining_from<S: Into<EventSource>>(
         &self,
         port: Port<S>,

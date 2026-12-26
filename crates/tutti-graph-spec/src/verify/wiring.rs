@@ -81,7 +81,8 @@ struct Wiring<'a> {
 }
 
 impl Wiring<'_> {
-    /// Every sink of the node `node`, whose declaration is `declaration`, reads what its wires give.
+    /// Every sink of the node `node`, whose declaration is `declaration`, reads what its wires
+    /// give.
     fn check_node(&mut self, node: NodeKey, declaration: &Declaration) -> Result<(), VerifyError> {
         let operation_id = self.dataflow.call_operations[&node];
         let Some(Operation::Call(call)) = self.draft.tasks.operation(operation_id) else {
@@ -181,8 +182,8 @@ impl Wiring<'_> {
         Ok(sum.output)
     }
 
-    /// What the sink `port` should read: what its wires bring in source order, then what its draining
-    /// wires deliver: silence with none, the one value, or their sum.
+    /// What the sink `port` should read: what its wires bring in source order, then what its
+    /// draining wires deliver: silence with none, the one value, or their sum.
     fn expected<K: PerSignal>(
         &mut self,
         port: Port<K::SinkEnd>,

@@ -1,24 +1,24 @@
-//! The task graph of a draft: the tasks, the order they must run in, and how urgent each is.
+//! The task graph of a draft: the tasks, the order they must run in and how urgent each is.
 
 use crate::program::Operation;
 use crate::wire::NodeKey;
 use core::fmt;
 use core::marker::PhantomData;
 
-/// A task: a chain of operations that one thread executes without a break.
-///
-/// The `head` is the node or output at the head of the chain; it names the task in errors and breaks
-/// ties when a compiler orders tasks of equal weight.
+/// A chain of operations that one thread runs without a break.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Task {
-    /// The node or output at the head of the chain.
+    /// The node or output at the start of the chain.
+    ///
+    /// It names the task in errors, and breaks ties when a compiler orders tasks of equal weight.
     pub head: NodeKey,
-    /// The operations in the order they run.
+    /// The operations, in the order they run.
     pub operations: Box<[Operation]>,
 }
 
 impl Task {
-    /// A task headed by `head`, of the `operations` in the order they run.
+    /// Creates a task from its head and operations. See [`Plan::verify`](crate::Plan::verify) for
+    /// an example.
     #[must_use]
     pub fn new(head: NodeKey, operations: impl IntoIterator<Item = Operation>) -> Self {
         Self {
@@ -28,31 +28,41 @@ impl Task {
     }
 }
 
-/// A task of a [`TaskGraph`]: its position in the graph's list of tasks.
+/// The number of a task in its [`TaskGraph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskId(u32);
 
 impl TaskId {
-    /// The task at position `index`.
+    /// Creates the id of task number `index`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_spec::TaskId;
+    ///
+    /// assert_eq!(TaskId::new(2).to_string(), "task 2");
+    /// assert_eq!(TaskId::from_position(2), TaskId::new(2));
+    /// ```
     #[must_use]
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
-    /// The task at `position` in the graph's list, or the last id there can be when `position` is past
-    /// `u32::MAX`: `draft` refuses a task graph with that many tasks before any id is used.
+    /// Creates the id of the task at `position` in the graph's list.
+    ///
+    /// A position past `u32::MAX` gives the last id. See [`TaskId::new`] for an example.
     #[must_use]
     pub fn from_position(position: usize) -> Self {
         Self::new(id_number(position))
     }
 
-    /// The position.
+    /// Returns the task's number.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
 
-    /// The position as an index.
+    /// Returns the number as a list index.
     #[must_use]
     pub const fn index(self) -> usize {
         self.0 as usize
@@ -65,20 +75,29 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// How urgent a task is: a higher rank runs first when several tasks are ready.
+/// How urgent a task is: a higher rank runs first when several are ready.
 ///
-/// It is a hint to the executor. It never changes what a block computes, so no check reads its value.
+/// It is only a hint. It never changes what a block computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Priority(u32);
 
 impl Priority {
-    /// The priority of rank `rank`.
+    /// Creates a priority of rank `rank`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_spec::Priority;
+    ///
+    /// assert!(Priority::new(2) > Priority::new(1));
+    /// assert_eq!(Priority::default().get(), 0);
+    /// ```
     #[must_use]
     pub const fn new(rank: u32) -> Self {
         Self(rank)
     }
 
-    /// The rank.
+    /// Returns the rank.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -87,8 +106,9 @@ impl Priority {
 
 /// The successors of every task in compressed form: one array of offsets and one of targets.
 ///
-/// The successors of task `t` are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry more than
-/// there are tasks. A table is made only by a [`TaskGraph`], which derives it from the edges, so it is consistent.
+/// The successors of task `t` are `targets[offsets[t]..offsets[t + 1]]`, so `offsets` has one entry
+/// more than there are tasks. A table is made only by a [`TaskGraph`], which derives it from the
+/// edges, so it is consistent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Successors {
     offsets: Box<[u32]>,
@@ -129,8 +149,9 @@ impl Successors {
     }
 }
 
-/// An operation of a task graph, named by its task and its position in the task. The position is private:
-/// an id comes from [`TaskGraph::operations`].
+/// An operation of a task graph, named by its task and its place in the task.
+///
+/// Get one from [`TaskGraph::operations`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationId {
     /// The task that has the operation.
@@ -139,7 +160,7 @@ pub struct OperationId {
 }
 
 impl OperationId {
-    /// The operation's position in its task.
+    /// Returns the operation's place in its task.
     #[must_use]
     pub const fn index(self) -> u32 {
         self.index
@@ -154,32 +175,49 @@ impl fmt::Display for OperationId {
 
 /// The tasks of one block and the order they must run in.
 ///
-/// Task `t` may start once every task that lists it as a successor has finished: its in-degree is how many
-/// there are, and its successors are the tasks that wait for it. Tasks that no edge orders may run together,
-/// on any number of threads. `priority[t]` says which ready task to take first.
+/// A task may start when every task it waits for has finished. Tasks that nothing orders may run at
+/// the same time, on any number of threads. A *priority* says which ready task to take first.
 ///
-/// A task graph is made only by [`build`](Self::build), which takes the tasks in an order in which each follows the tasks
-/// it waits for, so its edges lead from a task to a later one and it has no cycle. It derives the successor table and the
-/// in-degrees from those edges and holds a priority for each task, so every table has a row for every task and
-/// the counts are the edges into each task. What a strategy chooses is the tasks, the edges and the priorities; the
-/// verifier asks whether the edges put every data edge of the program in order.
+/// Make one with [`build`](Self::build). You push tasks in an order in which each comes after the
+/// ones it waits for, so there can be no loop and the tables always agree.
+///
+/// # Examples
+///
+/// Two sources, and a mix that waits for both:
+///
+/// ```
+/// use tutti_graph_spec::{NodeKey, Priority, Task, TaskGraph, TaskId};
+///
+/// let task = |key| Task::new(NodeKey::new(key), []);
+/// let graph = TaskGraph::build(|tasks| {
+///     let left = tasks.push(task(1), Priority::new(1), []);
+///     let right = tasks.push(task(2), Priority::new(1), []);
+///     tasks.push(task(3), Priority::new(0), [left, right]);
+/// });
+///
+/// assert_eq!(graph.len(), 3);
+/// assert_eq!(graph.roots().collect::<Vec<_>>(), [TaskId::new(0), TaskId::new(1)]);
+/// assert_eq!(graph.successors(TaskId::new(0)), [TaskId::new(2)]);
+/// assert_eq!(graph.in_degrees(), [0, 0, 2]);
+/// assert_eq!(graph.task(TaskId::new(2)).map(|t| t.head), Some(NodeKey::new(3)));
+/// ```
+///
+/// The tables are private, so counts cannot disagree with the edges:
 ///
 /// ```compile_fail
 /// use tutti_graph_spec::TaskGraph;
 ///
-/// // The tables are private: a graph cannot be made with counts that disagree with its edges.
 /// let mut graph = TaskGraph::default();
 /// graph.in_degrees = Box::new([1]);
 /// ```
 ///
-/// A handle of one build cannot name a task of another, so an edge cannot lead to a task that is not there yet:
+/// A handle belongs to one `build`, so an edge cannot lead to a task that is not there:
 ///
 /// ```compile_fail
 /// use tutti_graph_spec::{NodeKey, Priority, Task, TaskGraph};
 ///
 /// let mut stale = None;
 /// TaskGraph::build(|builder| {
-///     // The handle carries the lifetime of this build only, so it cannot leave it.
 ///     stale = Some(builder.push(Task::new(NodeKey::new(1), []), Priority::new(0), []));
 /// });
 /// ```
@@ -191,10 +229,9 @@ pub struct TaskGraph {
     priority: Box<[Priority]>,
 }
 
-/// A task pushed into a [`TaskGraphBuilder`]: the handle that a later task names to wait for it.
+/// A task already pushed into a [`TaskGraphBuilder`], which a later task names to wait for it.
 ///
-/// It carries the lifetime of its build, which no other build shares, so it can be used only with the builder that made it, and
-/// only after the push that made it: an edge always leads to a later task.
+/// It only works with the builder that made it. So an edge always leads to a later task.
 #[derive(Clone, Copy, Debug)]
 pub struct TaskHandle<'b> {
     task: TaskId,
@@ -202,14 +239,25 @@ pub struct TaskHandle<'b> {
 }
 
 impl TaskHandle<'_> {
-    /// The task's id in the graph that is built.
+    /// Returns the task's id in the finished graph.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_spec::{NodeKey, Priority, Task, TaskGraph, TaskId};
+    ///
+    /// TaskGraph::build(|tasks| {
+    ///     let first = tasks.push(Task::new(NodeKey::new(1), []), Priority::default(), []);
+    ///     assert_eq!(first.id(), TaskId::new(0));
+    /// });
+    /// ```
     #[must_use]
     pub const fn id(self) -> TaskId {
         self.task
     }
 }
 
-/// The tasks of a [`TaskGraph`] being built, in the order they are pushed.
+/// Collects the tasks of a [`TaskGraph`], in the order they are pushed.
 #[derive(Debug)]
 pub struct TaskGraphBuilder<'b> {
     tasks: Vec<Task>,
@@ -220,7 +268,9 @@ pub struct TaskGraphBuilder<'b> {
 }
 
 impl<'b> TaskGraphBuilder<'b> {
-    /// Appends `task`, which waits for the tasks `after`, with `priority`. A task named twice is one edge.
+    /// Adds a task that waits for the tasks `after`, and returns its handle.
+    ///
+    /// A task named twice in `after` counts once. See [`TaskGraph`] for an example.
     pub fn push(
         &mut self,
         task: Task,
@@ -242,7 +292,7 @@ impl<'b> TaskGraphBuilder<'b> {
 }
 
 impl TaskGraph {
-    /// The task graph that `build` makes by pushing tasks into the builder it is given.
+    /// Creates a task graph from the tasks that `build` pushes. See [`TaskGraph`] for an example.
     #[must_use]
     pub fn build(build: impl for<'b> FnOnce(&mut TaskGraphBuilder<'b>)) -> Self {
         let mut builder = TaskGraphBuilder {
@@ -273,49 +323,67 @@ impl TaskGraph {
         }
     }
 
-    /// The tasks that wait for `task`, in task order: empty for a task past the last.
+    /// Returns the tasks that wait for `task`, in task order. Empty past the last task.
+    ///
+    /// See [`TaskGraph`] for an example.
     #[must_use]
     pub fn successors(&self, task: TaskId) -> &[TaskId] {
         self.successors.get(task)
     }
 
-    /// The in-degree of each task: how many tasks it waits for.
+    /// Returns, for each task, how many tasks it waits for.
     #[must_use]
     pub fn in_degrees(&self) -> &[u32] {
         &self.in_degrees
     }
 
-    /// The priority of each task.
+    /// Returns the priority of each task.
     #[must_use]
     pub fn priorities(&self) -> &[Priority] {
         &self.priority
     }
 
-    /// The tasks by [`TaskId`]. They partition the operations of the program.
+    /// Returns the tasks in [`TaskId`] order. Together they have every operation of the program.
     #[must_use]
     pub fn task_list(&self) -> &[Task] {
         &self.tasks
     }
 
-    /// The number of tasks.
+    /// Returns the number of tasks.
     #[must_use]
     pub fn len(&self) -> usize {
         self.tasks.len()
     }
 
-    /// Whether there is no task.
+    /// Returns whether there is no task.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
 
-    /// The task `task`.
+    /// Returns a task, or `None` past the last. See [`TaskGraph`] for an example.
     #[must_use]
     pub fn task(&self, task: TaskId) -> Option<&Task> {
         self.tasks.get(task.index())
     }
 
-    /// The operation `operation`.
+    /// Returns an operation, or `None` if the id names none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_spec::{
+    ///     Input, NodeKey, Operation, Priority, Task, TaskGraph, ValueCopy, ValueId,
+    /// };
+    ///
+    /// let copy = Operation::CopyEvents(ValueCopy { input: Input::Silence(()), output: ValueId::new(0) });
+    /// let graph = TaskGraph::build(|tasks| {
+    ///     tasks.push(Task::new(NodeKey::new(1), [copy.clone()]), Priority::default(), []);
+    /// });
+    /// let (id, _) = graph.operations().next().unwrap();
+    /// assert_eq!(graph.operation(id), Some(&copy));
+    /// assert_eq!(id.to_string(), "operation 0 of task 0");
+    /// ```
     #[must_use]
     pub fn operation(&self, operation: OperationId) -> Option<&Operation> {
         self.task(operation.task)?
@@ -323,7 +391,7 @@ impl TaskGraph {
             .get(operation.index as usize)
     }
 
-    /// Every task with its id, in task order.
+    /// Returns every task with its id, in task order.
     pub fn tasks(&self) -> impl ExactSizeIterator<Item = (TaskId, &Task)> {
         self.tasks
             .iter()
@@ -331,7 +399,9 @@ impl TaskGraph {
             .map(|(index, task)| (TaskId::from_position(index), task))
     }
 
-    /// Every operation with its id, in task order and then position in the task.
+    /// Returns every operation with its id, in task order and then by place in the task.
+    ///
+    /// See [`operation`](Self::operation) for an example.
     pub fn operations(&self) -> impl Iterator<Item = (OperationId, &Operation)> {
         self.tasks().flat_map(|(task, items)| {
             items
@@ -350,7 +420,7 @@ impl TaskGraph {
         })
     }
 
-    /// The tasks with no predecessor, in task order: where a block starts.
+    /// Returns the tasks that wait for nothing: where a block starts.
     pub fn roots(&self) -> impl Iterator<Item = TaskId> + '_ {
         self.in_degrees
             .iter()

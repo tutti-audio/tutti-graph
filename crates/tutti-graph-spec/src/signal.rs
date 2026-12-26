@@ -1,4 +1,4 @@
-//! The two signals of a graph, audio and events, and what differs between them in a program.
+//! The two kinds of signal, audio and events, and what differs between them.
 
 use crate::lifetime::GenerationRange;
 use crate::program::{Delay, InPlace, NodeCall, Operation, PortValues, Sum, ValueCopy};
@@ -13,12 +13,12 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A signal: audio or events.
+/// The kind of a signal: audio or events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Signal {
-    /// Audio: planes of samples.
+    /// Audio: planes of samples, one per channel.
     Audio,
-    /// Events: lists of timed messages.
+    /// Events: lists of messages, each at a frame.
     Event,
 }
 
@@ -31,60 +31,96 @@ impl fmt::Display for Signal {
     }
 }
 
-/// What a program states differently for the two signals: [`AudioSignal`] and [`EventSignal`].
+/// What a program states differently for audio and for events: [`AudioSignal`] and
+/// [`EventSignal`].
 ///
-/// The ids, operations and storage of a program are generic over a `SignalKind`, so an audio value
-/// cannot be named where an event value is meant. The trait is sealed.
+/// The ids, operations and storage of a program are generic over it, so an audio value cannot be
+/// used where an event value is meant. The trait is sealed.
 pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'static {
     /// Which signal this is.
     const SIGNAL: Signal;
 
-    /// The size of a value: its channels for audio (each a plane of the largest block), its rate for
-    /// events (each a slot).
+    /// The size of a value: its channels for audio, its rate for events.
+    ///
+    /// An audio value has one plane of the largest block per channel. An event value has one slot
+    /// per event its rate allows.
     type Size: Copy + fmt::Debug + Eq + Ord + Hash;
 
     /// What feeds a delay line.
     type LineSource: Copy + fmt::Debug + Eq + Ord + Hash + fmt::Display;
 
-    /// What the silence a port with no wire reads states: its channels for audio, nothing for events.
+    /// What the silence read by a port with no wire states: its channels for audio, nothing for
+    /// events.
     type Silence: Copy + fmt::Debug + Eq + Ord + Hash;
 
-    /// Which events a delay delivers: the plans whose events it reads for events ([`GenerationRange`]), nothing
-    /// for audio, whose lines keep no generation.
+    /// Which events a delay delivers.
+    ///
+    /// For events it is the plans whose events are read ([`GenerationRange`]). Audio has nothing
+    /// here, since its delay lines keep no plan number.
     type Generations: Copy + fmt::Debug + Eq + Ord + Hash;
 
     /// The port a sum of wires fills.
     type Sink: Copy + fmt::Debug + Eq + Ord + Hash + fmt::Display;
 
-    /// The number of units of storage a value of `size` takes: planes for audio, slots for events.
+    /// Returns how many units of storage a value of `size` takes: planes for audio, slots for
+    /// events.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_graph_node::Rate;
+    /// use tutti_graph_spec::{AudioSignal, EventSignal, SignalKind};
+    ///
+    /// assert_eq!(AudioSignal::units(ChannelCount::STEREO), 2);
+    /// assert_eq!(EventSignal::units(Rate::new(16)), 16);
+    /// ```
     fn units(size: Self::Size) -> u64;
 
-    /// The units the silence a port reads takes.
+    /// Returns the units the silence read by a port takes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_graph_spec::{AudioSignal, EventSignal, SignalKind};
+    ///
+    /// assert_eq!(AudioSignal::silence_units(ChannelCount::STEREO), 2);
+    /// assert_eq!(EventSignal::silence_units(()), 0);
+    /// ```
     fn silence_units(silence: Self::Silence) -> u64;
 
-    /// The ports of this signal of `call`.
+    /// Returns the values of `call`'s ports of this signal.
+    ///
+    /// See [`NodeCall::ports`](crate::NodeCall::ports), which calls it.
     fn ports(call: &NodeCall) -> &PortValues<Self>;
 
-    /// `operation` as a sum of this signal, if it is one.
+    /// Returns `operation` as a sum of this signal, if it is one.
+    ///
+    /// See [`Operation::as_sum`], which calls it.
     fn as_sum(operation: &Operation) -> Option<&Sum<Self>>;
 
-    /// `operation` as a delay of this signal, if it is one.
+    /// Returns `operation` as a delay of this signal, if it is one.
+    ///
+    /// See [`Operation::as_delay`], which calls it.
     fn as_delay(operation: &Operation) -> Option<&Delay<Self>>;
 
-    /// `operation` as a copy of this signal, if it is one.
+    /// Returns `operation` as a copy of this signal, if it is one.
+    ///
+    /// See [`Operation::as_copy`], which calls it.
     fn as_copy(operation: &Operation) -> Option<&ValueCopy<Self>>;
 }
 
-/// What feeds an audio delay line: an audio source port, or the sum of the wires into a graph output.
+/// What feeds an audio delay line: a source port, or the sum of the wires into a graph output.
 ///
-/// A source's line holds what the source writes, and every delay the source's wires need reads it. A
-/// graph output with several wires has a line of its own, fed by their sum, so one delay lines up the
-/// output; an output with one wire reads that wire's source's line.
+/// A source's line holds what the source writes, and every delay on its wires reads it. An output
+/// with several wires has a line of its own, fed by their sum, so one delay lines it up. An output
+/// with one wire reads the line of that wire's source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioLineSource {
     /// The audio source port.
     Source(Port<AudioSource>),
-    /// The sum of the wires into the graph output with this key.
+    /// The sum of the wires into the output with this key.
     Output(NodeKey),
 }
 
@@ -97,11 +133,11 @@ impl fmt::Display for AudioLineSource {
     }
 }
 
-/// The audio signal. It has no value: it names a signal in the types.
+/// Names audio in types. It has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioSignal {}
 
-/// The event signal. It has no value: it names a signal in the types.
+/// Names events in types. It has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventSignal {}
 

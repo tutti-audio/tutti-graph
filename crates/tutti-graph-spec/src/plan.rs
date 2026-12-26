@@ -1,4 +1,4 @@
-//! A [`Draft`], what a compiler makes of a graph, and a [`Plan`], a draft the verifier accepted.
+//! A [`Draft`], what a compiler makes of a graph, and a [`Plan`], a draft that passed the checks.
 
 use crate::lifetime::Lifetimes;
 use crate::program::{DelayLines, Program};
@@ -12,25 +12,28 @@ use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Alignment, Arrival, EventSource, FixedRate, Rate};
 
-/// Where the values of one signal live: one arena and the offset of each value in it.
+/// Where the values of one signal are stored: one block of memory and each value's offset in it.
 ///
-/// Offsets and the length count units of the signal: planes of the largest block for audio, event
-/// slots for events. A value of size `s` at offset `o` takes the units `o..o + s`. Two values may
-/// share units when no block has both live at once; the verifier checks that they never are.
+/// The block is called an *arena*. Offsets and length are counted in *units*: planes of the largest
+/// block for audio, event slots for events. A value of size `s` at offset `o` takes units
+/// `o..o + s`.
 ///
-/// The counts are `u32` on every target, so a graph compiles to the same plan on a 32-bit and a 64-bit
-/// machine.
+/// Two values may share units if no block uses both at once. [`Plan::verify`] checks that.
+///
+/// The counts are `u32` on every target, so a 32-bit and a 64-bit machine make the same plan.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ValueLayout<K: SignalKind> {
     /// The length of the arena, in units.
     pub len: u32,
-    /// The offset of each value, by value position.
+    /// The offset of each value, by value number.
     pub offsets: Box<[u32]>,
     signal: PhantomData<fn() -> K>,
 }
 
 impl<K: SignalKind> ValueLayout<K> {
-    /// An arena of `len` units with these offsets, the first being value 0's.
+    /// Creates an arena of `len` units. The first offset is value 0's.
+    ///
+    /// See [`Plan::verify`] for an example.
     #[must_use]
     pub fn new(len: u32, offsets: impl IntoIterator<Item = u32>) -> Self {
         Self {
@@ -41,7 +44,7 @@ impl<K: SignalKind> ValueLayout<K> {
     }
 }
 
-/// The arenas of a draft, one per signal.
+/// The arenas of a draft, one for audio and one for events.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Storage {
     /// The audio arena.
@@ -51,30 +54,29 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// The storage of these two arenas.
+    /// Creates the storage from its two arenas. See [`Plan::verify`] for an example.
     #[must_use]
     pub const fn new(audio: ValueLayout<AudioSignal>, events: ValueLayout<EventSignal>) -> Self {
         Self { audio, events }
     }
 }
 
-/// What a compiler makes of a [`Topology`]: the program, its task graph and its storage. Unchecked.
+/// What a compiler makes of a [`Topology`]: a program, its tasks and its storage, not yet checked.
 ///
-/// A draft states only what a compiler chooses. What follows from the graph (the arrivals, the
-/// alignment, the delay lines and the width of the silence buffer) is not in it: the verifier derives
-/// it, and a [`Plan`] holds it.
+/// It holds only what a compiler chooses. What follows from the graph, such as the delay lines, is
+/// worked out by [`Plan::verify`] and kept in the [`Plan`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Draft {
-    /// The values and what the outputs read.
+    /// The values, and what the outputs read.
     pub program: Program,
-    /// The operations, in tasks, and their order.
+    /// The operations, grouped into tasks, and the order between tasks.
     pub tasks: TaskGraph,
-    /// Where each value lives.
+    /// Where each value is stored.
     pub storage: Storage,
 }
 
 impl Draft {
-    /// A draft of these parts.
+    /// Creates a draft from its parts. See [`Plan::verify`] for an example.
     #[must_use]
     pub const fn new(program: Program, tasks: TaskGraph, storage: Storage) -> Self {
         Self {
@@ -85,10 +87,10 @@ impl Draft {
     }
 }
 
-/// A [`Draft`] that [`Plan::verify`] accepted for one [`Topology`], with what the verifier derived.
+/// A [`Draft`] that [`Plan::verify`] accepted for one [`Topology`], with what it worked out.
 ///
-/// `verify` is the only way to make a `Plan`, so a renderer that takes a `Plan` runs only drafts that
-/// compute what the graph's wires say, in an order every thread count agrees on.
+/// `verify` is the only way to make one. So a renderer that takes a `Plan` runs only drafts that
+/// compute what the wires say, in an order that gives the same result on any number of threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     draft: Draft,
@@ -110,27 +112,81 @@ pub(crate) struct VerifiedFacts {
 }
 
 impl Plan {
-    /// Checks `draft` against `graph` with the wires `lifetimes` states, and makes a `Plan` of it.
+    /// Checks `draft` against `graph`, and makes a `Plan` of it.
     ///
-    /// The checks run in this order, and the first that fails is the error:
+    /// `lifetimes` says which event wires are older than this compile; a new graph passes
+    /// [`Lifetimes::new`]. A compiler calls this on what it made, so a fault in the compiler is
+    /// found before it reaches the audio thread.
     ///
-    /// 1. the draft is well formed: every id is in range, every value has one writer and lies inside
-    ///    its arena, every node has one `NodeCall`, and every port, value and delay agrees with the
-    ///    declarations and the event rates;
-    /// 2. every read follows its write, every delay follows what feeds its line, and the input of an
-    ///    in-place port is read by nothing after it;
-    /// 3. values that share units of an arena are never live at once;
-    /// 4. a delay is at every wire and output whose slack is positive, of that length, and nowhere
-    ///    else;
-    /// 5. every port and output reads the value its wires name: the source, its delay, or the sum
-    ///    of them in source order; every sum and copy is one some port reads.
+    /// # The checks
     ///
-    /// The verifier derives the timing, the rates and the lines from the graph by its own walk and
+    /// They run in this order, and the first that fails is the error.
+    ///
+    /// 1. The draft is well formed. Every id is in range, every value has one writer and fits its
+    ///    arena, every node is called once, and every size agrees with the declarations and rates.
+    /// 2. Every read follows its write, on any number of threads. Every delay follows what feeds
+    ///    its line. The input of an in-place port is read by nothing after the call.
+    /// 3. Values that share memory are never in use at once.
+    /// 4. A delay is at every wire and output that needs one, of the right length, and nowhere
+    ///    else. A draining wire with a length has one too, for the plans it was in.
+    /// 5. Every port and output reads what its wires give: silence, the source, its delay, or the
+    ///    sum of them in source order, then the delays of its draining wires. Every sum and copy is
+    ///    read by some port.
+    ///
+    /// The verifier works out the timing, the rates and the delay lines from the graph itself. It
     /// shares no code with a compiler.
     ///
     /// # Errors
     ///
-    /// The [`VerifyError`] of the first check that fails.
+    /// Returns the [`VerifyError`] of the first check that fails.
+    ///
+    /// # Examples
+    ///
+    /// A stereo source wired to an output, compiled by hand:
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, ChannelMap};
+    /// use tutti_graph_node::Declaration;
+    /// use tutti_graph_spec::{
+    ///     Draft, GraphOutput, Input, Lifetimes, NodeCall, NodeKey, Operation, Plan, Port, PortValues,
+    ///     Priority, Program, Storage, Task, TaskGraph, Topology, ValueId, ValueLayout, ValueSizes, Wire,
+    /// };
+    ///
+    /// let mut graph = Topology::new();
+    /// let mut declaration = Declaration::new();
+    /// let from = declaration.audio_output(ChannelMap::STEREO);
+    /// graph.add_node(NodeKey::new(1), declaration)?;
+    /// let to = graph.add_output(NodeKey::new(2), ChannelMap::STEREO)?;
+    /// graph.connect(Wire::audio(Port::new(NodeKey::new(1), from), to))?;
+    ///
+    /// // One task calls the source, which writes value 0.
+    /// let call = NodeCall::new(
+    ///     NodeKey::new(1),
+    ///     PortValues::new([], [ValueId::new(0)], []),
+    ///     PortValues::new([], [], []),
+    /// );
+    /// let tasks = TaskGraph::build(|tasks| {
+    ///     let task = Task::new(NodeKey::new(1), [Operation::Call(call)]);
+    ///     tasks.push(task, Priority::new(0), []);
+    /// });
+    /// // The output reads value 0, which is two planes at the start of the audio arena.
+    /// let program = Program::new(
+    ///     ValueSizes::new([ChannelCount::STEREO]),
+    ///     ValueSizes::new([]),
+    ///     [GraphOutput { node: NodeKey::new(2), value: Input::Value(ValueId::new(0)) }],
+    /// );
+    /// let storage = Storage::new(ValueLayout::new(2, [0]), ValueLayout::new(0, []));
+    ///
+    /// let draft = Draft::new(program, tasks, storage);
+    /// let plan = Plan::verify(&graph, &Lifetimes::new(), draft)?;
+    /// assert_eq!(plan.silence_width(), ChannelCount::STEREO);
+    /// assert_eq!(plan.alignment().get().get(), 0);
+    /// assert_eq!(plan.arrival(NodeKey::new(2)).map(|a| a.get().get()), Some(0));
+    /// assert_eq!(plan.event_rates(NodeKey::new(1)).count(), 0);
+    /// assert_eq!(plan.final_call(NodeKey::new(1)), None);
+    /// assert!(plan.audio_lines().is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn verify(
         topology: &Topology,
         lifetimes: &Lifetimes,
@@ -140,36 +196,42 @@ impl Plan {
         Ok(Self { draft, derived })
     }
 
-    /// The draft.
+    /// Returns the draft.
     #[must_use]
     pub const fn draft(&self) -> &Draft {
         &self.draft
     }
 
-    /// The width of the silence buffer: the widest audio sink with no wire, output, and audio value.
+    /// Returns the width of the shared silence buffer, in channels.
     ///
-    /// A port with no wire, an output and a copy of silence read it; it is never written.
+    /// A port with no wire and a copy of silence read it, and nothing writes it. It is the widest
+    /// of the audio inputs with no wire, the outputs and the audio values.
     #[must_use]
     pub const fn silence_width(&self) -> ChannelCount {
         self.derived.silence_width
     }
 
-    /// When the outputs line up: the largest arrival of an output.
+    /// Returns when the outputs line up: the largest arrival at an output.
     #[must_use]
     pub const fn alignment(&self) -> Alignment {
         self.derived.alignment
     }
 
-    /// The arrival of `node`, or `None` if the graph has no such node or output.
+    /// Returns the arrival of a node or output, or `None` if the graph has no such key.
+    ///
+    /// See [`verify`](Self::verify) for an example, and
+    /// [`Topology::timing`](crate::Topology::timing) for what an arrival is.
     #[must_use]
     pub fn arrival(&self, node: NodeKey) -> Option<Arrival> {
         self.derived.arrivals.get(&node).copied()
     }
 
-    /// The rate of the event source `port`: the most events of it in any window, which every value
-    /// of it is sized from. The renderer checks each push against it, less the releases of the
-    /// node's [final call](Self::final_call) outside that call. `None` if the graph has no such
-    /// port.
+    /// Returns the rate of an event source, or `None` if the graph has no such port.
+    ///
+    /// It is the most events of the port in any span of one largest block, releases included. A
+    /// renderer checks each push against it, less the releases outside the node's
+    /// [final call](Self::final_call). See [`Topology::event_rates`](crate::Topology::event_rates)
+    /// for an example.
     #[must_use]
     pub fn event_rate<P: Into<EventSource>>(&self, port: Port<P>) -> Option<Rate> {
         let port = port.to_end();
@@ -181,8 +243,9 @@ impl Plan {
             .map(|&(_, rate)| rate)
     }
 
-    /// The rate of every event source of `node`, in port order: its event outputs by position, then
-    /// its in-place event ports by position.
+    /// Returns the rate of every event source of a node: event outputs first, then in-place ports.
+    ///
+    /// See [`verify`](Self::verify) for an example.
     pub fn event_rates(&self, node: NodeKey) -> impl Iterator<Item = (EventSource, Rate)> + '_ {
         self.derived
             .event_rates
@@ -192,21 +255,25 @@ impl Plan {
             .copied()
     }
 
-    /// The releases of the final call of `node`
-    /// ([`Declaration::final_call`](tutti_graph_node::Declaration::final_call)), or `None` if the
-    /// node asked for none or the graph has no such node.
+    /// Returns the releases of a node's final call, or `None` if it asked for none.
+    ///
+    /// See [`Declaration::final_call`](tutti_graph_node::Declaration::final_call).
+    ///
+    /// See [`verify`](Self::verify) for an example.
     #[must_use]
     pub fn final_call(&self, node: NodeKey) -> Option<FixedRate> {
         self.derived.final_calls.get(&node).copied()
     }
 
-    /// The audio delay lines: one for each source a delay reads, as long as its longest read.
+    /// Returns the audio delay lines: one for each source a delay reads, as long as its longest
+    /// read.
     #[must_use]
     pub const fn audio_lines(&self) -> &DelayLines<AudioSignal> {
         &self.derived.audio_lines
     }
 
-    /// The event delay lines: one for each source a delay reads, as long as its longest read.
+    /// Returns the event delay lines: one for each source a delay reads, as long as its longest
+    /// read.
     #[must_use]
     pub const fn event_lines(&self) -> &DelayLines<EventSignal> {
         &self.derived.event_lines

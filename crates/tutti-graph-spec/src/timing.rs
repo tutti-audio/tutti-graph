@@ -1,4 +1,4 @@
-//! [`Timing`]: when the input of each node arrives, and the delay each wire and output needs.
+//! [`Timing`]: when the sound reaches each node, and the delay each wire and output needs.
 
 use crate::wire::{NodeKey, Wire};
 use std::collections::BTreeMap;
@@ -7,25 +7,26 @@ use tutti_units::{Latency, Samples};
 
 /// The arrival after a node of arrival `arrival` and latency `latency`.
 ///
-/// The one sum of frames along a path: an arrival is a sum of latencies in `u64`, and a latency is at
-/// most `2^32 − 1` frames, so a path of fewer than `2^32` nodes cannot overflow.
+/// The one sum of frames along a path: an arrival is a sum of latencies in `u64`, and a latency is
+/// at most `2^32 − 1` frames, so a path of fewer than `2^32` nodes cannot overflow.
 pub(crate) const fn arrival_after(arrival: u64, latency: Latency) -> u64 {
     arrival + latency.get().get() as u64
 }
 
-/// Where a graph may need a delay: on a wire, or before an output.
+/// A place where a graph may need a delay: on a wire, or before an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Site {
     /// The wire, between its source and its sink.
     Wire(Wire),
-    /// The output, after the sum of its wires.
+    /// The output, after its wires are added up.
     Output(NodeKey),
 }
 
-/// When the input of each node and output arrives, and when the outputs line up.
+/// When the sound reaches each node and output, and when the outputs line up.
 ///
-/// Made by [`Topology::timing`](crate::Topology::timing). The *slack* of a site is the delay it needs so
-/// that every path into a node, and every output, lines up.
+/// [`Topology::timing`](crate::Topology::timing) makes one. The *slack* of a [`Site`] is the delay
+/// it needs so that every path into a node, and every output, lines up. See that method for an
+/// example.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timing {
     arrival: BTreeMap<NodeKey, u64>,
@@ -46,7 +47,10 @@ impl Timing {
         }
     }
 
-    /// The arrival of `node`, or `None` if the graph has no such node or output.
+    /// Returns the latency the sound has piled up when it reaches `node`, or `None` if there is no
+    /// such node or output.
+    ///
+    /// See [`Topology::timing`](crate::Topology::timing) for an example.
     #[must_use]
     pub fn arrival(&self, node: NodeKey) -> Option<Arrival> {
         self.arrival
@@ -54,23 +58,25 @@ impl Timing {
             .map(|&frames| Arrival::new(Samples::saturating_from(frames)))
     }
 
-    /// The arrival of every node and output, in key order.
+    /// Returns the arrival of every node and output, in key order.
     pub fn arrivals(&self) -> impl ExactSizeIterator<Item = (NodeKey, Arrival)> + '_ {
         self.arrival
             .iter()
             .map(|(&node, &frames)| (node, Arrival::new(Samples::saturating_from(frames))))
     }
 
-    /// The largest arrival of an output: when every output lines up. Zero with no output.
+    /// Returns the largest arrival at any output, which all outputs are brought up to. Zero with no
+    /// output.
     #[must_use]
     pub fn alignment(&self) -> Alignment {
         Alignment::new(Samples::saturating_from(self.alignment))
     }
 
-    /// The delay `site` needs, or `None` if it names a node the graph lacks.
+    /// Returns the delay `site` needs, or `None` if it names a node the graph does not have.
     ///
-    /// On a wire it is the arrival of the sink's node less the arrival after the source's node; before
-    /// an output it is the alignment less the output's arrival.
+    /// On a wire it is the arrival at the far node, less the arrival and latency of the near one.
+    /// Before an output it is the alignment less the output's arrival. See
+    /// [`Topology::timing`](crate::Topology::timing) for an example.
     #[must_use]
     pub fn slack(&self, site: Site) -> Option<Samples> {
         let frames = match site {

@@ -1,4 +1,4 @@
-//! [`VerifyError`], and the names it uses for the lines and readings it refuses.
+//! [`VerifyError`], and the names it uses for the lines and readings it rejects.
 
 use crate::program::ValueId;
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, Signal, SignalKind};
@@ -9,7 +9,7 @@ use tutti_buffers::ChannelCount;
 use tutti_graph_node::{EventSource, PortKind};
 use tutti_units::Samples;
 
-/// What feeds a delay line of either signal, as an error names it.
+/// What feeds a delay line of either kind, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnyLineSource {
     /// An audio line.
@@ -27,7 +27,7 @@ impl fmt::Display for AnyLineSource {
     }
 }
 
-/// A value of either signal, as an error names it.
+/// A value of either kind, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnyValueId {
     /// An audio value.
@@ -54,13 +54,12 @@ impl fmt::Display for AnyValueId {
     }
 }
 
-/// What a port or an output reads, as an error names it: a value, or silence of a number of units
-/// (channels for audio, none for events).
+/// What a port or output reads, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reading {
-    /// The value.
+    /// A value.
     Value(AnyValueId),
-    /// Silence of this many units.
+    /// Silence of this many units: channels for audio, none for events.
     Silence(u64),
 }
 
@@ -73,11 +72,10 @@ impl fmt::Display for Reading {
     }
 }
 
-/// Why [`Plan::verify`](crate::Plan::verify) refused a draft. A refusal of a compiler's draft is a
-/// bug in the compiler.
+/// Why [`Plan::verify`](crate::Plan::verify) rejected a draft. It means the compiler has a bug.
 ///
-/// The variants are in the order of the checks: form, order, storage, timing and wiring. A size is
-/// counted in units of its signal: channels for audio, event slots for events.
+/// The variants are in the order of the checks. A size is counted in units: channels for audio,
+/// event slots for events.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Hash)]
 #[non_exhaustive]
 pub enum VerifyError {
@@ -327,7 +325,8 @@ pub enum VerifyError {
         feeder: OperationId,
     },
     /// A delay of a draining wire may run at the same time as what feeds its line. Every event it
-    /// delivers was fed by an earlier plan, so it may run before or after the feed, but not beside it.
+    /// delivers was fed by an earlier plan, so it may run before or after the feed, but not beside
+    /// it.
     #[error("{delay} reads {line}, which {feeder} feeds, and no edge orders them")]
     DrainingDelayUnordered {
         /// The line.
