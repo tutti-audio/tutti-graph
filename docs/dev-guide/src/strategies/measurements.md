@@ -2,6 +2,12 @@
 
 <a id="s7-3"></a>
 
+This page records figures that the design's choices rest on: how close each strategy comes to the bounds, and what compiling
+and rendering cost. Open it before you trade one for the other.
+
+They come from one machine. No test asserts them and no rule depends on them. To measure your own change, use the benches of
+[How to test](../testing.md).
+
 **The board's figures** (7 families, 105 instances from 10 to 1000 nodes; ratios, 1.000 is best). None is asserted in a
 test and none is a requirement:
 
@@ -22,10 +28,11 @@ test and none is a requirement:
 1.72 ms, instance 0.37 ms, one commit 6.19 ms. Placement takes about 1.7 ms of the compile; best fit scans the placed
 ranges, and 83% of value pairs conflict on this graph, so O3 is not near-linear here. The silence payoff is in [D70](../../../reference/src/model/boundary-types.md#d70).
 
-**The stage design**, the baseline strategy. *Figures* from one machine; none is asserted in a test and
-none is a requirement. Release build: the median of 101 repetitions at 10 and 100 nodes, 15 at 1000.
-Graphs: a fifth sources, the rest gains and latency nodes of 1 to 200 frames with up to 3 wires in, `1 + n/50` outputs of
-up to 4 wires; blocks of up to 128 frames.
+**The stage design**, the baseline strategy. *Figures* from one machine; none is asserted in a test and none is a
+requirement. Release build: the median of 101 repetitions at 10 and 100 nodes, 15 at 1000.
+
+Graphs: a fifth sources, the rest gains and latency nodes of 1 to 200 frames with up to 3 wires in, `1 + n/50` outputs
+of up to 4 wires; blocks of up to 128 frames.
 
 | nodes | operations | stages | lines | compile | verify | instance | one commit | instructions (compile / verify / instance) | allocations | bytes |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -37,17 +44,17 @@ up to 4 wires; blocks of up to 128 frames.
   with it.
 - A full recompile per commit is cheap: one commit of a 1000-node graph is 3.5 ms of control thread, once per commit and
   only when the graph is edited (0.35% of a core at a 10 ms commit interval). 6.6 MB is allocated and
-  freed per commit at 1000 nodes .
+  freed per commit at 1000 nodes.
 
 - Reuse (`an_edit_takes_only_what_the_old_instance_cannot_give`, 24 nodes): an edit that adds one chain allocates one new
-  line, of its length and a block, and no arena or silence buffer the plan has not outgrown .
-- Event sizes (random graphs): sizing by rate takes the event arena from 17 959 slots
-  to 1 131 and the event-line slots from 18 560 to 403, against the earlier sizing of one capacity for each block, and loses no
-  event of an honest source at any block size (448 renders; the earlier line size loses on 28).
-- Memory for delay lines over 300 random graphs: 2951 lines holding 369 074 samples at length `ℓ`, against 3910 rings and 566 301
-  samples of one ring per wire (−35%); with the block of the ring (`ℓ + μ`, `μ = 128`) the lines hold 670 386 samples
-  (+18% over the old per-wire design). Worst case: 100 stereo sources and a node of latency 1 920 000 frames into two mixers:
-  100 lines of 1 920 000 frames × 2 channels = 3.07 GB in `f64`, several times a typical memory limit.
+  line, of its length and a block, and no arena or silence buffer the plan has not outgrown.
+- Event sizes (random graphs): sizing by rate takes an event arena of 1 131 slots and 403 event-line slots, where one capacity for each block takes 17 959 and 18 560. Sizing by rate loses no event of an honest source at any block size (448 renders); a line sized for one block's capacity loses on 28.
+- Memory for delay lines over 300 random graphs: 2951 lines holding 369 074 samples at length `ℓ`, against 3910 rings
+  and 566 301 samples of one ring per wire (−35%); with the block of the ring (`ℓ + μ`, `μ = 128`) the lines hold 670
+  386 samples (+18% over one ring of `ℓ` per wire).
+
+  Worst case: 100 stereo sources and a node of latency 1 920 000 frames into two mixers: 100 lines of 1 920 000 frames ×
+  2 channels = 3.07 GB in `f64`, several times a typical memory limit.
 - Render stays allocation-free, including the block that adopts an instance and every block of a handover, and renders the
   analytic figure bit for bit at 0, 1, 3 and 7 workers on the diamond and on 120 random graphs.
 
@@ -64,9 +71,14 @@ up to 4 wires; blocks of up to 128 frames.
 the predicted 17. For effects that compute on zeros, a block takes 7.6 to 8.0 times less time at 100 to 1,000
 operations per sample. Effects that already return early on silent input gain 1.0 to 1.07 times.
 
-**Evidence for [D80](../../../reference/src/model/editing.md#d80).** A model (10 000 seeded runs of 20 000 frames, blocks of random length, random edits of wires, lengths,
-rates and nodes, swaps at block starts, greedy sources and relative nodes) refused no honest push, lost no event on a line or in
-a delay, and delivered every event once, at its time, to the wires that carried it when it was sent. The per-source floors the
-rule replaces (a floor under each source's rate until `s + max(ℓ, μ)`, pushes checked against the unfloored rate) refused honest
-pushes of a relative node whose inputs fell and lost events in its delays; keeping them `D + μ` longer still lost. Ending a
-draining wire one frame before its end refused a push; two frames before, a delay also skipped an event.
+**Evidence for [D80](../../../reference/src/model/editing.md#d80).**
+
+A model (10 000 seeded runs of 20 000 frames, blocks of random length, random edits of wires, lengths, rates and nodes,
+swaps at block starts, greedy sources and relative nodes) refused no honest push, lost no event on a line or in a delay,
+and delivered every event once, at its time, to the wires that carried it when it was sent.
+
+The alternative, a floor under each source's rate until `s + max(ℓ, μ)` with pushes checked against the unfloored rate,
+refuses honest pushes of a relative node whose inputs fall and loses events in its delays; keeping the floors `D + μ`
+longer still loses.
+
+Ending a draining wire one frame before its end refuses a push; two frames before, a delay also skips an event.

@@ -2,6 +2,11 @@
 
 <a id="s7-2"></a>
 
+This page defines the *board*: a table that compares strategies over a set of test graphs.
+
+The repository holds no board harness. The rules below are what one has to meet. The figures recorded from it are in
+[Measurements](measurements.md), and the bound on memory is tested by `the_arena_of_dataflow_is_never_below_the_lower_bound_and_is_near_it`.
+
 <a id="d67"></a>**D67 Board.** The board runs every strategy on every instance of a corpus and
 writes `board.md` and a CSV.
 

@@ -1,14 +1,19 @@
 # The tutti-graph Contributor Guide
 
-This guide is for the people who change the graph. The [Reference](../../reference/src/README.md) says what the library shall
-do; this guide says how it is built, why it is shaped as it is, and how to test a change.
+This guide is for someone who knows Rust and is about to change the graph. It says how the code is built, why it is shaped
+that way and how to test a change. What the library must do is in the [Reference](../../reference/src/README.md).
 
-- **The crates and their layering** names the seven crates, what each holds and which way their dependencies point.
-- **The general problem** states the optimisation problem the compiler solves and the simplifications this design makes to
-  solve it, so a later design can lift one at a time.
-- **Strategies, the board and measurements** explain how a strategy is chosen and what the figures are.
-- **How to test** gives the rules every test follows, and the benches, the loom models and the allocation gate.
-- **What is not proven** lists what the tests and the verifier do not cover, and the deferred items.
-- **Decisions** records the owner's decided and retired items, with their dates.
+If you have not used the library, read the crate page of `tutti-graph` first. Then:
 
-The API of each crate is in its `//!` rustdoc, and each crate's README links to the chapters that cover it.
+| To answer | Read |
+|---|---|
+| which crate holds what, and which may depend on which | [The crates and their layering](crates/overview.md) |
+| what problem the compiler solves | [The general problem](general-problem.md) |
+| what this design gave up to solve it simply | [The simplifications](simplifications.md) |
+| how the compiler's choices were measured | [Strategies, the board and measurements](strategies/policy.md) |
+| how to write and run a test | [How to test](testing.md) |
+| what no test or check covers | [What is not proven](not-proven.md) |
+| why a choice was made | [Decisions](decisions.md) |
+
+The [diamond](../../reference/src/model/diamond.md), a graph of five boxes worked through by hand in the Reference, is the
+quickest way into the whole design. The API of each crate is in its rustdoc.

@@ -2,6 +2,12 @@
 
 <a id="s2-0s"></a>
 
+This page answers what the design leaves on the table. Each simplification narrows the plans the compiler looks at, in
+exchange for something easier to compute or check.
+
+It first lists the restrictions of the stage design, which runs the compiler's tasks level by level, and then says which
+of them the compiler lifts. Start at "Status in the dataflow strategy" to see where things stand.
+
 Each is a restriction of the feasible plans the stage design searches:
 
 - **S1 Level order.** There is a layering `ℓ : tasks → [0, m)` such that `θ ≺ θ′` if and only if
@@ -48,9 +54,9 @@ requirements change if it is lifted.
 | <a id="s3"></a>**S3** | G3 | **Layering by edges, not cost.** The stage of a task is its longest-path layer counted in edges ([D52](../../reference/src/model/tasks.md#d52)). Weights only order the tasks within a stage ([R64](../../reference/src/requirements/compiler.md#r64)). | The fewest stages, independent of measurement noise. | A cheap and an expensive task are placed alike. The weights never move work to a better position. | Cost-aware priorities (critical path by weight, HEFT-like) for whichever executor replaces S1. [R64](../../reference/src/requirements/compiler.md#r64). |
 | <a id="s4"></a>**S4** | G4 | **Lifetimes in whole stages.** A value lives from its writer's stage to its last reader's stage. Within one task, a value written and last read early still conflicts with every other value of that stage. | It matches S1, and the checks stay comparisons of stage numbers. | Buffers that a finer lifetime would save. | Lifetimes by `D′`-reachability, or by position within a task. 2.6 and V3. |
 | <a id="s5"></a>**S5** | G5 | **Maximal chains as tasks.** A task is a maximal chain of vertices with one edge out and one edge in ([D51](../../reference/src/model/tasks.md#d51)), a rule on the graph's shape alone. | No cost model is needed, and a chain never synchronizes inside. | Tiny tasks pay the cost of synchronization. A long chain can never be split, so it can bound the critical path. | Clustering against measured costs. [D51](../../reference/src/model/tasks.md#d51) and [R113](../../reference/src/requirements/compiler.md#r113). |
-| <a id="s6"></a>**S6** | G4 | **Exact size classes.** Values of different sizes never share a buffer (V1(g)). | The buffers are typed views of one size. | More buffers when channel counts or capacities vary. | Offsets in one arena with size-compatible placement. 2.6 and V1(g). |
+| <a id="s6"></a>**S6** | G4 | **Exact size classes.** Values of different sizes never share a buffer. | The buffers are typed views of one size. | More buffers when channel counts or capacities vary. | Offsets in one arena with size-compatible placement. 2.6. |
 | <a id="s7"></a>**S7** | G6 | **No overlap of blocks, no skipping.** Every block executes all of `D`, alone. | Pipelining adds a block of latency, wrong for live input. Skipping needs a silence protocol between nodes. | Work spent on silent parts of the graph. | Skipping by a declared silence state per value (a conditional DAG); pipelining only as an opt-in for offline rendering. |
-| <a id="s8"></a>**S8** | G3 | **A deterministic cost per operation.** The weights are smoothed measurements, treated as fixed. Communication and cache costs are ignored: no operation has an affinity to a participant. | The weights only order work, so their errors cost speed, never correctness. | Ordering by stale or noisy costs. Values that move between cores. | Variance-aware priorities, and affinity (a chain continuing on the participant that wrote its input). |
+| <a id="s8"></a>**S8** | G3 | **A deterministic cost per operation.** The weights are measured call times, treated as fixed. Communication and cache costs are ignored: no operation has an affinity to a participant. | The weights only order work, so their errors cost speed, never correctness. | Ordering by stale or noisy costs. Values that move between cores. | Variance-aware priorities, and affinity (a chain continuing on the participant that wrote its input). |
 | <a id="s9"></a>**S9** | G1, G4 | **Delay lines outside the colouring.** Each line is a ring owned by the instance and found by its source ([2.3](../../reference/src/model/delay-lines.md#s2-3)). | A line persists across blocks; a value lives within one. | None within a block. Lines are bounded only by the delay memory ([5.2](../../reference/src/graph/memory-limit.md#s5-2)). | Nothing to lift; listed because a general planner would see lines as values with infinite lifetime. |
 
 A technique that breaks a constraint is out, however much it gains.

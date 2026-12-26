@@ -2,6 +2,11 @@
 
 <a id="s8"></a>
 
+This page lists what you cannot rely on the tests or the verifier to catch, so that you check it yourself in review.
+
+For example, a compiler change that stops joining two nodes into one task stays correct and only gets slower. `Plan::verify`
+does not notice; the compiler's own tests must.
+
 ## Not proven
 
 - The compiler's choices: that chains are maximal, that the task edges are reduced, that the priorities are b-levels,
