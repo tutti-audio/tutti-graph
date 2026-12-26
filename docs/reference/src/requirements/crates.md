@@ -2,6 +2,10 @@
 
 <a id="s3"></a>
 
+This chapter answers which crate may depend on which, and which may contain `unsafe`. The compiler, for example,
+(`tutti-graph-plan`) and the renderer (`tutti-graph-render`) both use the types of `tutti-graph-spec` and never each
+other.
+
 The crates are described in the [contributor guide](../../../dev-guide/src/crates/overview.md). The requirements that bind them are below.
 
 ```text
@@ -11,15 +15,19 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ tutti-graph-plan ──▶
                               └──────────▶ tutti-graph-render ──▶ (and pool)
 ```
 
-`node`, `pool` and `memory` depend on no graph crate; `spec` depends on `node` alone and owns its task graph (`TaskGraph`) and its
-task index (`TaskId`); `plan` and `render` depend on `spec` and not on each other, and `render` also on `pool`;
-`render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of them. Every graph crate but `pool` and `memory` carries `#![forbid(unsafe_code)]`.
+`node`, `pool` and `memory` depend on no graph crate; `spec` depends on `node` alone and owns its task graph
+(`TaskGraph`) and its task index (`TaskId`); `plan` and `render` depend on `spec` and not on each other, and `render`
+also on `pool`; `render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of them.
 
-<a id="r19"></a>**R19.** A crate shall be on exactly one side, or be plain shared data, or an interface crate whose items each belong to
-one side: `tutti-graph-node` (`Node`, `RenderConfig` and `Declaration` belong to control, `Processor` and `Io` to
-audio, the port indices are shared) and `tutti-graph-spec` (the edits of `Topology` and the checks of `Plan::verify`
-belong to control; `Draft`, `Plan` and `TaskGraph` are shared data). The link ([6.1](../renderer/link.md#s6-1)) is the only path between the sides;
-no shared mutable state and no call from one side into the other.
+Every graph crate but `pool` and `memory` carries `#![forbid(unsafe_code)]`.
+
+<a id="r19"></a>**R19.** A crate shall be on exactly one side, or be plain shared data, or an interface crate whose items each belong to one
+side: `tutti-graph-node` (`Node`, `RenderConfig` and `Declaration` belong to control, `Processor` and `Io` to audio, the
+port indices are shared) and `tutti-graph-spec` (the edits of `Topology` and the checks of `Plan::verify` belong to
+control; `Draft`, `Plan` and `TaskGraph` are shared data).
+
+The link ([6.1](../renderer/link.md#s6-1)) is the only path between the sides; no shared mutable state and no call from
+one side into the other.
 
 *Test:* none; by construction (the manifests of the crates; a graph of dependencies is not behaviour).
 
@@ -35,8 +43,7 @@ workspace's manifest layering check holds them.
 *Test:* none; by construction (the manifests).
 
 
-<a id="r22"></a>**R22.** `spec` and `plan` shall be pure: no I/O, no thread, no `unsafe`; each step in them (the edits of `Topology`,
-`order`, `lower`, the strategies, `verify`) is a deterministic function of its input. Every graph crate but
+<a id="r22"></a>**R22.** `spec` and `plan` shall be pure: no I/O, no thread, no `unsafe`; each step in them (the edits of `Topology`, the topological order, `lower`, the compiler's chains, task graph and placement, `verify`) is a deterministic function of its input. Every graph crate but
 `pool` and `memory` shall carry `#![forbid(unsafe_code)]`.
 
 *Test* (`tutti-graph-plan`): `the_compiler_is_deterministic`; `forbid(unsafe_code)` is checked by the compiler.

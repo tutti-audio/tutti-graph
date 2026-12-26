@@ -18,12 +18,18 @@ book="$root/docs/reference/src"
 missing=0
 checked=0
 
-# The text of every `*Test` paragraph (one line each) and every row of the conformance table.
+# The text of every `*Test` block (one line each) and every row of the conformance table. A block
+# starts at a line that begins with `*Test` and ends at the next blank line, so it takes its list.
 paragraphs() {
   find "$book" -name '*.md' ! -path '*/appendix/*' | sort | while read -r file; do
-    sed -z 's/\n\n/\x01/g; s/\n/ /g; s/\x01/\n/g' "$file" | grep -E '^\*Test' | sed "s|^|${file#"$root"/}: |"
+    awk -v file="${file#"$root"/}" '
+      function flush() { if (block != "") print file ": " block; block = "" }
+      /^ *\*Test/ { flush(); block = $0; next }
+      /^[ \t]*$/ { flush(); next }
+      block != "" { block = block " " $0 }
+      END { flush() }' "$file"
   done
-  grep -H -E '^\| [RT][0-9]+ \|' "$book"/appendix/conformance.md | sed "s|^$root/||"
+  grep -H -E '^\| \[?[RT][0-9]+\b' "$book"/appendix/conformance.md | sed "s|^$root/||"
 }
 
 # Drops what stands under the label `tutti-rt-log`, then prints each name, one per line.

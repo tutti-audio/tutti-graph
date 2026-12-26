@@ -2,13 +2,22 @@
 
 <a id="s1-3"></a>
 
-<a id="r72"></a>**R72.** Each stage shall do only what cannot be done outside it and shall hold no policy. A stage keeps a behaviour
-only if (a) it needs a view only that stage has (every path of the graph for latency alignment, every buffer
-lifetime for storage, the audio thread's own block and clock), (b) the audio thread cannot do without it
-(adopting an instance, the fuse, a delay line), or (c) it is the form of the model itself. Anything that shapes
-sound by choice is a node, or a session built from ordinary nodes and edits; a stage takes what it needs as data in
-its arguments and reads nothing else. One fact has one reading: the Declaration for shape, the plan for structure,
-the frame number for position.
+This page answers "should the graph do this, or should it be a node?". A volume fade, for example, shapes sound by choice,
+so it is a gain node and an edit, and the graph has no fade of its own.
+
+<a id="r72"></a>**R72.** Each stage shall do only what cannot be done outside it and shall hold no policy.
+
+A stage keeps a behaviour only if:
+
+- (a) it needs a view only that stage has (every path of the graph for latency alignment, every buffer lifetime for
+  storage, the audio thread's own block and clock),
+- (b) the audio thread cannot do without it (adopting an instance, the fuse, a delay line), or
+- (c) it is the form of the model itself.
+
+Anything that shapes sound by choice is a node, or a session built from ordinary nodes and edits; a stage takes what it
+needs as data in its arguments and reads nothing else.
+
+One fact has one reading: the Declaration for shape, the plan for structure, the frame number for position.
 
 *Test:* none; a rule on the design, checked in review.
 

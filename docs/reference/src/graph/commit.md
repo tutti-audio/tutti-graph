@@ -2,64 +2,91 @@
 
 <a id="s5-3"></a>
 
-`commit()`, in this order: return the last ticket if no edit waits; refuse `InFlight` if the last send is not adopted; take back
-and free each instance the renderer replaced; fix the adoption frame of each draining wire whose replacing plan is adopted
-([D80](../model/editing.md#d80)); compare the running plan's event wires with the topology's, keep the first plan (`GenerationRange::start`) of each unchanged wire, make the others draining wires,
-and drop the draining wires whose sink is gone or whose end has come; compile with these lifetimes and with the weights of the
-nodes' last call times (which verifies); build the instance; send it; keep the new plan's wires and their rates. A compile or
-build that fails changes none of it.
-`reclaim()` takes back and frees the returned instances, fixes the ends of
-draining wires, reclaims the cells the nodes named ([R17](../requirements/nodes-wires.md#r17)), frees the lines
-`LineStorage::reclaim` can free and then the arenas nothing points into, in that order: a returned instance drops the readers
-of the processors it alone ran, before their cells are reclaimed.
+This page follows a `commit` from your thread to the audio thread and back. After `let ticket = graph.commit()?`,
+`graph.is_running(ticket)` is `false` until the renderer has started a block with the new plan.
+
+`commit()` does these, in this order:
+
+1. return the last ticket if no edit waits;
+2. refuse `InFlight` if the last send is not adopted;
+3. take back and free each instance the renderer replaced;
+4. fix the adoption frame of each draining wire whose replacing plan is adopted ([D80](../model/editing.md#d80));
+5. compare the running plan's event wires with the topology's, keep the first plan (`GenerationRange::start`) of each
+   unchanged wire, make the others draining wires, and drop the draining wires whose sink is gone or whose end has come;
+6. compile with these lifetimes and with the weights of the nodes' last call times (which verifies);
+7. build the instance;
+8. send it;
+9. keep the new plan's wires and their rates.
+
+A compile or build that fails changes none of it.
+
+`reclaim()` takes back and frees the returned instances, fixes the ends of draining wires, reclaims the cells the nodes
+named ([R17](../requirements/nodes-wires.md#r17)), frees the lines `LineStorage::reclaim` can free and then the arenas
+nothing points into, in that order: a returned instance drops the readers of the processors it alone ran, before their
+cells are reclaimed.
 
 <a id="r96"></a>**R96.** The `Graph` shall have no `tick`: nothing runs on its own, and each call has one job. `commit` sends edits and frees only the
 instances the next send needs taken back; `reclaim` frees and sends nothing; the log drains apart
 ([D79](../renderer/panics-logs.md#d79)). An app in a frame loop calls `commit` and `reclaim` once a frame.
 
-*Test* (`tutti-graph`): `a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket`;
-`a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_next`;
-`reclaim_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go`;
-`a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit`.
+*Test*
+- (`tutti-graph`): `a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket`;
+- `a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_next`;
+- `reclaim_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go`;
+- `a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit`.
 
 <a id="r27"></a>**R27.** At most one instance shall be in flight. Every commit is compiled against the running plan; edits made while one is
 in flight accumulate in the `Topology`, the latest winning, and the next commit is built from the graph as it then stands.
 
 *Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`.
 
-<a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive` on the audio side, which
-makes the sent instance current and gives the old one back. Adoption moves nothing ([D73](../model/delay-lines.md#d73)), so the slot's `keep` hook is
-empty. The slot holds at most one pending instance and returns the replaced one through `take_back`; neither end allocates,
-frees or waits; `send` is refused while an instance is pending or a return has not been taken, and a refused instance comes
-back whole.
+<a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
+on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
+([D73](../model/delay-lines.md#d73)), so the slot's `keep` hook is empty.
+
+The slot holds at most one pending instance and returns the replaced one through `take_back`; neither end allocates,
+frees or waits; `send` is refused while an instance is pending or a return has not been taken, and a refused instance
+comes back whole.
 
 *Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time` (40 swaps across threads).
 
-<a id="r117"></a>**R117. Send protocol.** To send, the `Graph` shall read `is_pending` first, then drain
-`take_back`, then `send`. The audio side pushes the instance it replaced before it lowers `pending`, so every return it
-will make for the last instance is in the queue once `pending` is seen lowered, and the drain empties it. An instance the
-slot refuses because the renderer is gone is freed on the control side and the commit returns `CommitError::Disconnected`. (`tutti-rt-slot` documents this order with an
-example; that is outside this repository.)
+<a id="r117"></a>**R117. Send protocol.** To send, the `Graph` shall read `is_pending` first, then drain `take_back`,
+then `send`.
+
+The audio side pushes the instance it replaced before it lowers `pending`, so every return it will make for the last
+instance is in the queue once `pending` is seen lowered, and the drain empties it.
+
+An instance the slot refuses because the renderer is gone is freed on the control side and the commit returns
+`CommitError::Disconnected`. (`tutti-rt-slot` documents this order with an example; that is outside this repository.)
 
 *Test* (`tutti-graph`): `a_commit_frees_the_instances_the_renderer_gave_back_before_it_builds_the_next`; `commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted`.
 
 
-<a id="r143"></a>**R143. Handles.** Everything that outlives an instance shall be a handle the `Graph` owns: node states, the stores of the
-arenas, the silence buffer, audio rings and event lists ([D73](../model/delay-lines.md#d73)). `Instance::new` shall build an instance that holds the handles it
-keeps, so adoption exchanges one pointer and moves no state, and no instance names or depends on the one it replaces. A larger
-event list takes the events of the old one at its first feed. The audio thread shall never drop a handle: the `Graph` keeps a
-clone of each handle it replaced and drops it once only it has it (`LineStorage::reclaim`).
+<a id="r143"></a>**R143. Handles.** Everything that outlives an instance shall be a handle the `Graph` owns: node
+states, the stores of the arenas, the silence buffer, audio rings and event lists ([D73](../model/delay-lines.md#d73)).
 
-*Test* (`tutti-graph`): `an_edit_keeps_node_state_and_delay_contents_across_the_swap`;
-`the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_length`;
-`the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go`;
-`the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`.
+`Instance::new` shall build an instance that holds the handles it keeps, so adoption exchanges one pointer and moves no
+state, and no instance names or depends on the one it replaces. A larger event list takes the events of the old one at
+its first feed.
 
-<a id="r94"></a>**R94.** Adoption shall carry state by key and by line source, because the new instance holds the handles of the old ([R143](commit.md#r143)): a node
-the new plan keeps has the same `NodeHandle`, and a line has the same ring or list while its length fits ([R107](../renderer/delay-lines.md#r107)). A node
-removed and added again under the same key is a new node with a new processor. Processors are created once, by `prepare`,
-and are never moved on the audio thread. The adoption comes before the new plan's first block; where the old plan has
-a last block for a final call ([R150](edits.md#r150)), it comes after that block.
+The audio thread shall never drop a handle: the `Graph` keeps a clone of each handle it replaced and drops it once only
+it has it (`LineStorage::reclaim`).
+
+*Test*
+- (`tutti-graph`): `an_edit_keeps_node_state_and_delay_contents_across_the_swap`;
+- `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`;
+- (`render`): `the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_length`;
+- `the_control_side_frees_the_old_ring_only_once_the_audio_side_has_let_it_go`.
+
+<a id="r94"></a>**R94.** Adoption shall carry state by key and by line source, because the new instance holds the
+handles of the old ([R143](commit.md#r143)): a node the new plan keeps has the same `NodeHandle`, and a line has the
+same ring or list while its length fits ([R107](../renderer/delay-lines.md#r107)).
+
+A node removed and added again under the same key is a new node with a new processor. Processors are created once, by
+`prepare`, and are never moved on the audio thread.
+
+The adoption comes before the new plan's first block; where the old plan has a last block for a final call
+([R150](edits.md#r150)), it comes after that block.
 
 *Test* (`tutti-graph`): `an_edit_keeps_node_state_and_delay_contents_across_the_swap`;
 `a_delay_line_of_a_new_length_keeps_every_frame_and_a_new_node_starts_new`.
@@ -67,28 +94,45 @@ a last block for a final call ([R150](edits.md#r150)), it comes after that block
 <a id="r95"></a>**R95.** Every commit shall rank the tasks by the nodes' measured weights, each node's last call time (a node never called is
 unmeasured). The ranks change no output bit. A graph that is not edited keeps the order of its last commit.
 
-*Test* (`tutti-graph`): `a_commit_ordered_by_measured_times_renders_the_same_bits`; (`plan`) `a_weight_changes_the_priorities_and_no_task_edge_or_offset`; (`pool`) `a_thread_continues_with_the_ready_successor_of_highest_priority_and_queues_the_rest`. Not testable end to end: the weights are wall-clock readings.
+*Test*
+- (`tutti-graph`): `a_commit_ordered_by_measured_times_renders_the_same_bits`;
+- (`plan`) `a_weight_changes_the_priorities_and_no_task_edge_or_offset`;
+- (`pool`) `a_thread_continues_with_the_ready_successor_of_highest_priority_and_queues_the_rest`.
+
+Not testable end to end: the weights are wall-clock readings.
 
 
-<a id="r118"></a>**R118. Reuse across commits.** An edit shall allocate only what the handles cannot give. `Instance::new` takes the audio
-store, the event store and the silence buffer unless the plan outgrows them, and a line's ring or list unless the line outgrows
-it ([R107](../renderer/delay-lines.md#r107)); what it cannot take is allocated on the control side. The buffers it takes hold the old plan's values, so the
-guarantee depends on nodes writing every frame ([R79](../requirements/node-contract.md#r79), [R116](../renderer/nan-fill.md#r116)). 
+<a id="r118"></a>**R118. Reuse across commits.** An edit shall allocate only what the handles cannot give.
+
+`Instance::new` takes the audio store, the event store and the silence buffer unless the plan outgrows them, and a
+line's ring or list unless the line outgrows it ([R107](../renderer/delay-lines.md#r107)); what it cannot take is
+allocated on the control side.
+
+The buffers it takes hold the old plan's values, so the guarantee depends on nodes writing every frame
+([R79](../requirements/node-contract.md#r79), [R116](../renderer/nan-fill.md#r116)).
 
 *Test* (`tutti-graph`): `an_edit_takes_only_what_the_old_instance_cannot_give` (one new line, the one the added chain
 needs); `an_edit_that_raises_the_alignment_gives_every_line_a_new_ring`. 
 
-<a id="d78"></a>**D78 Committed and adopted.** `Graph::commit() -> Result<Generation, CommitError>` returns a ticket for the plan it
-sent. `Graph::output_latency()` reads the alignment `A` of the plan last
-committed, at once. `Graph::is_running(Generation) -> bool` reads whether the renderer has adopted that plan: the renderer
-publishes the generation of the instance it adopts, after the adoption and in the block that first renders it
-([R150](edits.md#r150)), and the `Graph` compares with
-`Generation::has_reached`. Nothing waits: a caller that needs the latency it hears polls `is_running`. The ticket is
-`tutti-rt-seqlock`'s `Generation`, the house type for an applied value.
+<a id="d78"></a>**D78 Committed and adopted.** `Graph::commit() -> Result<Generation, CommitError>` returns a ticket for
+the plan it sent. `Graph::output_latency()` reads the alignment `A` of the plan last committed, at once.
 
-A commit has one job, to send the edits: with no edit since the last it sends nothing and returns the last ticket, and while the
-last is not adopted it is refused as `CommitError::InFlight`, its edits kept for the next (at most one instance is on its way,
-[R27](commit.md#r27)). It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them. The
-other control-side work has its own call, which sends nothing and waits for nothing: `reclaim()` frees what the renderer let go
-of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas nothing points into). An app in a frame loop calls `commit` and `reclaim` at the end of the
-frame, and drains the log apart ([D79](../renderer/panics-logs.md#d79)). `Graph<F>` is `Send` and `Sync`, so it can be a resource an ECS world holds.
+`Graph::is_running(Generation) -> bool` reads whether the renderer has adopted that plan: the renderer publishes the
+generation of the instance it adopts, after the adoption and in the block that first renders it ([R150](edits.md#r150)),
+and the `Graph` compares with `Generation::has_reached`.
+
+Nothing waits: a caller that needs the latency it hears polls `is_running`. The ticket is `tutti-rt-seqlock`'s
+`Generation`, the house type for an applied value.
+
+A commit has one job, to send the edits: with no edit since the last it sends nothing and returns the last ticket, and
+while the last is not adopted it is refused as `CommitError::InFlight`, its edits kept for the next (at most one
+instance is on its way, [R27](commit.md#r27)).
+
+It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them.
+
+The other control-side work has its own call, which sends nothing and waits for nothing: `reclaim()` frees what the
+renderer let go of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas nothing
+points into).
+
+An app in a frame loop calls `commit` and `reclaim` at the end of the frame, and drains the log apart
+([D79](../renderer/panics-logs.md#d79)). `Graph<F>` is `Send` and `Sync`, so it can be a resource an ECS world holds.

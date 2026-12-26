@@ -2,6 +2,9 @@
 
 <a id="s2-13"></a>
 
+This page is an index: for each symbol of the model, the type or field that holds it in the code, and the other way round.
+For example, the latency `λ` is what `Declaration::set_latency` sets.
+
 Every symbol of the model has one type or field, and every field has one symbol, at the same level. "Role" is *choice* (the
 compiler's), *forced* (determined by the graph and compared by a check) or *data* (a part of the graph).
 
@@ -14,6 +17,7 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `Topology` | the wires | `E` | data |
 | `Topology` | `node_keys()` | `N` | forced |
 | `Topology` | `audio_sources(port)`, `event_sources(port)` | `src(q)`; `k(q)` is its length | forced |
+| `Topology` | `topological_order()` | the order of the nodes of [R65](../requirements/timing-lines.md#r65) | forced |
 | `Topology` | `timing()`, `event_rates(&Lifetimes)` | the symbols of `Timing` and `EventRates` below | forced |
 | `Declaration` | `latency` | `λ` | data |
 | `Declaration` | `audio_inputs`, `audio_outputs` | `ω` of each audio port | data |
@@ -22,10 +26,10 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `Wire` | `Audio { from, to }`, `Event { from, to }` | an element of `E_audio` or `E_event` | data |
 | `NodeKey` | the key | the name of an element of `N` | data |
 | `SignalKind` | `AudioSignal`, `EventSignal` and the associated types `Size`, `LineSource`, `Silence` | `σ`, the size of a value, `h ∈ H_σ`, the width of `Silence` | data |
-| `AudioLineSource` | `Source(Port<AudioSource>)`, `Output(NodeKey)` | `Output(p)` and `Summed(q_o)` of [D59](delay-lines.md#d59) | forced |
+| `AudioLineSource` | `Source(Port<AudioSource>)`, `Output(NodeKey)` | `Source(p)` and `Output(o)` of [D59](delay-lines.md#d59) | forced |
 | `Timing` | `arrival`, `arrivals`, `alignment`, `slack(Site)` | `a`, `A`, `s` | forced |
 | `Site` | `Wire(Wire)`, `Output(NodeKey)` | a delay site `z`, the argument of `s` | forced |
-| `EventRates` | `output`, `input`, `outputs`, `first_saturated` | `κ` of every event port | forced |
+| `EventRates` | `source`, `sink`, `sources`, `first_saturated` | `κ` of every event port | forced |
 | `Lifetimes`, `DrainingWire`, `GenerationRange` | the connected and draining event wires | `Rᵣ` and `σ` of [D59](delay-lines.md#d59) | data |
 
 **The draft and the plan (`tutti-graph-spec`)**
@@ -36,7 +40,7 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `Draft` | `tasks: TaskGraph` | the tasks, `≺` and the priorities | choice |
 | `Draft` | `storage: Storage` | `β` | choice |
 | `Program` | `audio`, `events` (`ValueSizes<K>`) | `size` on `X_audio`, `X_event` | forced |
-| `Program` | `output_values: Box<[GraphOutput]>` | `val` | forced |
+| `Program` | `outputs: Box<[GraphOutput]>` | `val` | forced |
 | `ValueId<K>` | the index | a value `x ∈ X_σ` | forced |
 | `GraphOutput` | `node`, `value: Input<AudioSignal>` | `o ∈ O`, `val(o)` | forced |
 | `Operation` | `Call`, `SumAudio`, `SumEvents`, `DelayAudio`, `DelayEvents`, `CopyAudio`, `CopyEvents` | `θ ∈ Θ`; accessors `reads`, `writes` | forced |
@@ -47,12 +51,12 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `Sum<K>` | `port`, `inputs`, `output` | `q`, `(ρ(e_1) … ρ(e_k))`, `y_q` | forced |
 | `Delay<K>` | `line`, `length`, `output` | `h`, `s`, `y_(h,s)` | forced |
 | `ValueCopy<K>` | `input`, `output` | the copy of [D12](program.md#d12) | forced |
-| `TaskGraph` | `task_list`, `successors`, `in_degrees`, `priority`; `TaskGraph::build` | tasks, edges, required counts, priorities | choice |
+| `TaskGraph` | `task_list()`, `successors(task)`, `in_degrees()`, `priorities()`; `TaskGraph::build` | tasks, edges, required counts, priorities | choice |
 | `Task` | `head`, `operations` | `v_t`, the ordered list | choice |
 | `TaskId`, `OperationId` | task index; task and position | the address of a task or an operation | forced by position |
 | `Storage` | `audio`, `events: ValueLayout<K>` | `β` per signal | choice |
 | `Plan` | `draft()`; `verify(&Topology, &Lifetimes, Draft)` | the draft once the five checks hold | forced |
-| `Plan` | `arrival`, `alignment`, `audio_lines`, `event_lines`, `silence_width`, `event_rate` | the values of [D74](plan.md#d74) | forced |
+| `Plan` | `arrival`, `alignment`, `audio_lines`, `event_lines`, `silence_width`, `event_rate`, `event_rates`, `final_call` | the values of [D74](plan.md#d74) | forced |
 | `DelayLine<K>` | `source`, `length`, `size` | `h`, `ℓ(h)`, the size of the line | forced |
 
 **Outside the draft**
@@ -86,12 +90,15 @@ compiler's), *forced* (determined by the graph and compared by a check) or *data
 | `X_σ`, `x`, `size` | `ValueId<K>`, `ValueSizes<K>` |
 | `bind(q)`, `ρ`, `ι` | derived (V5) and compared with `PortValues::inputs` |
 | `wr`, `rd`, `≺`, `⊲` | not fields: recomputed by `Plan::verify` |
-| `val` | `Program::output_values` |
+| `val` | `Program::outputs` |
 | `β` | `Storage` |
 | `ω0` | `Plan::silence_width` |
 | `wt` | `Weights` |
 | `switch`, old ring | the link a grown ring keeps to the ring it replaced ([R107](../renderer/delay-lines.md#r107)) |
 
-**Symbols with no field, by design.** `D`, `h(z)`, `Θ`, `ℓ`, `f`, `R(h)`, `src(q)`, `k(q)`, `bind(q)`, `ρ`, `ι`, `wr`, `rd`, `≺`
-and `⊲` are derived each time from the graph and the draft and stored by no type of the plan. **Fields with no symbol, by design.**
-The renderer's resolved records, `NodeState`, the panic payload and the metrics are mechanism with no symbol in the plan model.
+**Symbols with no field, by design.** `D`, `h(z)`, `Θ`, `ℓ`, `f`, `R(h)`, `src(q)`, `k(q)`, `bind(q)`, `ρ`, `ι`, `wr`,
+`rd`, `≺` and `⊲` are derived each time from the graph and the draft and stored by no type of the plan. **Fields with no
+symbol, by design.**
+
+The renderer's resolved records, `NodeState`, the panic payload and the metrics are mechanism with no symbol in the plan
+model.

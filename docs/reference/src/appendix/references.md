@@ -1,5 +1,7 @@
 # References
 
+The literature and prior art the rules and the design cite.
+
 - Kahn, A. B. "Topological sorting of large networks." CACM 5(11), 1962.
 - Cormen, Leiserson, Rivest, Stein. *Introduction to Algorithms.* 4th ed., MIT Press, 2022: topological sort, longest
   paths in a DAG, interval scheduling.

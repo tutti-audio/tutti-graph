@@ -2,6 +2,9 @@
 
 <a id="s1-4"></a>
 
+This page gives the one meaning of each word the book uses in a special sense. Come here when a term in a rule is not
+clear.
+
 One meaning per word. A word not in this table keeps its std meaning. "Run" is only a
 verb.
 
@@ -43,4 +46,10 @@ verb.
 | **log record** | one fixed-size line a node logs with `tutti-rt-log`'s macros (`tutti_rt_log::Record`, [R128](../renderer/panics-logs.md#r128)). |
 | **worker**, **participant** | a pool thread; a worker or the caller. Each participant has one value of the pool's `PerThread`: its log slots and ring ([R128](../renderer/panics-logs.md#r128), [R129](../renderer/panics-logs.md#r129)). |
 | **idle**, **spin** | the pool's wait state and its bounded busy-wait; a node is idle when it reports it with `Io::report_idle` ([D70](../model/boundary-types.md#d70)). "Idle" never names a buffer. |
+| **session** | the layer of an application above the graph: it decides which nodes and wires exist. It is not part of this repository. |
+| **instance** | a plan with the memory and state to run it, which the renderer plays ([D23](../renderer/instance.md#d23)). |
+| **commit**, **adopt** | `commit` sends the edits as a new instance; the renderer *adopts* it at the start of a block. |
+| **draining wire** | a disconnected or changed event wire that still has events on their way ([D80](../model/editing.md#d80)). |
+| **final call**, **release** | the last calls a node gets when it, or a wire out of it, is removed, so it can end what it started ([R150](../graph/edits.md#r150), [R152](../graph/edits.md#r152)). |
+| **dataflow strategy** | the compiler's one way of choosing tasks, order and memory ([D66](../../../dev-guide/src/strategies/policy.md#d66)). |
 | **handover** | the interval in which a grown ring reads the older frames from the ring it replaced ([R107](../renderer/delay-lines.md#r107)). |
