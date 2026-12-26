@@ -17,8 +17,6 @@ does not notice; the compiler's own tests must.
 - The requirements that are rules on the crate split, the manifests or node authors, and that no public API shows:
   [R19](../../reference/src/requirements/crates.md#r19), [R21](../../reference/src/requirements/crates.md#r21), [R23](../../reference/src/requirements/crates.md#r23), [R37](../../reference/src/requirements/audio-thread.md#r37), [R43](../../reference/src/requirements/node-contract.md#r43), [R59](../../reference/src/requirements/nodes-wires.md#r59), [R100](../../reference/src/graph/memory-limit.md#r100), [R136](../../reference/src/renderer/panics-logs.md#r136), [R137](../../reference/src/renderer/panics-logs.md#r137) and [R148](../../reference/src/renderer/instance.md#r148) are checked by construction, by the lint gate or in review.
 - [T10](../../reference/src/requirements/compiler.md#t10) is the literature's bound; no simulator of makespan exists.
-- Reading a delay across grown rings walks the chain of older rings by recursion, whose depth is the number of grows inside
-  one handover; [R35](../../reference/src/requirements/audio-thread.md#r35) asks for a bound fixed when the instance is built.
 
 ## Deferred
 
