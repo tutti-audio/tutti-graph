@@ -232,6 +232,44 @@ pub struct Declaration {
     event_inputs: Ports<EventInput, ()>,
     event_outputs: Ports<EventOutput, OutputRate>,
     event_in_place: Ports<EventInPlace, FixedRate>,
+    /// The labelled audio inputs, in the order they were added.
+    labels: Vec<(AudioInput, PortLabel)>,
+}
+
+/// A number that a node gives one of its audio inputs, so that the code that wires the node can
+/// find it ([`Declaration::labelled_audio_input`]).
+///
+/// The graph never reads it. What it means is agreed between the node and the code that wires it,
+/// such as the parameter the input moves.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::{Declaration, PortLabel};
+///
+/// const CUTOFF: PortLabel = PortLabel::new(1);
+///
+/// let mut declaration = Declaration::new();
+/// let signal = declaration.audio_input(ChannelMap::STEREO);
+/// let cutoff = declaration.labelled_audio_input(ChannelMap::MONO, CUTOFF);
+/// assert_eq!(declaration.audio_input_labelled(CUTOFF), Some(cutoff));
+/// assert_eq!(declaration.audio_input_label(cutoff), Some(CUTOFF));
+/// assert_eq!(declaration.audio_input_label(signal), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PortLabel(u64);
+
+impl PortLabel {
+    /// Creates the label `number`.
+    #[must_use]
+    pub const fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    /// Returns the number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 impl Default for Declaration {
@@ -253,6 +291,7 @@ impl Declaration {
             event_inputs: Ports::new(),
             event_outputs: Ports::new(),
             event_in_place: Ports::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -291,6 +330,16 @@ impl Declaration {
     /// Adds an audio input port of `map` and returns its index.
     pub fn audio_input(&mut self, map: ChannelMap) -> AudioInput {
         self.audio_inputs.add(map)
+    }
+
+    /// Adds an audio input port of `map` with the label `label`, and returns its index.
+    ///
+    /// Give each input a label of its own: [`audio_input_labelled`](Self::audio_input_labelled)
+    /// finds the first.
+    pub fn labelled_audio_input(&mut self, map: ChannelMap, label: PortLabel) -> AudioInput {
+        let port = self.audio_input(map);
+        self.labels.push((port, label));
+        port
     }
 
     /// Adds an audio output port of `map` and returns its index.
@@ -370,6 +419,20 @@ impl Declaration {
     #[must_use]
     pub const fn audio_inputs(&self) -> &Ports<AudioInput, ChannelMap> {
         &self.audio_inputs
+    }
+
+    /// The first audio input with the label `label`, or `None` if no input has it.
+    #[must_use]
+    pub fn audio_input_labelled(&self, label: PortLabel) -> Option<AudioInput> {
+        let mut labels = self.labels.iter();
+        labels.find_map(|&(port, given)| (given == label).then_some(port))
+    }
+
+    /// The label of the audio input `port`, or `None` if it was added without one.
+    #[must_use]
+    pub fn audio_input_label(&self, port: AudioInput) -> Option<PortLabel> {
+        let mut labels = self.labels.iter();
+        labels.find_map(|&(given, label)| (given == port).then_some(label))
     }
 
     /// The audio output ports and the channel map of each.

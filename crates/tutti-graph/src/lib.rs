@@ -320,7 +320,7 @@ pub use tutti_units::{Frame, Latency, SampleRate, Samples, Seconds};
 pub mod port {
     pub use tutti_graph_node::{
         AudioSink, AudioSource, EventSink, EventSource, MAX_PORTS_PER_KIND, PortIndex, PortKind,
-        Ports, TooManyPorts, WrongPortCount,
+        PortLabel, Ports, TooManyPorts, WrongPortCount,
     };
 }
 
