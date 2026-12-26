@@ -58,9 +58,14 @@ A delay into an in-place port is then no larger than the port's output. Here `κ
 and the rates of the draining wires from it ([D80](editing.md#d80)).
 
 The events a line keeps are those of its source and those its draining wires still deliver, which never overlap in time,
-so a source within its rate never fills its line and no event is lost on a line.
+so a source within its rate never fills its line, and no event of one state of it is lost on a line
+([D72](delay-lines.md#d72)).
 
 <a id="d72"></a>**D72 Rate.** The rate of an event output port `p` is `κ(p)`: at most `κ(p)` events leave `p` in any `μ` consecutive frames.
+
+The bound is for one state of a node. A node given a new state under the same key starts a new window, so `p` and the
+line it feeds can get more than `κ(p)` events in `μ` frames. A line can then get more events than it has slots; such an
+event is lost and counted in `lost_line_events`.
 A node declares it in one of two forms (`OutputRate`):
 - **absolute**, `κ ∈ FixedRate`, for a true source;
 - **relative**, `b + Σᵢ aᵢ · rate(inputᵢ)` over one or more of the node's own event inputs, with `aᵢ` and `b` counts;

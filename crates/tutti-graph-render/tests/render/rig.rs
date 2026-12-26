@@ -255,6 +255,20 @@ impl Rig {
 }
 
 impl Rig {
+    /// Gives node `key` a new state, with empty rate windows, and keeps the node in the topology.
+    pub(crate) fn renew_state(
+        &mut self,
+        key: NodeKey,
+        declaration: &Declaration,
+        processor: impl Processor<f32> + 'static,
+    ) {
+        let (state, metrics) = NodeState::new(Box::new(processor), declaration);
+        self.nodes.insert(key, state.into_handle());
+        self.metrics.insert(key, metrics);
+    }
+}
+
+impl Rig {
     /// Renders `frames` frames, lending each output to `outputs`.
     pub(crate) fn render_with(
         &mut self,

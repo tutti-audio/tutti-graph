@@ -36,7 +36,7 @@ use tutti_graph_memory::{AllocError, Allocation, Memory};
 use tutti_graph_node::RingTooLarge;
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::SharedCounterWriter;
 use tutti_rt_scope::ControlDrop;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
@@ -261,7 +261,7 @@ impl<F: Float> Instance<F> {
     ///
     /// Runs on the audio thread at adoption: it allocates nothing, and its work is bounded by the
     /// calls and ports of the two instances.
-    pub(crate) fn adopt(&self, old: &Self, start: u64, lost: &SharedCounter<u64>) {
+    pub(crate) fn adopt(&self, old: &Self, start: u64, lost: &SharedCounterWriter<u64>) {
         for list in &*self.event_lists {
             list.adopt(start, lost);
         }

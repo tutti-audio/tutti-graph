@@ -15,7 +15,11 @@ The bound is tight: a bunched source fills it, and no block pattern passes it. A
 line.
 
 A line is sized from the larger of its source's rate and its draining wires' rates ([D80](../model/editing.md#d80)), so
-no event is lost on a line.
+a lowered rate loses no event.
+
+The bound is for one state of a node ([D72](../model/delay-lines.md#d72)). A node given a new state under the same key
+starts a new window, so a line can then get more events than its slots. Such an event is lost and counted in
+`lost_line_events`.
 
 *Test* (`tutti-graph`): `a_lowered_rate_loses_no_event_on_a_line_across_the_swap`;
 `a_draining_wire_ends_once_its_events_have_left_the_graph_and_the_next_commit_sizes_down`.
@@ -26,9 +30,8 @@ no event is lost on a line.
 - `a_bunched_source_at_every_phase_and_block_length_loses_nothing_on_a_delayed_wire`;
 - (`render`): `an_event_line_has_rate_times_the_blocks_it_spans_plus_one_slots`;
 - `an_event_line_of_a_rate_of_a_million_is_placed`;
-- (`plan`): `the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them`. The count of a loss after a
-  lowered rate is pinned at 0 by `a_lowered_rate_loses_no_event_on_a_line_across_the_swap`;
-- the counter's increment is a backstop no public input reaches.
+- (`render`, `lines.rs`): `a_line_loses_and_counts_each_event_past_its_slots`;
+- (`plan`): `the_event_arena_places_no_more_slots_than_the_values_hold_and_shares_them`.
 
 <a id="r107"></a>**R107.** A delay line shall keep its contents across an edit with no copy. A line is found again in the new plan by its
 source; let the old ring have capacity `c` (audio: `ℓ + μ`) and the new length be `ℓ'`.

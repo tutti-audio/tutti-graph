@@ -14,7 +14,7 @@ use tutti_events::Timed;
 use tutti_graph_memory::{Buffer, ForeignAllocation, Memory};
 use tutti_graph_node::EventSource;
 use tutti_graph_spec::{AudioLineSource, GenerationRange, Port};
-use tutti_rt_metrics::SharedCounter;
+use tutti_rt_metrics::SharedCounterWriter;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
 use tutti_units::Samples;
@@ -375,7 +375,7 @@ struct KeepLimits<'a> {
     start: u64,
     length: u64,
     capacity: usize,
-    lost: &'a SharedCounter<u64>,
+    lost: &'a SharedCounterWriter<u64>,
 }
 
 /// The list of an event delay line: the events fed, with the frame each was fed at and the plan
@@ -547,7 +547,7 @@ impl EventList {
     ///
     /// An older list may hold events of a wire the graph dropped with its sink; those are not
     /// handed down, so they take no slot the line's own events need.
-    pub(crate) fn adopt(&self, start: u64, lost: &SharedCounter<u64>) {
+    pub(crate) fn adopt(&self, start: u64, lost: &SharedCounterWriter<u64>) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         state.horizon = state.horizon.max(self.length);
@@ -576,7 +576,7 @@ impl EventList {
         generation: Generation,
         length: usize,
         events: &[Timed<Ump>],
-        lost: &SharedCounter<u64>,
+        lost: &SharedCounterWriter<u64>,
     ) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -609,7 +609,7 @@ impl EventList {
         length: usize,
         generations: GenerationRange,
         slots: &mut [Timed<Ump>],
-        lost: &SharedCounter<u64>,
+        lost: &SharedCounterWriter<u64>,
     ) -> usize {
         let state = self.state.borrow();
         let length = length as u64;

@@ -116,8 +116,8 @@ The `Instance` holds the flat tables the audio side walks, built once on the con
 
 ### M13. An event capacity is a rate
 
-At most `κ` events leave a port in any `μ` frames. A line holds `κ·(⌈ℓ/μ⌉ + 1)` slots and never drops an honest source's
-events. A sum's rate is the sum of its sources' rates and has no ceiling. An over-rate event is refused at the push, returned
+At most `κ` events leave a port in any `μ` frames. A line holds `κ·(⌈ℓ/μ⌉ + 1)` slots and never drops an event of one state of
+an honest source. A new state under the same key starts a new window, and what a full line cannot take is counted. A sum's rate is the sum of its sources' rates and has no ceiling. An over-rate event is refused at the push, returned
 (`PushError::Full`) and counted per node ([R138](../../reference/src/requirements/event-rates.md#r138) to
 [R141](../../reference/src/requirements/event-rates.md#r141)).
 

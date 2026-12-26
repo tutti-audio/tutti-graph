@@ -316,7 +316,9 @@
 //!
 //! An *event* is a MIDI 2.0 packet ([`Ump`]) at a sample position in a block ([`Timed`]). Each
 //! event output states a *rate*: the most events it gives in any stretch of
-//! [`max_block`](RenderConfig::max_block) samples.
+//! [`max_block`](RenderConfig::max_block) samples. The count starts again when a node gets a new
+//! state under the same key, and a delayed wire with no room for the extra events loses and counts
+//! them ([`Metrics::lost_line_events`]).
 //!
 //! A [`FixedRate`] is a number of its own. A [`RelativeRate`] follows the node's event inputs, for
 //! a node that passes events on. The graph sizes its buffers from the rates, and refuses and

@@ -6,7 +6,9 @@
 use crate::rig::{BLOCK, FnProcessor, Rig, empty_declaration};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
-use tutti_graph_node::{AudioInput, AudioOutput, Declaration, FixedRate, Io};
+use tutti_graph_node::{
+    AudioInput, AudioOutput, Declaration, EventOutput, FixedRate, Io, Processor,
+};
 use tutti_graph_spec::{NodeKey, Port};
 use tutti_ump::Ump;
 use tutti_units::{Latency, Samples};
@@ -382,6 +384,96 @@ fn the_events_in_flight_when_a_line_gets_a_larger_list_come_out_at_the_new_lengt
     let frames = render_output(&mut rig, 96);
     assert_eq!(arrivals(&frames, 32), [(80, 20), (90, 30)]);
     assert_eq!(rig.renderer_metrics().lost_line_events(), 0);
+}
+
+/// The declaration and ports of a source of rate 1.
+fn one_event_source() -> (Declaration, EventOutput, AudioOutput) {
+    let mut declaration = empty_declaration();
+    let audio = declaration.audio_output(ChannelMap::MONO);
+    let events = declaration.event_output(FixedRate::new(1).unwrap());
+    (declaration, events, audio)
+}
+
+/// A processor whose first call sends one event, tagged `tag`, at the block's first frame.
+fn one_event(tag: u32, events: EventOutput, audio: AudioOutput) -> impl Processor<f32> {
+    let mut sent = false;
+    FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+        {
+            let (_, mut outputs) = io.audio();
+            outputs.get_mut(audio).plane_mut(0).fill(0.0);
+        }
+        if !std::mem::replace(&mut sent, true) {
+            let event = Timed {
+                offset: Samples::ZERO,
+                value: Ump::masked([tag, 0, 0, 0]),
+            };
+            assert!(io.event_output(events).push(event).is_ok());
+        }
+    })
+}
+
+/// A line of 16 frames from a source of rate 1 has `1 * (ceil(16 / 16) + 1) = 2` slots. A node
+/// given a new state starts with an empty rate window, so five states in five blocks of one frame
+/// send five events within the line's length: the line keeps the first two and loses three.
+#[test]
+fn a_line_loses_and_counts_each_event_past_its_slots() {
+    const LENGTH: usize = 16;
+    const SENT: u32 = 5;
+    const SLOTS: u32 = 2;
+    assert_eq!(BLOCK, 16);
+    let mut rig = Rig::new(0);
+    let (declaration, events, audio) = one_event_source();
+    let source = rig.add(1, declaration, one_event(1, events, audio));
+    let mut declaration = empty_declaration();
+    let late = declaration.audio_input(ChannelMap::MONO);
+    let input = declaration.event_input();
+    let out = declaration.audio_output(ChannelMap::MONO);
+    let sink = rig.add(
+        3,
+        declaration,
+        FnProcessor(move |io: &mut Io<'_, '_, f32>| {
+            let mut seen = [0.0f32; BLOCK];
+            for event in io.event_input(input).iter() {
+                if let Some(slot) = seen.get_mut(event.offset.get()) {
+                    *slot = event.value.words()[0] as f32;
+                }
+            }
+            let (_, mut outputs) = io.audio();
+            let mut planes = outputs.get_mut(out);
+            let target = planes.plane_mut(0);
+            target.copy_from_slice(&seen[..target.len()]);
+        }),
+    );
+    rig.connect_event(Port::new(source, events), Port::new(sink, input));
+    let output = rig.output(9, ChannelMap::MONO);
+    rig.connect_audio(Port::new(sink, out), output);
+    let mut graph = Delayed {
+        source: Port::new(source, audio),
+        late_input: Port::new(sink, late),
+        late_key: 0,
+    };
+    set_late_latency(&mut rig, &mut graph, LENGTH);
+
+    // Blocks of one frame throughout, so no delivery holds more than the one event a block of the
+    // sink takes, and every loss is the line's.
+    let mut frames = Vec::new();
+    for tag in 1..=SENT {
+        if tag > 1 {
+            let (declaration, events, audio) = one_event_source();
+            rig.renew_state(source, &declaration, one_event(tag, events, audio));
+        }
+        rig.commit();
+        frames.extend(render_output(&mut rig, 1));
+    }
+    for _ in 0..2 * LENGTH {
+        frames.extend(render_output(&mut rig, 1));
+    }
+
+    assert_eq!(arrivals(&frames, 0), [(16, 1), (17, 2)]);
+    assert_eq!(
+        rig.renderer_metrics().lost_line_events(),
+        u64::from(SENT - SLOTS)
+    );
 }
 
 #[test]

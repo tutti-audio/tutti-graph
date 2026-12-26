@@ -9,7 +9,9 @@ use tutti_graph_node::{RenderConfig, RenderMode};
 use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
-use tutti_rt_metrics::{Gauge, GaugeWriter, SharedCounter, gauge};
+use tutti_rt_metrics::{
+    Gauge, GaugeWriter, SharedCounter, SharedCounterWriter, gauge, shared_counter,
+};
 use tutti_rt_scope::RealtimeScope;
 use tutti_rt_seqlock::Generation;
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
@@ -67,9 +69,9 @@ struct Threads {
 /// The counts the tasks of a block add to.
 pub(crate) struct Counters {
     /// The calls of idle nodes skipped.
-    pub(crate) skipped: SharedCounter<u64>,
+    pub(crate) skipped: SharedCounterWriter<u64>,
     /// The events a delay line could not keep or a delay could not hold.
-    pub(crate) lost_line_events: SharedCounter<u64>,
+    pub(crate) lost_line_events: SharedCounterWriter<u64>,
 }
 
 impl<F: Float> core::fmt::Debug for Renderer<F> {
@@ -136,7 +138,9 @@ impl Metrics {
 
     /// Returns how many events a delay could not keep.
     ///
-    /// The count only grows. A source that stays within its rate loses none.
+    /// The count only grows. A source that stays within its rate loses none for as long as it
+    /// keeps its state. A node given a new state under the same key may send up to its rate again
+    /// at once, and a delay line with no room for those events loses them.
     #[must_use]
     pub fn lost_line_events(&self) -> u64 {
         self.lost_line_events.get()
@@ -174,15 +178,17 @@ impl<F: Float> Renderer<F> {
         });
         let (published, frames) = gauge(0u64);
         let (adopted_writer, adopted) = gauge(Generation::new(0));
+        let (skipped_writer, skipped) = shared_counter();
+        let (lost_line_events_writer, lost_line_events) = shared_counter();
         let counters = Counters {
-            skipped: SharedCounter::new(),
-            lost_line_events: SharedCounter::new(),
+            skipped: skipped_writer,
+            lost_line_events: lost_line_events_writer,
         };
         let metrics = Metrics {
             frames,
             adopted,
-            skipped: counters.skipped.clone(),
-            lost_line_events: counters.lost_line_events.clone(),
+            skipped,
+            lost_line_events,
         };
         let renderer = Self {
             receiver,
