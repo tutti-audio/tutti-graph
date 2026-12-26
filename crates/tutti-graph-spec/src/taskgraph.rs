@@ -41,6 +41,7 @@ impl TaskId {
     /// use tutti_graph_spec::TaskId;
     ///
     /// assert_eq!(TaskId::new(2).to_string(), "task 2");
+    /// assert_eq!((TaskId::new(2).get(), TaskId::new(2).index()), (2, 2_usize));
     /// assert_eq!(TaskId::from_position(2), TaskId::new(2));
     /// ```
     #[must_use]
@@ -57,12 +58,16 @@ impl TaskId {
     }
 
     /// Returns the task's number.
+    ///
+    /// See [`TaskId::new`] for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
 
     /// Returns the number as a list index.
+    ///
+    /// See [`TaskId::new`] for an example.
     #[must_use]
     pub const fn index(self) -> usize {
         self.0 as usize
@@ -98,6 +103,8 @@ impl Priority {
     }
 
     /// Returns the rank.
+    ///
+    /// See [`Priority::new`] for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -161,6 +168,8 @@ pub struct OperationId {
 
 impl OperationId {
     /// Returns the operation's place in its task.
+    ///
+    /// See [`TaskGraph::operation`] for an example.
     #[must_use]
     pub const fn index(self) -> u32 {
         self.index
@@ -382,6 +391,7 @@ impl TaskGraph {
     /// });
     /// let (id, _) = graph.operations().next().unwrap();
     /// assert_eq!(graph.operation(id), Some(&copy));
+    /// assert_eq!((id.task.get(), id.index()), (0, 0));
     /// assert_eq!(id.to_string(), "operation 0 of task 0");
     /// ```
     #[must_use]

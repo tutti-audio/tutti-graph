@@ -64,12 +64,16 @@ impl GenerationRange {
     }
 
     /// Returns the first plan whose events are delivered, or `None` for no lower bound.
+    ///
+    /// See [`GenerationRange`] for an example.
     #[must_use]
     pub const fn start(self) -> Option<Generation> {
         self.since
     }
 
     /// Returns the last plan whose events are delivered, or `None` while the wire is connected.
+    ///
+    /// See [`GenerationRange`] for an example.
     #[must_use]
     pub const fn end(self) -> Option<Generation> {
         self.until

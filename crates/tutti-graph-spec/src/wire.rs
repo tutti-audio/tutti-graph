@@ -26,6 +26,8 @@ impl NodeKey {
     }
 
     /// Returns the number of the key.
+    ///
+    /// See [`NodeKey`] for an example.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0

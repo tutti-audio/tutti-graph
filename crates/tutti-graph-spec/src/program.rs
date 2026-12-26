@@ -46,6 +46,8 @@ impl<K> ValueId<K> {
     }
 
     /// Returns the value's number.
+    ///
+    /// See [`ValueId::new`] for an example.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
