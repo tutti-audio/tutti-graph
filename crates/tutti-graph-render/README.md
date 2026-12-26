@@ -55,45 +55,47 @@ impl Processor<f32> for Ones {
     }
 }
 
-// Describe the graph: a source wired to an output.
-let mut topology = Topology::new();
-let mut source = Declaration::new();
-let out = source.audio_output(ChannelMap::MONO);
-topology.add_node(NodeKey::new(1), source.clone())?;
-let sink = topology.add_output(NodeKey::new(2), ChannelMap::MONO)?;
-topology.connect(Wire::audio(Port::new(NodeKey::new(1), out), sink))?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Describe the graph: a source wired to an output.
+    let mut topology = Topology::new();
+    let mut source = Declaration::new();
+    let out = source.audio_output(ChannelMap::MONO);
+    topology.add_node(NodeKey::new(1), source.clone())?;
+    let sink = topology.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+    topology.connect(Wire::audio(Port::new(NodeKey::new(1), out), sink))?;
 
-let (state, _metrics) = NodeState::new(Box::new(Ones(out)), &source);
-let nodes = BTreeMap::from([(NodeKey::new(1), state.into_handle())]);
+    let (state, _metrics) = NodeState::new(Box::new(Ones(out)), &source);
+    let nodes = BTreeMap::from([(NodeKey::new(1), state.into_handle())]);
 
-// The renderer, its control end and its log. A pool with no worker renders on one thread.
-let config = RenderConfig::new(
-    RenderConfig::DEFAULT_SAMPLE_RATE,
-    MaxBlock::new(Samples::new(64)).expect("not zero"),
-    RenderMode::Realtime,
-);
-let pool = ThreadPoolBuilder::new().build()?;
-let (mut renderer, mut control, _log) = Renderer::new(pool, config, 64);
+    // The renderer, its control end and its log. A pool with no worker renders on one thread.
+    let config = RenderConfig::new(
+        RenderConfig::DEFAULT_SAMPLE_RATE,
+        MaxBlock::new(Samples::new(64)).expect("not zero"),
+        RenderMode::Realtime,
+    );
+    let pool = ThreadPoolBuilder::new().build()?;
+    let (mut renderer, mut control, _log) = Renderer::new(pool, config, 64);
 
-// Compile the graph, make it ready to run, and send it.
-let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
-let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
-let ticket = Generation::new(1);
-let instance = Instance::new(plan, &control, &nodes, &mut lines, &mut memory, ticket)?;
-assert!(control.send(Box::new(instance)).is_ok());
+    // Compile the graph, make it ready to run, and send it.
+    let (mut memory, mut lines) = (Memory::new(), LineStorage::new());
+    let plan = compile(&topology, &Lifetimes::new(), &Weights::default())?;
+    let ticket = Generation::new(1);
+    let instance = Instance::new(plan, &control, &nodes, &mut lines, &mut memory, ticket)?;
+    assert!(control.send(Box::new(instance)).is_ok());
 
-// The audio side.
-let mut heard = Vec::new();
-renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
-assert_eq!(heard, [1.0; 64]);
-assert_eq!(control.metrics().running_generation(), ticket);
+    // The audio side.
+    let mut heard = Vec::new();
+    renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
+    assert_eq!(heard, [1.0; 64]);
+    assert_eq!(control.metrics().running_generation(), ticket);
 
-// Dropping the renderer gives every instance back, to free on this side.
-drop(renderer);
-while let Some(instance) = control.take_back() {
-    assert!(instance.free(&mut memory).is_ok());
+    // Dropping the renderer gives every instance back, to free on this side.
+    drop(renderer);
+    while let Some(instance) = control.take_back() {
+        assert!(instance.free(&mut memory).is_ok());
+    }
+    Ok(())
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 Build the documentation with `cargo doc --open -p tutti-graph-render`. The rules the renderer follows are in [the reference](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/README.md) ([the link](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/link.md), [one block](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/block.md), [delay lines](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/renderer/delay-lines.md), [the audio thread](https://github.com/tutti-audio/tutti-graph/blob/main/docs/reference/src/requirements/audio-thread.md)).
