@@ -7,7 +7,7 @@
 Connect pieces of audio processing together, play them, and change the connections while they play.
 
 - Build a synthesizer, an effects chain or a mixer out of small parts.
-- Add, remove and rewire parts without a gap or a click from the engine itself.
+- Add, remove and rewire parts while the sound keeps playing.
 - Paths that take longer are matched by delaying the others, so sounds stay in time.
 - Shares the work among processor cores, with the same output on any number of them.
 - The audio thread never allocates, locks or waits.

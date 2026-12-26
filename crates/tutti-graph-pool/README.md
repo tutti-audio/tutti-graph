@@ -8,7 +8,7 @@ A thread pool for real-time work: it runs a set of tasks, each after the ones it
 
 **Most programs use [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph)**, which drives this pool for them.
 
-- Runs independent tasks on several threads at once, the most urgent first.
+- Runs independent tasks on several threads at once.
 - The calling thread works too, and never waits for a worker that has not started.
 - Running the tasks never allocates or takes a lock.
 - You start the threads, so you set their priority.

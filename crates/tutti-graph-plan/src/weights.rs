@@ -1,12 +1,13 @@
-//! The node timings that decide which tasks start first.
+//! The node timings that set the priority of each task.
 
 use core::time::Duration;
 use std::collections::BTreeMap;
 use tutti_graph_spec::{NodeKey, Operation, Task};
 
-/// How long each node took to compute, used to decide which tasks start first.
+/// How long each node took to compute, used to set the priority of each task.
 ///
-/// When several tasks are ready, the one with the most work after it starts first. A node with no
+/// When a thread finishes a task and several others become ready, it goes on with the one that has
+/// the most work after it. A node with no
 /// entry was never measured and counts as [`UNMEASURED`](Self::UNMEASURED), longer than any
 /// measured time.
 ///
@@ -46,9 +47,9 @@ impl Weights {
 }
 
 impl Weights {
-    /// The weight of `task` in nanoseconds, with no saturation: the sum of the weights of its operations as a
-    /// number wide enough that the sum over a whole graph of unmeasured nodes does not wrap. The priorities and
-    /// the critical path are computed from it.
+    /// The weight of `task` in nanoseconds, with no saturation: the sum of the weights of its
+    /// operations as a number wide enough that the sum over a whole graph of unmeasured nodes does
+    /// not wrap. The priorities and the critical path are computed from it.
     #[must_use]
     pub(crate) fn task_weight_nanos(&self, task: &Task) -> u128 {
         task.operations

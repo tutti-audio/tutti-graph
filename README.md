@@ -135,7 +135,7 @@ Most programs need only the first.
 
 Audio buffers come from [tutti-buffers](https://github.com/tutti-audio/tutti-buffers) and units such as sample rates from [tutti-units](https://github.com/tutti-audio/tutti-units). There is no device, file, MIDI port or plugin code here.
 
-The exact rules of the graph are in [the reference](docs/reference/src/README.md). The crates are not on crates.io yet. They all need the standard library. All but `tutti-graph-node` also need native 64-bit atomics.
+The exact rules of the graph are in [the reference](docs/reference/src/README.md). The crates are not on crates.io yet. They need the standard library, and `tutti-graph` needs native 64-bit atomics.
 
 Rust 1.100 or later; that minimum is raised only in a minor release. To work on this repository, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

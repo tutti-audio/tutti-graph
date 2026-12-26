@@ -1,12 +1,13 @@
 //! Turns an audio graph into a plan of work: what to compute, in what order, and in which memory.
 //!
-//! An audio graph is nodes (which make or change sound) joined by wires. Before it can play, something
-//! has to decide which nodes can be computed at the same time and where each signal is kept. That is
-//! this crate's one job, done on an ordinary thread.
+//! An audio graph is nodes (which make or change sound) joined by wires. Before it can play,
+//! something has to decide which nodes can be computed at the same time and where each signal is
+//! kept. That is this crate's one job, done on an ordinary thread.
 //!
-//! Most programs use [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph),
-//! which calls this crate at every commit. Use it directly to make plans for a renderer of your own,
-//! or to look into them.
+//! Most programs use
+//! [`tutti-graph`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph), which
+//! calls this crate at every commit. Use it directly to make plans for a renderer of your own, or
+//! to look into them.
 //!
 //! # Quick start
 //!
@@ -37,21 +38,21 @@
 //!
 //! - **Get a plan that is safe to play.** [`compile`] makes one and checks it.
 //! - **Look at a plan before it is checked.** [`draft`].
-//! - **Start slow nodes early.** Give their measured times as [`Weights`].
+//! - **Favor the longest chain of work.** Give the measured times of nodes as [`Weights`].
 //!
 //! # What a plan depends on
 //!
-//! Equal inputs give equal plans. The [`Weights`] change only which tasks are started first, never
+//! Equal inputs give equal plans. The [`Weights`] change only the priorities of the tasks, never
 //! the tasks, their order of dependence or the memory.
 //!
-//! A plan counts audio in channels and events in slots, so it holds for blocks of any length. No limit
-//! on memory is checked beyond what an address can count: keeping a graph within bounds is up to the
-//! caller.
+//! A plan counts audio in channels and events in slots, so it holds for blocks of any length. No
+//! limit on memory is checked beyond what an address can count: keeping a graph within bounds is up
+//! to the caller.
 //!
 //! # Crate features
 //!
-//! None. The crate needs the standard library and native 64-bit atomics. It does no input or output,
-//! starts no thread and has no `unsafe` code.
+//! None. The crate needs the standard library and native 64-bit atomics. It does no input or
+//! output, starts no thread and has no `unsafe` code.
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -88,7 +89,7 @@ use tutti_graph_spec::{Draft, Lifetimes, Plan, Program, Signal, Topology, ValueS
 /// graph turns into. To play a graph, use [`compile`].
 ///
 /// `lifetimes` says since which commit each event wire is connected, and which removed wires still
-/// have events on the way. Those still delay and count. `weights` sets which tasks start first.
+/// have events on the way. Those still delay and count. `weights` sets the priority of each task.
 ///
 /// # Errors
 ///
