@@ -17,15 +17,13 @@ To build and play a graph, use [`tutti-graph`](https://github.com/tutti-audio/tu
 ```toml
 [dependencies]
 tutti-graph-spec = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
 
 A sine wave into a gain, and the gain into a stereo output:
 
 ```rust
-use tutti_buffers::ChannelMap;
-use tutti_graph_node::Declaration;
+use tutti_graph_spec::tutti_buffers::ChannelMap;
+use tutti_graph_spec::tutti_graph_node::Declaration;
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -19,24 +19,20 @@ To build and run a graph, start from [`tutti-graph`](https://github.com/tutti-au
 ```toml
 [dependencies]
 tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
 
 [dev-dependencies]
 tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph", features = ["testing"] }
 ```
 
-Each `rev` must be the one in tutti-graph's [`Cargo.toml`](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
-
 A node that multiplies its input by a number, and a check that it does. The check uses the `testing` feature:
 
 ```rust
-use tutti_buffers::{ChannelMap, Float};
+use tutti_graph_node::tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
-use tutti_units::Real;
+use tutti_graph_node::tutti_units::Real;
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
-use tutti_units::{Frame, Samples};
+use tutti_graph_node::tutti_units::{Frame, Samples};
 
 struct Gain(f64);
 

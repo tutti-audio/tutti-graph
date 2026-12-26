@@ -14,15 +14,17 @@
 //!
 //! ```
 //! use std::collections::BTreeMap;
-//! use tutti_buffers::{ChannelMap, MaxBlock};
-//! use tutti_graph_memory::Memory;
-//! use tutti_graph_node::{AudioOutput, Declaration, Io, Processor, RenderConfig, RenderMode};
+//! use tutti_graph_render::tutti_buffers::{ChannelMap, MaxBlock};
+//! use tutti_graph_render::tutti_graph_memory::Memory;
+//! use tutti_graph_render::tutti_graph_node::{
+//!     AudioOutput, Declaration, Io, Processor, RenderConfig, RenderMode,
+//! };
 //! use tutti_graph_plan::{Weights, compile};
-//! use tutti_graph_pool::ThreadPoolBuilder;
+//! use tutti_graph_render::tutti_graph_pool::ThreadPoolBuilder;
 //! use tutti_graph_render::{Instance, LineStorage, NodeState, Renderer};
-//! use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
-//! use tutti_rt_seqlock::Generation;
-//! use tutti_units::Samples;
+//! use tutti_graph_render::tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+//! use tutti_graph_render::tutti_rt_seqlock::Generation;
+//! use tutti_graph_render::tutti_units::Samples;
 //!
 //! /// Writes `1.0` to its one output.
 //! struct Ones(AudioOutput);
@@ -85,6 +87,12 @@
 //! - **Keep delayed sound across a change.** [`LineStorage`].
 //! - **See what happened.** [`Metrics`], [`NodeMetrics`] and the [`LogDrain`].
 //!
+//! # Re-exports
+//!
+//! The crates whose types appear here are re-exported, such as [`tutti_graph_node`] for
+//! `Processor` and [`tutti_graph_spec`] for `Plan`. The compiler, `tutti-graph-plan`, is not one
+//! of them: add it to make a plan.
+//!
 //! # Crate features
 //!
 //! None. The crate needs the standard library and native 64-bit atomics, and has no `unsafe` code.
@@ -124,6 +132,24 @@ pub use log::LogDrain;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use release::{Release, ReleaseQueue, ReleaseSource};
 pub use renderer::{Control, Metrics, Renderer};
+
+// The crates whose types and traits appear in the signatures above.
+/// The views of audio, and `Float`.
+pub use tutti_buffers;
+/// The `Memory` an [`Instance`] lives in.
+pub use tutti_graph_memory;
+/// What a node implements, such as `Processor`.
+pub use tutti_graph_node;
+/// The `ThreadPool` a [`Renderer`] shares its work with.
+pub use tutti_graph_pool;
+/// The `Plan` an [`Instance`] is made from, and the keys of the nodes.
+pub use tutti_graph_spec;
+/// The records a [`LogDrain`] hands you.
+pub use tutti_rt_log;
+/// The `Generation` of a commit.
+pub use tutti_rt_seqlock;
+/// The units, such as `Samples` and `Seconds`.
+pub use tutti_units;
 
 // An instance is built on the control side and sent to the audio thread, and the metrics and the
 // log are read on any thread.

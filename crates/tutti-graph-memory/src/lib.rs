@@ -89,6 +89,10 @@
 //! Whoever drops the last one frees it. So a real-time thread hands its buffers back instead of
 //! dropping the last one.
 //!
+//! # Re-exports
+//!
+//! [`bytemuck`] is re-exported for its `Zeroable`, which the items of a buffer implement.
+//!
 //! # Crate features
 //!
 //! The crate has no features. It needs `std` and a target with 64-bit atomics.
@@ -116,6 +120,10 @@ pub use arena::{
 pub use buffer::Buffer;
 pub use memory::Memory;
 pub use shared::{BorrowError, BorrowMutError, Ref, RefMut, Region, SharedBuffer};
+
+// The crates whose types and traits appear in the signatures above.
+/// Its `Zeroable` is a bound of the items a buffer holds.
+pub use bytemuck;
 
 // A memory is built on the control side and its ranges are used on the audio thread and its
 // workers.

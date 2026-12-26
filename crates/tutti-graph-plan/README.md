@@ -17,20 +17,15 @@ Turns an audio graph into a plan of work: what to compute, in what order, and in
 ```toml
 [dependencies]
 tutti-graph-plan = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-spec = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
 ```
-
-The `rev`s must be the ones in the [workspace manifest](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml), or Cargo builds two copies of those crates whose types do not match.
 
 A stereo source wired to an output, compiled:
 
 ```rust
-use tutti_buffers::{ChannelCount, ChannelMap};
-use tutti_graph_node::Declaration;
+use tutti_graph_plan::tutti_buffers::{ChannelCount, ChannelMap};
+use tutti_graph_plan::tutti_graph_node::Declaration;
 use tutti_graph_plan::{Weights, compile};
-use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+use tutti_graph_plan::tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A graph: a stereo source wired to an output.

@@ -14,10 +14,10 @@
 //! Describe a graph, then compile it:
 //!
 //! ```
-//! use tutti_buffers::{ChannelCount, ChannelMap};
-//! use tutti_graph_node::Declaration;
+//! use tutti_graph_plan::tutti_buffers::{ChannelCount, ChannelMap};
+//! use tutti_graph_plan::tutti_graph_node::Declaration;
 //! use tutti_graph_plan::{Weights, compile};
-//! use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+//! use tutti_graph_plan::tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
 //!
 //! // A graph: a stereo source wired to an output.
 //! let mut topology = Topology::new();
@@ -49,6 +49,11 @@
 //! limit on memory is checked beyond what an address can count: keeping a graph within bounds is up
 //! to the caller.
 //!
+//! # Re-exports
+//!
+//! The crates whose types appear here are re-exported: [`tutti_graph_spec`],
+//! [`tutti_graph_node`] and [`tutti_buffers`].
+//!
 //! # Crate features
 //!
 //! None. The crate needs the standard library and native 64-bit atomics. It does no input or
@@ -74,6 +79,14 @@ mod weights;
 
 pub use error::CompileError;
 pub use weights::Weights;
+
+// The crates whose types and traits appear in the signatures above.
+/// The channel counts and layouts.
+pub use tutti_buffers;
+/// The declarations of the nodes, and their rates.
+pub use tutti_graph_node;
+/// The topology a plan is made from, and the plan itself.
+pub use tutti_graph_spec;
 
 use chains::maximal_chains;
 use lower::lower;

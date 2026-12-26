@@ -338,6 +338,14 @@
 //! The graph's memory grows as it needs, as a `Vec` does. You can cap it with
 //! [`GraphBuilder::memory_limit`].
 //!
+//! # Re-exports
+//!
+//! The types you need to build and play a graph are at the root of this crate, and in its
+//! [`port`], [`topology`], [`log`] and [`pool`] modules. Where an item is there, use that path.
+//!
+//! The crates those types come from are also re-exported whole, such as [`tutti_units`] and
+//! [`tutti_buffers`]. Take from them what this crate does not name itself.
+//!
 //! # Crate features
 //!
 //! None. The crate needs the standard library and native 64-bit atomics.
@@ -377,6 +385,34 @@ pub use tutti_graph_spec::{EditError, NodeKey, Port, Signal, VerifyError, Wire};
 pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
 pub use tutti_units::{Frame, Latency, SampleRate, Samples, Seconds};
+
+// The crates whose types and traits appear in the signatures above.
+/// The values a node reads while its owner changes them: see [`PrepareContext::reader`].
+pub use arc_lend;
+/// The channel layouts and views of audio, such as [`ChannelMap`].
+pub use tutti_buffers;
+/// The events a node reads and writes, such as [`Timed`].
+pub use tutti_events;
+/// The graph's [`Memory`].
+pub use tutti_graph_memory;
+/// What a node implements, such as [`Node`].
+pub use tutti_graph_node;
+/// The compiler, which gives [`CompileError`].
+pub use tutti_graph_plan;
+/// The worker threads, and how to start them.
+pub use tutti_graph_pool;
+/// The [`Renderer`] and what it reports.
+pub use tutti_graph_render;
+/// The graph as data: keys, ports and wires.
+pub use tutti_graph_spec;
+/// The records a [`LogDrain`] hands you.
+pub use tutti_rt_log;
+/// The [`Generation`] of a commit.
+pub use tutti_rt_seqlock;
+/// The MIDI packet of an event, [`Ump`].
+pub use tutti_ump;
+/// The units, such as [`Samples`] and [`SampleRate`].
+pub use tutti_units;
 
 /// The two ends of a wire, and the lists of a node's ports.
 ///

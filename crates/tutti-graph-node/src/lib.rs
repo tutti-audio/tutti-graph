@@ -25,9 +25,9 @@
 //! `f64`:
 //!
 //! ```
-//! use tutti_buffers::{ChannelMap, Float};
+//! use tutti_graph_node::tutti_buffers::{ChannelMap, Float};
 //! use tutti_graph_node::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
-//! use tutti_units::Real;
+//! use tutti_graph_node::tutti_units::Real;
 //!
 //! struct Gain(f64);
 //!
@@ -64,7 +64,7 @@
 //! #
 //! # use tutti_graph_node::testing::NodeRig;
 //! # use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
-//! # use tutti_units::{Frame, Samples};
+//! # use tutti_graph_node::tutti_units::{Frame, Samples};
 //! # let mut rig = NodeRig::<f32>::prepare(&mut Gain(0.5), RenderConfig::default())?;
 //! # let [input] = rig.declaration().audio_inputs().indices()?;
 //! # let [output] = rig.declaration().audio_outputs().indices()?;
@@ -425,6 +425,11 @@
 //! - The *output frame* of a block is when its first input frame is heard at the graph's outputs
 //!   ([`Io::output_frame`]).
 //!
+//! # Re-exports
+//!
+//! The crates whose types a node names are re-exported, so this crate is the only one you add:
+//! [`tutti_buffers`], [`tutti_events`], [`tutti_ump`], [`tutti_units`] and [`arc_lend`].
+//!
 //! # Crate features
 //!
 //! - `testing` (off by default): the `testing` module, which runs one node without a graph. Do
@@ -462,6 +467,18 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+
+// The crates whose types and traits appear in the signatures above.
+/// The `Publisher` and `Reader` that [`PrepareContext::reader`] takes and returns.
+pub use arc_lend;
+/// The channel layouts and views of audio, such as `ChannelMap`.
+pub use tutti_buffers;
+/// The events a node reads and writes, such as `Timed`.
+pub use tutti_events;
+/// The MIDI packet of an event, `Ump`.
+pub use tutti_ump;
+/// The units, such as `Samples` and `SampleRate`.
+pub use tutti_units;
 
 // A declaration and a configuration cross to the thread that prepares a node, and a port's state
 // lives on the audio thread.

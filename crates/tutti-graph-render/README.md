@@ -18,31 +18,24 @@ The audio-thread half of an audio graph: it plays a graph that was prepared on a
 ```toml
 [dependencies]
 tutti-graph-render = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-memory = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
 tutti-graph-plan = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-pool = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-graph-spec = { git = "https://github.com/tutti-audio/tutti-graph" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "c7a169b9d93cc75959d4bd389025eefb3ce7f18a" }
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "3c1b1b05e59207b4966eac702d26c956ed9b8d39" }
-tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "ce1b7eaa24a8c130eb4c9379bbd4d802224ac524" }
 ```
-
-The `rev`s must be the ones in the [workspace manifest](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml), or Cargo builds two copies of those crates whose types do not match.
 
 One node, compiled, sent to the renderer and rendered in memory:
 
 ```rust
 use std::collections::BTreeMap;
-use tutti_buffers::{ChannelMap, MaxBlock};
-use tutti_graph_memory::Memory;
-use tutti_graph_node::{AudioOutput, Declaration, Io, Processor, RenderConfig, RenderMode};
+use tutti_graph_render::tutti_buffers::{ChannelMap, MaxBlock};
+use tutti_graph_render::tutti_graph_memory::Memory;
+use tutti_graph_render::tutti_graph_node::{
+    AudioOutput, Declaration, Io, Processor, RenderConfig, RenderMode,
+};
 use tutti_graph_plan::{Weights, compile};
-use tutti_graph_pool::ThreadPoolBuilder;
+use tutti_graph_render::tutti_graph_pool::ThreadPoolBuilder;
 use tutti_graph_render::{Instance, LineStorage, NodeState, Renderer};
-use tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
-use tutti_rt_seqlock::Generation;
-use tutti_units::Samples;
+use tutti_graph_render::tutti_graph_spec::{Lifetimes, NodeKey, Port, Topology, Wire};
+use tutti_graph_render::tutti_rt_seqlock::Generation;
+use tutti_graph_render::tutti_units::Samples;
 
 /// Writes `1.0` to its one output.
 struct Ones(AudioOutput);

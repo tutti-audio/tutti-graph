@@ -14,8 +14,8 @@
 //! [`Declaration`](tutti_graph_node::Declaration) that lists its ports:
 //!
 //! ```
-//! use tutti_buffers::ChannelMap;
-//! use tutti_graph_node::Declaration;
+//! use tutti_graph_spec::tutti_buffers::ChannelMap;
+//! use tutti_graph_spec::tutti_graph_node::Declaration;
 //! use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 //!
 //! let mut sine = Declaration::new();
@@ -66,6 +66,11 @@
 //!   A rejected draft is a [`VerifyError`].
 //! - For a compiler's tables: [`BitMatrix`] and [`DisjointSets`].
 //!
+//! # Re-exports
+//!
+//! The crates whose types appear here are re-exported: [`tutti_graph_node`], [`tutti_buffers`],
+//! [`tutti_units`] and [`tutti_rt_seqlock`].
+//!
 //! # Crate features
 //!
 //! The crate has no features. It needs `std` and a target with 64-bit atomics. It does no I/O,
@@ -108,6 +113,16 @@ pub use timing::{Site, Timing};
 pub use topology::{EditError, Topology};
 pub use verify::{AnyLineSource, AnyValueId, Reading, VerifyError};
 pub use wire::{NodeKey, Port, Wire};
+
+// The crates whose types and traits appear in the signatures above.
+/// The channel counts and layouts.
+pub use tutti_buffers;
+/// The declarations and ports of the nodes.
+pub use tutti_graph_node;
+/// The `Generation` of a commit.
+pub use tutti_rt_seqlock;
+/// The units, such as `Samples` and `Latency`.
+pub use tutti_units;
 
 // A topology and its plan are made on one thread and handed to others.
 const _: () = {

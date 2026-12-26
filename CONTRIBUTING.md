@@ -73,9 +73,7 @@ is in its rustdoc.
 
 Every dependency is declared once, in the root `[workspace.dependencies]`. The crates of
 `tutti-units`, `tutti-buffers` and `tutti-rt` are git dependencies pinned by full revision until
-they are on crates.io. Each upstream repository is pinned at exactly one revision. The
-`[dependencies]` blocks of the crates' READMEs name some of those revisions: move them together
-with the manifest, since `ci/check-revisions.sh` reads only `Cargo.lock`.
+they are on crates.io. Each upstream repository is pinned at exactly one revision.
 
 ## Releasing
 
