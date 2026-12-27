@@ -165,6 +165,27 @@ impl WorkError {
         }
     }
 
+    /// Creates the error from one that is shared, such as with a handle that shows it too.
+    /// [`get_ref`](Self::get_ref) then returns the shared error itself, where
+    /// [`new`](Self::new) would return the `Arc` around it.
+    ///
+    /// ```
+    /// use std::io;
+    /// use std::sync::Arc;
+    /// use tutti_graph_node::WorkError;
+    ///
+    /// let fault = Arc::new(io::Error::other("the disk is gone"));
+    /// let error = WorkError::from_shared(fault);
+    /// assert!(error.get_ref().is::<io::Error>());
+    /// ```
+    #[must_use]
+    pub fn from_shared(error: Arc<dyn Error + Send + Sync>) -> Self {
+        Self {
+            name: None,
+            source: error,
+        }
+    }
+
     /// Says which file or sound failed.
     #[must_use]
     pub fn with_name(mut self, name: impl Into<Arc<str>>) -> Self {
