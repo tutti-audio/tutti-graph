@@ -18,7 +18,7 @@ use tutti_graph_node::{Applied, BackgroundWork, Readiness};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
-use tutti_rt_notify::Notifier;
+use tutti_rt_notify::{Listener, Notifier};
 use tutti_rt_panic::{Fuse, Fused};
 use tutti_rt_seqlock::Generation;
 
@@ -121,6 +121,8 @@ pub struct Graph<F: Float> {
 struct Extras {
     /// The work of a node that no commit has sent yet. The lock is for `Sync` alone.
     unsent: Option<Mutex<Box<dyn BackgroundWork>>>,
+    /// The notifier of that work, if `prepare` asked for it.
+    notifier: Option<(Notifier, Listener)>,
     /// What the queue knows the work by.
     work: Option<u64>,
     readiness: Option<Box<dyn Readiness>>,
@@ -230,7 +232,7 @@ impl<F: Float> Graph<F> {
         }
         let config = *self.link.config();
         let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let mut cx = PrepareContext::new(&config, cells);
+        let mut cx = PrepareContext::new(&config, cells).with_notifiers(self.work.notifiers());
         let (declaration, processor) = match Fuse::new().run(|| node.prepare(&mut cx)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
@@ -238,6 +240,7 @@ impl<F: Float> Graph<F> {
                 return Err(AddError::Prepare(PrepareError::Panicked, node));
             }
         };
+        let notifier = cx.take_listener();
         if let Err(error) = declaration.check() {
             return Err(AddError::Prepare(error.into(), node));
         }
@@ -249,6 +252,9 @@ impl<F: Float> Graph<F> {
         // if it needs it.
         let extras = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
             Fused::Ran((readiness, work)) => Extras {
+                // A node without work has nobody to notify: the listener is dropped, which
+                // closes the notifier.
+                notifier: notifier.filter(|_| work.is_some()),
                 unsent: work.map(Mutex::new),
                 work: None,
                 readiness,
@@ -611,7 +617,7 @@ impl<F: Float> Graph<F> {
         for (&key, extras) in &mut self.extras {
             if let Some(work) = extras.unsent.take() {
                 let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
-                extras.work = self.work.add(key, work);
+                extras.work = self.work.add(key, work, extras.notifier.take());
             }
         }
         for (_, sent) in &mut self.leaving {

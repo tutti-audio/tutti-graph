@@ -295,7 +295,7 @@ fn run_ends_when_the_graph_is_dropped_or_the_queue_closed() {
         assert_eq!(probe.drop_count(), 1);
         // Work added from now on is dropped at once.
         let late = Probe::pending();
-        queue.add(Box::new(Work(Arc::clone(&late))));
+        let _ = queue.add(Box::new(Work(Arc::clone(&late))));
         assert_eq!(late.drop_count(), 1);
         drop(graph);
     }
@@ -305,7 +305,7 @@ fn run_ends_when_the_graph_is_dropped_or_the_queue_closed() {
 fn the_last_clone_takes_the_work_with_it() {
     let (graph, _renderer, queue) = graph();
     let probe = Probe::pending();
-    queue.add(Box::new(Work(Arc::clone(&probe))));
+    let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
     let clone = queue.clone();
     drop(queue);
     assert_eq!(probe.drop_count(), 0);
@@ -318,7 +318,7 @@ fn the_last_clone_takes_the_work_with_it() {
 fn work_that_is_done_is_dropped() {
     let (_graph, _renderer, queue) = graph();
     let probe = Probe::pending();
-    queue.add(Box::new(Work(Arc::clone(&probe))));
+    let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
     drain(&queue);
     probe.done.store(true, Ordering::SeqCst);
     probe.notify();
@@ -360,7 +360,7 @@ fn a_notification_asks_its_own_work_and_no_other() {
     let (_graph, _renderer, queue) = graph();
     let probes: Vec<_> = (0..50).map(|_| Probe::pending()).collect();
     for probe in &probes {
-        queue.add(Box::new(Work(Arc::clone(probe))));
+        let _ = queue.add(Box::new(Work(Arc::clone(probe))));
     }
     drain(&queue);
     thread::sleep(Duration::from_millis(15));
@@ -385,7 +385,7 @@ fn the_step_that_runs_out_first_is_taken_first() {
         .map(|millis| {
             let probe = Probe::pending();
             probe.runs_out.store(millis, Ordering::SeqCst);
-            queue.add(Box::new(Work(Arc::clone(&probe))));
+            let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
             probe
         })
         .into();
@@ -398,7 +398,7 @@ fn the_step_that_runs_out_first_is_taken_first() {
 fn a_notification_right_after_a_step_waits_ten_milliseconds() {
     let (_graph, _renderer, queue) = graph();
     let probe = Probe::pending();
-    queue.add(Box::new(Work(Arc::clone(&probe))));
+    let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
     let (threads, _errors) = serve(&queue, 1);
     wait_until("a step", || probe.step_count() == 1);
     for round in 2..6 {
@@ -431,8 +431,8 @@ fn a_long_step_on_one_thread_leaves_the_others_their_notifications() {
     for count in [2, 3] {
         let (_graph, _renderer, queue) = graph();
         let (slow, quick) = (Probe::pending(), Probe::pending());
-        queue.add(Box::new(Work(Arc::clone(&slow))));
-        queue.add(Box::new(Work(Arc::clone(&quick))));
+        let _ = queue.add(Box::new(Work(Arc::clone(&slow))));
+        let _ = queue.add(Box::new(Work(Arc::clone(&quick))));
         let (threads, _errors) = serve(&queue, count);
         wait_until("both", || slow.step_count() + quick.step_count() == 2);
         for round in 0..4 {
@@ -461,7 +461,7 @@ fn run_for_stops_at_its_budget_and_says_how_long_nothing_is_due() {
     let probes: Vec<_> = (0..5).map(|_| Probe::pending()).collect();
     for probe in &probes {
         probe.delay.store(5, Ordering::SeqCst);
-        queue.add(Box::new(Work(Arc::clone(probe))));
+        let _ = queue.add(Box::new(Work(Arc::clone(probe))));
     }
     let idle = queue.run_for(Duration::from_millis(1), |_, _| {});
     assert_eq!(idle, Duration::ZERO);
@@ -516,7 +516,7 @@ fn a_drop_and_a_report_that_call_back_do_not_deadlock() {
         let call_back = |queue: WorkQueue| {
             let calls = Arc::clone(&calls);
             let on_drop: Box<dyn FnOnce() + Send> = Box::new(move || {
-                queue.add(Box::new(Work(Arc::default())));
+                let _ = queue.add(Box::new(Work(Arc::default())));
                 queue.run_for(Duration::from_millis(1), |_, _| {});
                 drop(queue.clone());
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -551,4 +551,137 @@ fn a_drop_and_a_report_that_call_back_do_not_deadlock() {
     });
     wait_until("no deadlock", || done.is_finished());
     done.join().unwrap();
+}
+
+/// A work with a time of its own, which each notification moves on: it is done `QUIET` after the
+/// last one.
+struct Debounce {
+    changed: Arc<Mutex<Instant>>,
+    done: Arc<Mutex<Vec<Instant>>>,
+    is_pending: bool,
+    early: Arc<AtomicUsize>,
+}
+
+const QUIET: Duration = Duration::from_millis(200);
+
+impl BackgroundWork for Debounce {
+    fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
+        let at = *self.changed.lock().unwrap() + QUIET;
+        Due::After {
+            wait: at.saturating_duration_since(Instant::now()),
+            runs_out: None,
+        }
+    }
+
+    fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
+        let changed = *self.changed.lock().unwrap();
+        if self.is_pending && changed.elapsed() >= QUIET {
+            self.is_pending = false;
+            self.done.lock().unwrap().push(Instant::now());
+        } else if changed.elapsed() < QUIET / 2 {
+            self.early.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+/// An answer cannot push the wait back, but the step that comes too early does nothing and the
+/// answers after it count anew.
+#[test]
+fn a_work_that_moves_its_time_on_is_stepped_again_at_the_later_one() {
+    let (graph, _renderer, queue) = graph();
+    let (threads, _errors) = serve(&queue, 1);
+    let changed = Arc::new(Mutex::new(Instant::now()));
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let early = Arc::new(AtomicUsize::new(0));
+    let notifier = queue.add(Box::new(Debounce {
+        early: Arc::clone(&early),
+        changed: Arc::clone(&changed),
+        done: Arc::clone(&done),
+        is_pending: true,
+    }));
+    for _ in 0..10 {
+        thread::sleep(QUIET / 4);
+        *changed.lock().unwrap() = Instant::now();
+        notifier.notify();
+    }
+    let last = *changed.lock().unwrap();
+    wait_until("the step", || !done.lock().unwrap().is_empty());
+    assert!(done.lock().unwrap()[0] >= last + QUIET);
+    // The later answers did not push the first time back.
+    assert!(early.load(Ordering::SeqCst) > 0);
+    drop(graph);
+    threads
+        .into_iter()
+        .for_each(|thread| thread.join().unwrap());
+}
+
+/// A node that takes the notifier in `prepare`, and notifies it in its first block.
+struct Early {
+    probe: Arc<Probe>,
+}
+
+struct EarlyProcessor {
+    probe: Arc<Probe>,
+    wake: Notifier,
+    out: AudioOutput,
+}
+
+impl Node<f32> for Early {
+    fn prepare(
+        &mut self,
+        cx: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let out = declaration.audio_output(ChannelMap::MONO);
+        let processor = EarlyProcessor {
+            probe: Arc::clone(&self.probe),
+            wake: cx.notifier(),
+            out,
+        };
+        Ok((declaration, Box::new(processor)))
+    }
+
+    fn take_work(&mut self) -> Option<Box<dyn BackgroundWork>> {
+        Some(Box::new(Work(Arc::clone(&self.probe))))
+    }
+}
+
+impl Processor<f32> for EarlyProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        io.audio_output(self.out).plane_mut(0).fill(0.0);
+        // Where the work was asked and had nothing to do, this is what brings a step.
+        self.probe.pending.store(true, Ordering::SeqCst);
+        self.wake.notify();
+    }
+}
+
+#[test]
+fn the_notifier_from_prepare_asks_the_work_of_its_node() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (threads, _errors) = serve(&queue, 1);
+    let probe = Arc::new(Probe::default());
+    let other = Arc::new(Probe::default());
+    graph
+        .add(
+            NodeKey::new(1),
+            Early {
+                probe: Arc::clone(&probe),
+            },
+        )
+        .unwrap();
+    let _ = queue.add(Box::new(Work(Arc::clone(&other))));
+    graph.commit().unwrap();
+    wait_until("both asked", || {
+        probe.ask_count() > 0 && other.ask_count() > 0
+    });
+    let asked = other.ask_count();
+    assert_eq!(probe.step_count(), 0);
+    render(&mut renderer);
+    wait_until("the step", || probe.step_count() == 1);
+    assert_eq!(other.ask_count(), asked);
+    drop(graph);
+    threads
+        .into_iter()
+        .for_each(|thread| thread.join().unwrap());
 }

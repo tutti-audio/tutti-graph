@@ -6,9 +6,9 @@
 //!
 //! Run it with `cargo run -p tutti-graph --example background_work`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -40,8 +40,8 @@ struct PlayerProcessor {
     spent: SyncSender<Piece>,
     piece: Option<Piece>,
     at: usize,
-    /// The notifier of the work, which the work puts here.
-    wake: Arc<OnceLock<Notifier>>,
+    /// Asks the queue for the work.
+    wake: Notifier,
 }
 
 /// The work: it reads the next piece while there is room.
@@ -49,7 +49,6 @@ struct Reader {
     ready: Arc<AtomicUsize>,
     pieces: SyncSender<Piece>,
     spent: Receiver<Piece>,
-    wake: Arc<OnceLock<Notifier>>,
     next: usize,
 }
 
@@ -66,7 +65,7 @@ impl Player {
 impl Node<f32> for Player {
     fn prepare(
         &mut self,
-        _: &mut PrepareContext<'_>,
+        cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
@@ -75,12 +74,10 @@ impl Node<f32> for Player {
             .take()
             .ok_or_else(|| PrepareError::Failed("a player is added once".into()))?;
         let (spent, returned) = mpsc::sync_channel(AHEAD + 1);
-        let wake = Arc::<OnceLock<Notifier>>::default();
         self.reader = Some(Reader {
             ready: Arc::clone(&self.ready),
             pieces: sender,
             spent: returned,
-            wake: Arc::clone(&wake),
             next: 0,
         });
         let processor = PlayerProcessor {
@@ -90,7 +87,7 @@ impl Node<f32> for Player {
             spent,
             piece: None,
             at: 0,
-            wake,
+            wake: cx.notifier(),
         };
         Ok((declaration, Box::new(processor)))
     }
@@ -132,17 +129,14 @@ impl Processor<f32> for PlayerProcessor {
             {
                 // There is room for every piece there is, so this frees nothing.
                 let _ = self.spent.try_send(piece);
-                if let Some(notifier) = self.wake.get() {
-                    notifier.notify();
-                }
+                self.wake.notify();
             }
         }
     }
 }
 
 impl BackgroundWork for Reader {
-    fn due(&mut self, cx: &mut WorkContext<'_>) -> Due {
-        self.wake.get_or_init(|| cx.notifier().clone());
+    fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
         let ready = self.ready.load(Ordering::Acquire);
         if ready < AHEAD {
             // How long the pieces read last, at 48 kHz.

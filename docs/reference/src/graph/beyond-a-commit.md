@@ -12,7 +12,7 @@ outlive an edit that replaces it.
 
 <a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph. The
 app serves it: `run(report)` on each of its threads, or `run_for(budget, report)` from a loop. The library starts no
-thread.
+thread. `WorkQueue::add(work)` takes work of no node and returns its notifier.
 
 <a id="r153"></a>**R153. When work runs.** The queue shall get the work of a node at the commit that sends the node,
 and shall drop it once a commit without the node is running, outside any call of the graph. Dropping the graph,
@@ -26,11 +26,18 @@ and shall drop it once a commit without the node is running, outside any call of
 <a id="r154"></a>**R154. A notifier for each work.** `WorkContext::notifier` shall be of that work alone: a
 notification has the queue ask that work and no other. A notification made within 10 ms after the work's last step
 waits until then; one made later, or a first one, is acted on at once. Of the steps due at once, the one that runs out
-first is taken first.
+first is taken first. `PrepareContext::notifier` shall be the same notifier, so that a node's processor has it from
+its first block.
 
-*Test* (`tutti-graph`): `a_notification_asks_its_own_work_and_no_other`;
+*Test* (`tutti-graph`): `the_notifier_from_prepare_asks_the_work_of_its_node`;
+`a_notification_asks_its_own_work_and_no_other`;
 `a_notification_right_after_a_step_waits_ten_milliseconds`; `the_step_that_runs_out_first_is_taken_first`;
 `a_node_that_notifies_in_every_block_is_stepped`.
+
+The `wait` of `After` counts from the first answer since the last step. A later answer may bring the step forward
+and never pushes it back.
+
+*Test* (`tutti-graph`): `a_work_that_moves_its_time_on_is_stepped_again_at_the_later_one`.
 
 <a id="r155"></a>**R155. Threads that wait.** While one thread does a step, a notification shall be seen by another
 that waits. `run_for` shall not wait, and shall take no further step once its budget has passed.
@@ -60,7 +67,7 @@ that replaces another of them keeps what its wires hold, the old one gets no fin
 removes is released ([R152](edits.md#r152)). Under another key the old one is removed as any other.
 
 *Test* (`tutti-graph`): `a_node_carried_on_gets_no_final_call`; `a_wire_removed_from_a_carried_on_node_is_released`;
-`removing_the_newer_of_two_tells_the_older_one_again`.
+`a_wire_removed_as_its_source_is_carried_on_is_released_once`; `removing_the_newer_of_two_tells_the_older_one_again`.
 
 <a id="r158"></a>**R158. Adoption.** A node that declared `set_adoption_call` gets `Processor::adopted(generation)` once
 for each plan that has it, before any node of the plan is processed.

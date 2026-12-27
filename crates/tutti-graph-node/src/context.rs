@@ -2,11 +2,12 @@
 
 use crate::node::RenderConfig;
 use arc_lend::{Collector, Publisher, Reader};
+use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
 
 /// What [`Node::prepare`](crate::Node::prepare) is given: the settings to build for.
 ///
 /// It also hands out [readers](Self::reader), a node's view of data that the program can replace
-/// while the graph plays.
+/// while the graph plays, and the [notifier](Self::notifier) of the node's background work.
 ///
 /// A graph makes one for each `prepare` it calls. Code that calls `prepare` itself makes one with
 /// [`new`](Self::new), over a [`Collector`] that frees old data.
@@ -24,6 +25,9 @@ use arc_lend::{Collector, Publisher, Reader};
 pub struct PrepareContext<'a> {
     config: &'a RenderConfig,
     collector: &'a mut Collector,
+    notifiers: Option<&'a NotifiersHandle>,
+    /// Made when first asked for.
+    notifier: Option<(Notifier, Listener)>,
 }
 
 impl<'a> PrepareContext<'a> {
@@ -31,7 +35,89 @@ impl<'a> PrepareContext<'a> {
     ///
     /// A graph does this for you. See [`PrepareContext`] for an example.
     pub fn new(config: &'a RenderConfig, collector: &'a mut Collector) -> Self {
-        Self { config, collector }
+        Self {
+            config,
+            collector,
+            notifiers: None,
+            notifier: None,
+        }
+    }
+
+    /// Makes [`notifier`](Self::notifier) create its notifiers in `notifiers`.
+    ///
+    /// A graph does this for you. See [`take_listener`](Self::take_listener) for an example.
+    #[must_use]
+    pub fn with_notifiers(mut self, notifiers: &'a NotifiersHandle) -> Self {
+        self.notifiers = Some(notifiers);
+        self
+    }
+
+    /// Returns the notifier of the node's [background work](crate::Node::take_work). A
+    /// notification makes the queue ask that work again.
+    ///
+    /// Give it to whatever changes what the work must do: the processor you are about to return,
+    /// or a place where the node's handle finds it. It is the one the work gets as
+    /// [`WorkContext::notifier`](crate::WorkContext::notifier). Notifying neither locks nor
+    /// allocates, so the audio thread may do it.
+    ///
+    /// Each call returns the same notifier. It is made at the first call, so a node that does not
+    /// ask costs nothing. Each `prepare` gets its own: a node that is prepared again must hand out
+    /// the new one.
+    ///
+    /// Notifying does nothing if the node hands over no work, and for a context that was not made
+    /// [with notifiers](Self::with_notifiers).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector);
+    /// let notifier = cx.notifier();
+    /// // No queue is there to be told.
+    /// assert!(notifier.is_closed());
+    /// notifier.notify();
+    /// ```
+    pub fn notifier(&mut self) -> Notifier {
+        if let Some((notifier, _)) = &self.notifier {
+            return notifier.clone();
+        }
+        let (notifier, listener) = match self.notifiers {
+            Some(notifiers) => notifiers.notifier(),
+            // Of a set that is dropped at once.
+            None => Notifiers::new().0.notifier(),
+        };
+        self.notifier = Some((notifier.clone(), listener));
+        notifier
+    }
+
+    /// Returns the notifier and its listener, if [`notifier`](Self::notifier) was called.
+    ///
+    /// This is for whoever serves the work, such as a graph, or a test that looks at what a node
+    /// notifies.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::tutti_rt_notify::Notifiers;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (notifiers, _tick) = Notifiers::new();
+    /// let handle = notifiers.handle();
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector).with_notifiers(&handle);
+    /// assert!(cx.take_listener().is_none());
+    /// let notifier = cx.notifier();
+    /// let (_, listener) = cx.take_listener().expect("it was asked for");
+    /// assert!(!notifier.is_closed());
+    /// drop(listener);
+    /// assert!(notifier.is_closed());
+    /// ```
+    pub fn take_listener(&mut self) -> Option<(Notifier, Listener)> {
+        self.notifier.take()
     }
 
     /// Returns the sample rate, the largest block and the render mode to build for.

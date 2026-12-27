@@ -369,3 +369,29 @@ fn removing_the_newer_of_two_tells_the_older_one_again() {
     // It was under its own key, so it was not carried on.
     assert!(seen.contains(&(2, What::Ended)), "{seen:?}");
 }
+
+/// The edit that replaces the node also removes a wire from it: the sink of that wire gets the
+/// `release` of the new one.
+#[test]
+fn a_wire_removed_as_its_source_is_carried_on_is_released_once() {
+    let plugin = Continuity::new();
+    let mut rig = Rig::new();
+    rig.graph.add(HELD, rig.holder(1, Some(plugin))).unwrap();
+    rig.connect(HELD);
+    rig.graph.commit().unwrap();
+    rig.render(12);
+    rig.graph.remove(HELD).unwrap();
+    rig.graph.add(HELD, rig.holder(2, Some(plugin))).unwrap();
+    rig.connect(HELD);
+    let source = rig.graph.topology().declaration(HELD).unwrap();
+    let sink = rig.graph.topology().declaration(LISTENER).unwrap();
+    let wire = Wire::event(
+        Port::new(HELD, source.event_outputs().nth(0).unwrap()),
+        Port::new(LISTENER, sink.event_inputs().nth(0).unwrap()),
+    );
+    rig.graph.disconnect(wire).unwrap();
+    rig.graph.commit().unwrap();
+    rig.render(12);
+    assert_eq!(rig.heard(), [(100, NOTE_ON), (292, RELEASED)]);
+    assert!(!rig.seen.take().iter().any(|(_, what)| *what == What::Ended));
+}

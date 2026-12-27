@@ -70,6 +70,11 @@ pub enum Due {
         runs_out: Seconds,
     },
     /// When the notifier is used, or after `wait` at the latest.
+    ///
+    /// An answer can bring that time forward, but not push it back: the earliest one since the
+    /// last step holds, so that a work that is asked often still gets its step. A work whose time
+    /// has moved on keeps it itself: the step that comes too early does nothing, and the answers
+    /// after it count anew.
     After {
         /// The longest wait, counted from the first answer since the last step.
         wait: Duration,
@@ -120,8 +125,8 @@ impl<'a> WorkContext<'a> {
     /// Returns the notifier of this work. A notification makes the queue ask this work again.
     ///
     /// Clone it and give it to whatever changes what the work must do: the node's processor, its
-    /// handle, or something many nodes follow. A processor, which is made before the work is first
-    /// asked, can read it from a [`OnceLock`](std::sync::OnceLock) that the work fills.
+    /// handle, or something many nodes follow. A node has it before the work is first asked, from
+    /// [`PrepareContext::notifier`](crate::PrepareContext::notifier).
     ///
     /// Notifying neither locks nor allocates, so the audio thread may do it. The work is asked
     /// soon after, on a thread that serves the queue.

@@ -27,7 +27,7 @@ use tutti_graph_node::{BackgroundWork, Due, WorkContext, WorkError};
 use tutti_graph_render::Metrics;
 use tutti_graph_spec::NodeKey;
 use tutti_rt_lock::{Condvar, Mutex};
-use tutti_rt_notify::{Listener, Notifier, Notifiers, Tick};
+use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle, Tick};
 use tutti_rt_panic::{Payload, catch};
 use tutti_units::{Frame, Seconds};
 use web_time::Instant;
@@ -85,7 +85,7 @@ const MIN_GAP: Duration = Duration::from_millis(10);
 ///     })
 ///     .collect();
 ///
-/// parts.work.add(Box::new(Once(false)));
+/// let _ = parts.work.add(Box::new(Once(false)));
 /// assert_eq!(heard.recv()?, "it is only said");
 ///
 /// drop(parts.graph); // `run` returns
@@ -108,6 +108,8 @@ struct Queue {
     changed: Condvar,
     /// Ends the wait of the thread that runs the tick.
     control: Notifier,
+    /// Makes the notifiers of the works.
+    handle: NotifiersHandle,
     marked: Arc<Marked>,
     frames: Metrics,
     handles: AtomicUsize,
@@ -503,14 +505,18 @@ impl Queue {
         self.works.lock().ticker = Some(ticker);
     }
 
-    fn add(&self, key: Option<NodeKey>, work: Box<dyn BackgroundWork>) -> Option<u64> {
+    fn add(
+        &self,
+        key: Option<NodeKey>,
+        work: Box<dyn BackgroundWork>,
+        (notifier, listener): (Notifier, Listener),
+    ) -> Option<u64> {
         let mut works = self.works.lock();
-        let Some(notifiers) = &works.notifiers else {
+        if works.notifiers.is_none() {
             drop(works);
             discard(work);
             return None;
-        };
-        let (notifier, listener) = notifiers.notifier();
+        }
         works.next_id += 1;
         let id = works.next_id;
         let marked = Arc::clone(&self.marked);
@@ -560,6 +566,7 @@ impl WorkSender {
     pub(crate) fn pair(frames: Metrics) -> (Self, WorkQueue) {
         let (notifiers, tick) = Notifiers::new();
         let (control, listener) = notifiers.notifier();
+        let handle = notifiers.handle();
         let queue = Arc::new(Queue {
             works: Mutex::new(Works {
                 by_id: BTreeMap::new(),
@@ -574,6 +581,7 @@ impl WorkSender {
             }),
             changed: Condvar::new(),
             control,
+            handle,
             marked: Arc::new(Marked {
                 ids: Mutex::new(Vec::new()),
             }),
@@ -586,10 +594,22 @@ impl WorkSender {
         (Self { queue }, handle)
     }
 
-    /// Adds the work of the node `key`, and returns what [`remove`](Self::remove) takes, or
+    /// Makes the notifiers of the works.
+    pub(crate) fn notifiers(&self) -> &NotifiersHandle {
+        &self.queue.handle
+    }
+
+    /// Adds the work of the node `key`, with the notifier its `prepare` asked for if it did, and
+    /// returns what [`remove`](Self::remove) takes, or
     /// `None` if the queue is closed.
-    pub(crate) fn add(&self, key: NodeKey, work: Box<dyn BackgroundWork>) -> Option<u64> {
-        self.queue.add(Some(key), work)
+    pub(crate) fn add(
+        &self,
+        key: NodeKey,
+        work: Box<dyn BackgroundWork>,
+        notifier: Option<(Notifier, Listener)>,
+    ) -> Option<u64> {
+        let notifier = notifier.unwrap_or_else(|| self.queue.handle.notifier());
+        self.queue.add(Some(key), work, notifier)
     }
 
     /// Has the work `id` dropped by a thread that serves: its drop is code of the app, which must
@@ -613,9 +633,17 @@ impl WorkQueue {
     /// Adds work that belongs to no node, such as loading an instrument. It is dropped once it
     /// says [`Due::Done`].
     ///
-    /// A closed queue drops it at once. See [`WorkQueue`] for an example.
-    pub fn add(&self, work: Box<dyn BackgroundWork>) {
-        self.queue.add(None, work);
+    /// Returns the notifier of the work, the one it gets as [`WorkContext::notifier`]: give it to
+    /// whatever changes what the work must do. A closed queue drops the work at once, and returns
+    /// a notifier that is [closed](Notifier::is_closed).
+    ///
+    /// See [`WorkQueue`] for an example.
+    ///
+    /// [`WorkContext::notifier`]: crate::WorkContext::notifier
+    pub fn add(&self, work: Box<dyn BackgroundWork>) -> Notifier {
+        let (notifier, listener) = self.queue.handle.notifier();
+        self.queue.add(None, work, (notifier.clone(), listener));
+        notifier
     }
 
     /// Serves the queue on this thread, and returns when the queue is closed: by
