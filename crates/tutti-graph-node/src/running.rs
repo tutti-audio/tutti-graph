@@ -125,10 +125,12 @@ impl RunningReader {
     pub fn get(&self) -> Running {
         // A pair is written once a change, so a read that a write spoiled is soon made again.
         let [generation, since] = loop {
-            match self.cell.read_once() {
-                Attempt::Unwritten => break [0, 0],
-                Attempt::Stable(_, pair) => break pair,
-                Attempt::Torn => core::hint::spin_loop(),
+            if let Some(pair) = self.cell.read() {
+                break pair;
+            }
+            // `read` also gives up when the writer was put off the processor in a write.
+            if let Attempt::Unwritten = self.cell.read_once() {
+                break [0, 0];
             }
         };
         Running {
