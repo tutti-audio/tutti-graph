@@ -11,29 +11,29 @@ use tutti_graph_spec::NodeKey;
 
 /// The nodes of the graph, by key.
 pub(crate) struct Nodes<F: Float> {
-    entries: BTreeMap<NodeKey, Entry<F>>,
+    entries: BTreeMap<NodeKey, NodeEntry<F>>,
     /// How many nodes were added.
-    adds: u64,
+    add_count: u64,
     /// The number each continuity got, which every node of it has.
-    continuities: BTreeMap<Continuity, u64>,
+    continuity_add_numbers: BTreeMap<Continuity, u64>,
 }
 
 /// A node of the graph: its state, which every instance that runs it shares, its metrics and the
 /// number of its add.
-struct Entry<F: Float> {
+struct NodeEntry<F: Float> {
     handle: NodeHandle<F>,
     metrics: NodeMetrics,
     /// A node removed and added again under its key is another node, of another number, unless
     /// both are of one continuity.
-    add: u64,
+    add_number: u64,
 }
 
 impl<F: Float> Nodes<F> {
     pub(crate) const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
-            adds: 0,
-            continuities: BTreeMap::new(),
+            add_count: 0,
+            continuity_add_numbers: BTreeMap::new(),
         }
     }
 
@@ -45,18 +45,21 @@ impl<F: Float> Nodes<F> {
         processor: Box<dyn Processor<F>>,
         declaration: &Declaration,
     ) {
-        self.adds += 1;
-        let add = match declaration.continuity() {
-            Some(continuity) => *self.continuities.entry(continuity).or_insert(self.adds),
-            None => self.adds,
+        self.add_count += 1;
+        let add_number = match declaration.continuity() {
+            Some(continuity) => *self
+                .continuity_add_numbers
+                .entry(continuity)
+                .or_insert(self.add_count),
+            None => self.add_count,
         };
         let (state, metrics) = NodeState::new(processor, declaration);
         self.entries.insert(
             key,
-            Entry {
+            NodeEntry {
                 handle: state.into_handle(),
                 metrics,
-                add,
+                add_number,
             },
         );
     }
@@ -67,8 +70,8 @@ impl<F: Float> Nodes<F> {
     }
 
     /// The number of the add of the node `key`.
-    pub(crate) fn add_of(&self, key: NodeKey) -> Option<u64> {
-        self.entries.get(&key).map(|entry| entry.add)
+    pub(crate) fn add_number_of(&self, key: NodeKey) -> Option<u64> {
+        self.entries.get(&key).map(|entry| entry.add_number)
     }
 
     /// The metrics of the node `key`.

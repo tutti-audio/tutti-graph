@@ -12,8 +12,8 @@
 //!
 //! # Lock order
 //!
-//! `works` is the queue's lock. `marked` and `listeners` are leaves: a waker takes the first and
-//! nothing else, and only notifications are made under the second.
+//! `work_table` is the queue's lock. `notified_works` and `change_notifiers` are leaves: a waker
+//! takes the first and nothing else, and only notifications are made under the second.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -36,13 +36,13 @@ use tutti_units::{Frame, Seconds};
 use web_time::Instant;
 
 /// A wait that is as good as for ever.
-const FOREVER: Duration = Duration::from_secs(3600);
+const LONGEST_WAIT: Duration = Duration::from_secs(3600);
 /// A notification asks a work no sooner than this after its last step ended, and a step that
 /// failed is followed by nothing for this long.
-const MIN_GAP: Duration = Duration::from_millis(10);
+const MIN_PAUSE_AFTER_STEP: Duration = Duration::from_millis(10);
 /// A step that is due because its time has passed ranks no further off than this after that time,
 /// so that works that are always urgent cannot keep it waiting for ever.
-const AGING: Duration = Duration::from_millis(100);
+const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 
 /// The background work of the nodes of a graph, and whatever else you [add](Self::add).
 ///
@@ -70,9 +70,9 @@ const AGING: Duration = Duration::from_millis(100);
 /// use tutti_graph::{BackgroundWork, Due, Graph, Seconds, WorkContext, WorkError};
 ///
 /// /// Says one thing and is done.
-/// struct Once(bool);
+/// struct ReportOnce(bool);
 ///
-/// impl BackgroundWork for Once {
+/// impl BackgroundWork for ReportOnce {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
 ///         if self.0 { Due::Done } else { Due::Now { runs_out: Seconds::ZERO } }
 ///     }
@@ -84,16 +84,16 @@ const AGING: Duration = Duration::from_millis(100);
 /// }
 ///
 /// let parts = Graph::<f32>::builder().workers(0).build()?;
-/// let (said, heard) = std::sync::mpsc::channel();
+/// let (error_sender, errors) = std::sync::mpsc::channel();
 /// let threads: Vec<_> = (0..2)
 ///     .map(|_| {
-///         let (queue, said) = (parts.work.clone(), said.clone());
-///         thread::spawn(move || queue.run(|_, error| drop(said.send(error.to_string()))))
+///         let (queue, error_sender) = (parts.work.clone(), error_sender.clone());
+///         thread::spawn(move || queue.run(|_, error| drop(error_sender.send(error.to_string()))))
 ///     })
 ///     .collect();
 ///
-/// let _ = parts.work.add(Box::new(Once(false)));
-/// assert_eq!(heard.recv()?, "it is only said");
+/// let _ = parts.work.add(Box::new(ReportOnce(false)));
+/// assert_eq!(errors.recv()?, "it is only said");
 ///
 /// drop(parts.graph); // `run` returns
 /// for thread in threads {
@@ -116,9 +116,9 @@ pub struct WorkQueue {
 /// use tutti_graph::{BackgroundWork, Due, Graph, WorkContext, WorkError};
 ///
 /// /// Waits to be told of something.
-/// struct Waits;
+/// struct WaitingWork;
 ///
-/// impl BackgroundWork for Waits {
+/// impl BackgroundWork for WaitingWork {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
 ///         Due::After { wait: Duration::from_secs(60), runs_out: None }
 ///     }
@@ -129,21 +129,21 @@ pub struct WorkQueue {
 /// }
 ///
 /// let parts = Graph::<f32>::builder().workers(0).build()?;
-/// let added = parts.work.add(Box::new(Waits));
-/// added.notifier().notify(); // It is asked again.
-/// assert!(!added.is_finished());
+/// let handle = parts.work.add(Box::new(WaitingWork));
+/// handle.notifier().notify(); // It is asked again.
+/// assert!(!handle.is_finished());
 ///
-/// added.cancel();
+/// handle.cancel();
 /// parts.work.run_for(Duration::from_millis(1), |_, _| {}); // A thread that serves drops it.
-/// assert!(added.is_finished());
+/// assert!(handle.is_finished());
 /// # Ok::<(), tutti_graph::GraphBuildError>(())
 /// ```
 pub struct WorkHandle {
     queue: Weak<Queue>,
     /// `None` if the queue was closed.
-    id: Option<u64>,
+    work_id: Option<u64>,
     notifier: Notifier,
-    is_over: Arc<AtomicBool>,
+    is_finished: Arc<AtomicBool>,
 }
 
 impl WorkHandle {
@@ -158,7 +158,7 @@ impl WorkHandle {
     /// Has the work dropped, as if it had said [`Due::Done`]. A step under way is finished first,
     /// and a thread that serves the queue drops the work, so this returns before it is gone.
     pub fn cancel(&self) {
-        if let (Some(queue), Some(id)) = (self.queue.upgrade(), self.id) {
+        if let (Some(queue), Some(id)) = (self.queue.upgrade(), self.work_id) {
             queue.cancel(id);
         }
     }
@@ -166,7 +166,7 @@ impl WorkHandle {
     /// Returns whether the work is dropped, for whatever reason.
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        self.is_over.load(Ordering::Acquire)
+        self.is_finished.load(Ordering::Acquire)
     }
 }
 
@@ -184,26 +184,26 @@ pub(crate) struct WorkSender {
 }
 
 struct Queue {
-    works: Mutex<Works>,
-    changed: Condvar,
+    work_table: Mutex<WorkTable>,
+    idle_threads: Condvar,
     /// Ends the wait of the thread that runs the tick.
-    control: Notifier,
+    waiter_wake: Notifier,
     /// Makes the notifiers of the works.
-    handle: NotifiersHandle,
-    marked: Arc<Marked>,
-    listeners: Arc<Listeners>,
-    frames: Metrics,
-    handles: AtomicUsize,
+    notifiers_handle: NotifiersHandle,
+    notified_works: Arc<NotifiedWorks>,
+    change_notifiers: Arc<ChangeNotifiers>,
+    renderer_metrics: Metrics,
+    queue_clones: AtomicUsize,
 }
 
 /// Who is told that the renderer took a commit, or that what a graph is ready for may have
 /// changed.
 #[derive(Default)]
-struct Listeners {
+struct ChangeNotifiers {
     notifiers: Mutex<Vec<Notifier>>,
 }
 
-impl Listeners {
+impl ChangeNotifiers {
     fn notify(&self) {
         let notifiers = self.notifiers.lock();
         notifiers.iter().for_each(Notifier::notify);
@@ -211,59 +211,59 @@ impl Listeners {
 }
 
 /// Says that a work is gone, when it is dropped with its entry.
-struct Alive {
-    is_over: Arc<AtomicBool>,
+struct FinishedSignal {
+    is_finished: Arc<AtomicBool>,
     /// Told of the work of a node.
-    listeners: Option<Arc<Listeners>>,
+    change_notifiers: Option<Arc<ChangeNotifiers>>,
 }
 
-impl Drop for Alive {
+impl Drop for FinishedSignal {
     fn drop(&mut self) {
-        self.is_over.store(true, Ordering::Release);
-        if let Some(listeners) = &self.listeners {
-            listeners.notify();
+        self.is_finished.store(true, Ordering::Release);
+        if let Some(change_notifiers) = &self.change_notifiers {
+            change_notifiers.notify();
         }
     }
 }
 
 /// The works a notification was made for, since the queue last looked.
-struct Marked {
-    ids: Mutex<Vec<u64>>,
+struct NotifiedWorks {
+    work_ids: Mutex<Vec<u64>>,
 }
 
 /// The waker of one work's listener.
-struct Mark {
+struct WorkWaker {
     id: u64,
-    marked: Arc<Marked>,
+    notified_works: Arc<NotifiedWorks>,
 }
 
-impl Wake for Mark {
+impl Wake for WorkWaker {
     fn wake(self: Arc<Self>) {
-        self.marked.ids.lock().push(self.id);
+        self.notified_works.work_ids.lock().push(self.id);
     }
 }
 
-struct Works {
-    by_id: BTreeMap<u64, Entry>,
+struct WorkTable {
+    entries: BTreeMap<u64, WorkEntry>,
     next_id: u64,
     /// The steps taken, which says who was served longest ago.
-    steps: u64,
+    steps_taken: u64,
     /// `None` once the queue is closed.
     notifiers: Option<Notifiers>,
     /// `None` while a thread waits on it.
-    ticker: Option<Ticker>,
-    /// When the thread that waits on the ticker looks again by itself.
-    ticker_until: Option<Instant>,
+    waiter: Option<NotificationWaiter>,
+    /// When the thread that waits for notifications looks again by itself.
+    waiter_wakes_at: Option<Instant>,
 }
 
 /// What one thread at a time waits for notifications with.
-struct Ticker {
+struct NotificationWaiter {
     /// `None` where no thread can wait, as on the web.
     tick: Option<Tick>,
-    control: Listener,
+    wake_listener: Listener,
 }
 
-struct Entry {
+struct WorkEntry {
     key: Option<NodeKey>,
     /// `None` while a thread asks it or does a step of it.
     work: Option<Box<dyn BackgroundWork>>,
@@ -271,113 +271,121 @@ struct Entry {
     listener: Listener,
     waker: Waker,
     /// To be asked at the next look.
-    is_unasked: bool,
+    needs_asking: bool,
     /// To be asked at this time.
     ask_at: Option<Instant>,
     /// Due at once.
-    is_now: bool,
+    is_due_at_once: bool,
     /// Due at this time.
-    deadline: Option<Instant>,
+    due_at: Option<Instant>,
     /// When something is missing.
-    runs_out: Option<Instant>,
+    shortage_at: Option<Instant>,
     /// The number of its latest step.
-    served: u64,
-    stepped_at: Option<Instant>,
+    last_step_number: u64,
+    last_step_ended_at: Option<Instant>,
     /// The commit that takes its node out, once one is made.
-    leaves: Option<Generation>,
+    removing_commit: Option<Generation>,
     is_cancelled: bool,
     /// Dropped after the work, so that whatever it held is let go of by then.
-    _alive: Alive,
+    _finished_signal: FinishedSignal,
 }
 
-impl Entry {
+impl WorkEntry {
     fn is_due(&self, now: Instant) -> bool {
-        self.work.is_some() && (self.is_now || self.deadline.is_some_and(|at| at <= now))
+        self.work.is_some() && (self.is_due_at_once || self.due_at.is_some_and(|at| at <= now))
     }
 
     /// Whether the work is to be dropped, with the renderer at `running`.
-    fn is_over(&self, running: Generation) -> bool {
-        self.is_cancelled || self.leaves.is_some_and(|at| running.has_reached(at))
+    fn should_drop(&self, running: Generation) -> bool {
+        self.is_cancelled
+            || self
+                .removing_commit
+                .is_some_and(|at| running.has_reached(at))
     }
 
     /// A notification was made for this work.
-    fn notified(&mut self, now: Instant) {
-        match self.stepped_at.and_then(|at| at.checked_add(MIN_GAP)) {
+    fn on_notification(&mut self, now: Instant) {
+        match self
+            .last_step_ended_at
+            .and_then(|at| at.checked_add(MIN_PAUSE_AFTER_STEP))
+        {
             Some(earliest) if earliest > now => self.ask_at = Some(earliest),
-            _ => self.is_unasked = true,
+            _ => self.needs_asking = true,
         }
     }
 
     /// When the thread that waits must look at it again.
-    fn next_look(&self, now: Instant) -> Option<Instant> {
-        if self.is_unasked || self.is_now {
+    fn next_wake_time(&self, now: Instant) -> Option<Instant> {
+        if self.needs_asking || self.is_due_at_once {
             return Some(now);
         }
-        [self.ask_at, self.deadline].into_iter().flatten().min()
+        [self.ask_at, self.due_at].into_iter().flatten().min()
     }
 
     /// Takes the work out to ask it, with the waker in place so that a notification made while it
     /// answers is not lost.
-    fn take_to_ask(&mut self) -> Option<Ask> {
+    fn take_for_asking(&mut self) -> Option<AskedWork> {
         let work = self.work.take()?;
-        self.is_unasked = false;
+        self.needs_asking = false;
         self.ask_at = None;
         // A notification that waits already is what is being answered.
         let mut cx = Context::from_waker(&self.waker);
         if pin!(self.listener.notified()).poll(&mut cx).is_ready()
             && pin!(self.listener.notified()).poll(&mut cx).is_ready()
         {
-            self.is_unasked = true;
+            self.needs_asking = true;
         }
-        Some(Ask {
+        Some(AskedWork {
             id: 0,
             work,
             notifier: self.notifier.clone(),
         })
     }
 
-    /// Notes what the work answered at `now`.
-    fn note(&mut self, due: Due, now: Instant) {
-        let after = |time: Duration| now.checked_add(time.min(FOREVER)).unwrap_or(now);
-        let at = |time: Seconds| {
-            after(Duration::try_from_secs_f64(time.get().max(0.0)).unwrap_or(FOREVER))
+    /// Records what the work answered at `now`.
+    fn record_answer(&mut self, due: Due, now: Instant) {
+        let instant_after = |time: Duration| now.checked_add(time.min(LONGEST_WAIT)).unwrap_or(now);
+        let instant_after_seconds = |time: Seconds| {
+            instant_after(Duration::try_from_secs_f64(time.get().max(0.0)).unwrap_or(LONGEST_WAIT))
         };
         match due {
             Due::Now { runs_out } => {
-                self.is_now = true;
-                self.runs_out = Some(at(runs_out));
+                self.is_due_at_once = true;
+                self.shortage_at = Some(instant_after_seconds(runs_out));
             }
             Due::After { wait, runs_out } => {
-                let wait = after(wait);
-                self.is_now = false;
-                self.deadline = Some(self.deadline.map_or(wait, |old| old.min(wait)));
-                self.runs_out = runs_out.map(at);
+                let wait = instant_after(wait);
+                self.is_due_at_once = false;
+                self.due_at = Some(self.due_at.map_or(wait, |old| old.min(wait)));
+                self.shortage_at = runs_out.map(instant_after_seconds);
             }
             Due::Done => {}
         }
     }
 
     /// Where the step stands among the due ones: the sooner, the earlier it is taken.
-    fn rank(&self, far: Instant) -> Instant {
-        let runs_out = self.runs_out.unwrap_or(far);
-        match self.deadline {
-            Some(deadline) if !self.is_now => {
-                runs_out.min(deadline.checked_add(AGING).unwrap_or(far))
-            }
-            _ => runs_out,
+    fn priority_time(&self, longest_from_now: Instant) -> Instant {
+        let shortage_at = self.shortage_at.unwrap_or(longest_from_now);
+        match self.due_at {
+            Some(due_at) if !self.is_due_at_once => shortage_at.min(
+                due_at
+                    .checked_add(MAX_DELAY_PAST_DEADLINE)
+                    .unwrap_or(longest_from_now),
+            ),
+            _ => shortage_at,
         }
     }
 }
 
 /// A work to ask.
-struct Ask {
+struct AskedWork {
     id: u64,
     work: Box<dyn BackgroundWork>,
     notifier: Notifier,
 }
 
 /// A step to take.
-struct Job {
+struct DueStep {
     id: u64,
     key: Option<NodeKey>,
     work: Box<dyn BackgroundWork>,
@@ -385,190 +393,208 @@ struct Job {
 }
 
 /// Works taken out to be asked.
-struct Asks {
-    asks: Vec<Ask>,
+struct AskBatch {
+    works_to_ask: Vec<AskedWork>,
     /// When they were taken, which is what their answers count from.
-    now: Instant,
+    taken_at: Instant,
     /// Works to drop outside the lock.
-    over: Vec<Entry>,
+    to_drop: Vec<WorkEntry>,
 }
 
 /// What there is to do once every asked work has answered.
-struct Choice {
-    job: Option<Job>,
+struct StepSelection {
+    due_step: Option<DueStep>,
     /// Whether another work is due too.
-    has_more: bool,
+    has_more_due: bool,
     /// When to look again without a notification.
-    until: Instant,
+    wake_at: Instant,
 }
 
-type Report<'a> = dyn FnMut(Option<NodeKey>, WorkError) + 'a;
+type ReportError<'a> = dyn FnMut(Option<NodeKey>, WorkError) + 'a;
 
 /// Drops a value of the app's, whose drop may panic.
-pub(crate) fn discard<T>(value: T) {
+pub(crate) fn drop_catching_panic<T>(value: T) {
     if let Err(payload) = catch(|| drop(value)) {
         // The payload of that panic could panic again in its own drop.
         let _ = catch(|| drop(payload));
     }
 }
 
-fn report_panic(report: &mut Report<'_>, key: Option<NodeKey>, payload: Payload) {
+fn report_panic(report: &mut ReportError<'_>, key: Option<NodeKey>, payload: Payload) {
     let error = WorkError::new(format!("the work panicked: {}", payload.message()));
-    discard(payload);
+    drop_catching_panic(payload);
     if let Err(payload) = catch(|| report(key, error)) {
-        discard(payload);
+        drop_catching_panic(payload);
     }
 }
 
 impl Queue {
     fn rendered(&self) -> Frame {
-        Frame::new(self.frames.frames_rendered())
+        Frame::new(self.renderer_metrics.frames_rendered())
     }
 
     /// Takes out the works that are to be asked, and those that are to be dropped.
-    fn take_asks(&self, works: &mut Works) -> Asks {
-        let now = Instant::now();
-        let running = self.frames.running().generation;
-        let marked = std::mem::take(&mut *self.marked.ids.lock());
-        for id in marked {
-            if let Some(entry) = works.by_id.get_mut(&id) {
-                entry.notified(now);
+    fn take_works_to_ask(&self, work_table: &mut WorkTable) -> AskBatch {
+        let taken_at = Instant::now();
+        let running = self.renderer_metrics.running().generation;
+        let notified_ids = std::mem::take(&mut *self.notified_works.work_ids.lock());
+        for id in notified_ids {
+            if let Some(entry) = work_table.entries.get_mut(&id) {
+                entry.on_notification(taken_at);
             }
         }
-        let mut over = Vec::new();
-        let mut asks = Vec::new();
-        for (&id, entry) in &mut works.by_id {
+        let mut to_drop = Vec::new();
+        let mut works_to_ask = Vec::new();
+        for (&id, entry) in &mut work_table.entries {
             if entry.work.is_none() {
                 continue;
             }
-            if entry.is_over(running) {
-                over.push(id);
-            } else if (entry.is_unasked || entry.ask_at.is_some_and(|at| at <= now))
-                && let Some(ask) = entry.take_to_ask()
+            if entry.should_drop(running) {
+                to_drop.push(id);
+            } else if (entry.needs_asking || entry.ask_at.is_some_and(|at| at <= taken_at))
+                && let Some(asked) = entry.take_for_asking()
             {
-                asks.push(Ask { id, ..ask });
+                works_to_ask.push(AskedWork { id, ..asked });
             }
         }
-        let over = over
+        let to_drop = to_drop
             .into_iter()
-            .filter_map(|id| works.by_id.remove(&id))
+            .filter_map(|id| work_table.entries.remove(&id))
             .collect();
-        Asks { asks, now, over }
+        AskBatch {
+            works_to_ask,
+            taken_at,
+            to_drop,
+        }
     }
 
     /// Takes the due step that runs out first, of equals the one served longest ago.
-    fn choose(&self, works: &mut Works) -> Choice {
+    fn select_step(&self, work_table: &mut WorkTable) -> StepSelection {
         let now = Instant::now();
-        let running = self.frames.running().generation;
-        let far = now + FOREVER;
+        let running = self.renderer_metrics.running().generation;
+        let longest_from_now = now + LONGEST_WAIT;
         let mut due = 0_usize;
-        let mut first: Option<(Instant, u64, u64)> = None;
-        let mut until = far;
-        for (&id, entry) in &works.by_id {
-            if entry.work.is_some() && entry.is_over(running) {
+        let mut most_urgent: Option<(Instant, u64, u64)> = None;
+        let mut wake_at = longest_from_now;
+        for (&id, entry) in &work_table.entries {
+            if entry.work.is_some() && entry.should_drop(running) {
                 // Cancelled, or left behind, since the works to drop were taken out.
-                until = now;
+                wake_at = now;
             } else if entry.is_due(now) {
                 due += 1;
-                let rank = (entry.rank(far), entry.served, id);
-                first = Some(first.map_or(rank, |old| old.min(rank)));
+                let priority = (
+                    entry.priority_time(longest_from_now),
+                    entry.last_step_number,
+                    id,
+                );
+                most_urgent = Some(most_urgent.map_or(priority, |old| old.min(priority)));
             } else if entry.work.is_some() {
-                until = entry.next_look(now).map_or(until, |next| next.min(until));
+                wake_at = entry
+                    .next_wake_time(now)
+                    .map_or(wake_at, |next| next.min(wake_at));
             }
         }
-        let job = first.and_then(|(_, _, id)| {
-            let entry = works.by_id.get_mut(&id)?;
+        let due_step = most_urgent.and_then(|(_, _, id)| {
+            let entry = work_table.entries.get_mut(&id)?;
             let work = entry.work.take()?;
-            entry.is_now = false;
-            entry.deadline = None;
+            entry.is_due_at_once = false;
+            entry.due_at = None;
             entry.ask_at = None;
-            Some(Job {
+            Some(DueStep {
                 id,
                 key: entry.key,
                 work,
                 notifier: entry.notifier.clone(),
             })
         });
-        Choice {
-            job,
-            has_more: due > 1,
-            until,
+        StepSelection {
+            due_step,
+            has_more_due: due > 1,
+            wake_at,
         }
     }
 
-    /// Wakes the thread that waits on the ticker if it would sleep past `entry`. A thread that
+    /// Wakes the thread that waits for notifications if it would sleep past `entry`. A thread that
     /// does not wait, such as one in `run_for`, has nobody else to tell it.
-    fn tell_ticker(&self, works_until: Option<Instant>, entry: &Entry) {
+    fn wake_waiter_if_sooner(&self, wakes_at: Option<Instant>, entry: &WorkEntry) {
         let now = Instant::now();
-        let next = entry.next_look(now);
-        if works_until.is_some_and(|until| next.is_some_and(|next| next < until)) {
-            self.control.notify();
+        let next = entry.next_wake_time(now);
+        if wakes_at.is_some_and(|wake_at| next.is_some_and(|next| next < wake_at)) {
+            self.waiter_wake.notify();
         }
     }
 
     /// Asks each work how urgent it is and puts it back, and then drops what was taken out to be
     /// dropped. In this order, as a drop can be slow and no other thread has a work before it is
     /// back.
-    fn ask(&self, Asks { asks, now, over }: Asks, report: &mut Report<'_>) {
-        if asks.is_empty() {
-            for entry in over {
-                discard(entry);
+    fn ask_works(
+        &self,
+        AskBatch {
+            works_to_ask,
+            taken_at,
+            to_drop,
+        }: AskBatch,
+        report: &mut ReportError<'_>,
+    ) {
+        if works_to_ask.is_empty() {
+            for entry in to_drop {
+                drop_catching_panic(entry);
             }
             return;
         }
         let rendered = self.rendered();
-        let answers: Vec<_> = asks
+        let answers: Vec<_> = works_to_ask
             .into_iter()
-            .map(|mut ask| {
-                let (work, notifier) = (&mut ask.work, &ask.notifier);
+            .map(|mut asked| {
+                let (work, notifier) = (&mut asked.work, &asked.notifier);
                 let due = catch(|| work.due(&mut WorkContext::new(rendered, notifier)));
-                (ask, due)
+                (asked, due)
             })
             .collect();
-        let mut gone = Vec::new();
-        let mut left = Vec::new();
+        let mut finished_entries = Vec::new();
+        let mut orphaned_works = Vec::new();
         let mut panicked = Vec::new();
         let mut is_of_a_node = false;
         {
-            let mut works = self.works.lock();
-            let until = works.ticker_until;
-            let running = self.frames.running().generation;
-            for (ask, due) in answers {
-                let id = ask.id;
-                let Some(entry) = works.by_id.get_mut(&id) else {
+            let mut work_table = self.work_table.lock();
+            let wake_at = work_table.waiter_wakes_at;
+            let running = self.renderer_metrics.running().generation;
+            for (asked, due) in answers {
+                let id = asked.id;
+                let Some(entry) = work_table.entries.get_mut(&id) else {
                     // The queue was closed meanwhile.
-                    left.push(ask.work);
+                    orphaned_works.push(asked.work);
                     continue;
                 };
                 is_of_a_node |= entry.key.is_some();
-                entry.work = Some(ask.work);
-                let is_over = match due {
+                entry.work = Some(asked.work);
+                let should_drop = match due {
                     Ok(Due::Done) => true,
                     Ok(due) => {
-                        entry.note(due, now);
-                        entry.is_over(running)
+                        entry.record_answer(due, taken_at);
+                        entry.should_drop(running)
                     }
                     Err(payload) => {
                         panicked.push((entry.key, payload));
                         true
                     }
                 };
-                if is_over {
-                    gone.extend(works.by_id.remove(&id));
+                if should_drop {
+                    finished_entries.extend(work_table.entries.remove(&id));
                 } else {
-                    self.tell_ticker(until, entry);
+                    self.wake_waiter_if_sooner(wake_at, entry);
                 }
             }
         }
         // A node may have become ready by what made its work worth asking.
         if is_of_a_node {
-            self.listeners.notify();
+            self.change_notifiers.notify();
         }
-        for work in left {
-            discard(work);
+        for work in orphaned_works {
+            drop_catching_panic(work);
         }
-        for entry in over.into_iter().chain(gone) {
-            discard(entry);
+        for entry in to_drop.into_iter().chain(finished_entries) {
+            drop_catching_panic(entry);
         }
         for (key, payload) in panicked {
             report_panic(report, key, payload);
@@ -576,17 +602,17 @@ impl Queue {
     }
 
     /// Does one step of a job and puts its work back.
-    fn step(&self, job: Job, report: &mut Report<'_>) {
-        let Job {
+    fn run_step(&self, due_step: DueStep, report: &mut ReportError<'_>) {
+        let DueStep {
             id,
             key,
             mut work,
             notifier,
-        } = job;
+        } = due_step;
         let rendered = self.rendered();
         let result = catch(|| work.step(&mut WorkContext::new(rendered, &notifier)));
         let mut panicked = None;
-        let mut gone = None;
+        let mut finished_entries = None;
         let error = match result {
             Ok(result) => result.err(),
             Err(payload) => {
@@ -597,109 +623,112 @@ impl Queue {
         let mut work = Some(work);
         let failed = error.is_some();
         {
-            let mut works = self.works.lock();
-            works.steps += 1;
-            let steps = works.steps;
-            let until = works.ticker_until;
-            let running = self.frames.running().generation;
-            let is_over = panicked.is_some()
-                || works
-                    .by_id
+            let mut work_table = self.work_table.lock();
+            work_table.steps_taken += 1;
+            let steps_taken = work_table.steps_taken;
+            let wake_at = work_table.waiter_wakes_at;
+            let running = self.renderer_metrics.running().generation;
+            let should_drop = panicked.is_some()
+                || work_table
+                    .entries
                     .get(&id)
-                    .is_some_and(|entry| entry.is_over(running));
-            if is_over {
-                gone = works.by_id.remove(&id);
-            } else if let Some(entry) = works.by_id.get_mut(&id) {
+                    .is_some_and(|entry| entry.should_drop(running));
+            if should_drop {
+                finished_entries = work_table.entries.remove(&id);
+            } else if let Some(entry) = work_table.entries.get_mut(&id) {
                 let now = Instant::now();
                 entry.work = work.take();
-                entry.served = steps;
-                entry.stepped_at = Some(now);
+                entry.last_step_number = steps_taken;
+                entry.last_step_ended_at = Some(now);
                 // It is asked at once, or a while after a failure, which may well come again.
-                entry.is_unasked = !failed;
-                entry.ask_at = now.checked_add(MIN_GAP).filter(|_| failed);
-                self.tell_ticker(until, entry);
+                entry.needs_asking = !failed;
+                entry.ask_at = now.checked_add(MIN_PAUSE_AFTER_STEP).filter(|_| failed);
+                self.wake_waiter_if_sooner(wake_at, entry);
             }
         }
         // A work removed while it was stepped is still here, and one that the queue dropped
         // while it was stepped.
-        discard(work);
-        discard(gone);
+        drop_catching_panic(work);
+        drop_catching_panic(finished_entries);
         if let Some(error) = error
             && let Err(payload) = catch(|| report(key, error))
         {
-            discard(payload);
+            drop_catching_panic(payload);
         }
         if let Some(payload) = panicked {
             report_panic(report, key, payload);
         }
     }
 
-    /// Has another thread that waits take the ticker, or the next job, before this one is busy.
-    fn hand_on(&self, works: &Works, has_more: bool) {
-        if has_more || works.ticker.is_some() {
-            self.changed.notify_one();
+    /// Has another thread that waits take the waiter, or the next step, before this one is busy.
+    fn wake_next_thread(&self, work_table: &WorkTable, has_more_due: bool) {
+        if has_more_due || work_table.waiter.is_some() {
+            self.idle_threads.notify_one();
         }
     }
 
-    /// Waits for a notification on `ticker`, at most until `until`.
-    fn tick(&self, ticker: &mut Ticker, until: Instant) {
+    /// Waits for a notification on `waiter`, at most until `until`.
+    fn wait_for_notification(&self, waiter: &mut NotificationWaiter, wake_at: Instant) {
         let mut cx = Context::from_waker(Waker::noop());
         // Something changed since the last look.
-        if pin!(ticker.control.notified()).poll(&mut cx).is_ready() {
+        if pin!(waiter.wake_listener.notified())
+            .poll(&mut cx)
+            .is_ready()
+        {
             return;
         }
-        if let Some(tick) = &mut ticker.tick {
+        if let Some(tick) = &mut waiter.tick {
             // It returns `false` once the queue is closed, which the caller sees itself.
-            let _ = tick.run_once(until.saturating_duration_since(Instant::now()));
+            let _ = tick.run_once(wake_at.saturating_duration_since(Instant::now()));
         }
     }
 
-    fn serve(&self, report: &mut Report<'_>) {
+    fn serve_until_closed(&self, report: &mut ReportError<'_>) {
         loop {
             // Here too, and not only while waiting: a thread that always finds a step to take
             // never waits.
             self.collect_notifications();
-            let mut works = self.works.lock();
-            if works.notifiers.is_none() {
+            let mut work_table = self.work_table.lock();
+            if work_table.notifiers.is_none() {
                 return;
             }
-            let asks = self.take_asks(&mut works);
-            if !asks.asks.is_empty() || !asks.over.is_empty() {
+            let batch = self.take_works_to_ask(&mut work_table);
+            if !batch.works_to_ask.is_empty() || !batch.to_drop.is_empty() {
                 // Every answer is in before a step is chosen. The answers and the drops may take
-                // long, so another thread takes the ticker meanwhile.
-                if works.ticker.is_some() {
-                    self.changed.notify_one();
+                // long, so another thread takes the waiter meanwhile.
+                if work_table.waiter.is_some() {
+                    self.idle_threads.notify_one();
                 }
-                drop(works);
-                self.ask(asks, report);
-                works = self.works.lock();
-                if works.notifiers.is_none() {
+                drop(work_table);
+                self.ask_works(batch, report);
+                work_table = self.work_table.lock();
+                if work_table.notifiers.is_none() {
                     return;
                 }
             }
-            let Choice {
-                job,
-                has_more,
-                until,
-            } = self.choose(&mut works);
-            if let Some(job) = job {
-                self.hand_on(&works, has_more);
-                drop(works);
-                self.step(job, report);
+            let StepSelection {
+                due_step,
+                has_more_due,
+                wake_at,
+            } = self.select_step(&mut work_table);
+            if let Some(due_step) = due_step {
+                self.wake_next_thread(&work_table, has_more_due);
+                drop(work_table);
+                self.run_step(due_step, report);
                 continue;
             }
-            match works.ticker.take() {
-                Some(mut ticker) => {
-                    works.ticker_until = Some(until);
-                    drop(works);
-                    self.tick(&mut ticker, until);
-                    let mut works = self.works.lock();
-                    works.ticker_until = None;
-                    works.ticker = Some(ticker);
+            match work_table.waiter.take() {
+                Some(mut waiter) => {
+                    work_table.waiter_wakes_at = Some(wake_at);
+                    drop(work_table);
+                    self.wait_for_notification(&mut waiter, wake_at);
+                    let mut work_table = self.work_table.lock();
+                    work_table.waiter_wakes_at = None;
+                    work_table.waiter = Some(waiter);
                 }
                 None => {
-                    let wait = until.saturating_duration_since(Instant::now());
-                    drop(self.changed.wait_timeout(works, wait));
+                    let wait = wake_at.saturating_duration_since(Instant::now());
+                    drop(self.idle_threads.wait_timeout(work_table, wait));
                 }
             }
         }
@@ -707,22 +736,22 @@ impl Queue {
 
     /// Calls the wakers of the works that were notified, without waiting.
     fn collect_notifications(&self) {
-        let mut works = self.works.lock();
-        let Some(mut ticker) = works.ticker.take() else {
+        let mut work_table = self.work_table.lock();
+        let Some(mut waiter) = work_table.waiter.take() else {
             // A thread waits on it, which does this.
             return;
         };
-        if ticker.tick.is_none() {
+        if waiter.tick.is_none() {
             // With no thread to tick, the caller does.
-            if let Some(notifiers) = &works.notifiers {
+            if let Some(notifiers) = &work_table.notifiers {
                 notifiers.tick();
             }
         }
-        drop(works);
-        if let Some(tick) = &mut ticker.tick {
+        drop(work_table);
+        if let Some(tick) = &mut waiter.tick {
             let _ = tick.run_once(Duration::ZERO);
         }
-        self.works.lock().ticker = Some(ticker);
+        self.work_table.lock().waiter = Some(waiter);
     }
 
     fn add(
@@ -730,159 +759,162 @@ impl Queue {
         key: Option<NodeKey>,
         work: Box<dyn BackgroundWork>,
         (notifier, listener): (Notifier, Listener),
-        is_over: Arc<AtomicBool>,
+        is_finished: Arc<AtomicBool>,
     ) -> Option<u64> {
-        let alive = Alive {
-            is_over,
-            listeners: key.map(|_| Arc::clone(&self.listeners)),
+        let finished_signal = FinishedSignal {
+            is_finished,
+            change_notifiers: key.map(|_| Arc::clone(&self.change_notifiers)),
         };
-        let mut works = self.works.lock();
-        if works.notifiers.is_none() {
-            drop(works);
-            discard(work);
+        let mut work_table = self.work_table.lock();
+        if work_table.notifiers.is_none() {
+            drop(work_table);
+            drop_catching_panic(work);
             return None;
         }
-        works.next_id += 1;
-        let id = works.next_id;
-        let marked = Arc::clone(&self.marked);
-        let entry = Entry {
+        work_table.next_id += 1;
+        let id = work_table.next_id;
+        let notified_works = Arc::clone(&self.notified_works);
+        let entry = WorkEntry {
             key,
             work: Some(work),
             notifier,
             listener,
-            waker: Waker::from(Arc::new(Mark { id, marked })),
-            is_unasked: true,
+            waker: Waker::from(Arc::new(WorkWaker { id, notified_works })),
+            needs_asking: true,
             ask_at: None,
-            is_now: false,
-            deadline: None,
-            runs_out: None,
-            served: 0,
-            stepped_at: None,
-            leaves: None,
+            is_due_at_once: false,
+            due_at: None,
+            shortage_at: None,
+            last_step_number: 0,
+            last_step_ended_at: None,
+            removing_commit: None,
             is_cancelled: false,
-            _alive: alive,
+            _finished_signal: finished_signal,
         };
-        works.by_id.insert(id, entry);
-        self.wake(works);
+        work_table.entries.insert(id, entry);
+        self.wake_threads(work_table);
         Some(id)
     }
 
     /// Makes a waiting thread look again.
-    fn wake(&self, works: MutexGuard<'_, Works>) {
-        drop(works);
-        self.control.notify();
-        self.changed.notify_one();
+    fn wake_threads(&self, work_table: MutexGuard<'_, WorkTable>) {
+        drop(work_table);
+        self.waiter_wake.notify();
+        self.idle_threads.notify_one();
     }
 
     fn cancel(&self, id: u64) {
-        let mut works = self.works.lock();
-        if let Some(entry) = works.by_id.get_mut(&id) {
+        let mut work_table = self.work_table.lock();
+        if let Some(entry) = work_table.entries.get_mut(&id) {
             entry.is_cancelled = true;
-            self.wake(works);
+            self.wake_threads(work_table);
         }
     }
 
     fn close(&self) {
         let (entries, notifiers) = {
-            let mut works = self.works.lock();
-            (std::mem::take(&mut works.by_id), works.notifiers.take())
+            let mut work_table = self.work_table.lock();
+            (
+                std::mem::take(&mut work_table.entries),
+                work_table.notifiers.take(),
+            )
         };
         // Dropping the set ends the wait of the thread with the tick.
         drop(notifiers);
-        self.changed.notify_all();
+        self.idle_threads.notify_all();
         for entry in entries.into_values() {
-            discard(entry);
+            drop_catching_panic(entry);
         }
     }
 }
 
 impl WorkSender {
-    /// Returns both ends of the queue of a graph whose renderer writes `frames`.
-    pub(crate) fn pair(frames: Metrics) -> (Self, WorkQueue) {
+    /// Returns both ends of the queue of a graph whose renderer writes `renderer_metrics`.
+    pub(crate) fn new_queue_ends(renderer_metrics: Metrics) -> (Self, WorkQueue) {
         let (notifiers, tick) = Notifiers::new();
-        let (control, listener) = notifiers.notifier();
-        let handle = notifiers.handle();
+        let (waiter_wake, listener) = notifiers.notifier();
+        let notifiers_handle = notifiers.handle();
         let queue = Arc::new(Queue {
-            works: Mutex::new(Works {
-                by_id: BTreeMap::new(),
+            work_table: Mutex::new(WorkTable {
+                entries: BTreeMap::new(),
                 next_id: 0,
-                steps: 0,
+                steps_taken: 0,
                 notifiers: Some(notifiers),
-                ticker: Some(Ticker {
+                waiter: Some(NotificationWaiter {
                     tick,
-                    control: listener,
+                    wake_listener: listener,
                 }),
-                ticker_until: None,
+                waiter_wakes_at: None,
             }),
-            changed: Condvar::new(),
-            control,
-            handle,
-            marked: Arc::new(Marked {
-                ids: Mutex::new(Vec::new()),
+            idle_threads: Condvar::new(),
+            waiter_wake,
+            notifiers_handle,
+            notified_works: Arc::new(NotifiedWorks {
+                work_ids: Mutex::new(Vec::new()),
             }),
-            listeners: Arc::default(),
-            frames,
-            handles: AtomicUsize::new(1),
+            change_notifiers: Arc::default(),
+            renderer_metrics,
+            queue_clones: AtomicUsize::new(1),
         });
-        let handle = WorkQueue {
+        let work_queue = WorkQueue {
             queue: Arc::clone(&queue),
         };
-        (Self { queue }, handle)
+        (Self { queue }, work_queue)
     }
 
     /// Makes the notifiers of the works.
-    pub(crate) fn notifiers(&self) -> &NotifiersHandle {
-        &self.queue.handle
+    pub(crate) fn notifiers_handle(&self) -> &NotifiersHandle {
+        &self.queue.notifiers_handle
     }
 
     /// Adds `notifier` to those told of commits taken and of readiness.
-    pub(crate) fn add_listener(&self, notifier: Notifier) {
-        let mut listeners = self.queue.listeners.notifiers.lock();
-        listeners.retain(|listener| !listener.is_closed());
-        listeners.push(notifier);
+    pub(crate) fn add_change_notifier(&self, notifier: Notifier) {
+        let mut change_notifiers = self.queue.change_notifiers.notifiers.lock();
+        change_notifiers.retain(|notifier| !notifier.is_closed());
+        change_notifiers.push(notifier);
     }
 
     /// Returns what the renderer notifies when it takes a commit: the queue, which drops the work
     /// of the nodes that left, and the listeners.
-    pub(crate) fn taken_notifiers(&self) -> Box<[Notifier]> {
-        let mut listeners = self.queue.listeners.notifiers.lock();
-        listeners.retain(|listener| !listener.is_closed());
-        std::iter::once(&self.queue.control)
-            .chain(listeners.iter())
+    pub(crate) fn commit_taken_notifiers(&self) -> Box<[Notifier]> {
+        let mut change_notifiers = self.queue.change_notifiers.notifiers.lock();
+        change_notifiers.retain(|notifier| !notifier.is_closed());
+        std::iter::once(&self.queue.waiter_wake)
+            .chain(change_notifiers.iter())
             .cloned()
             .collect()
     }
 
     /// Adds the work of the node `key`, with the notifier its `prepare` asked for if it did, and
-    /// returns what [`leave`](Self::leave) takes, or `None` if the queue is closed. `is_over` is
-    /// set once the work is gone.
+    /// returns what [`remove_at_commit`](Self::remove_at_commit) takes, or `None` if the queue is
+    /// closed. `is_finished` is set once the work is gone.
     pub(crate) fn add(
         &self,
         key: NodeKey,
         work: Box<dyn BackgroundWork>,
         notifier: Option<(Notifier, Listener)>,
-        is_over: Arc<AtomicBool>,
+        is_finished: Arc<AtomicBool>,
     ) -> Option<u64> {
-        let notifier = notifier.unwrap_or_else(|| self.queue.handle.notifier());
-        self.queue.add(Some(key), work, notifier, is_over)
+        let notifier = notifier.unwrap_or_else(|| self.queue.notifiers_handle.notifier());
+        self.queue.add(Some(key), work, notifier, is_finished)
     }
 
     /// Has a thread that serves drop the work of every node that was to leave with a commit,
     /// when no renderer is left to take one.
-    pub(crate) fn drop_leaving(&self) {
-        let mut works = self.queue.works.lock();
-        for entry in works.by_id.values_mut() {
-            entry.is_cancelled |= entry.leaves.is_some();
+    pub(crate) fn cancel_removed_works(&self) {
+        let mut work_table = self.queue.work_table.lock();
+        for entry in work_table.entries.values_mut() {
+            entry.is_cancelled |= entry.removing_commit.is_some();
         }
-        self.queue.wake(works);
+        self.queue.wake_threads(work_table);
     }
 
     /// Has the work `id` dropped, by a thread that serves, once the renderer has taken the commit
-    /// `at`: its drop is code of the app, which must not run inside an edit of the graph. Call it
-    /// before that commit is sent, so that its taking finds this.
-    pub(crate) fn leave(&self, id: u64, at: Generation) {
-        if let Some(entry) = self.queue.works.lock().by_id.get_mut(&id) {
-            entry.leaves = Some(at);
+    /// `commit`: its drop is code of the app, which must not run inside an edit of the graph. Call
+    /// it before that commit is sent, so that its taking finds this.
+    pub(crate) fn remove_at_commit(&self, id: u64, commit: Generation) {
+        if let Some(entry) = self.queue.work_table.lock().entries.get_mut(&id) {
+            entry.removing_commit = Some(commit);
         }
     }
 }
@@ -900,15 +932,17 @@ impl WorkQueue {
     /// A closed queue drops it at once, and the handle says it is finished. See [`WorkHandle`] for
     /// an example.
     pub fn add(&self, work: Box<dyn BackgroundWork>) -> WorkHandle {
-        let (notifier, listener) = self.queue.handle.notifier();
-        let is_over = Arc::new(AtomicBool::new(false));
-        let pair = (notifier.clone(), listener);
-        let id = self.queue.add(None, work, pair, Arc::clone(&is_over));
+        let (notifier, listener) = self.queue.notifiers_handle.notifier();
+        let is_finished = Arc::new(AtomicBool::new(false));
+        let notifier_and_listener = (notifier.clone(), listener);
+        let work_id = self
+            .queue
+            .add(None, work, notifier_and_listener, Arc::clone(&is_finished));
         WorkHandle {
             queue: Arc::downgrade(&self.queue),
-            id,
+            work_id,
             notifier,
-            is_over,
+            is_finished,
         }
     }
 
@@ -926,7 +960,7 @@ impl WorkQueue {
     /// It blocks, so it is not for a web page: use [`run_for`](Self::run_for) there. See
     /// [`WorkQueue`] for an example.
     pub fn run(&self, mut report: impl FnMut(Option<NodeKey>, WorkError)) {
-        self.queue.serve(&mut report);
+        self.queue.serve_until_closed(&mut report);
     }
 
     /// Takes the steps that are due, until none is or `budget` has passed, without ever waiting.
@@ -958,23 +992,25 @@ impl WorkQueue {
         let start = Instant::now();
         loop {
             self.queue.collect_notifications();
-            // A thread in `run` that found the ticker gone waits without it, and this thread
+            // A thread in `run` that found the waiter gone waits without it, and this thread
             // will not wait on it.
-            self.queue.changed.notify_one();
-            let asks = self.queue.take_asks(&mut self.queue.works.lock());
-            self.queue.ask(asks, &mut report);
-            let mut works = self.queue.works.lock();
-            let Choice {
-                job,
-                has_more,
-                until,
-            } = self.queue.choose(&mut works);
-            let Some(job) = job else {
-                return until.saturating_duration_since(Instant::now());
+            self.queue.idle_threads.notify_one();
+            let batch = self
+                .queue
+                .take_works_to_ask(&mut self.queue.work_table.lock());
+            self.queue.ask_works(batch, &mut report);
+            let mut work_table = self.queue.work_table.lock();
+            let StepSelection {
+                due_step,
+                has_more_due,
+                wake_at,
+            } = self.queue.select_step(&mut work_table);
+            let Some(due_step) = due_step else {
+                return wake_at.saturating_duration_since(Instant::now());
             };
-            self.queue.hand_on(&works, has_more);
-            drop(works);
-            self.queue.step(job, &mut report);
+            self.queue.wake_next_thread(&work_table, has_more_due);
+            drop(work_table);
+            self.queue.run_step(due_step, &mut report);
             if start.elapsed() >= budget {
                 return Duration::ZERO;
             }
@@ -993,7 +1029,7 @@ impl WorkQueue {
 
 impl Clone for WorkQueue {
     fn clone(&self) -> Self {
-        self.queue.handles.fetch_add(1, Ordering::Relaxed);
+        self.queue.queue_clones.fetch_add(1, Ordering::Relaxed);
         Self {
             queue: Arc::clone(&self.queue),
         }
@@ -1002,7 +1038,7 @@ impl Clone for WorkQueue {
 
 impl Drop for WorkQueue {
     fn drop(&mut self) {
-        if self.queue.handles.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if self.queue.queue_clones.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.queue.close();
         }
     }
@@ -1011,7 +1047,7 @@ impl Drop for WorkQueue {
 impl core::fmt::Debug for WorkQueue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("WorkQueue")
-            .field("works", &self.queue.works.lock().by_id.len())
+            .field("works", &self.queue.work_table.lock().entries.len())
             .finish_non_exhaustive()
     }
 }

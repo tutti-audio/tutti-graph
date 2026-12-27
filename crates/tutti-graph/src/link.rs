@@ -1,4 +1,4 @@
-//! [`Link`]: the control side of the link to the renderer, and what the graph sent over it.
+//! [`RendererLink`]: the control side of the link to the renderer, and what the graph sent over it.
 
 use crate::graph::CommitError;
 use crate::lifetime::{PendingWires, WireHistory};
@@ -11,24 +11,24 @@ use tutti_rt_seqlock::Generation;
 
 /// The renderer's control end, which owns the render configuration, with the plan last sent and
 /// its event wires. A send that fails changes neither.
-pub(crate) struct Link<F: Float> {
+pub(crate) struct RendererLink<F: Float> {
     control: Control<F>,
-    sent: Sent,
+    last_sent: SentPlan,
     wires: WireHistory,
 }
 
 /// What the graph keeps of the plan it sent last.
 #[derive(Debug)]
-struct Sent {
+struct SentPlan {
     generation: Generation,
     alignment: Alignment,
 }
 
-impl<F: Float> Link<F> {
+impl<F: Float> RendererLink<F> {
     pub(crate) fn new(control: Control<F>) -> Self {
         Self {
             control,
-            sent: Sent {
+            last_sent: SentPlan {
                 generation: Generation::new(0),
                 alignment: Alignment::ZERO,
             },
@@ -55,12 +55,12 @@ impl<F: Float> Link<F> {
 
     /// The ticket of the plan last sent.
     pub(crate) const fn sent_generation(&self) -> Generation {
-        self.sent.generation
+        self.last_sent.generation
     }
 
     /// The latency of the plan last sent.
     pub(crate) const fn sent_alignment(&self) -> Alignment {
-        self.sent.alignment
+        self.last_sent.alignment
     }
 
     /// Takes back each instance the renderer gave back and frees it in `store`.
@@ -79,18 +79,18 @@ impl<F: Float> Link<F> {
         self.wires.record_adoption(adopted, frames);
     }
 
-    /// The ticket of the next plan over `topology`, whose nodes have the add numbers `add_of`
-    /// gives, and the event wires to compile and send it with.
+    /// The ticket of the next plan over `topology`, whose nodes have the add numbers
+    /// `add_number_of` gives, and the event wires to compile and send it with.
     pub(crate) fn prepare(
         &self,
         topology: &Topology,
-        add_of: impl Fn(NodeKey) -> Option<u64>,
+        add_number_of: impl Fn(NodeKey) -> Option<u64>,
     ) -> (Generation, PendingWires) {
-        let generation = self.sent.generation.next();
+        let generation = self.last_sent.generation.next();
         let pending = self.wires.prepare(
             topology,
-            &add_of,
-            self.sent.generation,
+            &add_number_of,
+            self.last_sent.generation,
             generation,
             self.control.metrics().frames_rendered(),
             self.control.config().max_block().samples(),
@@ -116,7 +116,7 @@ impl<F: Float> Link<F> {
             store.free(instance);
             return Err(CommitError::Build(error));
         }
-        let sent = Sent {
+        let sent_plan = SentPlan {
             generation: instance.generation(),
             alignment: instance.plan().alignment(),
         };
@@ -126,7 +126,7 @@ impl<F: Float> Link<F> {
             return Err(CommitError::Disconnected);
         }
         self.wires.commit(pending);
-        self.sent = sent;
+        self.last_sent = sent_plan;
         Ok(())
     }
 }

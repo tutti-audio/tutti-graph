@@ -194,8 +194,8 @@ impl<F: Float> GraphBuilder<F> {
         let mut memory = Memory::new();
         memory.set_limit(self.memory_limit);
         let (renderer, control, log) = Renderer::new(pool, self.config, self.log_capacity);
-        let (sender, work) = WorkSender::pair(control.metrics().clone());
-        let graph = Graph::new(control, memory, workers, sender);
+        let (work_sender, work) = WorkSender::new_queue_ends(control.metrics().clone());
+        let graph = Graph::new(control, memory, workers, work_sender);
         Ok(GraphParts {
             graph,
             work,
