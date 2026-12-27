@@ -1,4 +1,4 @@
-//! [`Applied`], which says what the renderer runs and since when.
+//! [`Running`], which says what the renderer runs and since when.
 
 use tutti_rt_seqlock::Generation;
 use tutti_units::Frame;
@@ -11,18 +11,18 @@ use tutti_units::Frame;
 /// # Examples
 ///
 /// ```
-/// use tutti_graph_node::Applied;
+/// use tutti_graph_node::Running;
 /// use tutti_graph_node::tutti_rt_seqlock::Generation;
 /// use tutti_units::Frame;
 ///
-/// let applied = Applied {
+/// let running = Running {
 ///     generation: Generation::new(2),
 ///     since: Frame::new(480),
 /// };
-/// assert!(applied.generation.has_reached(Generation::new(1)));
+/// assert!(running.generation.has_reached(Generation::new(1)));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Applied {
+pub struct Running {
     /// The ticket of what runs.
     pub generation: Generation,
     /// The first frame rendered with it, counted as the renderer counts its frames.

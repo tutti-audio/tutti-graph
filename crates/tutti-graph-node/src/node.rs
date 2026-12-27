@@ -100,8 +100,8 @@ pub trait Node<F: Float>: Send {
     /// Hands over what must be done for the node away from the audio thread, such as reading its
     /// file. The default is none.
     ///
-    /// A graph calls it once, after [`prepare`](Self::prepare), when the node is accepted and
-    /// nothing can fail any more. A node that is prepared for
+    /// A graph calls it once, after [`prepare`](Self::prepare), when the node is accepted. A panic
+    /// here or in [`readiness`](Self::readiness) refuses the node. A node that is prepared for
     /// [`RenderMode::Offline`] may return none and do the work in
     /// [`Processor::process`], which may then block.
     ///

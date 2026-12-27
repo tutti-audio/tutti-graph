@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // An app that waits for commits gets a notification; see `tutti_graph::Notifiers`.
     let (notifiers, _tick) = Notifiers::new();
     let (notifier, _listener) = notifiers.notifier();
-    graph.set_commit_notifier(notifier);
+    graph.add_change_notifier(notifier);
 
     let plugin = Continuity::new();
     let version = |level| Tone {

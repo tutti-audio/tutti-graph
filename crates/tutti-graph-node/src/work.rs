@@ -16,6 +16,8 @@ use tutti_units::{Frame, Seconds};
 ///
 /// [`due`](Self::due) says how urgent the next step is, and [`step`](Self::step) does it. The queue
 /// asks `due` after each step, and when the work's [notifier](WorkContext::notifier) was used.
+/// After a step that failed, it waits 10 ms before it asks. No lock of the queue is held in either
+/// method, so both may call it.
 ///
 /// # Examples
 ///
@@ -64,7 +66,9 @@ pub trait BackgroundWork: Send {
 /// When a [`BackgroundWork`] should take its next step. See [`BackgroundWork`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Due {
-    /// At once. Of the works that say so, the one that runs out first goes first.
+    /// At once. Of the works that say so, the one that runs out first goes first. A work whose
+    /// [`After`](Self::After) wait has passed is not kept waiting by these for long: it goes as if
+    /// it ran out 100 ms after its wait ended, at the latest.
     Now {
         /// How long until something is missing, such as sound that is not yet read.
         runs_out: Seconds,
@@ -230,7 +234,8 @@ impl Error for WorkError {
 /// next.
 ///
 /// A node returns one from [`Node::readiness`](crate::Node::readiness), and `tutti-graph` asks all
-/// of them in `Graph::is_prepared`. It is read on ordinary threads.
+/// of them in `Graph::is_ready`. It is read on ordinary threads. A node whose work is gone, because
+/// it said [`Due::Done`], panicked or the queue was closed, counts as ready without being asked.
 ///
 /// # Examples
 ///
@@ -243,7 +248,7 @@ impl Error for WorkError {
 /// struct Read(Arc<AtomicU64>);
 ///
 /// impl Readiness for Read {
-///     fn is_prepared(&self, locates: u64) -> bool {
+///     fn is_ready(&self, locates: u64) -> bool {
 ///         self.0.load(Ordering::Acquire) > locates
 ///     }
 /// }
@@ -252,5 +257,5 @@ pub trait Readiness: Send + Sync {
     /// Returns whether the node has nothing more to wait for after `locates` moves of the song.
     ///
     /// A node that has failed returns `true`: waiting would not help it.
-    fn is_prepared(&self, locates: u64) -> bool;
+    fn is_ready(&self, locates: u64) -> bool;
 }

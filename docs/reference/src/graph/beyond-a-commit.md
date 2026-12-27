@@ -8,31 +8,41 @@ outlive an edit that replaces it.
 <a id="d81"></a>**D81 A node hands its work over.** `Node::take_work() -> Option<Box<dyn BackgroundWork>>` and
 `Node::readiness() -> Option<Box<dyn Readiness>>` are asked once, when `Graph::add` has accepted the node.
 `BackgroundWork` is `due(&mut WorkContext) -> Due` and `step(&mut WorkContext) -> Result<(), WorkError>`, and `Due` is
-`Now { runs_out }`, `After { wait, runs_out }` or `Done`. `Graph::is_prepared(locates)` asks every `Readiness`.
+`Now { runs_out }`, `After { wait, runs_out }` or `Done`. `Graph::is_ready(locates)` asks every `Readiness` of a node whose work is not gone.
+`PrepareContext::into_notifier` gives the graph what `prepare` asked for, and `PrepareContext::scope` hands a node
+prepared inside another the same notifier.
 
 <a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph. The
 app serves it: `run(report)` on each of its threads, or `run_for(budget, report)` from a loop. The library starts no
-thread. `WorkQueue::add(work)` takes work of no node and returns its notifier.
+thread. `WorkQueue::add(work)` takes work of no node and returns a `WorkHandle`, which has its notifier and can cancel
+it.
 
 <a id="r153"></a>**R153. When work runs.** The queue shall get the work of a node at the commit that sends the node,
-and shall drop it once a commit without the node is running, outside any call of the graph. Dropping the graph,
-`close` or dropping the last `WorkQueue` drops all of it and ends every `run`.
+and, once the renderer has taken a commit without the node, a thread that serves it shall drop the work with no further
+call of the app. Dropping the graph, `close` or dropping the last `WorkQueue` drops all of it and ends every `run`. A
+node that panics in `take_work` or `readiness` shall be refused.
 
 *Test* (`tutti-graph`): `work_arrives_at_the_commit_that_sends_its_node`;
 `the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it`;
 `run_ends_when_the_graph_is_dropped_or_the_queue_closed`; `the_last_clone_takes_the_work_with_it`;
-`a_refused_add_takes_no_work`; `work_that_is_done_is_dropped`.
+`a_refused_add_takes_no_work`; `work_that_is_done_is_dropped`;
+`run_drops_the_work_of_a_removed_node_with_no_further_call`; `a_node_that_panics_as_it_is_taken_apart_is_refused`;
+`a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent`;
+`a_work_added_by_hand_can_be_notified_and_cancelled`.
 
 <a id="r154"></a>**R154. A notifier for each work.** `WorkContext::notifier` shall be of that work alone: a
 notification has the queue ask that work and no other. A notification made within 10 ms after the work's last step
-waits until then; one made later, or a first one, is acted on at once. Of the steps due at once, the one that runs out
-first is taken first. `PrepareContext::notifier` shall be the same notifier, so that a node's processor has it from
+waits until then; one made later, or a first one, is acted on at once. A step that failed shall be followed by nothing
+of that work for 10 ms. Of the steps due at once, the one that runs out first is taken first, of equals the one served
+longest ago; a step whose `After` wait has passed shall rank as running out no later than 100 ms after it. `PrepareContext::notifier` shall be the same notifier, so that a node's processor has it from
 its first block.
 
 *Test* (`tutti-graph`): `the_notifier_from_prepare_asks_the_work_of_its_node`;
 `a_notification_asks_its_own_work_and_no_other`;
 `a_notification_right_after_a_step_waits_ten_milliseconds`; `the_step_that_runs_out_first_is_taken_first`;
-`a_node_that_notifies_in_every_block_is_stepped`.
+`a_node_that_notifies_in_every_block_is_stepped`; `a_failed_step_is_followed_by_nothing_for_ten_milliseconds`;
+`of_two_steps_that_run_out_together_the_one_served_longer_ago_is_first`;
+`a_step_whose_time_has_passed_is_not_kept_waiting_by_one_that_is_always_due`.
 
 The `wait` of `After` counts from the first answer since the last step. A later answer may bring the step forward
 and never pushes it back.
@@ -40,34 +50,42 @@ and never pushes it back.
 *Test* (`tutti-graph`): `a_work_that_moves_its_time_on_is_stepped_again_at_the_later_one`.
 
 <a id="r155"></a>**R155. Threads that wait.** While one thread does a step, a notification shall be seen by another
-that waits. `run_for` shall not wait, and shall take no further step once its budget has passed.
+that waits. `run_for` shall not wait, and shall take no further step once its budget has passed. A thread in `run`
+beside it shall be told of what it leaves to be done.
 
 *Test* (`tutti-graph`): `a_long_step_on_one_thread_leaves_the_others_their_notifications`;
-`run_for_stops_at_its_budget_and_says_how_long_nothing_is_due`.
+`run_for_stops_at_its_budget_and_says_how_long_nothing_is_due`; `run_beside_run_for_loses_no_notification`;
+`a_thread_in_run_hears_of_what_run_for_leaves`.
 
 <a id="r156"></a>**R156. Errors and panics.** An error of a step shall be reported with the key of its node. A work that
-panics is reported and dropped, and the others go on. The drop of a work and the report of an error may call the queue.
+panics is reported and dropped, and the others go on. `due`, `step`, the drop of a work and the report of an error may
+call the queue. A node whose work is gone counts as ready.
 
 *Test* (`tutti-graph`): `errors_come_with_the_key_and_a_panic_ends_only_its_own_work`;
-`a_drop_and_a_report_that_call_back_do_not_deadlock`.
+`a_drop_and_a_report_that_call_back_do_not_deadlock`; `due_may_call_the_queue`;
+`a_node_whose_work_is_gone_is_ready`; `a_graph_is_ready_when_every_node_is`.
 
 ## Which plan plays
 
-<a id="d83"></a>**D83 The running plan.** `Graph::running() -> Applied { generation, since }` is the ticket of the
-instance the renderer plays and the first frame it rendered with it. `Graph::set_commit_notifier(Notifier)` has the
-renderer notify once for each commit it takes, after both are published.
+<a id="d83"></a>**D83 The running plan.** `Graph::running() -> Running { generation, since }` is the ticket of the
+instance the renderer plays and the first frame it rendered with it. `Graph::add_change_notifier(Notifier)` adds one
+who is told of each commit the renderer takes, after both are published, and of each time what `is_ready` answers may
+have changed. A closed notifier is forgotten.
 
 *Test* (`tutti-graph`): `since_is_the_first_frame_the_commit_played`;
-`the_commit_notifier_is_notified_once_for_each_commit_taken`.
+`the_commit_notifier_is_notified_once_for_each_commit_taken`; `a_change_is_told_to_every_listener`.
 
 ## Replacing a node
 
 <a id="r157"></a>**R157. A node carried on.** Nodes that declare one `Continuity` are one node under one key: a node
-that replaces another of them keeps what its wires hold, the old one gets no final call, and a wire the same commit
-removes is released ([R152](edits.md#r152)). Under another key the old one is removed as any other.
+that replaces another of them keeps what its wires hold and counts what was sent against the same rate, and the old
+one gets no final call. A wire the same commit removes is released by the old node if it asked for a final call
+([R152](edits.md#r152)). Under another key the old one is removed as any other.
 
 *Test* (`tutti-graph`): `a_node_carried_on_gets_no_final_call`; `a_wire_removed_from_a_carried_on_node_is_released`;
-`a_wire_removed_as_its_source_is_carried_on_is_released_once`; `removing_the_newer_of_two_tells_the_older_one_again`.
+`a_wire_removed_as_its_source_is_carried_on_is_released_once`; `removing_the_newer_of_two_tells_the_older_one_again`;
+`the_old_node_releases_a_wire_that_goes_as_it_is_carried_on`;
+`a_node_carried_on_counts_what_was_sent_before_against_the_same_rate`.
 
 <a id="r158"></a>**R158. Adoption.** A node that declared `set_adoption_call` gets `Processor::adopted(generation)` once
 for each plan that has it, before any node of the plan is processed.

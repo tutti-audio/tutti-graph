@@ -110,7 +110,6 @@
 //! Here a second source joins the gain's input, where the two wires are summed:
 //!
 //! ```
-//!
 //! # use tutti_graph::{
 //! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
 //! #     PrepareContext, PrepareError, Processor, Samples, Wire,
@@ -187,7 +186,9 @@
 //! A node that reads a file, or does anything else that may block, hands it over as
 //! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work`] serves it on threads you
 //! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
-//! thread may block. `examples/background_work.rs` is a whole program.
+//! thread may block. [`Graph::is_ready`] says when every node can start, and
+//! [`Graph::add_change_notifier`] tells when to ask again. `examples/background_work.rs` is a whole
+//! program.
 //!
 //! # Replacing a node
 //!
@@ -392,7 +393,7 @@ mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
 pub use graph::{AddError, CommitError, Graph};
-pub use work::WorkQueue;
+pub use work::{WorkHandle, WorkQueue};
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
@@ -405,7 +406,7 @@ pub use tutti_graph_node::{
     RenderConfig, RenderMode, RingTooLarge,
 };
 pub use tutti_graph_node::{
-    Applied, BackgroundWork, Continuity, Due, Readiness, WorkContext, WorkError,
+    BackgroundWork, Continuity, Due, Readiness, Running, WorkContext, WorkError,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

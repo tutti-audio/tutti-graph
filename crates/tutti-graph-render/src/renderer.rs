@@ -5,7 +5,7 @@ use crate::log::LogDrain;
 use crate::run::{BlockContext, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
-use tutti_graph_node::{Applied, RenderConfig, RenderMode};
+use tutti_graph_node::{RenderConfig, RenderMode, Running};
 use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
@@ -138,7 +138,7 @@ impl Metrics {
     ///
     /// See the [crate's quick start](crate#quick-start) for an example.
     #[must_use]
-    pub fn running(&self) -> Applied {
+    pub fn running(&self) -> Running {
         // A pair is written once a plan, so a read that a write spoiled is soon made again.
         let [generation, since] = loop {
             match self.adopted.read_once() {
@@ -147,7 +147,7 @@ impl Metrics {
                 Attempt::Torn => std::hint::spin_loop(),
             }
         };
-        Applied {
+        Running {
             generation: Generation::new(u32::try_from(generation).unwrap_or_default()),
             since: Frame::new(since),
         }
@@ -355,8 +355,8 @@ impl<F: Float> Renderer<F> {
             *told = generation.get();
             instance.operations.tell_adopted(generation);
             adopted_writer.write([u64::from(generation.get()), clock.frame.get()]);
-            if let Some(taken) = &instance.taken {
-                taken.notify();
+            for notifier in &*instance.taken {
+                notifier.notify();
             }
         }
         render_instance(

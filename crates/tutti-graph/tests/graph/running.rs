@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::task::{Context, Waker};
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_graph::{Applied, ChannelMap, Frame, Generation, Graph, NodeKey, Notifiers, Samples};
+use tutti_graph::{ChannelMap, Frame, Generation, Graph, NodeKey, Notifiers, Running, Samples};
 
 #[test]
 fn since_is_the_first_frame_the_commit_played() {
@@ -23,7 +23,7 @@ fn since_is_the_first_frame_the_commit_played() {
     render(&mut renderer, 64);
     assert_eq!(
         graph.running(),
-        Applied {
+        Running {
             generation: first,
             since: Frame::new(0)
         }
@@ -44,7 +44,7 @@ fn the_commit_notifier_is_notified_once_for_each_commit_taken() {
     let (mut graph, mut renderer) = (parts.graph, parts.renderer);
     let (notifiers, _tick) = Notifiers::new();
     let (notifier, mut listener) = notifiers.notifier();
-    graph.set_commit_notifier(notifier);
+    graph.add_change_notifier(notifier);
     let mut was_notified = move || {
         notifiers.tick();
         let mut cx = Context::from_waker(Waker::noop());

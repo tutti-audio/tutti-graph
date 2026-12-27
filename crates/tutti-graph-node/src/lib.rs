@@ -445,7 +445,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod applied;
 mod context;
 mod declaration;
 mod identity;
@@ -454,13 +453,13 @@ mod node;
 mod port;
 mod rate;
 mod rate_limiter;
+mod running;
 mod work;
 
 #[cfg(feature = "testing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
-pub use applied::Applied;
 pub use context::PrepareContext;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,
@@ -478,6 +477,7 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+pub use running::Running;
 pub use work::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
 
 // The crates whose types and traits appear in the signatures above.

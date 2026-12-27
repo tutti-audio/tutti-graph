@@ -72,8 +72,8 @@ pub struct Instance<F: Float> {
     pub(crate) releases: Releases,
     /// The frames of the largest block the instance is built for.
     max_block: MaxBlock,
-    /// Notified once, when the renderer takes this instance.
-    pub(crate) taken: Option<Notifier>,
+    /// Each is notified once, when the renderer takes this instance.
+    pub(crate) taken: Box<[Notifier]>,
     /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
     /// every instance back to the control side whole.
     _control: ControlDrop<Instance<F>>,
@@ -197,7 +197,7 @@ impl<F: Float> Instance<F> {
             event_lists,
             _control: ControlDrop::new(),
             releases: Releases::default(),
-            taken: None,
+            taken: Box::default(),
             max_block: config.max_block(),
             plan,
             generation,
@@ -257,14 +257,14 @@ impl<F: Float> Instance<F> {
         Ok(())
     }
 
-    /// Has `notifier` notified once, when the renderer takes this instance and before it plays
-    /// it. The audio thread notifies it, which neither locks nor allocates.
+    /// Has each of `notifiers` notified once, when the renderer takes this instance and before it
+    /// plays it. The audio thread notifies them, which neither locks nor allocates.
     ///
     /// # Examples
     ///
     /// See the [crate's quick start](crate#quick-start) for an example.
-    pub fn set_taken_notifier(&mut self, notifier: Notifier) {
-        self.taken = Some(notifier);
+    pub fn set_taken_notifiers(&mut self, notifiers: Box<[Notifier]>) {
+        self.taken = notifiers;
     }
 
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at

@@ -45,7 +45,7 @@ impl<'a> PrepareContext<'a> {
 
     /// Makes [`notifier`](Self::notifier) create its notifiers in `notifiers`.
     ///
-    /// A graph does this for you. See [`take_listener`](Self::take_listener) for an example.
+    /// A graph does this for you. See [`into_notifier`](Self::into_notifier) for an example.
     #[must_use]
     pub fn with_notifiers(mut self, notifiers: &'a NotifiersHandle) -> Self {
         self.notifiers = Some(notifiers);
@@ -61,8 +61,12 @@ impl<'a> PrepareContext<'a> {
     /// allocates, so the audio thread may do it.
     ///
     /// Each call returns the same notifier. It is made at the first call, so a node that does not
-    /// ask costs nothing. Each `prepare` gets its own: a node that is prepared again must hand out
-    /// the new one.
+    /// ask costs nothing.
+    ///
+    /// Each `prepare` gets its own, and the one before is [closed](Notifier::is_closed) once that
+    /// node is gone. So what outlives a `prepare`, such as a node's handle, keeps the notifier
+    /// where every `prepare` can write it again, such as a `Mutex<Option<Notifier>>` shared with
+    /// the node. A [`OnceLock`](std::sync::OnceLock) would keep the first one, which goes dead.
     ///
     /// Notifying does nothing if the node hands over no work, and for a context that was not made
     /// [with notifiers](Self::with_notifiers).
@@ -93,10 +97,11 @@ impl<'a> PrepareContext<'a> {
         notifier
     }
 
-    /// Returns the notifier and its listener, if [`notifier`](Self::notifier) was called.
+    /// Ends the context and returns the notifier and its listener, if
+    /// [`notifier`](Self::notifier) was called.
     ///
     /// This is for whoever serves the work, such as a graph, or a test that looks at what a node
-    /// notifies.
+    /// notifies. A node is only lent the context, so it cannot take what it was to share.
     ///
     /// # Examples
     ///
@@ -109,15 +114,54 @@ impl<'a> PrepareContext<'a> {
     /// let handle = notifiers.handle();
     /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
     /// let mut cx = PrepareContext::new(&config, &mut collector).with_notifiers(&handle);
-    /// assert!(cx.take_listener().is_none());
     /// let notifier = cx.notifier();
-    /// let (_, listener) = cx.take_listener().expect("it was asked for");
+    /// let (_, listener) = cx.into_notifier().expect("it was asked for");
     /// assert!(!notifier.is_closed());
     /// drop(listener);
     /// assert!(notifier.is_closed());
     /// ```
-    pub fn take_listener(&mut self) -> Option<(Notifier, Listener)> {
-        self.notifier.take()
+    #[must_use]
+    pub fn into_notifier(self) -> Option<(Notifier, Listener)> {
+        self.notifier
+    }
+
+    /// Calls `prepare` with a context like this one, but for `config`, as a node does that prepares
+    /// another one inside it at another block size or sample rate. Both get the same
+    /// [notifier](Self::notifier), since the outer node hands over the work of both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_buffers::MaxBlock;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig, RenderMode};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector);
+    /// let small = RenderConfig::new(
+    ///     SampleRate::HZ_48000,
+    ///     MaxBlock::new(Samples::new(64)).ok_or("no block")?,
+    ///     RenderMode::Realtime,
+    /// );
+    /// let inner = cx.scope(&small, |cx| (*cx.config(), cx.notifier()));
+    /// assert_eq!(inner.0, small);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn scope<R>(
+        &mut self,
+        config: &RenderConfig,
+        prepare: impl FnOnce(&mut PrepareContext<'_>) -> R,
+    ) -> R {
+        let mut inner = PrepareContext {
+            config,
+            collector: &mut *self.collector,
+            notifiers: self.notifiers,
+            notifier: self.notifier.take(),
+        };
+        let result = prepare(&mut inner);
+        self.notifier = inner.notifier;
+        result
     }
 
     /// Returns the sample rate, the largest block and the render mode to build for.

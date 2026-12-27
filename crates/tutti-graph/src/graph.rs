@@ -4,17 +4,18 @@ use crate::builder::GraphBuilder;
 use crate::link::Link;
 use crate::nodes::Nodes;
 use crate::store::Store;
-use crate::work::WorkSender;
+use crate::work::{WorkSender, discard};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
 };
-use tutti_graph_node::{Applied, BackgroundWork, Readiness};
+use tutti_graph_node::{BackgroundWork, Readiness, Running};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
@@ -110,10 +111,8 @@ pub struct Graph<F: Float> {
     workers: Workers,
     work: WorkSender,
     extras: BTreeMap<NodeKey, Extras>,
-    /// Work of removed nodes, each with the commit that takes its node out, once one is sent.
-    leaving: Vec<(u64, Option<Generation>)>,
-    /// Notified when the renderer takes a commit.
-    taken: Option<Notifier>,
+    /// Work of nodes that the next commit takes out.
+    leaving: Vec<u64>,
 }
 
 /// What a node handed over when it was added.
@@ -125,6 +124,8 @@ struct Extras {
     notifier: Option<(Notifier, Listener)>,
     /// What the queue knows the work by.
     work: Option<u64>,
+    /// Set by the queue once the work is gone, when no step will change what the node says.
+    is_over: Arc<AtomicBool>,
     readiness: Option<Box<dyn Readiness>>,
 }
 
@@ -167,7 +168,6 @@ impl<F: Float> Graph<F> {
             work,
             extras: BTreeMap::new(),
             leaving: Vec::new(),
-            taken: None,
         }
     }
 
@@ -240,16 +240,14 @@ impl<F: Float> Graph<F> {
                 return Err(AddError::Prepare(PrepareError::Panicked, node));
             }
         };
-        let notifier = cx.take_listener();
+        let notifier = cx.into_notifier();
         if let Err(error) = declaration.check() {
             return Err(AddError::Prepare(error.into(), node));
         }
         if let Err(error) = self.topology.add_node(key, declaration.clone()) {
             return Err(AddError::Edit(error, node));
         }
-        self.nodes.insert(key, processor, &declaration);
-        // Now that nothing can fail. A panic here leaves a node without work, which is silent
-        // if it needs it.
+        // Only now, since a node that is refused keeps its work for another try.
         let extras = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
             Fused::Ran((readiness, work)) => Extras {
                 // A node without work has nobody to notify: the listener is dropped, which
@@ -257,10 +255,16 @@ impl<F: Float> Graph<F> {
                 notifier: notifier.filter(|_| work.is_some()),
                 unsent: work.map(Mutex::new),
                 work: None,
+                is_over: Arc::default(),
                 readiness,
             },
-            Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => Extras::default(),
+            Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {
+                // It was added just now, and has no wires.
+                let _ = self.topology.remove(key);
+                return Err(AddError::Prepare(PrepareError::Panicked, node));
+            }
         };
+        self.nodes.insert(key, processor, &declaration);
         self.extras.insert(key, extras);
         self.edited = true;
         Ok(declaration)
@@ -327,11 +331,13 @@ impl<F: Float> Graph<F> {
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
         self.nodes.remove(key);
-        // Work that was never sent is dropped here, and no thread has seen it.
-        if let Some(work) = self.extras.remove(&key).and_then(|extras| extras.work) {
-            self.leaving.push((work, None));
-        }
         self.edited = true;
+        if let Some(extras) = self.extras.remove(&key) {
+            self.leaving.extend(extras.work);
+            // Work that was never sent is dropped here, and no thread has seen it.
+            discard(extras.unsent);
+            discard(extras.readiness);
+        }
         Ok(())
     }
 
@@ -599,7 +605,6 @@ impl<F: Float> Graph<F> {
         }
         self.link.take_back(&mut self.store);
         self.link.record_adoption();
-        self.drop_left();
         let (generation, pending) = self
             .link
             .prepare(&self.topology, |key| self.nodes.add_of(key));
@@ -607,8 +612,10 @@ impl<F: Float> Graph<F> {
         let mut instance =
             self.store
                 .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
-        if let Some(taken) = &self.taken {
-            instance.set_taken_notifier(taken.clone());
+        instance.set_taken_notifiers(self.work.taken_notifiers());
+        // Before the send, so that the queue finds it when the renderer takes the commit.
+        for &work in &self.leaving {
+            self.work.leave(work, generation);
         }
         self.link.send(instance, pending, &mut self.store)?;
         self.edited = false;
@@ -617,12 +624,11 @@ impl<F: Float> Graph<F> {
         for (&key, extras) in &mut self.extras {
             if let Some(work) = extras.unsent.take() {
                 let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
-                extras.work = self.work.add(key, work, extras.notifier.take());
+                let is_over = Arc::clone(&extras.is_over);
+                extras.work = self.work.add(key, work, extras.notifier.take(), is_over);
             }
         }
-        for (_, sent) in &mut self.leaving {
-            sent.get_or_insert(generation);
-        }
+        self.leaving.clear();
         Ok(generation)
     }
 
@@ -717,16 +723,6 @@ impl<F: Float> Graph<F> {
             .unwrap_or_else(PoisonError::into_inner)
             .tick();
         self.store.reclaim();
-        self.drop_left();
-    }
-
-    /// Has the work of the removed nodes that the renderer no longer plays dropped.
-    fn drop_left(&mut self) {
-        let running = self.link.metrics().running_generation();
-        let gone = |sent: &Option<Generation>| sent.is_some_and(|sent| running.has_reached(sent));
-        for (work, _) in self.leaving.extract_if(.., |(_, sent)| gone(sent)) {
-            self.work.remove(work);
-        }
     }
 
     /// Returns the commit the renderer is playing, and the first frame it played. Before the
@@ -750,13 +746,18 @@ impl<F: Float> Graph<F> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn running(&self) -> Applied {
+    pub fn running(&self) -> Running {
         self.link.metrics().running()
     }
 
-    /// Has `notifier` notified each time the renderer takes a commit, so that an app can wait for
-    /// [`running`](Self::running) to change instead of polling it. It covers the commits made after
-    /// this call.
+    /// Has `notifier` notified when the renderer takes a commit, and when what
+    /// [`is_ready`](Self::is_ready) answers may have changed, so that an app can wait for either
+    /// instead of polling. Each call adds one. A notifier is forgotten once it is
+    /// [closed](Notifier::is_closed).
+    ///
+    /// The renderer tells of the commits made after this call. A thread that serves the
+    /// [`WorkQueue`](crate::WorkQueue) tells of what the work of a node did, or that it is gone.
+    /// Neither says which of the two it was, so look at [`running`](Self::running) or `is_ready`.
     ///
     /// ```
     /// use tutti_graph::{ChannelMap, Graph, NodeKey, Notifiers, Samples};
@@ -764,7 +765,7 @@ impl<F: Float> Graph<F> {
     /// let mut parts = Graph::<f32>::builder().workers(0).build()?;
     /// let (notifiers, mut tick) = Notifiers::new();
     /// let (notifier, mut listener) = notifiers.notifier();
-    /// parts.graph.set_commit_notifier(notifier);
+    /// parts.graph.add_change_notifier(notifier);
     /// parts.graph.add_output(NodeKey::new(0), ChannelMap::MONO)?;
     /// let ticket = parts.graph.commit()?;
     /// parts.renderer.render(Samples::new(64), |_, _, _| {});
@@ -774,30 +775,34 @@ impl<F: Float> Graph<F> {
     /// assert!(parts.graph.running().generation.has_reached(ticket));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_commit_notifier(&mut self, notifier: Notifier) {
-        self.taken = Some(notifier);
+    pub fn add_change_notifier(&mut self, notifier: Notifier) {
+        self.work.add_listener(notifier);
     }
 
     /// Returns whether every node has what it needs to start where the song is, after `locates`
     /// moves of it.
     ///
     /// Each node answers for itself with its [`Readiness`]; one without answers
-    /// yes. Ask it before you start the song after a move, so that no node starts late.
+    /// yes, and so does one whose work is gone, since waiting would not help it. Ask it before you
+    /// start the song after a move, so that no node starts late.
+    /// [`add_change_notifier`](Self::add_change_notifier) says when to ask again.
     ///
     /// ```
     /// use tutti_graph::Graph;
     ///
     /// let graph = Graph::<f32>::builder().workers(0).build()?.graph;
-    /// assert!(graph.is_prepared(0)); // No node has anything to wait for.
+    /// assert!(graph.is_ready(0)); // No node has anything to wait for.
     /// # Ok::<(), tutti_graph::GraphBuildError>(())
     /// ```
     #[must_use]
-    pub fn is_prepared(&self, locates: u64) -> bool {
-        let mut readiness = self
-            .extras
-            .values()
-            .filter_map(|extras| extras.readiness.as_ref());
-        readiness.all(|readiness| readiness.is_prepared(locates))
+    pub fn is_ready(&self, locates: u64) -> bool {
+        self.extras.values().all(|extras| {
+            extras.is_over.load(Ordering::Acquire)
+                || extras
+                    .readiness
+                    .as_ref()
+                    .is_none_or(|readiness| readiness.is_ready(locates))
+        })
     }
 
     /// Returns `true` once the renderer plays the commit that gave `generation`, or a later one.
@@ -918,7 +923,9 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommitError {
-    /// The renderer has not taken the last commit yet. Try again after it has rendered a block.
+    /// The renderer has not taken the last commit yet. Try again after it has rendered: one block
+    /// is usually enough, and two are needed if it was still ending nodes of the commit before.
+    /// [`Graph::add_change_notifier`] tells when.
     #[error("the last commit is not adopted yet")]
     InFlight,
     /// The renderer is dropped, so nothing can play the graph.
