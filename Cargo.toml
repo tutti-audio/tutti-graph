@@ -57,7 +57,7 @@ tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "22c9962
 tutti-rt-notify = { git = "https://github.com/tutti-audio/tutti-rt", rev = "22c99620604a85db60f4042acb035b0eabaef97e", version = "0.1.0" }
 tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "22c99620604a85db60f4042acb035b0eabaef97e", version = "0.1.0" }
 tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "22c99620604a85db60f4042acb035b0eabaef97e", version = "0.1.0" }
-flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "b438703814f8e762ef4a953408e132473f42f267", version = "0.1.0" }
+flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "20aca64a6b3d9e368f459719ade78b9c955fb116", version = "0.1.0" }
 # The cells a node reads non-scalar state from, whose old values the graph frees.
 arc-lend = "0.2.4"
 # The borrow of a node's state and a port's buffer, checked at run time.
