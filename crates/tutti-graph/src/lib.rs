@@ -110,25 +110,6 @@
 //! Here a second source joins the gain's input, where the two wires are summed:
 //!
 //! ```
-//! # Work away from the audio thread
-//!
-//! A node that reads a file, or does anything else that may block, hands it over as
-//! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work`] serves it on threads you
-//! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
-//! thread may block. `examples/background_work.rs` is a whole program.
-//!
-//! # Replacing a node
-//!
-//! A node removed and added under its key again is another node: the old one ends what it
-//! started, and the new one starts fresh. A node can instead
-//!
-//! - carry the old one on, so that notes and events on their way are kept
-//!   ([`Continuity`]);
-//! - be told of each commit the renderer takes ([`Declaration::set_adoption_call`]);
-//! - fade out as it is removed ([`Declaration::set_fade_out`]).
-//!
-//! [`Graph::running`] says which commit plays and since which frame.
-//! `examples/replace_a_node.rs` shows them together.
 //!
 //! # use tutti_graph::{
 //! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
@@ -200,6 +181,26 @@
 //! assert_eq!(heard, [0.25 * 0.5; 64]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Work away from the audio thread
+//!
+//! A node that reads a file, or does anything else that may block, hands it over as
+//! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work`] serves it on threads you
+//! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
+//! thread may block. `examples/background_work.rs` is a whole program.
+//!
+//! # Replacing a node
+//!
+//! A node removed and added under its key again is another node: the old one ends what it
+//! started, and the new one starts fresh. A node can instead
+//!
+//! - carry the old one on, so that notes and events on their way are kept
+//!   ([`Continuity`]);
+//! - be told of each commit the renderer takes ([`Declaration::set_adoption_call`]);
+//! - fade out as it is removed ([`Declaration::set_fade_out`]).
+//!
+//! [`Graph::running`] says which commit plays and since which frame.
+//! `examples/replace_a_node.rs` shows them together.
 //!
 //! # Reading what it reports
 //!

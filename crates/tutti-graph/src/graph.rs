@@ -775,7 +775,7 @@ impl<F: Float> Graph<F> {
     /// Returns whether every node has what it needs to start where the song is, after `locates`
     /// moves of it.
     ///
-    /// Each node answers for itself with its [`Readiness`](crate::Readiness); one without answers
+    /// Each node answers for itself with its [`Readiness`]; one without answers
     /// yes. Ask it before you start the song after a move, so that no node starts late.
     ///
     /// ```

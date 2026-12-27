@@ -308,7 +308,7 @@ fn fade<F: Float>(
             let plane = planes.plane_mut(channel);
             for (frame, sample) in (faded + 1..).zip(plane.iter_mut().take(frames.get())) {
                 let left = length.saturating_sub(frame);
-                *sample = *sample * F::from_f32(left as f32 / length as f32);
+                *sample *= F::from_f32(left as f32 / length as f32);
             }
         }
     }

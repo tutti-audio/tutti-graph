@@ -191,6 +191,10 @@ impl Entry {
     }
 
     /// Asks the work how urgent it is. Returns `false` if it is over.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the Err is a caught panic, a cold path, and boxing it would allocate"
+    )]
     fn ask(&mut self, rendered: Frame, now: Instant) -> Result<bool, Payload> {
         let Some(work) = &mut self.work else {
             return Ok(true);

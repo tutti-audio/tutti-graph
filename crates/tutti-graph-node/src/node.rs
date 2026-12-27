@@ -102,7 +102,7 @@ pub trait Node<F: Float>: Send {
     ///
     /// A graph calls it once, after [`prepare`](Self::prepare), when the node is accepted and
     /// nothing can fail any more. A node that is prepared for
-    /// [`RenderMode::Offline`](RenderMode::Offline) may return none and do the work in
+    /// [`RenderMode::Offline`] may return none and do the work in
     /// [`Processor::process`], which may then block.
     ///
     /// A node that wraps another passes this on, and [`readiness`](Self::readiness).
