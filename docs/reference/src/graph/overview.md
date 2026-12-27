@@ -9,7 +9,7 @@ This chapter describes `Graph`, the half of a running graph that stays on your t
 `LineStorage` ([D73](../model/delay-lines.md#d73)), the memory ([D77](memory-limit.md#d77)), the wires of the running
 plan and the draining wires ([D80](../model/editing.md#d80)) and the control end of the swap.
 
-`Graph::builder().build() -> GraphParts { graph, renderer, log }` makes both halves ([D76](overview.md#d76)); the
+`Graph::builder().build() -> GraphParts { graph, renderer, work, log }` makes both halves ([D76](overview.md#d76)); the
 renderer has no instance until the first commit, and a block before it renders no output. The `Graph` has no lifecycle
 state.
 

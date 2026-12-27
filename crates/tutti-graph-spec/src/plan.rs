@@ -10,7 +10,7 @@ use crate::wire::{NodeKey, Port};
 use core::marker::PhantomData;
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
-use tutti_graph_node::{Alignment, Arrival, EventSource, FixedRate, Rate};
+use tutti_graph_node::{Alignment, Arrival, Continuity, EventSource, FixedRate, Rate};
 
 /// Where the values of one signal are stored: one block of memory and each value's offset in it.
 ///
@@ -109,6 +109,15 @@ pub(crate) struct VerifiedFacts {
     pub(crate) event_rates: BTreeMap<NodeKey, Vec<(EventSource, Rate)>>,
     /// The releases of each node with a final call.
     pub(crate) final_calls: BTreeMap<NodeKey, FixedRate>,
+    /// What else each node declared for the renderer, of those that declared any.
+    pub(crate) traits: BTreeMap<NodeKey, Traits>,
+}
+
+/// What a node declared about its life across plans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Traits {
+    pub(crate) continuity: Option<Continuity>,
+    pub(crate) adoption_call: bool,
 }
 
 impl Plan {
@@ -263,6 +272,26 @@ impl Plan {
     #[must_use]
     pub fn final_call(&self, node: NodeKey) -> Option<FixedRate> {
         self.derived.final_calls.get(&node).copied()
+    }
+
+    /// Returns the [`Continuity`] a node declared.
+    ///
+    /// See [`verify`](Self::verify) for an example.
+    #[must_use]
+    pub fn continuity(&self, node: NodeKey) -> Option<Continuity> {
+        self.derived.traits.get(&node)?.continuity
+    }
+
+    /// Returns whether a node asked to be told when the renderer takes a plan.
+    ///
+    /// See [`Declaration::set_adoption_call`](tutti_graph_node::Declaration::set_adoption_call)
+    /// and [`verify`](Self::verify) for an example.
+    #[must_use]
+    pub fn has_adoption_call(&self, node: NodeKey) -> bool {
+        self.derived
+            .traits
+            .get(&node)
+            .is_some_and(|traits| traits.adoption_call)
     }
 
     /// Returns the audio delay lines: one for each source a delay reads, as long as its longest

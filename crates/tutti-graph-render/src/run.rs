@@ -18,7 +18,8 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
 use tutti_graph_memory::{Ref, RefMut};
 use tutti_graph_node::{
-    Arrival, EventPortState, FixedRate, Io, MAX_PORTS_PER_KIND, OutputFrame, PortIndex, PortViews,
+    Arrival, Continuity, EventPortState, FixedRate, Io, MAX_PORTS_PER_KIND, OutputFrame, PortIndex,
+    PortViews,
 };
 use tutti_graph_pool::{ExclusiveCell, TaskIndex};
 use tutti_graph_spec::{GenerationRange, NodeKey};
@@ -82,6 +83,8 @@ pub(crate) struct ResolvedCall<F: Float> {
     pub(crate) arrival: Arrival,
     /// The releases of the node's final call, or `None` for a node with no final call.
     pub(crate) final_call: Option<FixedRate>,
+    /// What makes another node under the key this same node.
+    pub(crate) continuity: Option<Continuity>,
     pub(crate) audio: ResolvedPorts<AudioIn, AudioValue>,
     pub(crate) events: ResolvedPorts<EventIn, EventValue>,
     /// What the call keeps across blocks of this instance: one participant runs it at a time.
@@ -674,13 +677,13 @@ impl<F: Float> Instance<F> {
         let ending = call.final_call.filter(|_| {
             block
                 .next
-                .is_some_and(|next| !next.operations.runs(call.key, &call.node))
+                .is_some_and(|next| !next.operations.carries_on(call))
         });
         // The ports whose removed wires the node releases, after this block's call: those of the
         // next instance, where it keeps the node.
         let releasing = block
             .next
-            .filter(|next| next.operations.runs(call.key, &call.node))
+            .filter(|next| next.operations.carries_on(call))
             .map_or(&[][..], |next| next.releases.sources_of(call.key));
         // Whether this call is the check of an idle node, in place of its skip.
         let mut checking = false;
@@ -1072,6 +1075,18 @@ fn publish_outputs<F: Float>(
             node.idle = false;
             arenas.silence_outputs(call);
         }
+    }
+}
+
+/// Tells `node` that the renderer took the plan `generation`.
+pub(crate) fn tell<F: Float>(node: &mut NodeState<F>, generation: Generation) {
+    let NodeState {
+        processor, fuse, ..
+    } = node;
+    match fuse.run(|| processor.adopted(generation)) {
+        Fused::Ran(()) | Fused::Skipped => {}
+        Fused::Panicked(payload) => record_panic(node, payload),
+        Fused::AlsoPanicked(payload) => node.later_payload = Some(payload),
     }
 }
 

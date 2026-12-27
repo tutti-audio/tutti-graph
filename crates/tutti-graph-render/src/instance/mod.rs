@@ -37,6 +37,7 @@ use tutti_graph_node::RingTooLarge;
 use tutti_graph_pool::Schedule;
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_metrics::SharedCounterWriter;
+use tutti_rt_notify::Notifier;
 use tutti_rt_scope::ControlDrop;
 use tutti_rt_seqlock::Generation;
 use tutti_ump::Ump;
@@ -71,6 +72,8 @@ pub struct Instance<F: Float> {
     pub(crate) releases: Releases,
     /// The frames of the largest block the instance is built for.
     max_block: MaxBlock,
+    /// Each is notified once, when the renderer takes this instance.
+    pub(crate) taken: Box<[Notifier]>,
     /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
     /// every instance back to the control side whole.
     _control: ControlDrop<Instance<F>>,
@@ -103,10 +106,11 @@ impl<F: Float> core::fmt::Debug for Instance<F> {
 impl<F: Float> Instance<F> {
     /// Makes `plan` ready to play on the renderer whose control end is `control`.
     ///
-    /// `generation` is a ticket you choose;
-    /// [`Metrics::running_generation`](crate::Metrics::running_generation) shows it once the
-    /// renderer plays this instance. `nodes` holds the state of each node of the plan, each
-    /// prepared for [`Control::config`]. Signals and delays take their space from `memory`.
+    /// `generation` is a ticket you choose. Each one must be later than the last, as
+    /// [`Generation::next`] makes it, or [`Metrics::running`](crate::Metrics::running) does not
+    /// show it once the renderer plays this instance. `nodes` holds the state of each node of the
+    /// plan, each prepared for [`Control::config`]. Signals and delays take their space from
+    /// `memory`.
     ///
     /// # Delays across a change
     ///
@@ -194,6 +198,7 @@ impl<F: Float> Instance<F> {
             event_lists,
             _control: ControlDrop::new(),
             releases: Releases::default(),
+            taken: Box::default(),
             max_block: config.max_block(),
             plan,
             generation,
@@ -251,6 +256,16 @@ impl<F: Float> Instance<F> {
     pub fn set_releases(&mut self, releases: Vec<Release>) -> Result<(), BuildError> {
         self.releases = Releases::new(releases, self.max_block).map_err(BuildError::Ring)?;
         Ok(())
+    }
+
+    /// Has each of `notifiers` notified once, when the renderer takes this instance and before it
+    /// plays it. The audio thread notifies them, which neither locks nor allocates.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
+    pub fn set_taken_notifiers(&mut self, notifiers: Box<[Notifier]>) {
+        self.taken = notifiers;
     }
 
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at

@@ -16,6 +16,7 @@ mod rate_carry;
 mod rate_push;
 mod rates;
 mod rest;
+mod running;
 mod silence;
 mod time;
 mod views;

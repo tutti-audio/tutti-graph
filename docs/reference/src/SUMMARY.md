@@ -47,6 +47,7 @@
   - [5.1 Edits](graph/edits.md)
   - [5.2 The memory limit](graph/memory-limit.md)
   - [5.3 Commit, swap and reuse](graph/commit.md)
+  - [5.4 Work, notices and replacement](graph/beyond-a-commit.md)
 
 # The renderer
 

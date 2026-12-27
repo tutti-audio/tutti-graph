@@ -1,12 +1,14 @@
 //! [`PrepareContext`], what [`Node::prepare`](crate::Node::prepare) is given.
 
+use crate::NodeKey;
 use crate::node::RenderConfig;
 use arc_lend::{Collector, Publisher, Reader};
+use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
 
 /// What [`Node::prepare`](crate::Node::prepare) is given: the settings to build for.
 ///
 /// It also hands out [readers](Self::reader), a node's view of data that the program can replace
-/// while the graph plays.
+/// while the graph plays, and the [notifier](Self::notifier) of the node's background work.
 ///
 /// A graph makes one for each `prepare` it calls. Code that calls `prepare` itself makes one with
 /// [`new`](Self::new), over a [`Collector`] that frees old data.
@@ -24,6 +26,10 @@ use arc_lend::{Collector, Publisher, Reader};
 pub struct PrepareContext<'a> {
     config: &'a RenderConfig,
     collector: &'a mut Collector,
+    key: Option<NodeKey>,
+    notifiers: Option<&'a NotifiersHandle>,
+    /// Made when first asked for.
+    notifier: Option<(Notifier, Listener)>,
 }
 
 impl<'a> PrepareContext<'a> {
@@ -31,7 +37,168 @@ impl<'a> PrepareContext<'a> {
     ///
     /// A graph does this for you. See [`PrepareContext`] for an example.
     pub fn new(config: &'a RenderConfig, collector: &'a mut Collector) -> Self {
-        Self { config, collector }
+        Self {
+            config,
+            collector,
+            key: None,
+            notifiers: None,
+            notifier: None,
+        }
+    }
+
+    /// Makes [`key`](Self::key) return `key`.
+    ///
+    /// A graph does this for you. See [`key`](Self::key) for an example.
+    #[must_use]
+    pub fn with_key(mut self, key: NodeKey) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Returns the key that the node was added to its graph with, or `None` for a node that runs
+    /// without a graph. A node prepared inside another one, with [`scope`](Self::scope), gets the
+    /// key of the outer one.
+    ///
+    /// Use it where nodes of one kind should differ from each other, such as in when they do work
+    /// that is spread over several blocks. What is derived from it is the same wherever the same
+    /// keys are given, so a render repeats if whoever adds the nodes gives them the same keys. A
+    /// counter of your own would depend on the order in which the nodes were made.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::{NodeKey, PrepareContext, RenderConfig};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let cx = PrepareContext::new(&config, &mut collector).with_key(NodeKey::new(7));
+    /// assert_eq!(cx.key(), Some(NodeKey::new(7)));
+    /// ```
+    #[must_use]
+    pub fn key(&self) -> Option<NodeKey> {
+        self.key
+    }
+
+    /// Makes [`notifier`](Self::notifier) create its notifiers in `notifiers`.
+    ///
+    /// A graph does this for you. See [`into_notifier`](Self::into_notifier) for an example.
+    #[must_use]
+    pub fn with_notifiers(mut self, notifiers: &'a NotifiersHandle) -> Self {
+        self.notifiers = Some(notifiers);
+        self
+    }
+
+    /// Returns the notifier of the node's [background work](crate::Node::take_work). A
+    /// notification makes the queue ask that work again.
+    ///
+    /// Give it to whatever changes what the work must do: the processor you are about to return,
+    /// or a place where the node's handle finds it. It is the one the work gets as
+    /// [`WorkContext::notifier`](crate::WorkContext::notifier). Notifying neither locks nor
+    /// allocates, so the audio thread may do it.
+    ///
+    /// Each call returns the same notifier. It is made at the first call, so a node that does not
+    /// ask costs nothing.
+    ///
+    /// Each `prepare` gets its own, and the one before is [closed](Notifier::is_closed) once that
+    /// node is gone. So what outlives a `prepare`, such as a node's handle, keeps the notifier
+    /// where every `prepare` can write it again, such as a `Mutex<Option<Notifier>>` shared with
+    /// the node. A [`OnceLock`](std::sync::OnceLock) would keep the first one, which goes dead.
+    ///
+    /// Notifying does nothing if the node hands over no work, and for a context that was not made
+    /// [with notifiers](Self::with_notifiers).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector);
+    /// let notifier = cx.notifier();
+    /// // No queue is there to be told.
+    /// assert!(notifier.is_closed());
+    /// notifier.notify();
+    /// ```
+    pub fn notifier(&mut self) -> Notifier {
+        if let Some((notifier, _)) = &self.notifier {
+            return notifier.clone();
+        }
+        let (notifier, listener) = match self.notifiers {
+            Some(notifiers) => notifiers.notifier(),
+            None => new_closed_notifier(),
+        };
+        self.notifier = Some((notifier.clone(), listener));
+        notifier
+    }
+
+    /// Ends the context and returns the notifier and its listener, if
+    /// [`notifier`](Self::notifier) was called.
+    ///
+    /// This is for whoever serves the work, such as a graph, or a test that looks at what a node
+    /// notifies. A node is only lent the context, so it cannot take what it was to share.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::tutti_rt_notify::Notifiers;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (notifiers, _tick) = Notifiers::new();
+    /// let handle = notifiers.handle();
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector).with_notifiers(&handle);
+    /// let notifier = cx.notifier();
+    /// let (_, listener) = cx.into_notifier().expect("it was asked for");
+    /// assert!(!notifier.is_closed());
+    /// drop(listener);
+    /// assert!(notifier.is_closed());
+    /// ```
+    #[must_use]
+    pub fn into_notifier(self) -> Option<(Notifier, Listener)> {
+        self.notifier
+    }
+
+    /// Calls `prepare` with a context like this one, but for `config`, as a node does that prepares
+    /// another one inside it at another block size or sample rate. Both get the same
+    /// [notifier](Self::notifier), since the outer node hands over the work of both, and the same
+    /// [key](Self::key).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_buffers::MaxBlock;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig, RenderMode};
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector);
+    /// let small = RenderConfig::new(
+    ///     SampleRate::HZ_48000,
+    ///     MaxBlock::new(Samples::new(64)).ok_or("no block")?,
+    ///     RenderMode::Realtime,
+    /// );
+    /// let inner = cx.scope(&small, |cx| (*cx.config(), cx.notifier()));
+    /// assert_eq!(inner.0, small);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn scope<R>(
+        &mut self,
+        config: &RenderConfig,
+        prepare: impl FnOnce(&mut PrepareContext<'_>) -> R,
+    ) -> R {
+        let mut inner = PrepareContext {
+            config,
+            collector: &mut *self.collector,
+            key: self.key,
+            notifiers: self.notifiers,
+            notifier: self.notifier.take(),
+        };
+        let result = prepare(&mut inner);
+        self.notifier = inner.notifier;
+        result
     }
 
     /// Returns the sample rate, the largest block and the render mode to build for.
@@ -78,4 +245,14 @@ impl<'a> PrepareContext<'a> {
         self.collector.add(publisher);
         publisher.reader()
     }
+}
+
+/// Returns a notifier that notifies nobody, of a set that is dropped at once.
+fn new_closed_notifier() -> (Notifier, Listener) {
+    #[cfg(not(loom))]
+    let (notifiers, _) = Notifiers::new();
+    // Under loom a model runs the tick itself, and a set is made another way.
+    #[cfg(loom)]
+    let (notifiers, _) = Notifiers::stepped();
+    notifiers.notifier()
 }

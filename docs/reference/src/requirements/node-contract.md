@@ -30,7 +30,7 @@ is, may wait for that block in `process`, and only there, until a time limit the
 Past the limit it shall write silence, count the block as lost, and not wait for that block again.
 
 *Test*
-- (`node`): `the_processor_trait_has_process_and_defaulted_end_release_and_wakes`;
+- (`node`): `the_processor_trait_has_process_and_defaulted_end_release_wakes_and_adopted`;
 - `io_has_no_loss_counter_and_no_log`;
 - `a_zero_frame_block_is_refused_and_leaves_the_node_rig_as_it_was`;
 - (realtime) `every_entry_point_of_io_runs_without_allocating_at_f64`.
@@ -141,8 +141,10 @@ In either mode every participant shall render with denormal floats flushed to ze
 
 <a id="r84"></a>**R84.** There shall be no capability traits: a node implements `Node` and nothing else in the graph's view. Port shape is
 data in the Declaration, because a plugin's ports are known only after loading.
+What a node needs done elsewhere it hands over as a value ([D81](../graph/beyond-a-commit.md#d81)), which is not a
+trait the graph looks for on the node.
 
-*Test* (`node`): `the_public_traits_are_node_processor_and_the_index_bound`.
+*Test* (`node`): `the_public_traits_are_the_nodes_its_work_and_the_index_bound`.
 
 <a id="r85"></a>**R85.** A node owns its own counters (a `Counter<Losses>` for the events it could not push); the
 session reads them. `Io` has no `count_lost`; what a node logs goes through `tutti-rt-log`'s macros

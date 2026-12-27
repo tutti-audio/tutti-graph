@@ -11,6 +11,8 @@ Connect pieces of audio processing together, play them, and change the connectio
 - Paths that take longer are matched by delaying the others, so sounds stay in time.
 - Shares the work among processor cores, with the same output on any number of them.
 - The audio thread never allocates, locks or waits.
+- Parts that read files do it on threads you choose, and can be swapped for a newer
+  version without a gap in what they sent.
 
 ## Example
 

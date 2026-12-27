@@ -121,20 +121,22 @@ fn the_renderer_publishes_the_ticket_of_the_instance_it_runs_once_it_runs_it() {
     assert!(
         !rig.control
             .metrics()
-            .running_generation()
+            .running()
+            .generation
             .has_reached(first)
     );
     rig.render(BLOCK);
-    assert_eq!(rig.control.metrics().running_generation(), first);
+    assert_eq!(rig.control.metrics().running().generation, first);
     let second = rig.commit();
     assert!(
         !rig.control
             .metrics()
-            .running_generation()
+            .running()
+            .generation
             .has_reached(second)
     );
     rig.render(BLOCK);
-    assert_eq!(rig.control.metrics().running_generation(), second);
+    assert_eq!(rig.control.metrics().running().generation, second);
     assert!(second.has_reached(Generation::new(first.get())));
 }
 

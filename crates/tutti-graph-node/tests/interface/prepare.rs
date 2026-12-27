@@ -1,11 +1,12 @@
 //! `testing::prepare_alone` hands a node the config it was given, and gives back what the node
 //! returns.
 
-use arc_lend::{Publisher, Reader};
+use arc_lend::{Collector, Publisher, Reader};
 use tutti_buffers::{ChannelMap, MaxBlock};
 use tutti_graph_node::testing::prepare_alone;
 use tutti_graph_node::{
-    Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig, RenderMode,
+    Declaration, Io, Node, NodeKey, PrepareContext, PrepareError, Processor, RenderConfig,
+    RenderMode,
 };
 use tutti_units::{SampleRate, Samples};
 
@@ -50,4 +51,19 @@ fn prepare_alone_hands_over_the_config_and_returns_what_the_node_does() {
     assert_eq!(declaration.audio_outputs().len(), 1);
     let refused = prepare_alone(&mut *node, &config(SampleRate::HZ_48000)).map(|_| ());
     assert!(matches!(refused, Err(PrepareError::Failed(_))));
+}
+
+#[test]
+fn a_context_has_no_key_without_a_graph_and_scope_keeps_the_one_it_has() {
+    let config = RenderConfig::default();
+    let mut collector = Collector::new();
+
+    let mut alone = PrepareContext::new(&config, &mut collector);
+    assert_eq!(alone.key(), None);
+    assert_eq!(alone.scope(&config, |cx| cx.key()), None);
+
+    let mut keyed = PrepareContext::new(&config, &mut collector).with_key(NodeKey::new(9));
+    assert_eq!(keyed.key(), Some(NodeKey::new(9)));
+    assert_eq!(keyed.scope(&config, |cx| cx.key()), Some(NodeKey::new(9)));
+    assert_eq!(keyed.key(), Some(NodeKey::new(9)));
 }

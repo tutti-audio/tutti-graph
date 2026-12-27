@@ -425,6 +425,12 @@
 //! - The *output frame* of a block is when its first input frame is heard at the graph's outputs
 //!   ([`Io::output_frame`]).
 //!
+//! # Work away from the audio thread
+//!
+//! A node that reads a file does not read it in [`Processor::process`]. It hands the reading over
+//! as [`BackgroundWork`] with [`Node::take_work`], and its processor
+//! [notifies](PrepareContext::notifier) it when more is wanted. See [`BackgroundWork`].
+//!
 //! # Re-exports
 //!
 //! The crates whose types a node names are re-exported, so this crate is the only one you add:
@@ -440,18 +446,23 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod context;
+mod continuity;
 mod declaration;
 mod io;
+mod key;
 mod node;
 mod port;
 mod rate;
 mod rate_limiter;
+mod running;
+mod work;
 
 #[cfg(feature = "testing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
 pub use context::PrepareContext;
+pub use continuity::Continuity;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,
     WrongPortCount,
@@ -460,6 +471,7 @@ pub use io::{
     Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews,
     RestSlotsError,
 };
+pub use key::NodeKey;
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{
     AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,
@@ -467,6 +479,8 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+pub use running::{Running, RunningReader, RunningWriter, running_gauge};
+pub use work::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
 
 // The crates whose types and traits appear in the signatures above.
 /// The `Publisher` and `Reader` that [`PrepareContext::reader`] takes and returns.
@@ -475,6 +489,10 @@ pub use arc_lend;
 pub use tutti_buffers;
 /// The events a node reads and writes, such as `Timed`.
 pub use tutti_events;
+// `Notifier` and `Notifiers`, which work and a graph take.
+pub use tutti_rt_notify;
+// `Generation`, the ticket of a commit.
+pub use tutti_rt_seqlock;
 /// The MIDI packet of an event, `Ump`.
 pub use tutti_ump;
 /// The units, such as `Samples` and `SampleRate`.

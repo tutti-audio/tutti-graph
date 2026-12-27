@@ -1,5 +1,6 @@
 //! A node's list of ports and its latency: the [`Declaration`] and what it is made of.
 
+use crate::continuity::Continuity;
 use crate::port::{
     AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
     EventSource, PortIndex, index,
@@ -248,6 +249,8 @@ impl<P: PortIndex, V> Ports<P, V> {
 pub struct Declaration {
     latency: Latency,
     final_call: Option<FixedRate>,
+    continuity: Option<Continuity>,
+    adoption_call: bool,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
     audio_in_place: Ports<AudioInPlace, ChannelMap>,
@@ -309,6 +312,8 @@ impl Declaration {
         Self {
             latency: Latency::ZERO,
             final_call: None,
+            continuity: None,
+            adoption_call: false,
             audio_inputs: Ports::new(),
             audio_outputs: Ports::new(),
             audio_in_place: Ports::new(),
@@ -353,6 +358,37 @@ impl Declaration {
     /// ```
     pub const fn set_final_call(&mut self, releases: FixedRate) {
         self.final_call = Some(releases);
+    }
+
+    /// Says that the node carries on every other node of this [`Continuity`]. See there.
+    pub const fn set_continuity(&mut self, continuity: Continuity) {
+        self.continuity = Some(continuity);
+    }
+
+    /// Returns what was passed to [`set_continuity`](Self::set_continuity).
+    #[must_use]
+    pub const fn continuity(&self) -> Option<Continuity> {
+        self.continuity
+    }
+
+    /// Asks for [`Processor::adopted`](crate::Processor::adopted) each time the renderer takes a
+    /// new plan that has this node.
+    ///
+    /// ```
+    /// use tutti_graph_node::Declaration;
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.set_adoption_call();
+    /// assert!(declaration.has_adoption_call());
+    /// ```
+    pub const fn set_adoption_call(&mut self) {
+        self.adoption_call = true;
+    }
+
+    /// Returns whether [`set_adoption_call`](Self::set_adoption_call) was called.
+    #[must_use]
+    pub const fn has_adoption_call(&self) -> bool {
+        self.adoption_call
     }
 
     /// Adds an audio input with the channels of `map`, and returns its index.
