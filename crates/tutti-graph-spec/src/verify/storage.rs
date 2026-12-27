@@ -2,7 +2,7 @@
 
 use super::AnyValueId;
 use super::order::TaskReach;
-use super::{Dataflow, PerSignal, VerifyError};
+use super::{Dataflow, SignalChecks, VerifyError};
 use crate::disjoint_sets::DisjointSets;
 use crate::plan::Draft;
 use crate::program::{Operation, ValueId};
@@ -57,7 +57,7 @@ struct Joined {
 impl Joined {
     /// Joins the input and output of every in-place port of every node call, refusing a pair at two
     /// offsets.
-    fn from_draft<K: PerSignal>(draft: &Draft) -> Result<Self, VerifyError> {
+    fn from_draft<K: SignalChecks>(draft: &Draft) -> Result<Self, VerifyError> {
         let arena = K::arena(draft);
         let count = arena.offsets.len();
         let mut joined = Self {
@@ -85,7 +85,7 @@ impl Joined {
 }
 
 /// The buffers of one signal: the in-place ports' values joined, each joined pair at one offset.
-fn occupants<K: PerSignal>(
+fn occupants<K: SignalChecks>(
     draft: &Draft,
     dataflow: &Dataflow,
     pinned: &[bool],
@@ -125,7 +125,7 @@ fn occupants<K: PerSignal>(
 
 /// Every two buffers whose units overlap are ordered: one is done before the other is written. A
 /// sweep by start offset compares each buffer with those still open at its start.
-fn check_signal<K: PerSignal>(
+fn check_signal<K: SignalChecks>(
     draft: &Draft,
     dataflow: &Dataflow,
     output_values: &[ValueId<K>],

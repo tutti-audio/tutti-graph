@@ -3,7 +3,7 @@
 
 use super::AnyValueId;
 use super::derive::{GraphFacts, output_port};
-use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, source_value};
+use super::{AnyLineSource, Dataflow, DelayKey, SignalChecks, VerifyError, source_value};
 use crate::bit_matrix::BitMatrix;
 use crate::plan::Draft;
 use crate::program::{NodeCall, Operation, ValueId};
@@ -142,7 +142,7 @@ fn check_event_delays(
 }
 
 /// Every reader of a value runs after its writer.
-fn check_reads<K: PerSignal>(dataflow: &Dataflow, reach: &TaskReach) -> Result<(), VerifyError> {
+fn check_reads<K: SignalChecks>(dataflow: &Dataflow, reach: &TaskReach) -> Result<(), VerifyError> {
     let access = &K::facts(dataflow).access;
     for (value, &writer) in access.writer.iter().enumerate() {
         for &reader in &access.readers[value] {
@@ -235,8 +235,8 @@ fn audio_feed(
     match source {
         AudioLineSource::Source(port) => {
             let (operation_id, call) = call(draft, dataflow, port.node);
-            let value =
-                source_value(&call.audio, port.index).expect("the form check counted the ports");
+            let value = source_value(&call.audio, port.index)
+                .expect("the well-formedness check counted the ports");
             Ok(Feed {
                 operation_id,
                 value,
@@ -289,7 +289,7 @@ fn call<'a>(draft: &'a Draft, dataflow: &Dataflow, node: NodeKey) -> (OperationI
 
 /// The input of every in-place port of `call` is read by nothing after the call: not by another
 /// operation that may run later, not twice by the call, not by an output, and not as a line's feed.
-fn check_in_place<K: PerSignal>(
+fn check_in_place<K: SignalChecks>(
     operation_id: OperationId,
     call: &NodeCall,
     dataflow: &Dataflow,
@@ -323,7 +323,7 @@ fn check_in_place<K: PerSignal>(
 
 /// No operation reads `value`, the input of the call `at`, after the call: no other reader may run
 /// at or after it, and the call itself reads it once.
-fn check_not_read_after<K: PerSignal>(
+fn check_not_read_after<K: SignalChecks>(
     operation_id: OperationId,
     value: ValueId<K>,
     dataflow: &Dataflow,

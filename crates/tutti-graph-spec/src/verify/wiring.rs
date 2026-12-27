@@ -3,7 +3,9 @@
 
 use super::AnyValueId;
 use super::derive::{GraphFacts, output_line, output_port};
-use super::{AnyLineSource, Dataflow, DelayKey, PerSignal, VerifyError, sink_input, source_value};
+use super::{
+    AnyLineSource, Dataflow, DelayKey, SignalChecks, VerifyError, sink_input, source_value,
+};
 use crate::plan::Draft;
 use crate::program::{Input, NodeCall, Operation, PortValues, ValueId};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal};
@@ -21,7 +23,7 @@ pub(super) fn check_delays(derived: &GraphFacts, dataflow: &Dataflow) -> Result<
     check_delays_of::<EventSignal>(derived, dataflow)
 }
 
-fn check_delays_of<K: PerSignal>(
+fn check_delays_of<K: SignalChecks>(
     derived: &GraphFacts,
     dataflow: &Dataflow,
 ) -> Result<(), VerifyError> {
@@ -117,7 +119,7 @@ impl Wiring<'_> {
 
     /// The value a wire from `from` to `to` brings: the source's value, or its delay when the wire
     /// has slack.
-    fn value_of<K: PerSignal>(
+    fn value_of<K: SignalChecks>(
         &self,
         from: Port<K::SourceEnd>,
         to: Port<K::SinkEnd>,
@@ -129,7 +131,7 @@ impl Wiring<'_> {
                 unreachable!("call_operations names a NodeCall");
             };
             return Ok(source_value(call.ports::<K>(), from.index)
-                .expect("the form check counted the ports"));
+                .expect("the well-formedness check counted the ports"));
         }
         self.delay_value::<K>(DelayKey {
             line: K::line_of_source(from),
@@ -139,7 +141,7 @@ impl Wiring<'_> {
     }
 
     /// The value of the delay `key`.
-    fn delay_value<K: PerSignal>(&self, key: DelayKey<K>) -> Result<ValueId<K>, VerifyError> {
+    fn delay_value<K: SignalChecks>(&self, key: DelayKey<K>) -> Result<ValueId<K>, VerifyError> {
         let DelayKey { line, length, .. } = key;
         K::facts(self.dataflow)
             .delays
@@ -152,7 +154,7 @@ impl Wiring<'_> {
     }
 
     /// The sum of the sink `port`, which adds `expected` in that order.
-    fn sum_value<K: PerSignal>(
+    fn sum_value<K: SignalChecks>(
         &mut self,
         port: Port<K::SinkEnd>,
         expected: &[ValueId<K>],
@@ -184,7 +186,7 @@ impl Wiring<'_> {
 
     /// What the sink `port` should read: what its wires bring in source order, then what its
     /// draining wires deliver: silence with none, the one value, or their sum.
-    fn expected<K: PerSignal>(
+    fn expected<K: SignalChecks>(
         &mut self,
         port: Port<K::SinkEnd>,
         silence: K::Silence,
@@ -205,7 +207,7 @@ impl Wiring<'_> {
 
     /// What `found`, the input of an in-place port, reads through the copy that made it: the copy's
     /// input, which is claimed. `found` itself when it is no copy's output.
-    fn through_copy<K: PerSignal>(&mut self, found: Input<K>) -> Input<K> {
+    fn through_copy<K: SignalChecks>(&mut self, found: Input<K>) -> Input<K> {
         let Input::Value(value) = found else {
             return found;
         };
@@ -224,7 +226,7 @@ impl Wiring<'_> {
 
     /// The sink `sink` of the call `at` reads what its wires give. An in-place port reads through a
     /// copy when its input is the output of one.
-    fn check_sink<K: PerSignal>(
+    fn check_sink<K: SignalChecks>(
         &mut self,
         operation_id: OperationId,
         call: &NodeCall,
@@ -234,7 +236,7 @@ impl Wiring<'_> {
     ) -> Result<(), VerifyError> {
         let port = Port::new(call.node, sink);
         let expected = self.expected::<K>(port, silence)?;
-        let found = sink_input(ports, sink).expect("the form check counted the ports");
+        let found = sink_input(ports, sink).expect("the well-formedness check counted the ports");
         let (port_kind, position) = sink.port();
         let found = if super::is_in_place(port_kind) && found != expected {
             self.through_copy::<K>(found)

@@ -2,7 +2,7 @@
 
 use super::derive::GraphFacts;
 use super::{
-    AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, PerSignal, SignalFacts, ValueAccess,
+    AnyValueId, Dataflow, DelayKey, DelayRecord, Delays, SignalChecks, SignalFacts, ValueAccess,
     VerifyError,
 };
 use crate::plan::Draft;
@@ -31,8 +31,8 @@ pub(super) fn check(
     check_call_ports(topology, draft, derived)?;
     let audio_sums = check_sums::<AudioSignal>(draft)?;
     let event_sums = check_sums::<EventSignal>(draft)?;
-    let audio_delays = check_delay_form::<AudioSignal>(draft, derived)?;
-    let event_delays = check_delay_form::<EventSignal>(draft, derived)?;
+    let audio_delays = check_delays_well_formed::<AudioSignal>(draft, derived)?;
+    let event_delays = check_delays_well_formed::<EventSignal>(draft, derived)?;
     let audio_copies = check_copies::<AudioSignal>(draft)?;
     let event_copies = check_copies::<EventSignal>(draft)?;
     let output_values = check_outputs(topology, draft)?;
@@ -107,7 +107,7 @@ fn check_output_keys(topology: &Topology, draft: &Draft) -> Result<(), VerifyErr
 }
 
 /// The arena places every value, and inside its length.
-fn check_arena<K: PerSignal>(draft: &Draft) -> Result<(), VerifyError> {
+fn check_arena<K: SignalChecks>(draft: &Draft) -> Result<(), VerifyError> {
     let sizes = K::sizes(draft);
     let arena = K::arena(draft);
     if arena.offsets.len() != sizes.len() {
@@ -168,7 +168,7 @@ fn check_calls(
 }
 
 /// The writer and readers of every value: every id is in range and every value has one writer.
-fn collect_accesses<K: PerSignal>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> {
+fn collect_accesses<K: SignalChecks>(draft: &Draft) -> Result<ValueAccess<K>, VerifyError> {
     let count = K::sizes(draft).len();
     let mut writer: Vec<Option<OperationId>> = vec![None; count];
     let mut readers: Vec<Vec<OperationId>> = vec![Vec::new(); count];
@@ -300,7 +300,7 @@ fn check_event_ports(
 
 /// The ports of one signal of a node call have the counts and sizes the declaration needs. The
 /// input of an in-place port is no larger than its output, and as large for audio.
-fn check_ports<K: PerSignal>(
+fn check_ports<K: SignalChecks>(
     draft: &Draft,
     operation_id: OperationId,
     node: NodeKey,
@@ -385,7 +385,7 @@ struct InPlacePort {
 }
 
 /// The input of the in-place `port` is no larger than its output, and as large for audio.
-fn check_in_place_fit<K: PerSignal>(
+fn check_in_place_fit<K: SignalChecks>(
     draft: &Draft,
     operation_id: OperationId,
     node: NodeKey,
@@ -412,7 +412,7 @@ fn check_in_place_fit<K: PerSignal>(
     }
 }
 
-fn check_operation_size<K: PerSignal>(
+fn check_operation_size<K: SignalChecks>(
     operation_id: OperationId,
     expected: u64,
     found: u64,
@@ -433,7 +433,9 @@ fn check_operation_size<K: PerSignal>(
 ///
 /// An audio sum adds values of its own width; an event sum holds as many slots as its inputs
 /// together.
-fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, OperationId>, VerifyError> {
+fn check_sums<K: SignalChecks>(
+    draft: &Draft,
+) -> Result<BTreeMap<K::Sink, OperationId>, VerifyError> {
     let mut sums = BTreeMap::new();
     for (operation_id, operation) in draft.tasks.operations() {
         let Some(sum) = operation.as_sum::<K>() else {
@@ -466,7 +468,7 @@ fn check_sums<K: PerSignal>(draft: &Draft) -> Result<BTreeMap<K::Sink, Operation
 
 /// Every delay reads a line the graph needs, within its length, writes the size of what it
 /// delivers, and no two read one line the same length back for the same plans.
-fn check_delay_form<K: PerSignal>(
+fn check_delays_well_formed<K: SignalChecks>(
     draft: &Draft,
     derived: &GraphFacts,
 ) -> Result<Delays<K>, VerifyError> {
@@ -518,7 +520,7 @@ fn check_delay_form<K: PerSignal>(
 }
 
 /// Every copy writes the size of what it copies.
-fn check_copies<K: PerSignal>(
+fn check_copies<K: SignalChecks>(
     draft: &Draft,
 ) -> Result<BTreeMap<ValueId<K>, OperationId>, VerifyError> {
     let mut copies = BTreeMap::new();
