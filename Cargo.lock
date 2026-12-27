@@ -743,11 +743,14 @@ dependencies = [
  "tutti-graph-pool",
  "tutti-graph-render",
  "tutti-graph-spec",
+ "tutti-rt-lock",
  "tutti-rt-log",
+ "tutti-rt-notify",
  "tutti-rt-panic",
  "tutti-rt-seqlock",
  "tutti-ump",
  "tutti-units",
+ "web-time",
 ]
 
 [[package]]
@@ -772,7 +775,9 @@ dependencies = [
  "tutti-buffers",
  "tutti-events",
  "tutti-graph-node",
+ "tutti-rt-notify",
  "tutti-rt-panic",
+ "tutti-rt-seqlock",
  "tutti-test-support",
  "tutti-ump",
  "tutti-units",
@@ -819,6 +824,7 @@ dependencies = [
  "tutti-graph-spec",
  "tutti-rt-log",
  "tutti-rt-metrics",
+ "tutti-rt-notify",
  "tutti-rt-panic",
  "tutti-rt-scope",
  "tutti-rt-seqlock",
@@ -894,6 +900,15 @@ source = "git+https://github.com/tutti-audio/tutti-rt?rev=381ce3aa80b1306392c83a
 dependencies = [
  "atomic",
  "bytemuck",
+ "loom",
+ "tutti-rt-scope",
+]
+
+[[package]]
+name = "tutti-rt-notify"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=381ce3aa80b1306392c83a32bef2dd321cf5fa4c#381ce3aa80b1306392c83a32bef2dd321cf5fa4c"
+dependencies = [
  "loom",
  "tutti-rt-scope",
 ]
