@@ -10,9 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tutti_graph::{
-    AddError, AudioOutput, BackgroundWork, ChannelMap, Declaration, Due, Graph, Io, Node, NodeKey,
-    Notifier, PrepareContext, PrepareError, Processor, Readiness, Renderer, Samples, Seconds,
-    WorkContext, WorkError, WorkQueue,
+    AddError, AudioOutput, BackgroundWork, ChannelMap, CommitError, Declaration, Due, Graph, Io,
+    Node, NodeKey, Notifier, PrepareContext, PrepareError, Processor, Readiness, Renderer, Samples,
+    Seconds, WorkContext, WorkError, WorkQueue,
 };
 
 /// A guard against a hang, never a speed claim.
@@ -33,6 +33,7 @@ struct Probe {
     delay: AtomicUsize,
     fails: AtomicBool,
     panics: AtomicBool,
+    panics_in_due: AtomicBool,
     done: AtomicBool,
     notifier: Mutex<Option<Notifier>>,
     on_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -76,6 +77,10 @@ impl BackgroundWork for Work {
         let probe = &self.0;
         probe.asks.fetch_add(1, Ordering::SeqCst);
         *probe.notifier.lock().unwrap() = Some(cx.notifier().clone());
+        assert!(
+            !probe.panics_in_due.load(Ordering::SeqCst),
+            "a bug in the answer"
+        );
         if probe.done.load(Ordering::SeqCst) {
             Due::Done
         } else if probe.pending.load(Ordering::SeqCst) {
@@ -630,6 +635,8 @@ fn a_work_that_moves_its_time_on_is_stepped_again_at_the_later_one() {
 /// A node that takes the notifier in `prepare`, and notifies it in its first block.
 struct Early {
     probe: Arc<Probe>,
+    /// Whether it asks inside a scope first, or itself first.
+    scope_first: bool,
 }
 
 struct EarlyProcessor {
@@ -647,8 +654,15 @@ impl Node<f32> for Early {
         let out = declaration.audio_output(ChannelMap::MONO);
         // As a node does that prepares another inside it, and then asks itself too.
         let config = *cx.config();
-        let wake = cx.scope(&config, |cx| cx.notifier());
-        let _ = cx.notifier();
+        let wake = if self.scope_first {
+            let inner = cx.scope(&config, |cx| cx.notifier());
+            let _ = cx.notifier();
+            inner
+        } else {
+            let outer = cx.notifier();
+            let _ = cx.scope(&config, |cx| cx.notifier());
+            outer
+        };
         let processor = EarlyProcessor {
             probe: Arc::clone(&self.probe),
             wake,
@@ -673,6 +687,12 @@ impl Processor<f32> for EarlyProcessor {
 
 #[test]
 fn the_notifier_from_prepare_asks_the_work_of_its_node() {
+    for scope_first in [true, false] {
+        notifier_from_prepare(scope_first);
+    }
+}
+
+fn notifier_from_prepare(scope_first: bool) {
     let (mut graph, mut renderer, queue) = graph();
     let (threads, _errors) = serve(&queue, 1);
     let probe = Arc::new(Probe::default());
@@ -682,6 +702,7 @@ fn the_notifier_from_prepare_asks_the_work_of_its_node() {
             NodeKey::new(1),
             Early {
                 probe: Arc::clone(&probe),
+                scope_first,
             },
         )
         .unwrap();
@@ -1118,4 +1139,138 @@ fn a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent() {
     render(&mut renderer);
     graph.remove(NodeKey::new(1)).unwrap();
     assert_ne!(graph.commit().unwrap(), added);
+}
+
+/// A thread that always has a step to take never waits, and still hears of the others.
+#[test]
+fn a_thread_that_is_never_idle_still_hears_of_notifications() {
+    for threads_count in [1, 2] {
+        let (graph, _renderer, queue) = graph();
+        let busy = Arc::new(Probe::default());
+        let notified = Arc::new(Probe::default());
+        let _ = queue.add(Box::new(Work(Arc::clone(&notified))));
+        drain(&queue);
+        // A step that keeps the other thread away until the test lets it go.
+        let entered = Arc::new(AtomicBool::new(false));
+        let (open, gate) = mpsc::channel();
+        if threads_count == 2 {
+            let _ = queue.add(Box::new(Gated {
+                in_due: false,
+                entered: Arc::clone(&entered),
+                gate,
+                steps: Arc::new(AtomicUsize::new(0)),
+                waited: false,
+            }));
+        }
+        let (threads, _errors) = serve(&queue, threads_count);
+        if threads_count == 2 {
+            wait_until("the long step", || entered.load(Ordering::SeqCst));
+        }
+        let _ = queue.add(Box::new(Always(Arc::clone(&busy))));
+        wait_until("the busy steps", || busy.step_count() > 2);
+        notified.want();
+        wait_until("the notified step", || notified.step_count() == 1);
+        let _ = open.send(());
+        drop(graph);
+        join(threads);
+    }
+}
+
+#[test]
+fn no_step_of_a_work_starts_once_it_is_cancelled() {
+    let (_graph, _renderer, queue) = graph();
+    let cancelled = Probe::pending();
+    let added = queue.add(Box::new(Work(Arc::clone(&cancelled))));
+    let panicking = Arc::new(Probe::default());
+    panicking.panics_in_due.store(true, Ordering::SeqCst);
+    let _ = queue.add(Box::new(Work(panicking)));
+    // The panic is reported between the answers and the choice of a step.
+    queue.run_for(Duration::from_millis(1), |_, _| added.cancel());
+    drain(&queue);
+    assert_eq!((cancelled.step_count(), cancelled.drop_count()), (0, 1));
+}
+
+#[test]
+fn cancel_wakes_an_idle_thread_which_drops_the_work() {
+    let (graph, _renderer, queue) = graph();
+    let probe = Probe::pending();
+    let added = queue.add(Box::new(Work(Arc::clone(&probe))));
+    let (threads, _errors) = serve(&queue, 1);
+    wait_until("a step", || probe.step_count() == 1);
+    thread::sleep(Duration::from_millis(20));
+    added.cancel();
+    wait_until("the drop", || probe.drop_count() == 1);
+    drop(graph);
+    join(threads);
+}
+
+#[test]
+fn a_dropped_renderer_lets_the_work_of_removed_nodes_go() {
+    for is_sent_first in [false, true] {
+        let (mut graph, mut renderer, queue) = graph();
+        let (removed, kept) = (Probe::pending(), Probe::pending());
+        graph.add(NodeKey::new(1), worker(&removed)).unwrap();
+        graph.add(NodeKey::new(2), worker(&kept)).unwrap();
+        graph.commit().unwrap();
+        render(&mut renderer);
+        drain(&queue);
+        graph.remove(NodeKey::new(1)).unwrap();
+        if is_sent_first {
+            // Sent, and never taken: a later commit finds the renderer gone.
+            graph.commit().unwrap();
+            drop(renderer);
+            graph.add_output(NodeKey::new(3), ChannelMap::MONO).unwrap();
+        } else {
+            drop(renderer);
+        }
+        assert!(matches!(graph.commit(), Err(CommitError::Disconnected)));
+        drain(&queue);
+        assert_eq!((removed.drop_count(), kept.drop_count()), (1, 0));
+    }
+}
+
+/// Answers `After` a short while once, and from then on `Now`, running out in a long while.
+struct Turns(Arc<Probe>);
+
+impl BackgroundWork for Turns {
+    fn due(&mut self, cx: &mut WorkContext<'_>) -> Due {
+        *self.0.notifier.lock().unwrap() = Some(cx.notifier().clone());
+        if self.0.asks.fetch_add(1, Ordering::SeqCst) == 0 {
+            Due::After {
+                wait: Duration::from_millis(5),
+                runs_out: None,
+            }
+        } else {
+            Due::Now {
+                runs_out: Seconds::new(3600.0),
+            }
+        }
+    }
+
+    fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
+        self.0.steps.lock().unwrap().push(Instant::now());
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_step_waiting_for_its_time_ages() {
+    let (graph, _renderer, queue) = graph();
+    let (patient, busy) = (Arc::new(Probe::default()), Arc::new(Probe::default()));
+    let _ = queue.add(Box::new(Turns(Arc::clone(&patient))));
+    // Asked, and told to wait.
+    assert!(queue.run_for(Duration::ZERO, |_, _| {}) > Duration::ZERO);
+    patient.notify();
+    let _ = queue.add(Box::new(Always(Arc::clone(&busy))));
+    let (threads, _errors) = serve(&queue, 1);
+    wait_until("steps for a while", || {
+        busy.steps
+            .lock()
+            .unwrap()
+            .first()
+            .is_some_and(|first| first.elapsed() > Duration::from_millis(300))
+    });
+    assert_eq!(patient.step_count(), 0);
+    drop(graph);
+    join(threads);
 }

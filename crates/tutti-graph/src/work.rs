@@ -459,12 +459,16 @@ impl Queue {
     /// Takes the due step that runs out first, of equals the one served longest ago.
     fn choose(&self, works: &mut Works) -> Choice {
         let now = Instant::now();
+        let running = self.frames.running_generation();
         let far = now + FOREVER;
         let mut due = 0_usize;
         let mut first: Option<(Instant, u64, u64)> = None;
         let mut until = far;
         for (&id, entry) in &works.by_id {
-            if entry.is_due(now) {
+            if entry.work.is_some() && entry.is_over(running) {
+                // Cancelled, or left behind, since the works to drop were taken out.
+                until = now;
+            } else if entry.is_due(now) {
                 due += 1;
                 let rank = (entry.rank(far), entry.served, id);
                 first = Some(first.map_or(rank, |old| old.min(rank)));
@@ -651,6 +655,9 @@ impl Queue {
 
     fn serve(&self, report: &mut Report<'_>) {
         loop {
+            // Here too, and not only while waiting: a thread that always finds a step to take
+            // never waits.
+            self.collect_notifications();
             let mut works = self.works.lock();
             if works.notifiers.is_none() {
                 return;
@@ -711,8 +718,6 @@ impl Queue {
             let _ = tick.run_once(Duration::ZERO);
         }
         self.works.lock().ticker = Some(ticker);
-        // A thread that found the ticker gone waits without it.
-        self.changed.notify_one();
     }
 
     fn add(
@@ -857,6 +862,16 @@ impl WorkSender {
         self.queue.add(Some(key), work, notifier, is_over)
     }
 
+    /// Has a thread that serves drop the work of every node that was to leave with a commit,
+    /// when no renderer is left to take one.
+    pub(crate) fn drop_leaving(&self) {
+        let mut works = self.queue.works.lock();
+        for entry in works.by_id.values_mut() {
+            entry.is_cancelled |= entry.leaves.is_some();
+        }
+        self.queue.wake(works);
+    }
+
     /// Has the work `id` dropped, by a thread that serves, once the renderer has taken the commit
     /// `at`: its drop is code of the app, which must not run inside an edit of the graph. Call it
     /// before that commit is sent, so that its taking finds this.
@@ -895,8 +910,9 @@ impl WorkQueue {
     /// Serves the queue on this thread, and returns when the queue is closed: by
     /// [`close`](Self::close), or because the graph is dropped.
     ///
-    /// Call it on as many threads as should work. One of those with nothing to do waits for
-    /// notifications, and hands that on to another before it takes a step.
+    /// Call it on as many threads as should work. A thread looks for notifications before each
+    /// step it takes, and one of those with nothing to do waits for them. So they are seen while
+    /// every thread is busy with a step only once one of those steps ends.
     ///
     /// `report` gets each error a work returns, with the key of its node, or `None` for work you
     /// [added](Self::add). A work that panics is reported the same way and dropped; the others go
@@ -937,6 +953,9 @@ impl WorkQueue {
         let start = Instant::now();
         loop {
             self.queue.collect_notifications();
+            // A thread in `run` that found the ticker gone waits without it, and this thread
+            // will not wait on it.
+            self.queue.changed.notify_one();
             let asks = self.queue.take_asks(&mut self.queue.works.lock());
             self.queue.ask(asks, &mut report);
             let mut works = self.queue.works.lock();

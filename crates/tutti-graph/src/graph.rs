@@ -617,7 +617,13 @@ impl<F: Float> Graph<F> {
         for &work in &self.leaving {
             self.work.leave(work, generation);
         }
-        self.link.send(instance, pending, &mut self.store)?;
+        if let Err(error) = self.link.send(instance, pending, &mut self.store) {
+            if matches!(error, CommitError::Disconnected) {
+                self.work.drop_leaving();
+                self.leaving.clear();
+            }
+            return Err(error);
+        }
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
         // back before that starts no work.
@@ -752,8 +758,11 @@ impl<F: Float> Graph<F> {
 
     /// Has `notifier` notified when the renderer takes a commit, and when what
     /// [`is_ready`](Self::is_ready) answers may have changed, so that an app can wait for either
-    /// instead of polling. Each call adds one. A notifier is forgotten once it is
-    /// [closed](Notifier::is_closed).
+    /// instead of polling. Each call adds one, so call it once for each who waits, not at each
+    /// wait. A notifier is forgotten once it is [closed](Notifier::is_closed).
+    ///
+    /// The audio thread is one that notifies it. It may be notified often and with nothing changed,
+    /// such as after each step of a node that streams, so look at what you wait for and wait again.
     ///
     /// The renderer tells of the commits made after this call. A thread that serves the
     /// [`WorkQueue`](crate::WorkQueue) tells of what the work of a node did, or that it is gone.
@@ -786,6 +795,9 @@ impl<F: Float> Graph<F> {
     /// yes, and so does one whose work is gone, since waiting would not help it. Ask it before you
     /// start the song after a move, so that no node starts late.
     /// [`add_change_notifier`](Self::add_change_notifier) says when to ask again.
+    ///
+    /// A queue that is dropped or closed drops all work, so every node then reads ready, and one
+    /// that needed its work is silent. Keep the [`WorkQueue`](crate::WorkQueue) and serve it.
     ///
     /// ```
     /// use tutti_graph::Graph;
