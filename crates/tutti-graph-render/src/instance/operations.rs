@@ -6,7 +6,9 @@ use super::values::Values;
 use super::{BuildError, CallSite, expect_verified};
 use crate::line::{AudioRing, EventList};
 use crate::node::NodeHandle;
-use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation, ResolvedPorts, tell};
+use crate::run::{
+    CallState, InPlace, ResolvedCall, ResolvedOperation, ResolvedPorts, call_node_adopted,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
@@ -68,12 +70,12 @@ pub(super) fn event_port_states<F: Float>(
 
 /// The line each value is fed into: the value a source's port writes, or the sum of an output's
 /// wires.
-pub(super) struct Feeds<F: Float> {
+pub(super) struct LineFeeds<F: Float> {
     audio: BTreeMap<ValueId<AudioSignal>, LineRef<AudioRing<F>>>,
     events: BTreeMap<ValueId<EventSignal>, LineRef<EventList>>,
 }
 
-impl<F: Float> Feeds<F> {
+impl<F: Float> LineFeeds<F> {
     pub(super) fn new(draft: &Draft, lines: &Lines<F>) -> Self {
         let mut feeds = Self {
             audio: BTreeMap::new(),
@@ -159,8 +161,8 @@ pub(crate) struct BuiltOperations<F: Float> {
     pub(super) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
     /// Where each node's call is, sorted by key.
     pub(super) calls: Box<[CallSite]>,
-    /// The nodes to tell of each plan taken.
-    pub(super) told: Box<[NodeKey]>,
+    /// The nodes whose `adopted` is called for each plan taken.
+    pub(super) adoption_call_nodes: Box<[NodeKey]>,
 }
 
 impl<F: Float> BuiltOperations<F> {
@@ -171,24 +173,24 @@ impl<F: Float> BuiltOperations<F> {
 
     /// Whether these operations call the node of `call`: the same node, or one of the same
     /// continuity under its key.
-    pub(crate) fn carries_on(&self, call: &ResolvedCall<F>) -> bool {
+    pub(crate) fn calls_same_node(&self, call: &ResolvedCall<F>) -> bool {
         self.call_of(call.key)
-            .is_some_and(|next| same_node(next, call))
+            .is_some_and(|next| is_same_node(next, call))
     }
 
     /// Whether a node these operations call asks for a final call and `next` no longer has it.
     pub(crate) fn has_final_calls(&self, next: &Self) -> bool {
         self.calls.iter().any(|site| {
             self.call_of(site.key)
-                .is_some_and(|call| call.final_call.is_some() && !next.carries_on(call))
+                .is_some_and(|call| call.final_call.is_some() && !next.calls_same_node(call))
         })
     }
 
     /// Calls [`adopted`](tutti_graph_node::Processor::adopted) on each node that asked for it.
-    pub(crate) fn tell_adopted(&self, generation: Generation) {
-        for &key in &*self.told {
+    pub(crate) fn call_adopted(&self, generation: Generation) {
+        for &key in &*self.adoption_call_nodes {
             if let Some(call) = self.call_of(key) {
-                tell(&mut call.node.lock(), generation);
+                call_node_adopted(&mut call.node.lock(), generation);
             }
         }
     }
@@ -217,7 +219,7 @@ impl<F: Float> BuiltOperations<F> {
             else {
                 continue;
             };
-            if !same_node(new, previous) {
+            if !is_same_node(new, previous) {
                 continue;
             }
             let mut state = new.state.lock();
@@ -235,7 +237,7 @@ pub(super) struct OperationBuilder<'a, F: Float> {
     pub(super) nodes: &'a BTreeMap<NodeKey, NodeHandle<F>>,
     pub(super) values: &'a Values<'a>,
     pub(super) lines: &'a Lines<F>,
-    pub(super) feeds: &'a Feeds<F>,
+    pub(super) feeds: &'a LineFeeds<F>,
     /// The event port states of the nodes not yet built, which a node's call takes.
     pub(super) port_states: BTreeMap<NodeKey, Box<[EventPortState]>>,
     pub(super) generation: Generation,
@@ -250,13 +252,13 @@ impl<F: Float> OperationBuilder<'_, F> {
             tasks.push(operations);
         }
         calls.sort_unstable();
-        let told = calls
+        let adoption_call_nodes = calls
             .iter()
             .filter(|site| self.plan.has_adoption_call(site.key))
             .map(|site| site.key)
             .collect();
         BuiltOperations {
-            told,
+            adoption_call_nodes,
             tasks: tasks.into_boxed_slice(),
             calls: calls.into_boxed_slice(),
         }
@@ -419,7 +421,7 @@ pub(super) fn schedule(draft: &Draft) -> Schedule {
 }
 
 /// Whether two calls under one key are of one node.
-fn same_node<F: Float>(one: &ResolvedCall<F>, other: &ResolvedCall<F>) -> bool {
+fn is_same_node<F: Float>(one: &ResolvedCall<F>, other: &ResolvedCall<F>) -> bool {
     Arc::ptr_eq(&one.node, &other.node)
         || one.continuity.is_some() && one.continuity == other.continuity
 }
