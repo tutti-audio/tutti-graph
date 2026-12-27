@@ -664,7 +664,11 @@ impl Queue {
             }
             let asks = self.take_asks(&mut works);
             if !asks.asks.is_empty() || !asks.over.is_empty() {
-                // Every answer is in before a step is chosen.
+                // Every answer is in before a step is chosen. The answers and the drops may take
+                // long, so another thread takes the ticker meanwhile.
+                if works.ticker.is_some() {
+                    self.changed.notify_one();
+                }
                 drop(works);
                 self.ask(asks, report);
                 works = self.works.lock();

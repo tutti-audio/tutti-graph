@@ -15,9 +15,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 ///
 /// A wire the same edit removes is released by the old node, if it asked for a final call, since it
 /// is the one that sent what may still sound at the other end. A wire that a later commit removes
-/// is the new node's to release, with what the old one left sounding over it. What the new node
-/// sends and releases is its own concern: which notes the old one started, the new one knows only
-/// if the two share that state.
+/// is the new node's to release, with what the old one left sounding over it, and only if the new
+/// node asked for a final call: otherwise such a note stays on. What the new node sends and
+/// releases is its own concern: which notes the old one started, the new one knows only if the two
+/// share that state.
 ///
 /// Each call of [`new`](Self::new) returns a different value.
 ///

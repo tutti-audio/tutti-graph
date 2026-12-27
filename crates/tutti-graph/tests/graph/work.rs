@@ -1274,3 +1274,53 @@ fn only_a_step_waiting_for_its_time_ages() {
     drop(graph);
     join(threads);
 }
+
+#[test]
+fn a_slow_drop_on_one_thread_leaves_the_others_their_notifications() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (removed, other) = (Probe::pending(), Arc::new(Probe::default()));
+    let entered = Arc::new(AtomicBool::new(false));
+    let (open, gate) = mpsc::channel::<()>();
+    let inside = Arc::clone(&entered);
+    *removed.on_drop.lock().unwrap() = Some(Box::new(move || {
+        inside.store(true, Ordering::SeqCst);
+        let _ = gate.recv_timeout(2 * HANG);
+    }));
+    graph.add(NodeKey::new(1), worker(&removed)).unwrap();
+    let _ = queue.add(Box::new(Work(Arc::clone(&other))));
+    graph.commit().unwrap();
+    render(&mut renderer);
+    let (threads, _errors) = serve(&queue, 2);
+    wait_until("both asked", || {
+        removed.step_count() == 1 && other.ask_count() > 0
+    });
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    wait_until("the drop", || entered.load(Ordering::SeqCst));
+    // Time for the other thread to have gone to sleep.
+    thread::sleep(Duration::from_millis(20));
+    other.want();
+    wait_until("a step while the drop goes on", || other.step_count() == 1);
+    open.send(()).unwrap();
+    drop(graph);
+    join(threads);
+}
+
+#[test]
+fn a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    let (threads, _errors) = serve(&queue, 1);
+    wait_until("a step", || probe.step_count() == 1);
+    graph.remove(NodeKey::new(1)).unwrap();
+    drop(renderer);
+    thread::sleep(Duration::from_millis(20));
+    assert!(matches!(graph.commit(), Err(CommitError::Disconnected)));
+    wait_until("the drop", || probe.drop_count() == 1);
+    drop(graph);
+    join(threads);
+}

@@ -19,8 +19,9 @@ it.
 
 <a id="r153"></a>**R153. When work runs.** The queue shall get the work of a node at the commit that sends the node,
 and, once the renderer has taken a commit without the node, a thread that serves it shall drop the work with no further
-call of the app. So it shall once a commit finds the renderer dropped. Dropping the graph, `close` or dropping the last `WorkQueue` drops all of it and ends every `run`. A
-node that panics in `take_work` or `readiness` shall be refused.
+call of the app. So it shall once a commit that returns `Disconnected` has left the node out. Dropping the graph,
+`close` or dropping the last `WorkQueue` drops all of it and ends every `run`. A node that panics in `take_work` or
+`readiness` shall be refused.
 
 *Test* (`tutti-graph`): `work_arrives_at_the_commit_that_sends_its_node`;
 `the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it`;
@@ -29,7 +30,8 @@ node that panics in `take_work` or `readiness` shall be refused.
 `run_drops_the_work_of_a_removed_node_with_no_further_call`; `a_node_that_panics_as_it_is_taken_apart_is_refused`;
 `a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent`;
 `a_work_added_by_hand_can_be_notified_and_cancelled`;
-`a_dropped_renderer_lets_the_work_of_removed_nodes_go`.
+`a_dropped_renderer_lets_the_work_of_removed_nodes_go`;
+`a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread`.
 
 <a id="r154"></a>**R154. A notifier for each work.** `WorkContext::notifier` shall be of that work alone: a
 notification has the queue ask that work and no other. A notification made within 10 ms after the work's last step
@@ -58,6 +60,7 @@ passed. A thread in `run` beside it shall be told of what it leaves to be done.
 *Test* (`tutti-graph`): `a_long_step_on_one_thread_leaves_the_others_their_notifications`;
 `run_for_stops_at_its_budget_and_says_how_long_nothing_is_due`; `run_beside_run_for_loses_no_notification`;
 `a_thread_in_run_hears_of_what_run_for_leaves`; `a_thread_that_is_never_idle_still_hears_of_notifications`;
+`a_slow_drop_on_one_thread_leaves_the_others_their_notifications`;
 `cancel_wakes_an_idle_thread_which_drops_the_work`.
 
 <a id="r156"></a>**R156. Errors and panics.** An error of a step shall be reported with the key of its node. A work that
