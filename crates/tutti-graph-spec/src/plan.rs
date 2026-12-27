@@ -11,7 +11,6 @@ use core::marker::PhantomData;
 use std::collections::BTreeMap;
 use tutti_buffers::ChannelCount;
 use tutti_graph_node::{Alignment, Arrival, Continuity, EventSource, FixedRate, Rate};
-use tutti_units::Samples;
 
 /// Where the values of one signal are stored: one block of memory and each value's offset in it.
 ///
@@ -118,7 +117,6 @@ pub(crate) struct VerifiedFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Traits {
     pub(crate) continuity: Option<Continuity>,
-    pub(crate) fade_out: Option<Samples>,
     pub(crate) adoption_call: bool,
 }
 
@@ -282,15 +280,6 @@ impl Plan {
     #[must_use]
     pub fn continuity(&self, node: NodeKey) -> Option<Continuity> {
         self.derived.traits.get(&node)?.continuity
-    }
-
-    /// Returns how long a node's audio fades out when it is removed, or `None` if it is cut.
-    ///
-    /// See [`Declaration::set_fade_out`](tutti_graph_node::Declaration::set_fade_out) and
-    /// [`verify`](Self::verify) for an example.
-    #[must_use]
-    pub fn fade_out(&self, node: NodeKey) -> Option<Samples> {
-        self.derived.traits.get(&node)?.fade_out
     }
 
     /// Returns whether a node asked to be told when the renderer takes a plan.

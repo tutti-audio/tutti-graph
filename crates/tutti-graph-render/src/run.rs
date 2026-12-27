@@ -85,8 +85,6 @@ pub(crate) struct ResolvedCall<F: Float> {
     pub(crate) final_call: Option<FixedRate>,
     /// What makes another node under the key this same node.
     pub(crate) continuity: Option<Continuity>,
-    /// How long the node's audio fades when it is removed.
-    pub(crate) fade_out: Option<Samples>,
     pub(crate) audio: ResolvedPorts<AudioIn, AudioValue>,
     pub(crate) events: ResolvedPorts<EventIn, EventValue>,
     /// What the call keeps across blocks of this instance: one participant runs it at a time.
@@ -159,9 +157,6 @@ pub(crate) struct BlockContext<'a, F: Float> {
     /// In the last block of an instance, the one that replaces it: a node with a final call that
     /// the next one does not call gets [`Processor::end`](tutti_graph_node::Processor::end).
     pub(crate) next: Option<&'a Instance<F>>,
-    /// While removed nodes fade out: the instance that will replace this one and the frames
-    /// faded so far.
-    pub(crate) fading: Option<(&'a Instance<F>, u64)>,
 }
 
 // By hand: a derive would bound `F`, which the fields do not copy.
@@ -283,35 +278,6 @@ struct Processed {
 /// Whole planes of the largest block over `samples`: a value's range is its width times that.
 fn planes<F: Float>(samples: &[F], channels: ChannelCount) -> Planes<'_, F> {
     Planes::new(samples, channels).unwrap_or_else(|_| Planes::mono(&[]))
-}
-
-/// Scales the audio `call` wrote in this block by a ramp that reaches silence `length` frames
-/// after the fade began, `faded` frames ago.
-fn fade<F: Float>(
-    call: &ResolvedCall<F>,
-    borrowed: &mut Borrowed<'_, F>,
-    frames: Samples,
-    faded: u64,
-    length: Samples,
-) {
-    let outputs = borrowed.audio_out.iter_mut().map(|samples| &mut **samples);
-    let in_place = borrowed
-        .audio_in_place
-        .iter_mut()
-        .map(|port| &mut *port.samples);
-    let widths = call.audio.outputs.iter().map(|value| value.channels);
-    let in_place_widths = call.audio.in_place.iter().map(|tie| tie.output.channels);
-    let length = length.get() as u64;
-    for (samples, channels) in outputs.zip(widths).chain(in_place.zip(in_place_widths)) {
-        let mut planes = planes_mut(samples, channels);
-        for channel in 0..channels.count() {
-            let plane = planes.plane_mut(channel);
-            for (frame, sample) in (faded + 1..).zip(plane.iter_mut().take(frames.get())) {
-                let left = length.saturating_sub(frame);
-                *sample *= F::from_f32(left as f32 / length as f32);
-            }
-        }
-    }
 }
 
 /// Writable whole planes over `samples`; see [`planes`].
@@ -796,12 +762,6 @@ impl<F: Float> Instance<F> {
             block,
         );
         let elapsed = Seconds::new(start.elapsed().as_secs_f64());
-        if let Some((next, faded)) = block.fading
-            && let Some(length) = call.fade_out
-            && !next.operations.carries_on(call)
-        {
-            fade(call, &mut borrowed, block.frames, faded, length);
-        }
         let sound = cfg!(debug_assertions)
             && (checking || processed.idle)
             && borrowed.has_sound(

@@ -58,7 +58,6 @@ struct Holder {
     level: f32,
     continuity: Option<Continuity>,
     asks: bool,
-    fade: usize,
     seen: Seen,
 }
 
@@ -84,9 +83,6 @@ impl Node<f32> for Holder {
         }
         if self.asks {
             declaration.set_adoption_call();
-        }
-        if self.fade > 0 {
-            declaration.set_fade_out(Samples::new(self.fade));
         }
         let processor = HolderProcessor {
             node: self.clone(),
@@ -235,7 +231,6 @@ impl Rig {
             level: 0.0,
             continuity,
             asks: true,
-            fade: 0,
             seen: self.seen.clone(),
         }
     }

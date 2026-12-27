@@ -19,7 +19,6 @@ use tutti_graph_spec::{
     Task, ValueId,
 };
 use tutti_rt_seqlock::Generation;
-use tutti_units::Samples;
 
 /// The state of each event port of every node of the plan, by node: the rate that checks the port's
 /// pushes, with a ring as large as the port's value. Every node's state is checked present here,
@@ -185,17 +184,6 @@ impl<F: Float> BuiltOperations<F> {
         })
     }
 
-    /// The longest fade of a node these operations call and `next` no longer has, if any fades.
-    pub(crate) fn longest_fade(&self, next: &Self) -> Option<Samples> {
-        self.calls
-            .iter()
-            .filter_map(|site| {
-                let call = self.call_of(site.key)?;
-                call.fade_out.filter(|_| !next.carries_on(call))
-            })
-            .max()
-    }
-
     /// Calls [`adopted`](tutti_graph_node::Processor::adopted) on each node that asked for it.
     pub(crate) fn tell_adopted(&self, generation: Generation) {
         for &key in &*self.told {
@@ -348,7 +336,6 @@ impl<F: Float> OperationBuilder<'_, F> {
             arrival: expect_verified(self.plan.arrival(call.node)),
             final_call: self.plan.final_call(call.node),
             continuity: self.plan.continuity(call.node),
-            fade_out: self.plan.fade_out(call.node),
             audio: ResolvedPorts {
                 inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
                 outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),

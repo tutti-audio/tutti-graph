@@ -13,7 +13,6 @@ mod concurrent;
 mod config;
 mod continuity;
 mod draining;
-mod fade;
 mod figures;
 mod final_call;
 mod follows;

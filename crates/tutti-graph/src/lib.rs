@@ -196,8 +196,7 @@
 //!
 //! - carry the old one on, so that notes and events on their way are kept
 //!   ([`Continuity`]);
-//! - be told of each commit the renderer takes ([`Declaration::set_adoption_call`]);
-//! - fade out as it is removed ([`Declaration::set_fade_out`]).
+//! - be told of each commit the renderer takes ([`Declaration::set_adoption_call`]).
 //!
 //! [`Graph::running`] says which commit plays and since which frame.
 //! `examples/replace_a_node.rs` shows them together.

@@ -73,16 +73,3 @@ removes is released ([R152](edits.md#r152)). Under another key the old one is re
 for each plan that has it, before any node of the plan is processed.
 
 *Test* (`tutti-graph`): `each_plan_is_told_to_the_nodes_that_ask_before_they_run`.
-
-<a id="r159"></a>**R159. A removed node that fades.** When the plan a renderer takes no longer has a node that declared
-`set_fade_out(length)`, it shall play the old plan on for the longest such length plus the old plan's alignment, with
-each such node's audio outputs scaled by a ramp that reaches silence `length` frames after the first of those blocks.
-It shall then take the new plan as it would have at once ([R150](edits.md#r150)). Events are not faded. Until then
-`running` answers with the old plan and nothing further is received.
-
-The renderer holds the old instance until it takes another one, so a node removed with a fade is freed one commit later.
-
-*Test* (`tutti-graph`): `a_removed_node_fades_out_and_the_commit_is_taken_after_it`;
-`a_node_replaced_under_its_key_fades_before_the_new_one_is_heard`;
-`a_node_carried_on_and_a_node_without_a_fade_are_not_faded`; `the_end_of_the_ramp_comes_out_of_the_delay_lines`;
-`one_more_commit_is_taken_while_nodes_fade`; `a_renderer_dropped_while_nodes_fade_gives_everything_back`.

@@ -1,4 +1,4 @@
-//! Replacing a playing node: one that fades out, and one that a newer version carries on.
+//! Replacing a playing node: by another one, and by a newer version of the same thing.
 //!
 //! Run it with `cargo run -p tutti-graph --example replace_a_node`.
 
@@ -10,14 +10,8 @@ use tutti_graph::{
 /// Writes `level` on its output.
 struct Tone {
     level: f32,
-    /// How it is removed.
-    removal: Removal,
-}
-
-enum Removal {
-    FadesOut(Samples),
-    /// A newer node of the same thing takes over at once.
-    CarriedOnBy(Continuity),
+    /// Set for the versions of one thing, so that a newer one carries the older on.
+    continuity: Option<Continuity>,
 }
 
 struct ToneProcessor {
@@ -32,9 +26,8 @@ impl Node<f32> for Tone {
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
-        match self.removal {
-            Removal::FadesOut(length) => declaration.set_fade_out(length),
-            Removal::CarriedOnBy(continuity) => declaration.set_continuity(continuity),
+        if let Some(continuity) = self.continuity {
+            declaration.set_continuity(continuity);
         }
         let level = self.level;
         Ok((declaration, Box::new(ToneProcessor { out, level })))
@@ -90,14 +83,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plugin = Continuity::new();
     let version = |level| Tone {
         level,
-        removal: Removal::CarriedOnBy(plugin),
+        continuity: Some(plugin),
     };
-    let fading = Tone {
+    let other = Tone {
         level: 1.0,
-        removal: Removal::FadesOut(Samples::new(240)),
+        continuity: None,
     };
 
-    play(&mut graph, fading)?;
+    play(&mut graph, other)?;
     println!("plays {}", block(&mut renderer));
     let ticket = play(&mut graph, version(0.5))?;
     while !graph.is_running(ticket) {

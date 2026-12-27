@@ -8,7 +8,7 @@ use crate::port::{
 use crate::rate::{FixedRate, OutputRate, Rate};
 use core::marker::PhantomData;
 use tutti_buffers::ChannelMap;
-use tutti_units::{Latency, Samples};
+use tutti_units::Latency;
 
 /// The most ports of one kind a node may have: 64.
 ///
@@ -270,7 +270,6 @@ pub struct Declaration {
     final_call: Option<FixedRate>,
     continuity: Option<Continuity>,
     adoption_call: bool,
-    fade_out: Option<Samples>,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
     audio_in_place: Ports<AudioInPlace, ChannelMap>,
@@ -334,7 +333,6 @@ impl Declaration {
             final_call: None,
             continuity: None,
             adoption_call: false,
-            fade_out: None,
             audio_inputs: Ports::new(),
             audio_outputs: Ports::new(),
             audio_in_place: Ports::new(),
@@ -410,32 +408,6 @@ impl Declaration {
     #[must_use]
     pub const fn has_adoption_call(&self) -> bool {
         self.adoption_call
-    }
-
-    /// Asks that the node's audio fades to silence over `length` before the node is removed,
-    /// instead of being cut.
-    ///
-    /// The commit that removes the node is then taken `length` later, plus the graph's latency, so
-    /// the whole edit waits that long. Until then the old graph plays, and the node is called as
-    /// before. The fade is linear. It covers a node removed or replaced, and not one that another
-    /// [continues](Continuity), or a wire you disconnect.
-    ///
-    /// ```
-    /// use tutti_graph_node::Declaration;
-    /// use tutti_units::Samples;
-    ///
-    /// let mut declaration = Declaration::new();
-    /// declaration.set_fade_out(Samples::new(240)); // 5 ms at 48 kHz
-    /// assert_eq!(declaration.fade_out(), Some(Samples::new(240)));
-    /// ```
-    pub const fn set_fade_out(&mut self, length: Samples) {
-        self.fade_out = Some(length);
-    }
-
-    /// Returns what was passed to [`set_fade_out`](Self::set_fade_out).
-    #[must_use]
-    pub const fn fade_out(&self) -> Option<Samples> {
-        self.fade_out
     }
 
     /// Adds an audio input with the channels of `map`, and returns its index.

@@ -65,11 +65,9 @@ fn traits(topology: &Topology) -> BTreeMap<NodeKey, Traits> {
             let declaration = topology.declaration(node)?;
             let traits = Traits {
                 continuity: declaration.continuity(),
-                fade_out: declaration.fade_out(),
                 adoption_call: declaration.has_adoption_call(),
             };
-            let none =
-                traits.continuity.is_none() && traits.fade_out.is_none() && !traits.adoption_call;
+            let none = traits.continuity.is_none() && !traits.adoption_call;
             (!none).then_some((node, traits))
         })
         .collect()
