@@ -28,6 +28,10 @@ struct ConnectedWire {
     /// The rate of its source in that plan: the most events its sink got over it in a window.
     rate: Rate,
     since: Generation,
+    /// What its source may release, if its node asked for a final call. It is the node of that
+    /// plan that sent what may still sound, so it releases even if another carries it on without
+    /// asking for one.
+    releases: Option<FixedRate>,
 }
 
 /// What a new plan does with a connected wire of the plan last sent.
@@ -247,7 +251,7 @@ impl WireHistory {
             if !source_stays || wired {
                 return None;
             }
-            let releases = plan.topology.declaration(wire.from.node)?.final_call()?;
+            let releases = wire.releases?;
             (releases != FixedRate::ZERO).then(|| ReleasedWire {
                 from: Port {
                     node: wire.from.node,
@@ -439,6 +443,10 @@ fn connect_wires(
             length: plan.length(wire),
             rate: Rate::ZERO,
             since,
+            releases: plan
+                .topology
+                .declaration(from.node)
+                .and_then(|declaration| declaration.final_call()),
         });
     }
     for draining in draining {

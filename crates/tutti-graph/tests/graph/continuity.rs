@@ -58,6 +58,8 @@ struct Holder {
     level: f32,
     continuity: Option<Continuity>,
     asks: bool,
+    /// Whether it asks for a final call.
+    ends: bool,
     seen: Seen,
 }
 
@@ -77,7 +79,9 @@ impl Node<f32> for Holder {
         let audio = declaration.audio_output(ChannelMap::MONO);
         let rate = FixedRate::new(64).unwrap();
         let events = declaration.event_output(OutputRate::from(rate));
-        declaration.set_final_call(rate);
+        if self.ends {
+            declaration.set_final_call(rate);
+        }
         if let Some(continuity) = self.continuity {
             declaration.set_continuity(continuity);
         }
@@ -231,6 +235,7 @@ impl Rig {
             level: 0.0,
             continuity,
             asks: true,
+            ends: true,
             seen: self.seen.clone(),
         }
     }
@@ -389,4 +394,73 @@ fn a_wire_removed_as_its_source_is_carried_on_is_released_once() {
     rig.render(12);
     assert_eq!(rig.heard(), [(100, NOTE_ON), (292, RELEASED)]);
     assert!(!rig.seen.take().iter().any(|(_, what)| *what == What::Ended));
+}
+
+/// The successor asks for no final call, and the edit that brings it removes the wire: the old node
+/// sent what still sounds, so it releases it.
+#[test]
+fn the_old_node_releases_a_wire_that_goes_as_it_is_carried_on() {
+    let plugin = Continuity::new();
+    let mut rig = Rig::new();
+    rig.graph.add(HELD, rig.holder(1, Some(plugin))).unwrap();
+    rig.connect(HELD);
+    rig.graph.commit().unwrap();
+    rig.render(12);
+    rig.graph.remove(HELD).unwrap();
+    let mut successor = rig.holder(2, Some(plugin));
+    successor.ends = false;
+    rig.graph.add(HELD, successor).unwrap();
+    rig.graph.commit().unwrap();
+    rig.render(12);
+    assert_eq!(rig.heard(), [(100, NOTE_ON), (292, RELEASED)]);
+}
+
+/// Sends four events at the start of its first block, at a rate of four.
+struct FourAtOnce(Option<Continuity>);
+
+struct FourProcessor(EventOutput, bool);
+
+impl Node<f32> for FourAtOnce {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let events = declaration.event_output(OutputRate::from(FixedRate::new(4).unwrap()));
+        if let Some(continuity) = self.0 {
+            declaration.set_continuity(continuity);
+        }
+        Ok((declaration, Box::new(FourProcessor(events, false))))
+    }
+}
+
+impl Processor<f32> for FourProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        if !std::mem::replace(&mut self.1, true) {
+            for _ in 0..4 {
+                let _ = io
+                    .event_output(self.0)
+                    .push(Timed::new(Samples::ZERO, ump(NOTE_ON)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_node_carried_on_counts_what_was_sent_before_against_the_same_rate() {
+    for (continuity, refused) in [(Some(Continuity::new()), 4), (None, 0)] {
+        let mut rig = Rig::new();
+        rig.graph.add(HELD, FourAtOnce(continuity)).unwrap();
+        rig.connect(HELD);
+        rig.graph.commit().unwrap();
+        // Half a block, so that both are within one window of the rate.
+        rig.renderer.render(Samples::new(BLOCK / 2), |_, _, _| {});
+        rig.graph.remove(HELD).unwrap();
+        rig.graph.add(HELD, FourAtOnce(continuity)).unwrap();
+        rig.connect(HELD);
+        rig.graph.commit().unwrap();
+        rig.renderer.render(Samples::new(BLOCK / 2), |_, _, _| {});
+        let metrics = rig.graph.node_metrics(HELD).unwrap();
+        assert_eq!(metrics.refused_events(), refused, "{continuity:?}");
+    }
 }
