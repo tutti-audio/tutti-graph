@@ -25,6 +25,7 @@ use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
 pub struct PrepareContext<'a> {
     config: &'a RenderConfig,
     collector: &'a mut Collector,
+    key: Option<u64>,
     notifiers: Option<&'a NotifiersHandle>,
     /// Made when first asked for.
     notifier: Option<(Notifier, Listener)>,
@@ -38,9 +39,45 @@ impl<'a> PrepareContext<'a> {
         Self {
             config,
             collector,
+            key: None,
             notifiers: None,
             notifier: None,
         }
+    }
+
+    /// Makes [`key`](Self::key) return `key`.
+    ///
+    /// A graph does this for you. See [`key`](Self::key) for an example.
+    #[must_use]
+    pub fn with_key(mut self, key: u64) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Returns a number that tells the nodes of a graph apart and is the same in every run of the
+    /// same project, so that what is derived from it renders alike.
+    ///
+    /// A graph gives the number of the key that the node was added with. It is no address of the
+    /// node. It is `None` for a node that runs without a graph. A node prepared inside another one,
+    /// with [`scope`](Self::scope), gets the same number as the outer one.
+    ///
+    /// Use it where nodes of one kind should differ from each other, such as in when they do work
+    /// that is spread over several blocks. A counter of your own would depend on the order in which
+    /// the nodes were made.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let cx = PrepareContext::new(&config, &mut collector).with_key(7);
+    /// assert_eq!(cx.key(), Some(7));
+    /// ```
+    #[must_use]
+    pub fn key(&self) -> Option<u64> {
+        self.key
     }
 
     /// Makes [`notifier`](Self::notifier) create its notifiers in `notifiers`.
@@ -127,7 +164,8 @@ impl<'a> PrepareContext<'a> {
 
     /// Calls `prepare` with a context like this one, but for `config`, as a node does that prepares
     /// another one inside it at another block size or sample rate. Both get the same
-    /// [notifier](Self::notifier), since the outer node hands over the work of both.
+    /// [notifier](Self::notifier), since the outer node hands over the work of both, and the same
+    /// [key](Self::key).
     ///
     /// # Examples
     ///
@@ -156,6 +194,7 @@ impl<'a> PrepareContext<'a> {
         let mut inner = PrepareContext {
             config,
             collector: &mut *self.collector,
+            key: self.key,
             notifiers: self.notifiers,
             notifier: self.notifier.take(),
         };

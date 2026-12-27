@@ -232,7 +232,9 @@ impl<F: Float> Graph<F> {
         }
         let config = *self.link.config();
         let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let mut cx = PrepareContext::new(&config, cells).with_notifiers(self.work.notifiers());
+        let mut cx = PrepareContext::new(&config, cells)
+            .with_key(key.get())
+            .with_notifiers(self.work.notifiers());
         let (declaration, processor) = match Fuse::new().run(|| node.prepare(&mut cx)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
