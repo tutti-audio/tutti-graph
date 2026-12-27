@@ -449,6 +449,7 @@ mod context;
 mod declaration;
 mod identity;
 mod io;
+mod key;
 mod node;
 mod port;
 mod rate;
@@ -470,6 +471,7 @@ pub use io::{
     Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews,
     RestSlotsError,
 };
+pub use key::NodeKey;
 pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
 pub use port::{
     AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,

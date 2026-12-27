@@ -1,5 +1,6 @@
 //! [`PrepareContext`], what [`Node::prepare`](crate::Node::prepare) is given.
 
+use crate::NodeKey;
 use crate::node::RenderConfig;
 use arc_lend::{Collector, Publisher, Reader};
 use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
@@ -25,7 +26,7 @@ use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
 pub struct PrepareContext<'a> {
     config: &'a RenderConfig,
     collector: &'a mut Collector,
-    key: Option<u64>,
+    key: Option<NodeKey>,
     notifiers: Option<&'a NotifiersHandle>,
     /// Made when first asked for.
     notifier: Option<(Notifier, Listener)>,
@@ -49,34 +50,32 @@ impl<'a> PrepareContext<'a> {
     ///
     /// A graph does this for you. See [`key`](Self::key) for an example.
     #[must_use]
-    pub fn with_key(mut self, key: u64) -> Self {
+    pub fn with_key(mut self, key: NodeKey) -> Self {
         self.key = Some(key);
         self
     }
 
-    /// Returns a number that tells the nodes of a graph apart and is the same in every run of the
-    /// same project, so that what is derived from it renders alike.
-    ///
-    /// A graph gives the number of the key that the node was added with. It is no address of the
-    /// node. It is `None` for a node that runs without a graph. A node prepared inside another one,
-    /// with [`scope`](Self::scope), gets the same number as the outer one.
+    /// Returns the key that the node was added to its graph with, or `None` for a node that runs
+    /// without a graph. A node prepared inside another one, with [`scope`](Self::scope), gets the
+    /// key of the outer one.
     ///
     /// Use it where nodes of one kind should differ from each other, such as in when they do work
-    /// that is spread over several blocks. A counter of your own would depend on the order in which
-    /// the nodes were made.
+    /// that is spread over several blocks. What is derived from it is the same wherever the same
+    /// keys are given, so a render repeats if whoever adds the nodes gives them the same keys. A
+    /// counter of your own would depend on the order in which the nodes were made.
     ///
     /// # Examples
     ///
     /// ```
     /// use arc_lend::Collector;
-    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    /// use tutti_graph_node::{NodeKey, PrepareContext, RenderConfig};
     ///
     /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
-    /// let cx = PrepareContext::new(&config, &mut collector).with_key(7);
-    /// assert_eq!(cx.key(), Some(7));
+    /// let cx = PrepareContext::new(&config, &mut collector).with_key(NodeKey::new(7));
+    /// assert_eq!(cx.key(), Some(NodeKey::new(7)));
     /// ```
     #[must_use]
-    pub fn key(&self) -> Option<u64> {
+    pub fn key(&self) -> Option<NodeKey> {
         self.key
     }
 

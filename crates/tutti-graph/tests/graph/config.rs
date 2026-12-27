@@ -30,7 +30,7 @@ fn a_graph_is_built_with_the_default_settings_unless_told_otherwise() {
 }
 
 /// Notes the keys that its `prepare` sees: its own, and the one of a node prepared inside it.
-struct KeyNoter(Arc<Mutex<Vec<Option<u64>>>>);
+struct KeyNoter(Arc<Mutex<Vec<Option<NodeKey>>>>);
 
 struct Idle;
 
@@ -52,7 +52,7 @@ impl Node<f32> for KeyNoter {
 }
 
 #[test]
-fn a_node_is_prepared_with_the_number_of_its_key_and_so_is_one_prepared_inside() {
+fn a_node_is_prepared_with_its_key_and_so_is_one_prepared_inside() {
     let mut parts = Graph::<f32>::builder().workers(0).build().unwrap();
     let keys = Arc::new(Mutex::new(Vec::new()));
     for key in [7, 3] {
@@ -61,5 +61,6 @@ fn a_node_is_prepared_with_the_number_of_its_key_and_so_is_one_prepared_inside()
             .add(NodeKey::new(key), KeyNoter(Arc::clone(&keys)))
             .unwrap();
     }
-    assert_eq!(*keys.lock().unwrap(), [Some(7), Some(7), Some(3), Some(3)]);
+    let [seven, three] = [7, 3].map(|key| Some(NodeKey::new(key)));
+    assert_eq!(*keys.lock().unwrap(), [seven, seven, three, three]);
 }

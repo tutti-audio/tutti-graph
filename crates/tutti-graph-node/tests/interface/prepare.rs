@@ -5,7 +5,8 @@ use arc_lend::{Collector, Publisher, Reader};
 use tutti_buffers::{ChannelMap, MaxBlock};
 use tutti_graph_node::testing::prepare_alone;
 use tutti_graph_node::{
-    Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig, RenderMode,
+    Declaration, Io, Node, NodeKey, PrepareContext, PrepareError, Processor, RenderConfig,
+    RenderMode,
 };
 use tutti_units::{SampleRate, Samples};
 
@@ -61,8 +62,8 @@ fn a_context_has_no_key_without_a_graph_and_scope_keeps_the_one_it_has() {
     assert_eq!(alone.key(), None);
     assert_eq!(alone.scope(&config, |cx| cx.key()), None);
 
-    let mut keyed = PrepareContext::new(&config, &mut collector).with_key(9);
-    assert_eq!(keyed.key(), Some(9));
-    assert_eq!(keyed.scope(&config, |cx| cx.key()), Some(9));
-    assert_eq!(keyed.key(), Some(9));
+    let mut keyed = PrepareContext::new(&config, &mut collector).with_key(NodeKey::new(9));
+    assert_eq!(keyed.key(), Some(NodeKey::new(9)));
+    assert_eq!(keyed.scope(&config, |cx| cx.key()), Some(NodeKey::new(9)));
+    assert_eq!(keyed.key(), Some(NodeKey::new(9)));
 }
