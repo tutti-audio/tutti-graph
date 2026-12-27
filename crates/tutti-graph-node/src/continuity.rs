@@ -45,7 +45,7 @@ impl Continuity {
     /// Creates a value that no other call has returned.
     #[must_use]
     pub fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+        static NEXT_CONTINUITY: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT_CONTINUITY.fetch_add(1, Ordering::Relaxed))
     }
 }

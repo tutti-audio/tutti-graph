@@ -250,7 +250,7 @@ pub struct Declaration {
     latency: Latency,
     final_call: Option<FixedRate>,
     continuity: Option<Continuity>,
-    adoption_call: bool,
+    has_adoption_call: bool,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
     audio_in_place: Ports<AudioInPlace, ChannelMap>,
@@ -313,7 +313,7 @@ impl Declaration {
             latency: Latency::ZERO,
             final_call: None,
             continuity: None,
-            adoption_call: false,
+            has_adoption_call: false,
             audio_inputs: Ports::new(),
             audio_outputs: Ports::new(),
             audio_in_place: Ports::new(),
@@ -382,13 +382,13 @@ impl Declaration {
     /// assert!(declaration.has_adoption_call());
     /// ```
     pub const fn set_adoption_call(&mut self) {
-        self.adoption_call = true;
+        self.has_adoption_call = true;
     }
 
     /// Returns whether [`set_adoption_call`](Self::set_adoption_call) was called.
     #[must_use]
     pub const fn has_adoption_call(&self) -> bool {
-        self.adoption_call
+        self.has_adoption_call
     }
 
     /// Adds an audio input with the channels of `map`, and returns its index.

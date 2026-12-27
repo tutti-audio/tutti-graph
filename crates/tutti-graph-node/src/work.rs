@@ -30,12 +30,12 @@ use tutti_units::{Frame, Seconds};
 /// use tutti_graph_node::{BackgroundWork, Due, WorkContext, WorkError};
 /// use tutti_units::Seconds;
 ///
-/// struct Count {
+/// struct CountBlocks {
 ///     pending: Arc<AtomicUsize>,
 ///     total: usize,
 /// }
 ///
-/// impl BackgroundWork for Count {
+/// impl BackgroundWork for CountBlocks {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
 ///         if self.pending.load(Ordering::Acquire) > 0 {
 ///             Due::Now { runs_out: Seconds::ZERO }
@@ -244,9 +244,9 @@ impl Error for WorkError {
 /// use tutti_graph_node::Readiness;
 ///
 /// /// Whether the node's work has read the start of its file.
-/// struct Read(Arc<AtomicBool>);
+/// struct FileStartRead(Arc<AtomicBool>);
 ///
-/// impl Readiness for Read {
+/// impl Readiness for FileStartRead {
 ///     fn is_ready(&self) -> bool {
 ///         self.0.load(Ordering::Acquire)
 ///     }
