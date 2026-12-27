@@ -264,7 +264,7 @@ impl<F: Float> Instance<F> {
     /// # Examples
     ///
     /// See the [crate's quick start](crate#quick-start) for an example.
-    pub fn set_taken_notifiers(&mut self, notifiers: Box<[Notifier]>) {
+    pub fn set_commit_notifiers(&mut self, notifiers: Box<[Notifier]>) {
         self.commit_notifiers = notifiers;
     }
 

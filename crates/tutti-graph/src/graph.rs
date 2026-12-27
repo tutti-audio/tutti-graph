@@ -618,7 +618,7 @@ impl<F: Float> Graph<F> {
             &self.nodes.handles(),
             generation,
         )?;
-        instance.set_taken_notifiers(self.work_sender.commit_taken_notifiers());
+        instance.set_commit_notifiers(self.work_sender.commit_notifiers());
         // Before the send, so that the queue finds it when the renderer takes the commit.
         for &work_id in &self.removed_work_ids {
             self.work_sender.remove_at_commit(work_id, generation);

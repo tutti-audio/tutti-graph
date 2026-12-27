@@ -74,7 +74,7 @@ const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 ///
 /// impl BackgroundWork for ReportOnce {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
-///         if self.0 { Due::Done } else { Due::Now { runs_out: Seconds::ZERO } }
+///         if self.0 { Due::Done } else { Due::Now { time_left: Seconds::ZERO } }
 ///     }
 ///
 ///     fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
@@ -87,12 +87,12 @@ const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 /// let (error_sender, errors) = std::sync::mpsc::channel();
 /// let threads: Vec<_> = (0..2)
 ///     .map(|_| {
-///         let (queue, error_sender) = (parts.work.clone(), error_sender.clone());
+///         let (queue, error_sender) = (parts.work_queue.clone(), error_sender.clone());
 ///         thread::spawn(move || queue.run(|_, error| drop(error_sender.send(error.to_string()))))
 ///     })
 ///     .collect();
 ///
-/// let _ = parts.work.add(Box::new(ReportOnce(false)));
+/// let _ = parts.work_queue.add(Box::new(ReportOnce(false)));
 /// assert_eq!(errors.recv()?, "it is only said");
 ///
 /// drop(parts.graph); // `run` returns
@@ -120,7 +120,7 @@ pub struct WorkQueue {
 ///
 /// impl BackgroundWork for WaitingWork {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
-///         Due::After { wait: Duration::from_secs(60), runs_out: None }
+///         Due::After { wait: Duration::from_secs(60), time_left: None }
 ///     }
 ///
 ///     fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
@@ -129,12 +129,12 @@ pub struct WorkQueue {
 /// }
 ///
 /// let parts = Graph::<f32>::builder().workers(0).build()?;
-/// let handle = parts.work.add(Box::new(WaitingWork));
+/// let handle = parts.work_queue.add(Box::new(WaitingWork));
 /// handle.notifier().notify(); // It is asked again.
 /// assert!(!handle.is_finished());
 ///
 /// handle.cancel();
-/// parts.work.run_for(Duration::from_millis(1), |_, _| {}); // A thread that serves drops it.
+/// parts.work_queue.run_for(Duration::from_millis(1), |_, _| {}); // A thread that serves drops it.
 /// assert!(handle.is_finished());
 /// # Ok::<(), tutti_graph::GraphBuildError>(())
 /// ```
@@ -349,15 +349,15 @@ impl WorkEntry {
             instant_after(Duration::try_from_secs_f64(time.get().max(0.0)).unwrap_or(LONGEST_WAIT))
         };
         match due {
-            Due::Now { runs_out } => {
+            Due::Now { time_left } => {
                 self.is_due_at_once = true;
-                self.shortage_at = Some(instant_after_seconds(runs_out));
+                self.shortage_at = Some(instant_after_seconds(time_left));
             }
-            Due::After { wait, runs_out } => {
+            Due::After { wait, time_left } => {
                 let wait = instant_after(wait);
                 self.is_due_at_once = false;
                 self.due_at = Some(self.due_at.map_or(wait, |old| old.min(wait)));
-                self.shortage_at = runs_out.map(instant_after_seconds);
+                self.shortage_at = time_left.map(instant_after_seconds);
             }
             Due::Done => {}
         }
@@ -429,7 +429,7 @@ fn report_panic(report: &mut ReportError<'_>, key: Option<NodeKey>, payload: Pay
 }
 
 impl Queue {
-    fn rendered(&self) -> Frame {
+    fn first_unrendered_frame(&self) -> Frame {
         Frame::new(self.renderer_metrics.frames_rendered())
     }
 
@@ -542,12 +542,13 @@ impl Queue {
             }
             return;
         }
-        let rendered = self.rendered();
+        let first_unrendered_frame = self.first_unrendered_frame();
         let answers: Vec<_> = works_to_ask
             .into_iter()
             .map(|mut asked| {
                 let (work, notifier) = (&mut asked.work, &asked.notifier);
-                let due = catch(|| work.due(&mut WorkContext::new(rendered, notifier)));
+                let due =
+                    catch(|| work.due(&mut WorkContext::new(first_unrendered_frame, notifier)));
                 (asked, due)
             })
             .collect();
@@ -609,8 +610,8 @@ impl Queue {
             mut work,
             notifier,
         } = due_step;
-        let rendered = self.rendered();
-        let result = catch(|| work.step(&mut WorkContext::new(rendered, &notifier)));
+        let first_unrendered_frame = self.first_unrendered_frame();
+        let result = catch(|| work.step(&mut WorkContext::new(first_unrendered_frame, &notifier)));
         let mut panicked = None;
         let mut finished_entries = None;
         let error = match result {
@@ -876,7 +877,7 @@ impl WorkSender {
 
     /// Returns what the renderer notifies when it takes a commit: the queue, which drops the work
     /// of the nodes that left, and the listeners.
-    pub(crate) fn commit_taken_notifiers(&self) -> Box<[Notifier]> {
+    pub(crate) fn commit_notifiers(&self) -> Box<[Notifier]> {
         let mut change_notifiers = self.queue.change_notifiers.notifiers.lock();
         change_notifiers.retain(|notifier| !notifier.is_closed());
         std::iter::once(&self.queue.waiter_wake)
@@ -978,7 +979,7 @@ impl WorkQueue {
     /// use tutti_graph::Graph;
     ///
     /// let parts = Graph::<f32>::builder().workers(0).build()?;
-    /// let idle = parts.work.run_for(Duration::from_millis(4), |key, error| {
+    /// let idle = parts.work_queue.run_for(Duration::from_millis(4), |key, error| {
     ///     eprintln!("{key:?}: {error}");
     /// });
     /// assert!(idle > Duration::ZERO); // Nothing to do yet.

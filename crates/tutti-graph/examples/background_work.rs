@@ -145,12 +145,12 @@ impl BackgroundWork for PieceReader {
         let queued = self.queued_piece_count.load(Ordering::Acquire);
         if queued < MAX_QUEUED_PIECES {
             // How long the pieces read last, at 48 kHz.
-            let runs_out = Seconds::new((queued * PIECE_FRAMES) as f64 / 48_000.0);
-            Due::Now { runs_out }
+            let time_left = Seconds::new((queued * PIECE_FRAMES) as f64 / 48_000.0);
+            Due::Now { time_left }
         } else {
             Due::After {
                 wait: Duration::from_millis(100),
-                runs_out: None,
+                time_left: None,
             }
         }
     }
@@ -174,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The app's threads do the work. `run` returns when the graph is dropped.
     let threads: Vec<_> = (0..2)
         .map(|_| {
-            let work = parts.work.clone();
+            let work = parts.work_queue.clone();
             thread::spawn(move || work.run(|key, error| eprintln!("{key:?}: {error}")))
         })
         .collect();

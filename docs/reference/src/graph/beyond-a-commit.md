@@ -8,7 +8,7 @@ outlive an edit that replaces it.
 <a id="d81"></a>**D81 A node hands its work over.** `Node::take_work() -> Option<Box<dyn BackgroundWork>>` and
 `Node::readiness() -> Option<Box<dyn Readiness>>` are asked once, when `Graph::add` has accepted the node.
 `BackgroundWork` is `due(&mut WorkContext) -> Due` and `step(&mut WorkContext) -> Result<(), WorkError>`, and `Due` is
-`Now { runs_out }`, `After { wait, runs_out }` or `Done`. `Graph::is_ready()` asks every `Readiness` of a node whose work is not gone.
+`Now { time_left }`, `After { wait, time_left }` or `Done`. `Graph::is_ready()` asks every `Readiness` of a node whose work is not gone.
 `PrepareContext::into_notifier` gives the graph what `prepare` asked for, and `PrepareContext::scope` hands a node
 prepared inside another the same notifier.
 
