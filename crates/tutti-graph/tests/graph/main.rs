@@ -25,5 +25,6 @@ mod rates;
 mod release;
 mod rest;
 mod rig;
+mod running;
 mod silence;
 mod work;

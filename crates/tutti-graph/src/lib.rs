@@ -378,7 +378,9 @@ pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, Memory};
 // What a node's work is made of.
-pub use tutti_graph_node::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
+pub use tutti_graph_node::{
+    Applied, BackgroundWork, Continuity, Due, Readiness, WorkContext, WorkError,
+};
 // What a graph and a work notify with.
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,

@@ -5,7 +5,7 @@ use crate::log::LogDrain;
 use crate::run::{BlockContext, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
-use tutti_graph_node::{RenderConfig, RenderMode};
+use tutti_graph_node::{Applied, RenderConfig, RenderMode};
 use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
@@ -13,7 +13,7 @@ use tutti_rt_metrics::{
     Gauge, GaugeWriter, SharedCounter, SharedCounterWriter, gauge, shared_counter,
 };
 use tutti_rt_scope::RealtimeScope;
-use tutti_rt_seqlock::Generation;
+use tutti_rt_seqlock::{Attempt, Generation, SeqLockReader, SeqLockWriter};
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
 use tutti_units::{Frame, Samples};
 
@@ -33,7 +33,8 @@ use tutti_units::{Frame, Samples};
 /// See the [crate's quick start](crate#quick-start) for an example.
 pub struct Renderer<F: Float> {
     receiver: SlotReceiver<Box<Instance<F>>>,
-    adopted_writer: GaugeWriter<Generation>,
+    /// The generation that runs and the first frame rendered with it.
+    adopted_writer: SeqLockWriter<[u64; 2]>,
     config: RenderConfig,
     clock: Clock,
     threads: Threads,
@@ -41,6 +42,8 @@ pub struct Renderer<F: Float> {
     /// Whether the instance adopted has not rendered yet, because the block that adopted it was the
     /// last of the one it replaced. It renders a block before another instance is received.
     adopted_unrendered: bool,
+    /// The generation last published.
+    told: u32,
 }
 
 /// The rendered frames and the gauge the control side reads them from.
@@ -110,7 +113,7 @@ impl<F: Float> core::fmt::Debug for Control<F> {
 #[derive(Clone, Debug)]
 pub struct Metrics {
     frames: Gauge<u64>,
-    adopted: Gauge<Generation>,
+    adopted: SeqLockReader<[u64; 2]>,
     skipped: SharedCounter<u64>,
     lost_line_events: SharedCounter<u64>,
 }
@@ -125,7 +128,29 @@ impl Metrics {
     /// Returns the ticket of the instance that the renderer is playing.
     #[must_use]
     pub fn running_generation(&self) -> Generation {
-        self.adopted.get()
+        self.running().generation
+    }
+
+    /// Returns the ticket of the instance that the renderer is playing, and the first frame it
+    /// played. Before the first one, both are zero.
+    ///
+    /// # Examples
+    ///
+    /// See the [crate's quick start](crate#quick-start) for an example.
+    #[must_use]
+    pub fn running(&self) -> Applied {
+        // A pair is written once a plan, so a read that a write spoiled is soon made again.
+        let [generation, since] = loop {
+            match self.adopted.read_once() {
+                Attempt::Unwritten => break [0, 0],
+                Attempt::Stable(_, pair) => break pair,
+                Attempt::Torn => std::hint::spin_loop(),
+            }
+        };
+        Applied {
+            generation: Generation::new(u32::try_from(generation).unwrap_or_default()),
+            since: Frame::new(since),
+        }
     }
 
     /// Returns how many calls of idle nodes were skipped.
@@ -177,7 +202,8 @@ impl<F: Float> Renderer<F> {
             }
         });
         let (published, frames) = gauge(0u64);
-        let (adopted_writer, adopted) = gauge(Generation::new(0));
+        let adopted_writer = SeqLockWriter::new();
+        let adopted = adopted_writer.reader();
         let (skipped_writer, skipped) = shared_counter();
         let (lost_line_events_writer, lost_line_events) = shared_counter();
         let counters = Counters {
@@ -205,6 +231,7 @@ impl<F: Float> Renderer<F> {
             },
             counters,
             adopted_unrendered: false,
+            told: 0,
         };
         let control = Control {
             sender,
@@ -287,6 +314,7 @@ impl<F: Float> Renderer<F> {
             threads,
             counters,
             adopted_unrendered,
+            told,
             ..
         } = self;
         // The new instance, if one was sent, replaces the old one, which goes back whole. When it
@@ -320,7 +348,15 @@ impl<F: Float> Renderer<F> {
         let Some(instance) = instance else {
             return;
         };
-        adopted_writer.set(instance.generation());
+        let generation = instance.generation().get();
+        // Written once a plan, so that `since` is the first frame of it.
+        if generation != *told {
+            *told = generation;
+            adopted_writer.write([u64::from(generation), clock.frame.get()]);
+            if let Some(taken) = &instance.taken {
+                taken.notify();
+            }
+        }
         render_instance(
             threads, counters, clock, instance, None, frames, offset, realtime, outputs,
         );

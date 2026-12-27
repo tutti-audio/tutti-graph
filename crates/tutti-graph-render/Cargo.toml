@@ -46,6 +46,7 @@ flush-denormals.workspace = true
 # The metrics the audio thread writes.
 tutti-rt-metrics.workspace = true
 # `Generation`, the ticket of an adopted instance.
+tutti-rt-notify.workspace = true
 tutti-rt-seqlock.workspace = true
 # The records nodes log, flushed into one channel per participant.
 tutti-rt-log.workspace = true

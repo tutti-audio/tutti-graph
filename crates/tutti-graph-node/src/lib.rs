@@ -439,6 +439,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod applied;
 mod context;
 mod declaration;
 mod identity;
@@ -453,6 +454,7 @@ mod work;
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
+pub use applied::Applied;
 pub use context::PrepareContext;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,

@@ -14,10 +14,11 @@ use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
 };
-use tutti_graph_node::{BackgroundWork, Readiness};
+use tutti_graph_node::{Applied, BackgroundWork, Readiness};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
+use tutti_rt_notify::Notifier;
 use tutti_rt_panic::{Fuse, Fused};
 use tutti_rt_seqlock::Generation;
 
@@ -111,6 +112,8 @@ pub struct Graph<F: Float> {
     extras: BTreeMap<NodeKey, Extras>,
     /// Work of removed nodes, each with the commit that takes its node out, once one is sent.
     leaving: Vec<(u64, Option<Generation>)>,
+    /// Notified when the renderer takes a commit.
+    taken: Option<Notifier>,
 }
 
 /// What a node handed over when it was added.
@@ -162,6 +165,7 @@ impl<F: Float> Graph<F> {
             work,
             extras: BTreeMap::new(),
             leaving: Vec::new(),
+            taken: None,
         }
     }
 
@@ -534,9 +538,12 @@ impl<F: Float> Graph<F> {
             .link
             .prepare(&self.topology, |key| self.nodes.add_of(key));
         let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
-        let instance =
+        let mut instance =
             self.store
                 .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
+        if let Some(taken) = &self.taken {
+            instance.set_taken_notifier(taken.clone());
+        }
         self.link.send(instance, pending, &mut self.store)?;
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
@@ -654,6 +661,55 @@ impl<F: Float> Graph<F> {
         for (work, _) in self.leaving.extract_if(.., |(_, sent)| gone(sent)) {
             self.work.remove(work);
         }
+    }
+
+    /// Returns the commit the renderer is playing, and the first frame it played. Before the
+    /// renderer took one, both are zero.
+    ///
+    /// A commit is in force once `running().generation` has reached its ticket. Nothing that a
+    /// commit changes is heard before `since`.
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
+    ///
+    /// let mut parts = Graph::<f32>::builder().workers(0).build()?;
+    /// parts.graph.add_output(NodeKey::new(0), ChannelMap::MONO)?;
+    /// let ticket = parts.graph.commit()?;
+    /// assert!(!parts.graph.running().generation.has_reached(ticket));
+    ///
+    /// parts.renderer.render(Samples::new(64), |_, _, _| {});
+    /// parts.renderer.render(Samples::new(64), |_, _, _| {});
+    /// let running = parts.graph.running();
+    /// assert_eq!((running.generation, running.since.get()), (ticket, 0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn running(&self) -> Applied {
+        self.link.metrics().running()
+    }
+
+    /// Has `notifier` notified each time the renderer takes a commit, so that an app can wait for
+    /// [`running`](Self::running) to change instead of polling it. It covers the commits made after
+    /// this call.
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Notifiers, Samples};
+    ///
+    /// let mut parts = Graph::<f32>::builder().workers(0).build()?;
+    /// let (notifiers, mut tick) = Notifiers::new();
+    /// let (notifier, mut listener) = notifiers.notifier();
+    /// parts.graph.set_commit_notifier(notifier);
+    /// parts.graph.add_output(NodeKey::new(0), ChannelMap::MONO)?;
+    /// let ticket = parts.graph.commit()?;
+    /// parts.renderer.render(Samples::new(64), |_, _, _| {});
+    ///
+    /// // Await `listener.notified()` while another thread runs the tick.
+    /// # let _ = (&mut tick, &mut listener);
+    /// assert!(parts.graph.running().generation.has_reached(ticket));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_commit_notifier(&mut self, notifier: Notifier) {
+        self.taken = Some(notifier);
     }
 
     /// Returns whether every node has what it needs to start where the song is, after `locates`
