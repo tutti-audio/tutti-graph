@@ -32,7 +32,7 @@ use tutti_units::{Frame, Samples};
 ///
 /// See the [crate's quick start](crate#quick-start) for an example.
 pub struct Renderer<F: Float> {
-    receiver: SlotReceiver<Box<Instance<F>>>,
+    receiver: SlotReceiver<Box<Delivery<F>>>,
     /// The generation that runs and the first frame rendered with it.
     adopted_writer: SeqLockWriter<[u64; 2]>,
     config: RenderConfig,
@@ -44,6 +44,23 @@ pub struct Renderer<F: Float> {
     adopted_unrendered: bool,
     /// The generation last published.
     told: u32,
+}
+
+/// What is sent to the renderer, and comes back from it.
+struct Delivery<F: Float> {
+    /// The instance sent. `None` once the delivery after it took it to fade it out.
+    instance: Option<Box<Instance<F>>>,
+    /// The instance this one replaces, where removed nodes of it fade out. The renderer plays it
+    /// until they are silent. It goes back with this delivery.
+    previous: Option<Box<Instance<F>>>,
+    fade: Option<Fade>,
+}
+
+/// How far the fade of the removed nodes of the previous instance is.
+#[derive(Clone, Copy)]
+struct Fade {
+    faded: u64,
+    length: u64,
 }
 
 /// The rendered frames and the gauge the control side reads them from.
@@ -93,7 +110,9 @@ impl<F: Float> core::fmt::Debug for Renderer<F> {
 ///
 /// See the [crate's quick start](crate#quick-start) for an example.
 pub struct Control<F: Float> {
-    sender: SlotSender<Box<Instance<F>>>,
+    sender: SlotSender<Box<Delivery<F>>>,
+    /// The second instance of a delivery taken back, until the next call.
+    spare: Option<Box<Instance<F>>>,
     metrics: Metrics,
     /// The configuration the renderer was made with.
     config: RenderConfig,
@@ -191,7 +210,7 @@ impl<F: Float> Renderer<F> {
         log_capacity: usize,
     ) -> (Self, Control<F>, LogDrain) {
         let max_level = Arc::new(MaxLevel::new(LevelFilter::WARN));
-        let (sender, receiver) = slot();
+        let (sender, receiver) = slot::<Box<Delivery<F>>>();
         let mut logs = Vec::with_capacity(pool.participants());
         let participants = pool.per_thread(|| {
             let (sender, receiver) = tutti_rt_log::channel(log_capacity);
@@ -235,6 +254,7 @@ impl<F: Float> Renderer<F> {
         };
         let control = Control {
             sender,
+            spare: None,
             metrics,
             config,
         };
@@ -317,50 +337,118 @@ impl<F: Float> Renderer<F> {
             told,
             ..
         } = self;
-        // The new instance, if one was sent, replaces the old one, which goes back whole. When it
-        // no longer has a node with a final call, this block is first the old instance's last one,
-        // and the new one renders from the next. It then takes the old one's rate windows and line
-        // contents before any of its tasks runs.
+        // The new instance, if one was sent, replaces the old one. When it no longer has a node
+        // with a final call, this block is first the old instance's last one, and the new one
+        // renders from the next. When it no longer has a node that fades out, the old one plays on
+        // until that node is silent, and nothing is received before that.
         let mut ended = false;
-        let instance = if std::mem::take(adopted_unrendered) {
+        let mut hand_over = |old: &Instance<F>, new: &Instance<F>, clock: &mut Clock, faded| {
+            if old.operations.has_final_calls(&new.operations) || !new.releases.sources.is_empty() {
+                let next = Last { next: new, faded };
+                render_instance(
+                    threads,
+                    counters,
+                    clock,
+                    old,
+                    Some(next),
+                    None,
+                    frames,
+                    offset,
+                    realtime,
+                    outputs,
+                );
+                ended = true;
+            }
+            new.adopt(old, clock.frame.get(), &counters.lost_line_events);
+        };
+        let is_busy = std::mem::take(adopted_unrendered)
+            || receiver.get_mut().is_some_and(|held| held.fade.is_some());
+        let held = if is_busy {
             receiver.get_mut()
         } else {
             receiver.receive(
                 |_| {},
                 |old, new| {
-                    if old.operations.has_final_calls(&new.operations)
-                        || !new.releases.sources.is_empty()
-                    {
-                        let next = Some(&**new);
-                        render_instance(
-                            threads, counters, clock, old, next, frames, offset, realtime, outputs,
-                        );
-                        ended = true;
+                    let (Some(old_instance), Some(instance)) = (&old.instance, &new.instance)
+                    else {
+                        return;
+                    };
+                    let longest = old_instance.operations.longest_fade(&instance.operations);
+                    match longest {
+                        // The tail of the ramp is still in the delay lines for the latency.
+                        Some(longest) => {
+                            let latency = old_instance.plan().alignment().get();
+                            new.fade = Some(Fade {
+                                faded: 0,
+                                length: (longest + latency).get() as u64,
+                            });
+                            new.previous = old.instance.take();
+                        }
+                        None => hand_over(old_instance, instance, clock, None),
                     }
-                    new.adopt(old, clock.frame.get(), &counters.lost_line_events);
                 },
             )
         };
+        let Some(held) = held else {
+            return;
+        };
+        let Delivery {
+            instance: Some(instance),
+            previous,
+            fade,
+        } = &mut **held
+        else {
+            return;
+        };
+        if let (Some(state), Some(old)) = (fade.as_mut(), previous.as_deref()) {
+            if state.faded < state.length {
+                let fading = (&**instance, state.faded);
+                state.faded += frames.get() as u64;
+                render_instance(
+                    threads,
+                    counters,
+                    clock,
+                    old,
+                    None,
+                    Some(fading),
+                    frames,
+                    offset,
+                    realtime,
+                    outputs,
+                );
+                return;
+            }
+            let faded = Some(state.faded);
+            *fade = None;
+            hand_over(old, instance, clock, faded);
+        }
         if ended {
             *adopted_unrendered = true;
             return;
         }
-        let Some(instance) = instance else {
-            return;
-        };
-        let generation = instance.generation().get();
-        // Written once a plan, so that `since` is the first frame of it.
-        if generation != *told {
-            *told = generation;
-            adopted_writer.write([u64::from(generation), clock.frame.get()]);
+        let generation = instance.generation();
+        // Once a plan, before its first block: tell the nodes that asked, publish the plan with
+        // the first frame it plays, and only then say that it was taken.
+        if generation.get() != *told {
+            *told = generation.get();
+            instance.operations.tell_adopted(generation);
+            adopted_writer.write([u64::from(generation.get()), clock.frame.get()]);
             if let Some(taken) = &instance.taken {
                 taken.notify();
             }
         }
         render_instance(
-            threads, counters, clock, instance, None, frames, offset, realtime, outputs,
+            threads, counters, clock, instance, None, None, frames, offset, realtime, outputs,
         );
     }
+}
+
+/// What the last block of an instance knows of what comes after it.
+struct Last<'a, F: Float> {
+    /// The instance that replaces it.
+    next: &'a Instance<F>,
+    /// The frames its removed nodes faded over, if they did.
+    faded: Option<u64>,
 }
 
 /// Renders one block of `instance` over the pool, lends its outputs at `offset` and moves the clock
@@ -370,7 +458,8 @@ fn render_instance<F: Float>(
     counters: &Counters,
     clock: &mut Clock,
     instance: &Instance<F>,
-    next: Option<&Instance<F>>,
+    last: Option<Last<'_, F>>,
+    fading: Option<(&Instance<F>, u64)>,
     frames: Samples,
     offset: Samples,
     realtime: bool,
@@ -381,7 +470,11 @@ fn render_instance<F: Float>(
         start: clock.frame,
         frames,
         counters,
-        next,
+        next: last.as_ref().map(|last| last.next),
+        fading: fading.or_else(|| {
+            last.as_ref()
+                .and_then(|last| Some((last.next, last.faded?)))
+        }),
     };
     threads.pool.for_each_with_thread(
         &instance.schedule,
@@ -402,7 +495,7 @@ fn render_instance<F: Float>(
             });
         },
     );
-    if let Some(next) = next {
+    if let Some(next) = block.next {
         next.releases.carry(block.start, frames);
     }
     clock.advance(frames);
@@ -425,7 +518,18 @@ impl<F: Float> Control<F> {
         if instance.arenas.block != self.config.max_block().samples().get() {
             return Err(instance);
         }
-        self.sender.send(instance)
+        let delivery = Box::new(Delivery {
+            instance: Some(instance),
+            previous: None,
+            fade: None,
+        });
+        match self.sender.send(delivery) {
+            Ok(()) => Ok(()),
+            Err(delivery) => match delivery.instance {
+                Some(instance) => Err(instance),
+                None => Ok(()),
+            },
+        }
     }
 
     /// Returns `true` while a sent instance waits to be taken. Until then [`send`](Self::send) is
@@ -440,7 +544,21 @@ impl<F: Float> Control<F> {
     /// That is one it replaced or, after it is dropped, each one it still had. Free it with
     /// [`Instance::free`].
     pub fn take_back(&mut self) -> Option<Box<Instance<F>>> {
-        self.sender.take_back().map(Returned::into_inner)
+        if let Some(spare) = self.spare.take() {
+            return Some(spare);
+        }
+        loop {
+            let delivery = *self.sender.take_back().map(Returned::into_inner)?;
+            match (delivery.instance, delivery.previous) {
+                (Some(instance), previous) => {
+                    self.spare = previous;
+                    return Some(instance);
+                }
+                (None, Some(previous)) => return Some(previous),
+                // Its instance went on to fade, and comes back with the next delivery.
+                (None, None) => {}
+            }
+        }
     }
 
     /// Returns the renderer's configuration, which every node of an instance sent to it is prepared

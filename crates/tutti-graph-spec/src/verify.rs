@@ -7,7 +7,7 @@ mod order;
 mod storage;
 mod wiring;
 
-use crate::plan::{Draft, ValueLayout, VerifiedFacts};
+use crate::plan::{Draft, Traits, ValueLayout, VerifiedFacts};
 use crate::program::{Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
@@ -41,6 +41,7 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         event_rates: group_by_node(derived.source_rates()),
         final_calls: final_calls(topology),
+        traits: traits(topology),
         audio_lines: derived.audio.lines,
         event_lines: derived.events.lines,
     })
@@ -52,6 +53,25 @@ fn final_calls(topology: &Topology) -> BTreeMap<NodeKey, FixedRate> {
         .topological_order()
         .iter()
         .filter_map(|&node| Some((node, topology.declaration(node)?.final_call()?)))
+        .collect()
+}
+
+/// What each node of `topology` declared about its life across plans.
+fn traits(topology: &Topology) -> BTreeMap<NodeKey, Traits> {
+    topology
+        .topological_order()
+        .iter()
+        .filter_map(|&node| {
+            let declaration = topology.declaration(node)?;
+            let traits = Traits {
+                continuity: declaration.continuity(),
+                fade_out: declaration.fade_out(),
+                adoption_call: declaration.has_adoption_call(),
+            };
+            let none =
+                traits.continuity.is_none() && traits.fade_out.is_none() && !traits.adoption_call;
+            (!none).then_some((node, traits))
+        })
         .collect()
 }
 

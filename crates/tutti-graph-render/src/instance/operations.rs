@@ -6,7 +6,7 @@ use super::values::Values;
 use super::{BuildError, CallSite, expect_verified};
 use crate::line::{AudioRing, EventList};
 use crate::node::NodeHandle;
-use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation, ResolvedPorts};
+use crate::run::{CallState, InPlace, ResolvedCall, ResolvedOperation, ResolvedPorts, tell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
@@ -19,6 +19,7 @@ use tutti_graph_spec::{
     Task, ValueId,
 };
 use tutti_rt_seqlock::Generation;
+use tutti_units::Samples;
 
 /// The state of each event port of every node of the plan, by node: the rate that checks the port's
 /// pushes, with a ring as large as the port's value. Every node's state is checked present here,
@@ -159,6 +160,8 @@ pub(crate) struct BuiltOperations<F: Float> {
     pub(super) tasks: Box<[Box<[ResolvedOperation<F>]>]>,
     /// Where each node's call is, sorted by key.
     pub(super) calls: Box<[CallSite]>,
+    /// The nodes to tell of each plan taken.
+    pub(super) told: Box<[NodeKey]>,
 }
 
 impl<F: Float> BuiltOperations<F> {
@@ -167,18 +170,39 @@ impl<F: Float> BuiltOperations<F> {
         self.tasks.get(position).map(|task| &**task)
     }
 
-    /// Whether these operations call the node whose state is `node` under `key`.
-    pub(crate) fn runs(&self, key: NodeKey, node: &NodeHandle<F>) -> bool {
-        self.call_of(key)
-            .is_some_and(|call| Arc::ptr_eq(&call.node, node))
+    /// Whether these operations call the node of `call`: the same node, or one of the same
+    /// continuity under its key.
+    pub(crate) fn carries_on(&self, call: &ResolvedCall<F>) -> bool {
+        self.call_of(call.key)
+            .is_some_and(|next| same_node(next, call))
     }
 
     /// Whether a node these operations call asks for a final call and `next` no longer has it.
     pub(crate) fn has_final_calls(&self, next: &Self) -> bool {
         self.calls.iter().any(|site| {
             self.call_of(site.key)
-                .is_some_and(|call| call.final_call.is_some() && !next.runs(site.key, &call.node))
+                .is_some_and(|call| call.final_call.is_some() && !next.carries_on(call))
         })
+    }
+
+    /// The longest fade of a node these operations call and `next` no longer has, if any fades.
+    pub(crate) fn longest_fade(&self, next: &Self) -> Option<Samples> {
+        self.calls
+            .iter()
+            .filter_map(|site| {
+                let call = self.call_of(site.key)?;
+                call.fade_out.filter(|_| !next.carries_on(call))
+            })
+            .max()
+    }
+
+    /// Calls [`adopted`](tutti_graph_node::Processor::adopted) on each node that asked for it.
+    pub(crate) fn tell_adopted(&self, generation: Generation) {
+        for &key in &*self.told {
+            if let Some(call) = self.call_of(key) {
+                tell(&mut call.node.lock(), generation);
+            }
+        }
     }
 
     /// The call of `node`, if it has one.
@@ -205,7 +229,7 @@ impl<F: Float> BuiltOperations<F> {
             else {
                 continue;
             };
-            if !Arc::ptr_eq(&new.node, &previous.node) {
+            if !same_node(new, previous) {
                 continue;
             }
             let mut state = new.state.lock();
@@ -238,7 +262,13 @@ impl<F: Float> OperationBuilder<'_, F> {
             tasks.push(operations);
         }
         calls.sort_unstable();
+        let told = calls
+            .iter()
+            .filter(|site| self.plan.has_adoption_call(site.key))
+            .map(|site| site.key)
+            .collect();
         BuiltOperations {
+            told,
             tasks: tasks.into_boxed_slice(),
             calls: calls.into_boxed_slice(),
         }
@@ -317,6 +347,8 @@ impl<F: Float> OperationBuilder<'_, F> {
             node: Arc::clone(expect_verified(self.nodes.get(&call.node))),
             arrival: expect_verified(self.plan.arrival(call.node)),
             final_call: self.plan.final_call(call.node),
+            continuity: self.plan.continuity(call.node),
+            fade_out: self.plan.fade_out(call.node),
             audio: ResolvedPorts {
                 inputs: audio.inputs.iter().map(|&i| values.audio_read(i)).collect(),
                 outputs: audio.outputs.iter().map(|&o| values.audio(o)).collect(),
@@ -397,4 +429,10 @@ pub(super) fn schedule(draft: &Draft) -> Schedule {
         }
     });
     expect_verified(Schedule::from_successors(tasks).ok())
+}
+
+/// Whether two calls under one key are of one node.
+fn same_node<F: Float>(one: &ResolvedCall<F>, other: &ResolvedCall<F>) -> bool {
+    Arc::ptr_eq(&one.node, &other.node)
+        || one.continuity.is_some() && one.continuity == other.continuity
 }

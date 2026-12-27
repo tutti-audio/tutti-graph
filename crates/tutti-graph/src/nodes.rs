@@ -4,7 +4,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tutti_buffers::Float;
-use tutti_graph_node::{Declaration, Processor};
+use tutti_graph_node::{Continuity, Declaration, Processor};
 use tutti_graph_plan::Weights;
 use tutti_graph_render::{NodeHandle, NodeMetrics, NodeState};
 use tutti_graph_spec::NodeKey;
@@ -14,6 +14,8 @@ pub(crate) struct Nodes<F: Float> {
     entries: BTreeMap<NodeKey, Entry<F>>,
     /// How many nodes were added.
     adds: u64,
+    /// The number each continuity got, which every node of it has.
+    continuities: BTreeMap<Continuity, u64>,
 }
 
 /// A node of the graph: its state, which every instance that runs it shares, its metrics and the
@@ -21,7 +23,8 @@ pub(crate) struct Nodes<F: Float> {
 struct Entry<F: Float> {
     handle: NodeHandle<F>,
     metrics: NodeMetrics,
-    /// A node removed and added again under its key is another node, of another number.
+    /// A node removed and added again under its key is another node, of another number, unless
+    /// both are of one continuity.
     add: u64,
 }
 
@@ -30,6 +33,7 @@ impl<F: Float> Nodes<F> {
         Self {
             entries: BTreeMap::new(),
             adds: 0,
+            continuities: BTreeMap::new(),
         }
     }
 
@@ -42,13 +46,17 @@ impl<F: Float> Nodes<F> {
         declaration: &Declaration,
     ) {
         self.adds += 1;
+        let add = match declaration.continuity() {
+            Some(continuity) => *self.continuities.entry(continuity).or_insert(self.adds),
+            None => self.adds,
+        };
         let (state, metrics) = NodeState::new(processor, declaration);
         self.entries.insert(
             key,
             Entry {
                 handle: state.into_handle(),
                 metrics,
-                add: self.adds,
+                add,
             },
         );
     }
