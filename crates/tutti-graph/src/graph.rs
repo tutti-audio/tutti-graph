@@ -432,6 +432,66 @@ impl<F: Float> Graph<F> {
         Ok(())
     }
 
+    /// [Connects](Self::connect) every wire of `wires`, or none of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error [`connect`](Self::connect) gives for the first wire it refuses, which
+    /// names the wire or its end. The graph then has the wires it had before the call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Wire};
+    /// # use tutti_graph::{Declaration, Io, Node, PrepareContext, PrepareError, Processor};
+    /// # struct Source;
+    /// # struct SourceProcessor;
+    /// # impl Node<f32> for Source {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut declaration = Declaration::new();
+    /// #         declaration.audio_output(ChannelMap::MONO);
+    /// #         Ok((declaration, Box::new(SourceProcessor)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for SourceProcessor {
+    /// #     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    /// # }
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// // `Source` is a node with one mono output.
+    /// let mut source = |key| {
+    ///     let key = NodeKey::new(key);
+    ///     let [out] = graph.add(key, Source)?.audio_outputs().indices()?;
+    ///     Ok::<_, Box<dyn std::error::Error>>(Port::new(key, out))
+    /// };
+    /// let (left, right) = (source(1)?, source(2)?);
+    /// let out = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
+    /// let other = graph.add_output(NodeKey::new(4), ChannelMap::MONO)?;
+    ///
+    /// graph.connect_all([Wire::audio(left, out), Wire::audio(right, other)])?;
+    /// // The second wire is there already, so the first is not added either.
+    /// let twice = [Wire::audio(left, other), Wire::audio(left, out)];
+    /// assert!(graph.connect_all(twice).is_err());
+    /// assert!(!graph.disconnect(Wire::audio(left, other))?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn connect_all(&mut self, wires: impl IntoIterator<Item = Wire>) -> Result<(), EditError> {
+        let was_edited = self.edited;
+        let mut made = Vec::new();
+        for wire in wires {
+            if let Err(error) = self.connect(wire) {
+                for wire in made {
+                    // It was connected just now, so its ports are there.
+                    let _ = self.topology.disconnect(wire);
+                }
+                self.edited = was_edited;
+                return Err(error);
+            }
+            made.push(wire);
+        }
+        Ok(())
+    }
+
     /// Removes `wire`, and returns `false` if it was not there.
     ///
     /// Events already sent over an event wire still arrive after it is removed. A node that asked
