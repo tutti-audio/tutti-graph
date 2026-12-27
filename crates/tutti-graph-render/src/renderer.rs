@@ -42,23 +42,23 @@ pub struct Renderer<F: Float> {
     counters: Counters,
     /// Whether the instance adopted has not rendered yet, because the block that adopted it was the
     /// last of the one it replaced. It renders a block before another instance is received.
-    adopted_unrendered: bool,
+    is_new_instance_unrendered: bool,
     /// The generation last published.
-    told: u32,
+    published_generation: u32,
 }
 
 /// The rendered frames and the gauge the control side reads them from.
 struct Clock {
     /// The first frame of the next block.
     frame: Frame,
-    published: GaugeWriter<u64>,
+    frame_gauge: GaugeWriter<u64>,
 }
 
 impl Clock {
     /// Moves past a block of `frames` frames and publishes the new frame.
     fn advance(&mut self, frames: Samples) {
         self.frame = Frame::new(self.frame.get() + frames.get() as u64);
-        self.published.set(self.frame.get());
+        self.frame_gauge.set(self.frame.get());
     }
 }
 
@@ -185,7 +185,7 @@ impl<F: Float> Renderer<F> {
                 log_level_block: u64::MAX,
             }
         });
-        let (published, frames) = gauge(0u64);
+        let (frame_gauge, frames) = gauge(0u64);
         let (running_writer, running) = running_gauge();
         let (skipped_writer, skipped) = shared_counter();
         let (lost_line_events_writer, lost_line_events) = shared_counter();
@@ -205,7 +205,7 @@ impl<F: Float> Renderer<F> {
             config,
             clock: Clock {
                 frame: Frame::new(0),
-                published,
+                frame_gauge,
             },
             threads: Threads {
                 pool,
@@ -213,8 +213,8 @@ impl<F: Float> Renderer<F> {
                 max_level: Arc::clone(&max_level),
             },
             counters,
-            adopted_unrendered: false,
-            told: 0,
+            is_new_instance_unrendered: false,
+            published_generation: 0,
         };
         let control = Control {
             sender,
@@ -296,8 +296,8 @@ impl<F: Float> Renderer<F> {
             clock,
             threads,
             counters,
-            adopted_unrendered,
-            told,
+            is_new_instance_unrendered,
+            published_generation,
             ..
         } = self;
         // The new instance, if one was sent, replaces the old one, which goes back whole. When it
@@ -305,7 +305,7 @@ impl<F: Float> Renderer<F> {
         // and the new one renders from the next. It then takes the old one's rate windows and line
         // contents before any of its tasks runs.
         let mut ended = false;
-        let instance = if std::mem::take(adopted_unrendered) {
+        let instance = if std::mem::take(is_new_instance_unrendered) {
             receiver.get_mut()
         } else {
             receiver.receive(
@@ -325,7 +325,7 @@ impl<F: Float> Renderer<F> {
             )
         };
         if ended {
-            *adopted_unrendered = true;
+            *is_new_instance_unrendered = true;
             return;
         }
         let Some(instance) = instance else {
@@ -334,11 +334,11 @@ impl<F: Float> Renderer<F> {
         let generation = instance.generation();
         // Once a plan, before its first block: tell the nodes that asked, publish the plan with
         // the first frame it plays, and only then say that it was taken.
-        if generation.get() != *told {
-            *told = generation.get();
-            instance.operations.tell_adopted(generation);
+        if generation.get() != *published_generation {
+            *published_generation = generation.get();
+            instance.operations.call_adopted(generation);
             running_writer.set(generation, Frame::new(clock.frame.get()));
-            for notifier in &*instance.taken {
+            for notifier in &*instance.commit_notifiers {
                 notifier.notify();
             }
         }

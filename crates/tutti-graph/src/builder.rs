@@ -194,11 +194,11 @@ impl<F: Float> GraphBuilder<F> {
         let mut memory = Memory::new();
         memory.set_limit(self.memory_limit);
         let (renderer, control, log) = Renderer::new(pool, self.config, self.log_capacity);
-        let (sender, work) = WorkSender::pair(control.metrics().clone());
-        let graph = Graph::new(control, memory, workers, sender);
+        let (work_sender, work_queue) = WorkSender::new_queue_ends(control.metrics().clone());
+        let graph = Graph::new(control, memory, workers, work_sender);
         Ok(GraphParts {
             graph,
-            work,
+            work_queue,
             renderer,
             log,
         })
@@ -230,7 +230,7 @@ pub struct GraphParts<F: Float> {
     /// The graph you edit and commit.
     pub graph: Graph<F>,
     /// The background work of the nodes, to serve on threads of your own.
-    pub work: WorkQueue,
+    pub work_queue: WorkQueue,
     /// The renderer that plays the graph.
     pub renderer: Renderer<F>,
     /// The records the nodes log, to read on an ordinary thread.

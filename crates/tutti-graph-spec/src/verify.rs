@@ -2,12 +2,12 @@
 
 mod derive;
 mod error;
-mod form;
 mod order;
 mod storage;
+mod well_formed;
 mod wiring;
 
-use crate::plan::{Draft, Traits, ValueLayout, VerifiedFacts};
+use crate::plan::{CrossPlanDeclaration, Draft, ValueLayout, VerifiedFacts};
 use crate::program::{Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
@@ -30,7 +30,7 @@ pub(crate) fn check(
     draft: &Draft,
 ) -> Result<VerifiedFacts, VerifyError> {
     let derived = GraphFacts::new(topology, lifetimes);
-    let dataflow = form::check(topology, draft, &derived)?;
+    let dataflow = well_formed::check(topology, draft, &derived)?;
     let reach = order::check(topology, draft, &derived, &dataflow)?;
     storage::check(draft, &dataflow, &reach)?;
     wiring::check_delays(&derived, &dataflow)?;
@@ -41,7 +41,7 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         event_rates: group_by_node(derived.source_rates()),
         final_calls: final_calls(topology),
-        traits: traits(topology),
+        cross_plan_declarations: cross_plan_declarations(topology),
         audio_lines: derived.audio.lines,
         event_lines: derived.events.lines,
     })
@@ -57,18 +57,18 @@ fn final_calls(topology: &Topology) -> BTreeMap<NodeKey, FixedRate> {
 }
 
 /// What each node of `topology` declared about its life across plans.
-fn traits(topology: &Topology) -> BTreeMap<NodeKey, Traits> {
+fn cross_plan_declarations(topology: &Topology) -> BTreeMap<NodeKey, CrossPlanDeclaration> {
     topology
         .topological_order()
         .iter()
         .filter_map(|&node| {
             let declaration = topology.declaration(node)?;
-            let traits = Traits {
+            let declared = CrossPlanDeclaration {
                 continuity: declaration.continuity(),
-                adoption_call: declaration.has_adoption_call(),
+                has_adoption_call: declaration.has_adoption_call(),
             };
-            let none = traits.continuity.is_none() && !traits.adoption_call;
-            (!none).then_some((node, traits))
+            let declares_nothing = declared.continuity.is_none() && !declared.has_adoption_call;
+            (!declares_nothing).then_some((node, declared))
         })
         .collect()
 }
@@ -145,7 +145,7 @@ impl<K: SignalKind> ValueAccess<K> {
     }
 }
 
-/// What the form check found of one signal's values and operations.
+/// What the well-formedness check found of one signal's values and operations.
 struct SignalFacts<K: SignalKind> {
     access: ValueAccess<K>,
     delays: Delays<K>,
@@ -153,7 +153,7 @@ struct SignalFacts<K: SignalKind> {
     copies: BTreeMap<ValueId<K>, OperationId>,
 }
 
-/// What the form check found, for the later checks to read.
+/// What the well-formedness check found, for the later checks to read.
 struct Dataflow {
     audio: SignalFacts<AudioSignal>,
     events: SignalFacts<EventSignal>,
@@ -162,7 +162,7 @@ struct Dataflow {
 }
 
 /// What the checks read differently for the two signals.
-trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
+trait SignalChecks: SignalKind<Sink = Port<Self::SinkEnd>> {
     /// A source port of a node of this signal.
     type SourceEnd: End + Ord;
     /// A sink port of a node of this signal.
@@ -225,7 +225,7 @@ trait PerSignal: SignalKind<Sink = Port<Self::SinkEnd>> {
     }
 }
 
-impl PerSignal for AudioSignal {
+impl SignalChecks for AudioSignal {
     type SourceEnd = AudioSource;
     type SinkEnd = AudioSink;
 
@@ -272,7 +272,7 @@ impl PerSignal for AudioSignal {
     }
 }
 
-impl PerSignal for EventSignal {
+impl SignalChecks for EventSignal {
     type SourceEnd = EventSource;
     type SinkEnd = EventSink;
 

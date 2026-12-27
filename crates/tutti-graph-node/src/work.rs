@@ -30,17 +30,17 @@ use tutti_units::{Frame, Seconds};
 /// use tutti_graph_node::{BackgroundWork, Due, WorkContext, WorkError};
 /// use tutti_units::Seconds;
 ///
-/// struct Count {
+/// struct CountBlocks {
 ///     pending: Arc<AtomicUsize>,
 ///     total: usize,
 /// }
 ///
-/// impl BackgroundWork for Count {
+/// impl BackgroundWork for CountBlocks {
 ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
 ///         if self.pending.load(Ordering::Acquire) > 0 {
-///             Due::Now { runs_out: Seconds::ZERO }
+///             Due::Now { time_left: Seconds::ZERO }
 ///         } else {
-///             Due::After { wait: Duration::from_secs(1), runs_out: None }
+///             Due::After { wait: Duration::from_secs(1), time_left: None }
 ///         }
 ///     }
 ///
@@ -71,7 +71,7 @@ pub enum Due {
     /// it ran out 100 ms after its wait ended, at the latest.
     Now {
         /// How long until something is missing, such as sound that is not yet read.
-        runs_out: Seconds,
+        time_left: Seconds,
     },
     /// When the notifier is used, or after `wait` at the latest.
     ///
@@ -83,7 +83,7 @@ pub enum Due {
         /// The longest wait, counted from the first answer since the last step.
         wait: Duration,
         /// How long until something is missing, or `None` if nothing will be.
-        runs_out: Option<Seconds>,
+        time_left: Option<Seconds>,
     },
     /// There is nothing left to do, ever. The queue drops the work.
     Done,
@@ -103,27 +103,30 @@ pub enum Due {
 /// let (notifiers, _tick) = Notifiers::new();
 /// let (notifier, _listener) = notifiers.notifier();
 /// let cx = WorkContext::new(Frame::ZERO, &notifier);
-/// assert_eq!(cx.rendered(), Frame::ZERO);
+/// assert_eq!(cx.first_unrendered_frame(), Frame::ZERO);
 /// cx.notifier().notify();
 /// ```
 #[derive(Debug)]
 pub struct WorkContext<'a> {
-    rendered: Frame,
+    first_unrendered_frame: Frame,
     notifier: &'a Notifier,
 }
 
 impl<'a> WorkContext<'a> {
-    /// Creates a context for a graph that has rendered up to `rendered`, with the `notifier` of
-    /// one work.
+    /// Creates a context for a graph that has rendered up to `first_unrendered_frame`, with the
+    /// `notifier` of one work.
     #[must_use]
-    pub const fn new(rendered: Frame, notifier: &'a Notifier) -> Self {
-        Self { rendered, notifier }
+    pub const fn new(first_unrendered_frame: Frame, notifier: &'a Notifier) -> Self {
+        Self {
+            first_unrendered_frame,
+            notifier,
+        }
     }
 
     /// Returns the first frame the graph has not rendered yet.
     #[must_use]
-    pub const fn rendered(&self) -> Frame {
-        self.rendered
+    pub const fn first_unrendered_frame(&self) -> Frame {
+        self.first_unrendered_frame
     }
 
     /// Returns the notifier of this work. A notification makes the queue ask this work again.
@@ -244,9 +247,9 @@ impl Error for WorkError {
 /// use tutti_graph_node::Readiness;
 ///
 /// /// Whether the node's work has read the start of its file.
-/// struct Read(Arc<AtomicBool>);
+/// struct FileStartRead(Arc<AtomicBool>);
 ///
-/// impl Readiness for Read {
+/// impl Readiness for FileStartRead {
 ///     fn is_ready(&self) -> bool {
 ///         self.0.load(Ordering::Acquire)
 ///     }

@@ -238,7 +238,7 @@ fn a_delay_beside_its_feeder_in_another_task_of_the_stage_is_refused() {
         let delay = stages[2][0].1.remove(1);
         stages[0].push((NodeKey::new(99), vec![delay]));
     });
-    // The new task has an unknown source: the form check refuses it first.
+    // The new task has an unknown source: the well-formedness check refuses it first.
     assert!(matches!(
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::UnknownTaskHead { .. }
@@ -937,7 +937,7 @@ fn a_task_head_must_be_a_vertex_of_the_graph_and_have_one_task() {
     );
 }
 
-// The form check: sums, delays and lines.
+// The well-formedness check: sums, delays and lines.
 
 /// The fixture of a sum of events: two sources of capacity 8 and 4, an event sum of 12.
 fn event_sum_graph() -> (Topology, tutti_graph_node::EventInput) {
@@ -1593,7 +1593,7 @@ fn the_first_failing_check_is_the_error() {
             delay.length = Samples::new(191);
         });
     };
-    // Both a value out of range (form) and a wrong delay (timing): the form check comes first.
+    // Both a value out of range (form) and a wrong delay (timing): the well-formedness check comes first.
     let error = refuse(|draft| {
         wrong_delay(draft);
         edit_stages(draft, |stages| {
@@ -1701,7 +1701,7 @@ fn with_wide_event_sum(sources: usize, out: u64) -> (Topology, Draft) {
 
 #[test]
 fn a_wide_sum_of_events_passes_the_form_check() {
-    // 65 536 inputs of capacity 16 sum to 1 048 576 slots. The form check takes the sum, and the lowering check refuses
+    // 65 536 inputs of capacity 16 sum to 1 048 576 slots. The well-formedness check takes the sum, and the lowering check refuses
     // the draft for another reason: no port of the graph has it.
     let (topology, draft) = with_wide_event_sum(65_536, 65_536 * 16);
     let operation = operation_id_in_stage(&draft, 2, 0, 0);

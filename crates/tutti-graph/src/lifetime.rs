@@ -31,7 +31,7 @@ struct ConnectedWire {
     /// What its source may release, if its node asked for a final call. It is the node of that
     /// plan that sent what may still sound, so it releases even if another carries it on without
     /// asking for one.
-    releases: Option<FixedRate>,
+    source_release_rate: Option<FixedRate>,
 }
 
 /// What a new plan does with a connected wire of the plan last sent.
@@ -54,9 +54,9 @@ impl ConnectedWire {
             from: self.from,
             to: self.to,
         };
-        let sink_unchanged = (plan.add_of)(self.to.node) == Some(self.add_numbers.sink);
+        let sink_unchanged = (plan.add_number_of)(self.to.node) == Some(self.add_numbers.sink);
         let nodes_unchanged =
-            sink_unchanged && (plan.add_of)(self.from.node) == Some(self.add_numbers.source);
+            sink_unchanged && (plan.add_number_of)(self.from.node) == Some(self.add_numbers.source);
         if plan.topology.contains_wire(now) && nodes_unchanged && plan.length(now) == self.length {
             WireFate::Keep
         } else if sink_unchanged {
@@ -69,7 +69,7 @@ impl ConnectedWire {
 
 /// A draining wire, with the frame from which none of its events can be in the graph.
 #[derive(Clone, Debug)]
-struct DrainingEntry {
+struct DrainingWireEntry {
     wire: DrainingWire,
     /// The add of its sink's node: once that node goes, so does the wire.
     sink: u64,
@@ -99,7 +99,7 @@ struct DrainingEntry {
 #[derive(Debug, Default)]
 pub(crate) struct WireHistory {
     connected: Vec<ConnectedWire>,
-    draining: Vec<DrainingEntry>,
+    draining: Vec<DrainingWireEntry>,
     /// The longest path after each node in the plan last sent.
     downstream_frames: BTreeMap<NodeKey, usize>,
 }
@@ -111,7 +111,7 @@ pub(crate) struct PendingWires {
     /// The wires as they are once the plan is sent, with no rate until it is read.
     next: WireHistory,
     /// The removed wires whose sources release, in the last block of the plan being replaced.
-    released: Vec<ReleasedWire>,
+    released_wires: Vec<ReleasedWire>,
 }
 
 /// An event wire the next plan removes while its source, which asked for a final call, stays.
@@ -147,14 +147,14 @@ impl PendingWires {
             let connected = self.next.connected.iter().filter(|wire| wire.to == sink);
             let draining = self.next.draining.iter().map(|entry| &entry.wire);
             let draining = draining.filter(|wire| wire.sink() == sink);
-            let released = self.released.iter().filter(|wire| wire.to == sink);
+            let released_wires = self.released_wires.iter().filter(|wire| wire.to == sink);
             connected
                 .map(|wire| wire.rate)
                 .chain(draining.map(DrainingWire::rate))
-                .chain(released.map(|wire| wire.rate))
+                .chain(released_wires.map(|wire| wire.rate))
                 .fold(Rate::from(releases), Rate::saturating_add)
         };
-        let now = self.released.iter().map(|wire| Release {
+        let now = self.released_wires.iter().map(|wire| Release {
             sink: wire.to,
             delay: wire.delay,
             source: Some(ReleaseSource {
@@ -168,7 +168,10 @@ impl PendingWires {
             let (queue, releases) = entry.release.as_ref()?;
             let sink = entry.wire.sink();
             // A wire removed now is already listed, with its source.
-            let listed = self.released.iter().any(|wire| wire.queue.is_same(queue));
+            let listed = self
+                .released_wires
+                .iter()
+                .any(|wire| wire.queue.is_same(queue));
             (!listed).then(|| Release {
                 sink,
                 delay: entry.wire.length(),
@@ -193,17 +196,17 @@ impl WireHistory {
     }
 
     /// The wires of the plan of `generation` over `topology`, whose nodes have the add numbers
-    /// `add_of` gives, at `frames` rendered, for blocks of at most `largest` frames. The plan last
-    /// sent is `last`.
+    /// `add_number_of` gives, at `frames` rendered, for blocks of at most `largest` frames. The
+    /// plan last sent is `last`.
     ///
     /// Three steps, each over the state of the plan last sent: the draining wires that still
     /// deliver stay draining ([`Self::still_draining`]); the connected wires that stay as they were
-    /// keep their `since`, and the rest start draining ([`Self::drain_changed`]); the wires of the
-    /// new plan are connected ([`connect_wires`]).
+    /// keep their `since`, and the rest start draining ([`Self::drain_changed_wires`]); the wires
+    /// of the new plan are connected ([`connect_wires`]).
     pub(crate) fn prepare(
         &self,
         topology: &Topology,
-        add_of: &dyn Fn(NodeKey) -> Option<u64>,
+        add_number_of: &dyn Fn(NodeKey) -> Option<u64>,
         last: Generation,
         generation: Generation,
         frames: u64,
@@ -212,16 +215,17 @@ impl WireHistory {
         let timing = topology.timing();
         let plan = NextPlan {
             topology,
-            add_of,
+            add_number_of,
             downstream_frames: downstream_frames_by_node(topology, &timing),
             timing,
         };
         let mut draining = self.still_draining(&plan, frames, max_block);
-        let released = self.released(&plan);
-        let kept = self.drain_changed(&plan, last, generation, &released, &mut draining);
+        let released_wires = self.released_wires(&plan);
+        let kept =
+            self.drain_changed_wires(&plan, last, generation, &released_wires, &mut draining);
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
         PendingWires {
-            released,
+            released_wires,
             lifetimes,
             next: WireHistory {
                 connected,
@@ -238,20 +242,21 @@ impl WireHistory {
     /// has not been adopted yet stays; one that has stays until `last_frame`, which only ever
     /// grows. The wires `plan` removes from an event output whose node it keeps and which asked for
     /// a final call.
-    fn released(&self, plan: &NextPlan) -> Vec<ReleasedWire> {
+    fn released_wires(&self, plan: &NextPlan) -> Vec<ReleasedWire> {
         let removed = self.connected.iter().filter_map(|wire| {
             let EventSource::Output(port) = wire.from.index else {
                 return None;
             };
-            let source_stays = (plan.add_of)(wire.from.node) == Some(wire.add_numbers.source);
+            let source_stays =
+                (plan.add_number_of)(wire.from.node) == Some(wire.add_numbers.source);
             let wired = plan.topology.contains_wire(Wire::Event {
                 from: wire.from,
                 to: wire.to,
-            }) && (plan.add_of)(wire.to.node) == Some(wire.add_numbers.sink);
+            }) && (plan.add_number_of)(wire.to.node) == Some(wire.add_numbers.sink);
             if !source_stays || wired {
                 return None;
             }
-            let releases = wire.releases?;
+            let releases = wire.source_release_rate?;
             (releases != FixedRate::ZERO).then(|| ReleasedWire {
                 from: Port {
                     node: wire.from.node,
@@ -272,12 +277,12 @@ impl WireHistory {
         plan: &NextPlan,
         frames: u64,
         max_block: Samples,
-    ) -> Vec<DrainingEntry> {
+    ) -> Vec<DrainingWireEntry> {
         let mut draining = Vec::new();
         for old in &self.draining {
             let mut old = old.clone();
             let node = old.wire.sink().node;
-            if (plan.add_of)(node) != Some(old.sink) {
+            if (plan.add_number_of)(node) != Some(old.sink) {
                 continue;
             }
             old.downstream_frames = old.downstream_frames.max(plan.downstream_frames_of(node));
@@ -303,13 +308,13 @@ impl WireHistory {
     /// ends, same nodes, same length) is returned with its `since`; any other whose sink node is
     /// still the same is pushed onto `draining`, replaced by `generation`. A wire whose sink node
     /// changed is dropped.
-    fn drain_changed(
+    fn drain_changed_wires(
         &self,
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-        released: &[ReleasedWire],
-        draining: &mut Vec<DrainingEntry>,
+        released_wires: &[ReleasedWire],
+        draining: &mut Vec<DrainingWireEntry>,
     ) -> BTreeMap<(Port<EventSource>, Port<EventSink>), Generation> {
         let mut kept = BTreeMap::new();
         for wire in &self.connected {
@@ -319,14 +324,14 @@ impl WireHistory {
                 }
                 WireFate::Drain => {
                     let mut entry = self.start_draining(wire, plan, last, generation);
-                    entry.release = released
+                    entry.release = released_wires
                         .iter()
-                        .find(|released| {
-                            released.from.node == wire.from.node
-                                && wire.from.index == EventSource::Output(released.from.index)
-                                && released.to == wire.to
+                        .find(|released_wire| {
+                            released_wire.from.node == wire.from.node
+                                && wire.from.index == EventSource::Output(released_wire.from.index)
+                                && released_wire.to == wire.to
                         })
-                        .map(|released| (released.queue.clone(), released.releases));
+                        .map(|released_wire| (released_wire.queue.clone(), released_wire.releases));
                     draining.push(entry);
                 }
                 WireFate::Drop => {}
@@ -343,10 +348,10 @@ impl WireHistory {
         plan: &NextPlan,
         last: Generation,
         generation: Generation,
-    ) -> DrainingEntry {
+    ) -> DrainingWireEntry {
         let node = wire.to.node;
         let before = self.downstream_frames.get(&node).copied().unwrap_or(0);
-        DrainingEntry {
+        DrainingWireEntry {
             wire: DrainingWire::new(
                 wire.from,
                 wire.to,
@@ -393,7 +398,7 @@ fn last_frame(
 struct NextPlan<'a> {
     topology: &'a Topology,
     /// The number of each node's add.
-    add_of: &'a dyn Fn(NodeKey) -> Option<u64>,
+    add_number_of: &'a dyn Fn(NodeKey) -> Option<u64>,
     /// The timing of `topology`, made once for the commit.
     timing: Timing,
     downstream_frames: BTreeMap<NodeKey, usize>,
@@ -422,9 +427,9 @@ fn connect_wires(
     plan: &NextPlan,
     kept: &BTreeMap<(Port<EventSource>, Port<EventSink>), Generation>,
     generation: Generation,
-    draining: &[DrainingEntry],
+    draining: &[DrainingWireEntry],
 ) -> (Lifetimes, Vec<ConnectedWire>) {
-    let add = |node: NodeKey| (plan.add_of)(node).unwrap_or(0);
+    let add = |node: NodeKey| (plan.add_number_of)(node).unwrap_or(0);
     let mut lifetimes = Lifetimes::new();
     let mut connected = Vec::new();
     for wire in plan.topology.wires() {
@@ -443,7 +448,7 @@ fn connect_wires(
             length: plan.length(wire),
             rate: Rate::ZERO,
             since,
-            releases: plan
+            source_release_rate: plan
                 .topology
                 .declaration(from.node)
                 .and_then(|declaration| declaration.final_call()),

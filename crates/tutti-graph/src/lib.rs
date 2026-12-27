@@ -184,7 +184,7 @@
 //! # Work away from the audio thread
 //!
 //! A node that reads a file, or does anything else that may block, hands it over as
-//! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work`] serves it on threads you
+//! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work_queue`] serves it on threads you
 //! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
 //! thread may block. [`Graph::is_ready`] says when every node can start, and
 //! [`Graph::add_change_notifier`] tells when to ask again. `examples/background_work.rs` is a whole

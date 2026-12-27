@@ -1,10 +1,10 @@
 //! [`Graph`], the control side of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::link::Link;
+use crate::link::RendererLink;
 use crate::nodes::Nodes;
 use crate::store::Store;
-use crate::work::{WorkSender, discard};
+use crate::work::{WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::BTreeMap;
@@ -104,28 +104,28 @@ pub struct Graph<F: Float> {
     edited: bool,
     nodes: Nodes<F>,
     store: Store<F>,
-    link: Link<F>,
+    renderer_link: RendererLink<F>,
     /// The cells the nodes named, each through a weak handle. The lock is for `Sync` alone (a
     /// `Collector` is not) and only `Debug` takes it.
     cells: Mutex<Collector>,
     workers: Workers,
-    work: WorkSender,
-    extras: BTreeMap<NodeKey, Extras>,
+    work_sender: WorkSender,
+    work_and_readiness: BTreeMap<NodeKey, NodeWorkAndReadiness>,
     /// Work of nodes that the next commit takes out.
-    leaving: Vec<u64>,
+    removed_work_ids: Vec<u64>,
 }
 
 /// What a node handed over when it was added.
 #[derive(Default)]
-struct Extras {
+struct NodeWorkAndReadiness {
     /// The work of a node that no commit has sent yet. The lock is for `Sync` alone.
-    unsent: Option<Mutex<Box<dyn BackgroundWork>>>,
+    uncommitted_work: Option<Mutex<Box<dyn BackgroundWork>>>,
     /// The notifier of that work, if `prepare` asked for it.
     notifier: Option<(Notifier, Listener)>,
     /// What the queue knows the work by.
-    work: Option<u64>,
+    queued_work_id: Option<u64>,
     /// Set by the queue once the work is gone, when no step will change what the node says.
-    is_over: Arc<AtomicBool>,
+    is_work_finished: Arc<AtomicBool>,
     readiness: Option<Box<dyn Readiness>>,
 }
 
@@ -133,9 +133,9 @@ impl<F: Float> core::fmt::Debug for Graph<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Graph")
             .field("topology", &self.topology)
-            .field("config", self.link.config())
+            .field("config", self.renderer_link.config())
             .field("memory", self.store.memory())
-            .field("committed", &self.link.sent_generation())
+            .field("committed", &self.renderer_link.sent_generation())
             .field("edited", &self.edited)
             .field(
                 "cells",
@@ -155,19 +155,19 @@ impl<F: Float> Graph<F> {
         control: Control<F>,
         memory: Memory,
         workers: Workers,
-        work: WorkSender,
+        work_sender: WorkSender,
     ) -> Self {
         Self {
             topology: Topology::new(),
             edited: false,
             nodes: Nodes::new(),
             store: Store::new(memory),
-            link: Link::new(control),
+            renderer_link: RendererLink::new(control),
             cells: Mutex::new(Collector::new()),
             workers,
-            work,
-            extras: BTreeMap::new(),
-            leaving: Vec::new(),
+            work_sender,
+            work_and_readiness: BTreeMap::new(),
+            removed_work_ids: Vec::new(),
         }
     }
 
@@ -230,11 +230,11 @@ impl<F: Float> Graph<F> {
         if self.topology.declaration(key).is_some() || self.topology.is_output(key) {
             return Err(AddError::Edit(EditError::DuplicateNode(key), node));
         }
-        let config = *self.link.config();
+        let config = *self.renderer_link.config();
         let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
         let mut cx = PrepareContext::new(&config, cells)
             .with_key(key)
-            .with_notifiers(self.work.notifiers());
+            .with_notifiers(self.work_sender.notifiers_handle());
         let (declaration, processor) = match Fuse::new().run(|| node.prepare(&mut cx)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
@@ -250,14 +250,14 @@ impl<F: Float> Graph<F> {
             return Err(AddError::Edit(error, node));
         }
         // Only now, since a node that is refused keeps its work for another try.
-        let extras = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
-            Fused::Ran((readiness, work)) => Extras {
+        let work_and_readiness = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
+            Fused::Ran((readiness, work)) => NodeWorkAndReadiness {
                 // A node without work has nobody to notify: the listener is dropped, which
                 // closes the notifier.
                 notifier: notifier.filter(|_| work.is_some()),
-                unsent: work.map(Mutex::new),
-                work: None,
-                is_over: Arc::default(),
+                uncommitted_work: work.map(Mutex::new),
+                queued_work_id: None,
+                is_work_finished: Arc::default(),
                 readiness,
             },
             Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {
@@ -267,7 +267,7 @@ impl<F: Float> Graph<F> {
             }
         };
         self.nodes.insert(key, processor, &declaration);
-        self.extras.insert(key, extras);
+        self.work_and_readiness.insert(key, work_and_readiness);
         self.edited = true;
         Ok(declaration)
     }
@@ -334,11 +334,12 @@ impl<F: Float> Graph<F> {
         self.topology.remove(key)?;
         self.nodes.remove(key);
         self.edited = true;
-        if let Some(extras) = self.extras.remove(&key) {
-            self.leaving.extend(extras.work);
+        if let Some(work_and_readiness) = self.work_and_readiness.remove(&key) {
+            self.removed_work_ids
+                .extend(work_and_readiness.queued_work_id);
             // Work that was never sent is dropped here, and no thread has seen it.
-            discard(extras.unsent);
-            discard(extras.readiness);
+            drop_catching_panic(work_and_readiness.uncommitted_work);
+            drop_catching_panic(work_and_readiness.readiness);
         }
         Ok(())
     }
@@ -491,17 +492,17 @@ impl<F: Float> Graph<F> {
     /// ```
     pub fn connect_all(&mut self, wires: impl IntoIterator<Item = Wire>) -> Result<(), EditError> {
         let was_edited = self.edited;
-        let mut made = Vec::new();
+        let mut connected_wires = Vec::new();
         for wire in wires {
             if let Err(error) = self.connect(wire) {
-                for wire in made {
+                for wire in connected_wires {
                     // It was connected just now, so its ports are there.
                     let _ = self.topology.disconnect(wire);
                 }
                 self.edited = was_edited;
                 return Err(error);
             }
-            made.push(wire);
+            connected_wires.push(wire);
         }
         Ok(())
     }
@@ -600,43 +601,51 @@ impl<F: Float> Graph<F> {
     /// the work is shared among threads, never the sound.
     pub fn commit(&mut self) -> Result<Generation, CommitError> {
         if !self.edited {
-            return Ok(self.link.sent_generation());
+            return Ok(self.renderer_link.sent_generation());
         }
-        if self.link.is_pending() {
+        if self.renderer_link.is_pending() {
             return Err(CommitError::InFlight);
         }
-        self.link.take_back(&mut self.store);
-        self.link.record_adoption();
+        self.renderer_link.take_back(&mut self.store);
+        self.renderer_link.record_adoption();
         let (generation, pending) = self
-            .link
-            .prepare(&self.topology, |key| self.nodes.add_of(key));
+            .renderer_link
+            .prepare(&self.topology, |key| self.nodes.add_number_of(key));
         let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
-        let mut instance =
-            self.store
-                .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
-        instance.set_taken_notifiers(self.work.taken_notifiers());
+        let mut instance = self.store.build(
+            plan,
+            self.renderer_link.control(),
+            &self.nodes.handles(),
+            generation,
+        )?;
+        instance.set_commit_notifiers(self.work_sender.commit_notifiers());
         // Before the send, so that the queue finds it when the renderer takes the commit.
-        for &work in &self.leaving {
-            self.work.leave(work, generation);
+        for &work_id in &self.removed_work_ids {
+            self.work_sender.remove_at_commit(work_id, generation);
         }
-        if let Err(error) = self.link.send(instance, pending, &mut self.store) {
+        if let Err(error) = self.renderer_link.send(instance, pending, &mut self.store) {
             if matches!(error, CommitError::Disconnected) {
-                self.work.drop_leaving();
-                self.leaving.clear();
+                self.work_sender.cancel_removed_works();
+                self.removed_work_ids.clear();
             }
             return Err(error);
         }
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
         // back before that starts no work.
-        for (&key, extras) in &mut self.extras {
-            if let Some(work) = extras.unsent.take() {
+        for (&key, work_and_readiness) in &mut self.work_and_readiness {
+            if let Some(work) = work_and_readiness.uncommitted_work.take() {
                 let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
-                let is_over = Arc::clone(&extras.is_over);
-                extras.work = self.work.add(key, work, extras.notifier.take(), is_over);
+                let is_finished = Arc::clone(&work_and_readiness.is_work_finished);
+                work_and_readiness.queued_work_id = self.work_sender.add(
+                    key,
+                    work,
+                    work_and_readiness.notifier.take(),
+                    is_finished,
+                );
             }
         }
-        self.leaving.clear();
+        self.removed_work_ids.clear();
         Ok(generation)
     }
 
@@ -721,8 +730,8 @@ impl<F: Float> Graph<F> {
         // a node named is reclaimed, so a value only such a reader kept goes in this call, and a
         // cell whose every handle is dropped is forgotten. Then the delay lines nothing reads,
         // then the arenas nothing points into.
-        self.link.take_back(&mut self.store);
-        self.link.record_adoption();
+        self.renderer_link.take_back(&mut self.store);
+        self.renderer_link.record_adoption();
         // After the take-back, which drops the readers of the processors it frees. What a cell
         // still keeps is its readers' business, so the count is not read.
         let _ = self
@@ -756,7 +765,7 @@ impl<F: Float> Graph<F> {
     /// ```
     #[must_use]
     pub fn running(&self) -> Running {
-        self.link.metrics().running()
+        self.renderer_link.metrics().running()
     }
 
     /// Has `notifier` notified when the renderer takes a commit, and when what
@@ -788,7 +797,7 @@ impl<F: Float> Graph<F> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn add_change_notifier(&mut self, notifier: Notifier) {
-        self.work.add_listener(notifier);
+        self.work_sender.add_change_notifier(notifier);
     }
 
     /// Returns whether every node has what it needs to start.
@@ -811,9 +820,9 @@ impl<F: Float> Graph<F> {
     /// ```
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.extras.values().all(|extras| {
-            extras.is_over.load(Ordering::Acquire)
-                || extras
+        self.work_and_readiness.values().all(|work_and_readiness| {
+            work_and_readiness.is_work_finished.load(Ordering::Acquire)
+                || work_and_readiness
                     .readiness
                     .as_ref()
                     .is_none_or(|readiness| readiness.is_ready())
@@ -834,7 +843,7 @@ impl<F: Float> Graph<F> {
     /// once that commit [is running](Self::is_running).
     #[must_use]
     pub fn output_latency(&self) -> Alignment {
-        self.link.sent_alignment()
+        self.renderer_link.sent_alignment()
     }
 
     /// Returns the nodes and wires, including edits that are not committed yet.
@@ -846,7 +855,7 @@ impl<F: Float> Graph<F> {
     /// Returns the sample rate, block size and mode that every node was prepared for.
     #[must_use]
     pub const fn config(&self) -> &RenderConfig {
-        self.link.config()
+        self.renderer_link.config()
     }
 
     /// Returns the measurements of the node `key`, or `None` if there is no such node.
@@ -871,7 +880,7 @@ impl<F: Float> Graph<F> {
     /// Returns the renderer's measurements, such as the frames rendered.
     #[must_use]
     pub const fn metrics(&self) -> &Metrics {
-        self.link.metrics()
+        self.renderer_link.metrics()
     }
 
     /// Returns the graph's memory: its size, what is in use and its limit.

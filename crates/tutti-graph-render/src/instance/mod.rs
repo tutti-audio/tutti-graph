@@ -9,7 +9,7 @@
 //! 3. [`LinePlans`] decides, for each delay line, to keep the ring or list of the instance before
 //!    or to grow a new one, and builds the lines from the memory taken for them.
 //! 4. [`Values`] resolves a value id to its region of memory and its cell.
-//! 5. [`Feeds`] finds the value each line is fed from.
+//! 5. [`LineFeeds`] finds the value each line is fed from.
 //! 6. [`OperationBuilder`] builds the operations of every task, and [`schedule`] the task schedule.
 
 mod arenas;
@@ -19,7 +19,7 @@ mod values;
 
 pub(crate) use self::arenas::Arenas;
 use self::lines::LinePlans;
-use self::operations::{BuiltOperations, Feeds, OperationBuilder, event_port_states, schedule};
+use self::operations::{BuiltOperations, LineFeeds, OperationBuilder, event_port_states, schedule};
 use self::values::{ArenaSizes, Values};
 use crate::line::{EventList, LineStorage};
 use crate::node::NodeHandle;
@@ -73,7 +73,7 @@ pub struct Instance<F: Float> {
     /// The frames of the largest block the instance is built for.
     max_block: MaxBlock,
     /// Each is notified once, when the renderer takes this instance.
-    pub(crate) taken: Box<[Notifier]>,
+    pub(crate) commit_notifiers: Box<[Notifier]>,
     /// Panics, in a debug build, if the instance is dropped inside a block: the audio side hands
     /// every instance back to the control side whole.
     _control: ControlDrop<Instance<F>>,
@@ -170,7 +170,7 @@ impl<F: Float> Instance<F> {
         values.place(&audio, &events);
         let silence = audio.region(sizes.silence);
 
-        let feeds = Feeds::new(draft, &built_lines);
+        let feeds = LineFeeds::new(draft, &built_lines);
         let operations = OperationBuilder {
             plan: &plan,
             nodes,
@@ -198,7 +198,7 @@ impl<F: Float> Instance<F> {
             event_lists,
             _control: ControlDrop::new(),
             releases: Releases::default(),
-            taken: Box::default(),
+            commit_notifiers: Box::default(),
             max_block: config.max_block(),
             plan,
             generation,
@@ -264,8 +264,8 @@ impl<F: Float> Instance<F> {
     /// # Examples
     ///
     /// See the [crate's quick start](crate#quick-start) for an example.
-    pub fn set_taken_notifiers(&mut self, notifiers: Box<[Notifier]>) {
-        self.taken = notifiers;
+    pub fn set_commit_notifiers(&mut self, notifiers: Box<[Notifier]>) {
+        self.commit_notifiers = notifiers;
     }
 
     /// Takes over from `old`, the instance this one replaces, at its adoption in the block at

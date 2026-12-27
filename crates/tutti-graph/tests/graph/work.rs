@@ -88,12 +88,12 @@ impl BackgroundWork for Work {
         } else if probe.pending.load(Ordering::SeqCst) {
             let millis = probe.runs_out.load(Ordering::SeqCst);
             Due::Now {
-                runs_out: Seconds::new(millis as f64 / 1000.0),
+                time_left: Seconds::new(millis as f64 / 1000.0),
             }
         } else {
             Due::After {
                 wait: Duration::from_secs(3600),
-                runs_out: None,
+                time_left: None,
             }
         }
     }
@@ -183,7 +183,7 @@ impl Readiness for Stepped {
 
 fn graph() -> (Graph<f32>, Renderer<f32>, WorkQueue) {
     let parts = Graph::<f32>::builder().workers(0).build().unwrap();
-    (parts.graph, parts.renderer, parts.work)
+    (parts.graph, parts.renderer, parts.work_queue)
 }
 
 fn worker(probe: &Arc<Probe>) -> Worker {
@@ -590,7 +590,7 @@ impl BackgroundWork for Debounce {
         let at = *self.changed.lock().unwrap() + QUIET;
         Due::After {
             wait: at.saturating_duration_since(Instant::now()),
-            runs_out: None,
+            time_left: None,
         }
     }
 
@@ -798,7 +798,7 @@ struct Always(Arc<Probe>);
 impl BackgroundWork for Always {
     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
         Due::Now {
-            runs_out: Seconds::new(0.0),
+            time_left: Seconds::new(0.0),
         }
     }
 
@@ -820,7 +820,7 @@ impl BackgroundWork for Later {
     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
         Due::After {
             wait: Duration::from_millis(5),
-            runs_out: None,
+            time_left: None,
         }
     }
 
@@ -978,7 +978,7 @@ impl BackgroundWork for Gated {
         if self.steps.load(Ordering::SeqCst) < 2 {
             Due::After {
                 wait: Duration::from_millis(if self.in_due { 30 } else { 0 }),
-                runs_out: None,
+                time_left: None,
             }
         } else {
             Due::Done
@@ -1244,11 +1244,11 @@ impl BackgroundWork for Turns {
         if self.0.asks.fetch_add(1, Ordering::SeqCst) == 0 {
             Due::After {
                 wait: Duration::from_millis(5),
-                runs_out: None,
+                time_left: None,
             }
         } else {
             Due::Now {
-                runs_out: Seconds::new(3600.0),
+                time_left: Seconds::new(3600.0),
             }
         }
     }

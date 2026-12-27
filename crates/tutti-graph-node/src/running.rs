@@ -63,15 +63,15 @@ pub struct Running {
 #[must_use]
 pub fn running_gauge() -> (RunningWriter, RunningReader) {
     let cell = SeqLockWriter::new();
-    let alive = Arc::new(());
+    let writer_token = Arc::new(());
     let reader = RunningReader {
         cell: cell.reader(),
-        alive: Arc::downgrade(&alive),
+        writer_token: Arc::downgrade(&writer_token),
     };
     let writer = RunningWriter {
         cell,
-        last: None,
-        _alive: alive,
+        last_generation: None,
+        _writer_token: writer_token,
     };
     (writer, reader)
 }
@@ -81,8 +81,8 @@ pub fn running_gauge() -> (RunningWriter, RunningReader) {
 pub struct RunningWriter {
     cell: SeqLockWriter<[u64; 2]>,
     /// `None` before the first, which is noted whatever its number.
-    last: Option<Generation>,
-    _alive: Arc<()>,
+    last_generation: Option<Generation>,
+    _writer_token: Arc<()>,
 }
 
 impl RunningWriter {
@@ -94,9 +94,11 @@ impl RunningWriter {
     ///
     /// It neither locks nor allocates. See [`running_gauge`] for an example.
     pub fn set(&mut self, generation: Generation, first_frame: Frame) {
-        let is_later = |last| generation != last && generation.has_reached(last);
-        if self.last.is_none_or(is_later) {
-            self.last = Some(generation);
+        let is_later = |last_generation| {
+            generation != last_generation && generation.has_reached(last_generation)
+        };
+        if self.last_generation.is_none_or(is_later) {
+            self.last_generation = Some(generation);
             self.cell
                 .write([u64::from(generation.get()), first_frame.get()]);
         }
@@ -105,7 +107,7 @@ impl RunningWriter {
     /// Returns the generation noted last, or zero before the first.
     #[must_use]
     pub fn generation(&self) -> Generation {
-        self.last.unwrap_or(Generation::new(0))
+        self.last_generation.unwrap_or(Generation::new(0))
     }
 }
 
@@ -113,7 +115,7 @@ impl RunningWriter {
 #[derive(Clone, Debug)]
 pub struct RunningReader {
     cell: SeqLockReader<[u64; 2]>,
-    alive: Weak<()>,
+    writer_token: Weak<()>,
 }
 
 impl RunningReader {
@@ -142,6 +144,6 @@ impl RunningReader {
     /// Returns whether the writer is gone, so that nothing more will be noted.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.alive.strong_count() == 0
+        self.writer_token.strong_count() == 0
     }
 }

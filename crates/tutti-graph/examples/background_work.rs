@@ -19,45 +19,45 @@ use tutti_graph::{
 };
 
 /// Frames of one piece.
-const PIECE: usize = 256;
+const PIECE_FRAMES: usize = 256;
 /// Pieces kept ahead of the node.
-const AHEAD: usize = 4;
+const MAX_QUEUED_PIECES: usize = 4;
 
-type Piece = Box<[f32; PIECE]>;
+type Piece = Box<[f32; PIECE_FRAMES]>;
 
 struct Player {
     /// The pieces in the channel.
-    ready: Arc<AtomicUsize>,
-    pieces: Option<(SyncSender<Piece>, Receiver<Piece>)>,
-    reader: Option<Reader>,
+    queued_piece_count: Arc<AtomicUsize>,
+    piece_channel: Option<(SyncSender<Piece>, Receiver<Piece>)>,
+    piece_reader: Option<PieceReader>,
 }
 
 struct PlayerProcessor {
     out: AudioOutput,
-    ready: Arc<AtomicUsize>,
-    pieces: Receiver<Piece>,
+    queued_piece_count: Arc<AtomicUsize>,
+    piece_receiver: Receiver<Piece>,
     /// Played pieces go back to be freed by the reader.
-    spent: SyncSender<Piece>,
-    piece: Option<Piece>,
-    at: usize,
+    played_sender: SyncSender<Piece>,
+    current_piece: Option<Piece>,
+    piece_position: usize,
     /// Asks the queue for the work.
-    wake: Notifier,
+    work_notifier: Notifier,
 }
 
 /// The work: it reads the next piece while there is room.
-struct Reader {
-    ready: Arc<AtomicUsize>,
-    pieces: SyncSender<Piece>,
-    spent: Receiver<Piece>,
-    next: usize,
+struct PieceReader {
+    queued_piece_count: Arc<AtomicUsize>,
+    piece_sender: SyncSender<Piece>,
+    played_receiver: Receiver<Piece>,
+    pieces_read: usize,
 }
 
 impl Player {
     fn new() -> Self {
         Self {
-            ready: Arc::default(),
-            pieces: Some(mpsc::sync_channel(AHEAD)),
-            reader: None,
+            queued_piece_count: Arc::default(),
+            piece_channel: Some(mpsc::sync_channel(MAX_QUEUED_PIECES)),
+            piece_reader: None,
         }
     }
 }
@@ -69,42 +69,44 @@ impl Node<f32> for Player {
     ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
         let mut declaration = Declaration::new();
         let out = declaration.audio_output(ChannelMap::MONO);
-        let (sender, pieces) = self
-            .pieces
+        let (sender, piece_receiver) = self
+            .piece_channel
             .take()
             .ok_or_else(|| PrepareError::Failed("a player is added once".into()))?;
-        let (spent, returned) = mpsc::sync_channel(AHEAD + 1);
-        self.reader = Some(Reader {
-            ready: Arc::clone(&self.ready),
-            pieces: sender,
-            spent: returned,
-            next: 0,
+        let (played_sender, played_receiver) = mpsc::sync_channel(MAX_QUEUED_PIECES + 1);
+        self.piece_reader = Some(PieceReader {
+            queued_piece_count: Arc::clone(&self.queued_piece_count),
+            piece_sender: sender,
+            played_receiver,
+            pieces_read: 0,
         });
         let processor = PlayerProcessor {
             out,
-            ready: Arc::clone(&self.ready),
-            pieces,
-            spent,
-            piece: None,
-            at: 0,
-            wake: cx.notifier(),
+            queued_piece_count: Arc::clone(&self.queued_piece_count),
+            piece_receiver,
+            played_sender,
+            current_piece: None,
+            piece_position: 0,
+            work_notifier: cx.notifier(),
         };
         Ok((declaration, Box::new(processor)))
     }
 
     fn take_work(&mut self) -> Option<Box<dyn BackgroundWork>> {
-        Some(Box::new(self.reader.take()?))
+        Some(Box::new(self.piece_reader.take()?))
     }
 
     fn readiness(&self) -> Option<Box<dyn Readiness>> {
-        Some(Box::new(Filled(Arc::clone(&self.ready))))
+        Some(Box::new(FirstPieceRead(Arc::clone(
+            &self.queued_piece_count,
+        ))))
     }
 }
 
 /// The node can start once a piece is read.
-struct Filled(Arc<AtomicUsize>);
+struct FirstPieceRead(Arc<AtomicUsize>);
 
-impl Readiness for Filled {
+impl Readiness for FirstPieceRead {
     fn is_ready(&self) -> bool {
         self.0.load(Ordering::Acquire) > 0
     }
@@ -115,49 +117,52 @@ impl Processor<f32> for PlayerProcessor {
         let frames = io.block_frames().get();
         let mut out = io.audio_output(self.out);
         for sample in &mut out.plane_mut(0)[..frames] {
-            if self.piece.is_none() {
-                self.piece = self.pieces.try_recv().ok();
-                self.at = 0;
-                if self.piece.is_some() {
-                    self.ready.fetch_sub(1, Ordering::AcqRel);
+            if self.current_piece.is_none() {
+                self.current_piece = self.piece_receiver.try_recv().ok();
+                self.piece_position = 0;
+                if self.current_piece.is_some() {
+                    self.queued_piece_count.fetch_sub(1, Ordering::AcqRel);
                 }
             }
-            *sample = self.piece.as_ref().map_or(0.0, |piece| piece[self.at]);
-            self.at += 1;
-            if self.at == PIECE
-                && let Some(piece) = self.piece.take()
+            *sample = self
+                .current_piece
+                .as_ref()
+                .map_or(0.0, |piece| piece[self.piece_position]);
+            self.piece_position += 1;
+            if self.piece_position == PIECE_FRAMES
+                && let Some(piece) = self.current_piece.take()
             {
                 // There is room for every piece there is, so this frees nothing.
-                let _ = self.spent.try_send(piece);
-                self.wake.notify();
+                let _ = self.played_sender.try_send(piece);
+                self.work_notifier.notify();
             }
         }
     }
 }
 
-impl BackgroundWork for Reader {
+impl BackgroundWork for PieceReader {
     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
-        let ready = self.ready.load(Ordering::Acquire);
-        if ready < AHEAD {
+        let queued = self.queued_piece_count.load(Ordering::Acquire);
+        if queued < MAX_QUEUED_PIECES {
             // How long the pieces read last, at 48 kHz.
-            let runs_out = Seconds::new((ready * PIECE) as f64 / 48_000.0);
-            Due::Now { runs_out }
+            let time_left = Seconds::new((queued * PIECE_FRAMES) as f64 / 48_000.0);
+            Due::Now { time_left }
         } else {
             Due::After {
                 wait: Duration::from_millis(100),
-                runs_out: None,
+                time_left: None,
             }
         }
     }
 
     fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
-        self.spent.try_iter().for_each(drop);
+        self.played_receiver.try_iter().for_each(drop);
         // Here a real node reads its file, which may take as long as it takes.
-        let value = (self.next % 100) as f32 / 100.0;
-        self.next += 1;
-        self.ready.fetch_add(1, Ordering::AcqRel);
-        self.pieces
-            .try_send(Box::new([value; PIECE]))
+        let value = (self.pieces_read % 100) as f32 / 100.0;
+        self.pieces_read += 1;
+        self.queued_piece_count.fetch_add(1, Ordering::AcqRel);
+        self.piece_sender
+            .try_send(Box::new([value; PIECE_FRAMES]))
             .map_err(|_| WorkError::new("the player is gone"))
     }
 }
@@ -169,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The app's threads do the work. `run` returns when the graph is dropped.
     let threads: Vec<_> = (0..2)
         .map(|_| {
-            let work = parts.work.clone();
+            let work = parts.work_queue.clone();
             thread::spawn(move || work.run(|key, error| eprintln!("{key:?}: {error}")))
         })
         .collect();

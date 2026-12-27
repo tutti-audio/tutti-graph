@@ -363,9 +363,9 @@ pub trait Processor<F: Float>: Send {
     /// use tutti_graph_node::{Io, Processor};
     /// use tutti_rt_seqlock::Generation;
     ///
-    /// struct Latest(Option<Generation>);
+    /// struct LatestGeneration(Option<Generation>);
     ///
-    /// impl Processor<f32> for Latest {
+    /// impl Processor<f32> for LatestGeneration {
     ///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
     ///
     ///     fn adopted(&mut self, generation: Generation) {
