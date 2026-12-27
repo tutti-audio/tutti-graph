@@ -510,10 +510,13 @@ impl<F: Float> Graph<F> {
     /// Wires the main audio output of `from` to the main audio input of `to`, and returns the
     /// wire.
     ///
-    /// [`Declaration`](Declaration#main-ports) says which port of a node is its main one. `to`
-    /// may be an output of the graph, under the key [`add_output`](Self::add_output) was given.
-    /// Keep the wire to [`disconnect`](Self::disconnect) it. For any other port, such as a side
-    /// chain or a control input, use [`connect`](Self::connect).
+    /// Of several ports it takes the first the node added, an in-place port before any other, and
+    /// never a control input: see [main ports](Declaration#main-ports). The wire names the two
+    /// ports it took. For any other port, such as a side chain or a control input, use
+    /// [`connect`](Self::connect).
+    ///
+    /// `to` may be an output of the graph, under the key [`add_output`](Self::add_output) was
+    /// given. Keep the wire to [`disconnect`](Self::disconnect) it.
     ///
     /// # Errors
     ///
@@ -570,9 +573,12 @@ impl<F: Float> Graph<F> {
     /// Wires the main event output of `from` to the main event input of `to`, and returns the
     /// wire.
     ///
-    /// [`Declaration`](Declaration#main-ports) says which port of a node is its main one. Keep
-    /// the wire to [`disconnect`](Self::disconnect) it. For any other port, use
-    /// [`connect`](Self::connect). An output of the graph takes no events.
+    /// Of several ports it takes the first the node added, an in-place port before any other: see
+    /// [main ports](Declaration#main-ports). The wire names the two ports it took. For any other
+    /// port, use [`connect`](Self::connect).
+    ///
+    /// Keep the wire to [`disconnect`](Self::disconnect) it. An output of the graph takes no
+    /// events.
     ///
     /// # Errors
     ///
