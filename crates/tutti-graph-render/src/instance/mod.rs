@@ -108,8 +108,9 @@ impl<F: Float> Instance<F> {
     ///
     /// `generation` is a ticket you choose. Each one must be later than the last, as
     /// [`Generation::next`] makes it, or [`Metrics::running`](crate::Metrics::running) does not
-    /// show it once the renderer plays this instance. `nodes` holds the state of each node of the plan, each
-    /// prepared for [`Control::config`]. Signals and delays take their space from `memory`.
+    /// show it once the renderer plays this instance. `nodes` holds the state of each node of the
+    /// plan, each prepared for [`Control::config`]. Signals and delays take their space from
+    /// `memory`.
     ///
     /// # Delays across a change
     ///

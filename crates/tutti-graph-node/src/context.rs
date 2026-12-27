@@ -126,8 +126,7 @@ impl<'a> PrepareContext<'a> {
         }
         let (notifier, listener) = match self.notifiers {
             Some(notifiers) => notifiers.notifier(),
-            // Of a set that is dropped at once.
-            None => Notifiers::new().0.notifier(),
+            None => new_closed_notifier(),
         };
         self.notifier = Some((notifier.clone(), listener));
         notifier
@@ -246,4 +245,14 @@ impl<'a> PrepareContext<'a> {
         self.collector.add(publisher);
         publisher.reader()
     }
+}
+
+/// Returns a notifier that notifies nobody, of a set that is dropped at once.
+fn new_closed_notifier() -> (Notifier, Listener) {
+    #[cfg(not(loom))]
+    let (notifiers, _) = Notifiers::new();
+    // Under loom a model runs the tick itself, and a set is made another way.
+    #[cfg(loom)]
+    let (notifiers, _) = Notifiers::stepped();
+    notifiers.notifier()
 }

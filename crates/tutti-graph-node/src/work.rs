@@ -255,9 +255,10 @@ impl Error for WorkError {
 pub trait Readiness: Send + Sync {
     /// Returns whether the node has nothing more to wait for.
     ///
-    /// A node that follows a transport answers for where that transport is going, with the
-    /// commands that still wait to take effect, so that `false` comes as soon as it has been sent
-    /// elsewhere. A snapshot of the transport shows a move only from the frame it takes effect on,
-    /// so look at the changes queued after it too. A node that has failed returns `true`: waiting would not help it.
+    /// A node that follows a transport answers for where that transport is going, with the commands
+    /// that still wait to take effect, so that `false` comes as soon as it has been sent elsewhere.
+    /// A snapshot of the transport shows a move only from the frame it takes effect on, so look at
+    /// the changes queued after it too. A node that has failed returns `true`: waiting would not
+    /// help it.
     fn is_ready(&self) -> bool;
 }

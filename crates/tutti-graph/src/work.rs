@@ -560,15 +560,15 @@ impl Queue {
                 }
             }
         }
+        // A node may have become ready by what made its work worth asking.
+        if is_of_a_node {
+            self.listeners.notify();
+        }
         for work in left {
             discard(work);
         }
         for entry in over.into_iter().chain(gone) {
             discard(entry);
-        }
-        // A node may have become ready by what made its work worth asking.
-        if is_of_a_node {
-            self.listeners.notify();
         }
         for (key, payload) in panicked {
             report_panic(report, key, payload);

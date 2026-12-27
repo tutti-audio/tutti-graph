@@ -107,6 +107,8 @@ jobs:
           fi
           cfg='build.rustflags=["--cfg=loom", "-Dwarnings"]'
           cargo clippy --config "$cfg" $crates --all-targets --locked
+          # The nodes of other repositories have loom models too, and build this crate for them.
+          cargo clippy --config "$cfg" -p tutti-graph-node --locked
           # `cargo test`, not nextest: nextest builds through its own cargo and a `--config`
           # placed before the subcommand never reaches that build, so the models would not run.
           # `--tests` skips the doctests, which use the pool outside a model.
