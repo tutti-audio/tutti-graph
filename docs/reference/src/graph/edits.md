@@ -66,7 +66,8 @@ it, in which that node gets `Processor::end` in place of `process` and every oth
 the new plan after that block and render it from the next.
 
 `end` shall be called once, for a node of the running plan that asked and that the new plan does not call, by node
-identity: a node added again under the same key is another node.
+identity: a node added again under the same key is another node, unless both declare one `Continuity`
+([R157](beyond-a-commit.md#r157)).
 
 It is called although the node reported idle, `wakes` is not asked and a report of idle in it is ignored; it is not
 called for a node that panicked, for a node the renderer never ran, or when the renderer or the graph is dropped.

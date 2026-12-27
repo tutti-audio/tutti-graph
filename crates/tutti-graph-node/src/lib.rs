@@ -425,6 +425,12 @@
 //! - The *output frame* of a block is when its first input frame is heard at the graph's outputs
 //!   ([`Io::output_frame`]).
 //!
+//! # Work away from the audio thread
+//!
+//! A node that reads a file does not read it in [`Processor::process`]. It hands the reading over
+//! as [`BackgroundWork`] with [`Node::take_work`], and its processor
+//! [notifies](WorkContext::notifier) when more is wanted. See [`BackgroundWork`].
+//!
 //! # Re-exports
 //!
 //! The crates whose types a node names are re-exported, so this crate is the only one you add:

@@ -120,8 +120,11 @@ impl<'a> WorkContext<'a> {
     /// Returns the notifier of this work. A notification makes the queue ask this work again.
     ///
     /// Clone it and give it to whatever changes what the work must do: the node's processor, its
-    /// handle, or something many nodes follow. Notifying neither locks nor allocates, so the audio
-    /// thread may do it. The notifications come soon but not on the same block.
+    /// handle, or something many nodes follow. A processor, which is made before the work is first
+    /// asked, can read it from a [`OnceLock`](std::sync::OnceLock) that the work fills.
+    ///
+    /// Notifying neither locks nor allocates, so the audio thread may do it. The work is asked
+    /// soon after, on a thread that serves the queue.
     ///
     /// Each work has its own. Something shared by many nodes keeps every notifier it was given,
     /// and drops those that are [closed](Notifier::is_closed).

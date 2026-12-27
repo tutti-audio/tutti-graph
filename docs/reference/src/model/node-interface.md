@@ -84,6 +84,8 @@ The node interface, as signatures:
 ```text
 pub trait Node<F: Float>: Send {
     fn prepare(&mut self, cx: &mut PrepareContext) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
+    fn take_work(&mut self) -> Option<Box<dyn BackgroundWork>> { None }  // once, after an accepted add (D81)
+    fn readiness(&self) -> Option<Box<dyn Readiness>> { None }
 }
 // PrepareContext: config() -> &RenderConfig; reader(&Publisher<T>) -> Reader<T>, which names the cell (R17)
 pub trait Processor<F: Float>: Send {
@@ -91,6 +93,7 @@ pub trait Processor<F: Float>: Send {
     fn end(&mut self, io: &mut Io<'_, '_, F>) { .. }      // the last call of a removed node that asked (R150)
     fn release(&mut self, port: EventOutput, events: &mut EventWriter<'_>) {}  // a removed wire of it (R152)
     fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool { false }  // asked before a skip (D70)
+    fn adopted(&mut self, generation: Generation) {}      // a new plan has it, if it asked (R158)
 }
 // Io: block_frames() -> Samples; output_frame() -> Frame; output_follows_on() -> bool; audio() -> (AudioInputs, AudioOutputs);
 //     audio_input(AudioInput) -> Planes; audio_output(AudioOutput) -> PlanesMut;

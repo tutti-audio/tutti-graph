@@ -243,7 +243,7 @@ struct Look {
     has_more: bool,
     /// When to look again without a notification.
     until: Instant,
-    /// Works to drop, with no lock held.
+    /// Works to drop outside the lock.
     over: Vec<Entry>,
     panicked: Vec<(Option<NodeKey>, Payload)>,
 }

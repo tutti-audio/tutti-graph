@@ -110,6 +110,26 @@
 //! Here a second source joins the gain's input, where the two wires are summed:
 //!
 //! ```
+//! # Work away from the audio thread
+//!
+//! A node that reads a file, or does anything else that may block, hands it over as
+//! [`BackgroundWork`] with [`Node::take_work`]. [`GraphParts::work`] serves it on threads you
+//! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
+//! thread may block. `examples/background_work.rs` is a whole program.
+//!
+//! # Replacing a node
+//!
+//! A node removed and added under its key again is another node: the old one ends what it
+//! started, and the new one starts fresh. A node can instead
+//!
+//! - carry the old one on, so that notes and events on their way are kept
+//!   ([`Continuity`]);
+//! - be told of each commit the renderer takes ([`Declaration::set_adoption_call`]);
+//! - fade out as it is removed ([`Declaration::set_fade_out`]).
+//!
+//! [`Graph::running`] says which commit plays and since which frame.
+//! `examples/replace_a_node.rs` shows them together.
+//!
 //! # use tutti_graph::{
 //! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
 //! #     PrepareContext, PrepareError, Processor, Samples, Wire,
@@ -379,18 +399,18 @@ pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, Memory};
 // What a node's work is made of.
 pub use tutti_graph_node::{
-    Applied, BackgroundWork, Continuity, Due, Readiness, WorkContext, WorkError,
-};
-// What a graph and a work notify with.
-pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
     Io, Node, OutputFrame, OutputRate, PrepareContext, PrepareError, Processor, Rate, RelativeRate,
     RenderConfig, RenderMode, RingTooLarge,
 };
+pub use tutti_graph_node::{
+    Applied, BackgroundWork, Continuity, Due, Readiness, WorkContext, WorkError,
+};
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
 pub use tutti_graph_spec::{EditError, NodeKey, Port, Signal, VerifyError, Wire};
+// What a graph and a work notify with.
 pub use tutti_rt_notify::{Notifier, Notifiers};
 pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
@@ -407,6 +427,8 @@ pub use tutti_events;
 pub use tutti_graph_memory;
 /// What a node implements, such as [`Node`].
 pub use tutti_graph_node;
+/// What wakes the work of a node: see [`Notifiers`].
+pub use tutti_graph_node::tutti_rt_notify;
 /// The compiler, which gives [`CompileError`].
 pub use tutti_graph_plan;
 /// The worker threads, and how to start them.
