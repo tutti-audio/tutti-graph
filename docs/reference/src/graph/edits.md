@@ -11,11 +11,19 @@ cycle, for example, fails at the call and changes nothing.
 | `add_output(key, ChannelMap)` | `Result<Port<AudioInput>, EditError>` | `DuplicateNode` |
 | `remove(key)` | `#[must_use] Result<(), EditError>` | `UnknownNode` |
 | `connect(wire)` | `Result<(), EditError>` | `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire`, `Cycle` |
+| `connect_audio(from, to)`, `connect_events(from, to)` | `Result<Wire, EditError>` | `UnknownNode`, `NoMainPort`, then those of `connect` |
 | `disconnect(wire)` | `Result<bool, EditError>` | `UnknownNode`, `UnknownPort` |
 
 A refused call changes nothing. `add` refuses a key already taken before it prepares the node, then runs `prepare` under
 a fuse, in which the node builds its readers, naming their cells ([R17](../requirements/nodes-wires.md#r17)), and then
 `Topology::add_node`.
+
+`connect_audio` and `connect_events` wire the main output of `from` to the main input of `to`
+([the node interface](../model/node-interface.md)) and return the wire. An end is a key: a node's, or the one an output was added
+under. An end with no such main port is refused with `NoMainPort`, which names the key and the kind of port.
+
+*Test* (`tutti-graph`): `each_shortcut_wires_the_first_port_of_each_side`, `an_in_place_port_is_the_main_one`,
+`a_control_input_is_passed_over`, `a_refused_shortcut_names_why_and_changes_nothing`.
 
 `connect` raises `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire` and `Cycle` in that order; the first
 that fails is the error. Sends and frees: `commit() -> Result<Generation, CommitError>` and `reclaim()` (D78, D77).

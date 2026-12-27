@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{
-    Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
+    Alignment, AudioInput, Declaration, Node, PortKind, PrepareContext, PrepareError, RenderConfig,
 };
 use tutti_graph_node::{BackgroundWork, Readiness, Running};
 use tutti_graph_plan::{CompileError, compile};
@@ -507,6 +507,139 @@ impl<F: Float> Graph<F> {
         Ok(())
     }
 
+    /// Wires the main audio output of `from` to the main audio input of `to`, and returns the
+    /// wire.
+    ///
+    /// [`Declaration`](Declaration#main-ports) says which port of a node is its main one. `to`
+    /// may be an output of the graph, under the key [`add_output`](Self::add_output) was given.
+    /// Keep the wire to [`disconnect`](Self::disconnect) it. For any other port, such as a side
+    /// chain or a control input, use [`connect`](Self::connect).
+    ///
+    /// # Errors
+    ///
+    /// The graph is unchanged.
+    ///
+    /// - [`EditError::UnknownNode`] if the graph has no node or output `from` or `to`.
+    /// - [`EditError::NoMainPort`] if `from` has no main audio output, or `to` no main audio
+    ///   input.
+    /// - [`EditError::ChannelMismatch`], [`EditError::DuplicateWire`] or [`EditError::Cycle`], as
+    ///   from [`connect`](Self::connect).
+    ///
+    /// # Examples
+    ///
+    /// A source wired to a speaker, and unwired again:
+    ///
+    /// ```
+    /// # use tutti_graph::{ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext,
+    /// #     PrepareError, Processor};
+    /// # struct Source;
+    /// # impl Node<f32> for Source {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut declaration = Declaration::new();
+    /// #         declaration.audio_output(ChannelMap::MONO);
+    /// #         Ok((declaration, Box::new(Source)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for Source {
+    /// #     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    /// # }
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// // `Source` is a node with one mono output.
+    /// let (source, speaker) = (NodeKey::new(1), NodeKey::new(2));
+    /// graph.add(source, Source)?;
+    /// graph.add_output(speaker, ChannelMap::MONO)?;
+    ///
+    /// let wire = graph.connect_audio(source, speaker)?;
+    /// assert_eq!(wire.endpoints(), (source, speaker));
+    /// assert!(graph.disconnect(wire)?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn connect_audio(&mut self, from: NodeKey, to: NodeKey) -> Result<Wire, EditError> {
+        let (source, sink) = (self.declaration(from)?, self.declaration(to)?);
+        let output = source
+            .main_audio_output()
+            .ok_or_else(|| no_main_port(from, PortKind::AudioOutput))?;
+        let input = sink
+            .main_audio_input()
+            .ok_or_else(|| no_main_port(to, PortKind::AudioInput))?;
+        let wire = Wire::audio(Port::new(from, output), Port::new(to, input));
+        self.connect(wire)?;
+        Ok(wire)
+    }
+
+    /// Wires the main event output of `from` to the main event input of `to`, and returns the
+    /// wire.
+    ///
+    /// [`Declaration`](Declaration#main-ports) says which port of a node is its main one. Keep
+    /// the wire to [`disconnect`](Self::disconnect) it. For any other port, use
+    /// [`connect`](Self::connect). An output of the graph takes no events.
+    ///
+    /// # Errors
+    ///
+    /// The graph is unchanged.
+    ///
+    /// - [`EditError::UnknownNode`] if the graph has no node or output `from` or `to`.
+    /// - [`EditError::NoMainPort`] if `from` has no main event output, or `to` no main event
+    ///   input.
+    /// - [`EditError::DuplicateWire`] or [`EditError::Cycle`], as from [`connect`](Self::connect).
+    ///
+    /// # Examples
+    ///
+    /// Events sent from a keyboard to an instrument:
+    ///
+    /// ```
+    /// # use tutti_graph::{Declaration, FixedRate, Graph, Io, Node, NodeKey, PrepareContext,
+    /// #     PrepareError, Processor};
+    /// # struct Keyboard;
+    /// # struct Instrument;
+    /// # struct Idle;
+    /// # impl Node<f32> for Keyboard {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut declaration = Declaration::new();
+    /// #         declaration.event_output(FixedRate::new(16).unwrap());
+    /// #         Ok((declaration, Box::new(Idle)))
+    /// #     }
+    /// # }
+    /// # impl Node<f32> for Instrument {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut declaration = Declaration::new();
+    /// #         declaration.event_input();
+    /// #         Ok((declaration, Box::new(Idle)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for Idle {
+    /// #     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    /// # }
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// // `Keyboard` has one event output, and `Instrument` one event input.
+    /// let (keyboard, instrument) = (NodeKey::new(1), NodeKey::new(2));
+    /// graph.add(keyboard, Keyboard)?;
+    /// graph.add(instrument, Instrument)?;
+    ///
+    /// let wire = graph.connect_events(keyboard, instrument)?;
+    /// assert!(graph.topology().contains_wire(wire));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn connect_events(&mut self, from: NodeKey, to: NodeKey) -> Result<Wire, EditError> {
+        let (source, sink) = (self.declaration(from)?, self.declaration(to)?);
+        let output = source
+            .main_event_output()
+            .ok_or_else(|| no_main_port(from, PortKind::EventOutput))?;
+        let input = sink
+            .main_event_input()
+            .ok_or_else(|| no_main_port(to, PortKind::EventInput))?;
+        let wire = Wire::event(Port::new(from, output), Port::new(to, input));
+        self.connect(wire)?;
+        Ok(wire)
+    }
+
+    /// The declaration of the node or output `key`.
+    fn declaration(&self, key: NodeKey) -> Result<&Declaration, EditError> {
+        self.topology
+            .declaration(key)
+            .ok_or(EditError::UnknownNode(key))
+    }
+
     /// Removes `wire`, and returns `false` if it was not there.
     ///
     /// Events already sent over an event wire still arrive after it is removed. A node that asked
@@ -958,4 +1091,9 @@ pub enum CommitError {
     /// The new version did not fit in memory. Past the memory limit, this is `Alloc(NoRoom)`.
     #[error(transparent)]
     Build(#[from] BuildError),
+}
+
+/// The error for a node with no main port of `port_kind`.
+const fn no_main_port(node: NodeKey, port_kind: PortKind) -> EditError {
+    EditError::NoMainPort { node, port_kind }
 }

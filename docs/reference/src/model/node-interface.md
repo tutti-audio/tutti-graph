@@ -36,7 +36,15 @@ final call, and is the only copy of the node's shape. It states no tail, cost, p
 request.
 
 `declaration.labelled_audio_input(map, label)` adds an audio input with a `PortLabel`, a number the graph never reads,
-by which the code that wires the node finds the input.
+by which the code that wires the node finds the input. `declaration.control_input(map, label)` adds a labelled input that
+moves a setting of the node; `is_control_input(port)` reads that back.
+
+A node's main port of a signal and side is its first in-place port of that signal; with none, its first event input or
+output, its first audio output, or its first audio input that is not a control input
+(`main_audio_input`, `main_audio_output`, `main_event_input`, `main_event_output`). `Graph::connect_audio` and
+`Graph::connect_events` wire main ports ([edits](../graph/edits.md)).
+
+*Test* (`tutti-graph-node`): `the_main_port_is_the_signals`, `a_control_input_is_a_labelled_input`.
 
 <a id="d49"></a>**D49 Port index.** One of `AudioInput`, `AudioOutput`, `EventInput`, `EventOutput`, each a `u8` that is
 a position in its Declaration's list for its kind.

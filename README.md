@@ -24,8 +24,8 @@ the same value on every sample, wired to a speaker, and it computes 64 samples i
 
 ```rust
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
-    PrepareError, Processor, Samples, Wire,
+    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext,
+    PrepareError, Processor, Samples,
 };
 
 /// A node that writes the same value on every sample.
@@ -60,10 +60,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 
     // Add the node and a speaker, each under a key you choose, and wire them together.
-    let source = NodeKey::new(1);
-    let [out] = graph.add(source, Constant(0.5))?.audio_outputs().indices()?;
-    let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
-    graph.connect(Wire::audio(Port::new(source, out), speaker))?;
+    let (source, speaker) = (NodeKey::new(1), NodeKey::new(2));
+    graph.add(source, Constant(0.5))?;
+    graph.add_output(speaker, ChannelMap::MONO)?;
+    graph.connect_audio(source, speaker)?;
 
     // Nothing changes for the listener until you commit the edits.
     graph.commit()?;

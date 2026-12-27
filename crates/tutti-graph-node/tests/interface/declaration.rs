@@ -4,9 +4,9 @@ use crate::config;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
-    AudioInput, Declaration, DeclarationError, FixedRate, Io, MAX_PORTS_PER_KIND, Node, OutputRate,
-    PortIndex, PortKind, PortLabel, PrepareContext, PrepareError, Processor, RenderMode,
-    TooManyPorts, WrongPortCount,
+    AudioInput, AudioSink, AudioSource, Declaration, DeclarationError, EventSink, EventSource,
+    FixedRate, Io, MAX_PORTS_PER_KIND, Node, OutputRate, PortIndex, PortKind, PortLabel,
+    PrepareContext, PrepareError, Processor, RenderMode, TooManyPorts, WrongPortCount,
 };
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Latency, Samples};
@@ -306,6 +306,68 @@ fn an_input_is_found_by_its_label() {
     assert_eq!(found, [Some(first), Some(second), None]);
     let labels = ports.map(|port| declaration.audio_input_label(port));
     assert_eq!(labels, [None, Some(one), Some(two), Some(one)]);
+}
+
+/// The main port of each signal and side is the first in-place port, else the first plain port,
+/// and a control input is never one.
+#[test]
+fn the_main_port_is_the_signals() {
+    let mut declaration = Declaration::new();
+    assert_eq!(declaration.main_audio_input(), None);
+    assert_eq!(declaration.main_audio_output(), None);
+    assert_eq!(declaration.main_event_input(), None);
+    assert_eq!(declaration.main_event_output(), None);
+
+    let control = declaration.control_input(ChannelMap::MONO, PortLabel::new(1));
+    assert!(declaration.is_control_input(control));
+    assert_eq!(declaration.main_audio_input(), None);
+    let signal = declaration.labelled_audio_input(ChannelMap::MONO, PortLabel::new(2));
+    let side = declaration.audio_input(ChannelMap::MONO);
+    assert!(!declaration.is_control_input(signal));
+    assert!(!declaration.is_control_input(side));
+    let output = declaration.audio_output(ChannelMap::MONO);
+    declaration.audio_output(ChannelMap::MONO);
+    let notes_in = declaration.event_input();
+    declaration.event_input();
+    let notes_out = declaration.event_output(output_rate());
+    declaration.event_output(output_rate());
+    assert_eq!(
+        declaration.main_audio_input(),
+        Some(AudioSink::Input(signal))
+    );
+    let main = declaration.main_audio_output();
+    assert_eq!(main, Some(AudioSource::Output(output)));
+    let main = declaration.main_event_input();
+    assert_eq!(main, Some(EventSink::Input(notes_in)));
+    let main = declaration.main_event_output();
+    assert_eq!(main, Some(EventSource::Output(notes_out)));
+
+    let audio = declaration.audio_in_place(ChannelMap::MONO);
+    declaration.audio_in_place(ChannelMap::MONO);
+    let events = declaration.event_in_place(FixedRate::ZERO);
+    declaration.event_in_place(FixedRate::ZERO);
+    let main = declaration.main_audio_input();
+    assert_eq!(main, Some(AudioSink::InPlace(audio)));
+    let main = declaration.main_audio_output();
+    assert_eq!(main, Some(AudioSource::InPlace(audio)));
+    let main = declaration.main_event_input();
+    assert_eq!(main, Some(EventSink::InPlace(events)));
+    let main = declaration.main_event_output();
+    assert_eq!(main, Some(EventSource::InPlace(events)));
+}
+
+/// A control input is found by its label, and a declaration with one is not the declaration with
+/// a plain labelled input.
+#[test]
+fn a_control_input_is_a_labelled_input() {
+    let label = PortLabel::new(1);
+    let mut control = Declaration::new();
+    let port = control.control_input(ChannelMap::MONO, label);
+    assert_eq!(control.find_audio_input(label), Some(port));
+    assert_eq!(control.audio_input_label(port), Some(label));
+    let mut plain = Declaration::new();
+    plain.labelled_audio_input(ChannelMap::MONO, label);
+    assert_ne!(control, plain);
 }
 
 #[test]

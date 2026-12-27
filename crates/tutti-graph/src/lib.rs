@@ -15,8 +15,8 @@
 //!
 //! ```
 //! use tutti_graph::{
-//!     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
-//!     PrepareContext, PrepareError, Processor, Samples, Wire,
+//!     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey,
+//!     PrepareContext, PrepareError, Processor, Samples,
 //! };
 //!
 //! /// A source: the same value on every sample.
@@ -79,17 +79,15 @@
 //! let parts = Graph::<f32>::builder().workers(0).build()?;
 //! let (mut graph, mut renderer) = (parts.graph, parts.renderer);
 //!
-//! // Each node gets a key you choose. `add` returns the node's ports.
-//! let (source, gain) = (NodeKey::new(1), NodeKey::new(2));
-//! let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
-//! let gain_ports = graph.add(gain, Gain(0.5))?;
-//! let [gain_in] = gain_ports.audio_inputs().indices()?;
-//! let [gain_out] = gain_ports.audio_outputs().indices()?;
+//! // Each node gets a key you choose.
+//! let (source, gain, speaker) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
+//! graph.add(source, Constant(1.0))?;
+//! graph.add(gain, Gain(0.5))?;
 //!
 //! // An *output* is where sound leaves the graph.
-//! let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
-//! graph.connect(Wire::audio(Port::new(source, source_out), Port::new(gain, gain_in)))?;
-//! graph.connect(Wire::audio(Port::new(gain, gain_out), speaker))?;
+//! graph.add_output(speaker, ChannelMap::MONO)?;
+//! graph.connect_audio(source, gain)?;
+//! graph.connect_audio(gain, speaker)?;
 //!
 //! // Nothing changes for the listener until you commit the edits.
 //! graph.commit()?;
@@ -111,8 +109,8 @@
 //!
 //! ```
 //! # use tutti_graph::{
-//! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
-//! #     PrepareContext, PrepareError, Processor, Samples, Wire,
+//! #     AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey,
+//! #     PrepareContext, PrepareError, Processor, Samples,
 //! # };
 //! # struct Constant(f32);
 //! # struct ConstantProcessor { output: AudioOutput, value: f32 }
@@ -150,20 +148,18 @@
 //! # }
 //! # let parts = Graph::<f32>::builder().workers(0).build()?;
 //! # let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-//! # let (source, gain) = (NodeKey::new(1), NodeKey::new(2));
-//! # let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
-//! # let gain_ports = graph.add(gain, Gain(0.5))?;
-//! # let [gain_in] = gain_ports.audio_inputs().indices()?;
-//! # let [gain_out] = gain_ports.audio_outputs().indices()?;
-//! # let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
-//! # graph.connect(Wire::audio(Port::new(source, source_out), Port::new(gain, gain_in)))?;
-//! # graph.connect(Wire::audio(Port::new(gain, gain_out), speaker))?;
+//! # let (source, gain, speaker) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
+//! # graph.add(source, Constant(1.0))?;
+//! # graph.add(gain, Gain(0.5))?;
+//! # graph.add_output(speaker, ChannelMap::MONO)?;
+//! # graph.connect_audio(source, gain)?;
+//! # graph.connect_audio(gain, speaker)?;
 //! # graph.commit()?;
 //! # renderer.render(Samples::new(64), |_, _, _| {});
 //! // ...the graph of the quick start, playing. Add a second source into the gain.
 //! let second = NodeKey::new(4);
-//! let [second_out] = graph.add(second, Constant(0.25))?.audio_outputs().indices()?;
-//! graph.connect(Wire::audio(Port::new(second, second_out), Port::new(gain, gain_in)))?;
+//! graph.add(second, Constant(0.25))?;
+//! graph.connect_audio(second, gain)?;
 //! let ticket = graph.commit()?;
 //! assert!(!graph.is_running(ticket)); // Sent, but no block has started since.
 //!
@@ -237,8 +233,8 @@
 //! A source here reaches the output twice, directly and through a node of 4 samples of latency:
 //!
 //! ```
-//! # use tutti_graph::{AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port,
-//! #     PrepareContext, PrepareError, Processor, Samples, Wire};
+//! # use tutti_graph::{AudioInput, AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey,
+//! #     PrepareContext, PrepareError, Processor, Samples};
 //! use tutti_graph::Latency;
 //! # struct Constant(f32);
 //! # struct ConstantProcessor { output: AudioOutput, value: f32 }
@@ -292,15 +288,13 @@
 //!
 //! # let parts = Graph::<f32>::builder().workers(0).build()?;
 //! # let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-//! let (source, late) = (NodeKey::new(1), NodeKey::new(2));
-//! let [source_out] = graph.add(source, Constant(1.0))?.audio_outputs().indices()?;
-//! let late_ports = graph.add(late, Late)?;
-//! let [late_in] = late_ports.audio_inputs().indices()?;
-//! let [late_out] = late_ports.audio_outputs().indices()?;
-//! let speaker = graph.add_output(NodeKey::new(3), ChannelMap::MONO)?;
-//! graph.connect(Wire::audio(Port::new(source, source_out), Port::new(late, late_in)))?;
-//! graph.connect(Wire::audio(Port::new(late, late_out), speaker))?;
-//! graph.connect(Wire::audio(Port::new(source, source_out), speaker))?;
+//! let (source, late, speaker) = (NodeKey::new(1), NodeKey::new(2), NodeKey::new(3));
+//! graph.add(source, Constant(1.0))?;
+//! graph.add(late, Late)?;
+//! graph.add_output(speaker, ChannelMap::MONO)?;
+//! graph.connect_audio(source, late)?;
+//! graph.connect_audio(late, speaker)?;
+//! graph.connect_audio(source, speaker)?;
 //! graph.commit()?;
 //!
 //! let mut heard = Vec::new();
@@ -325,8 +319,11 @@
 //! - **Write a node.** Implement [`Node`] and [`Processor`]. The ports and latency go in a
 //!   [`Declaration`], and the audio thread reads and writes through an [`Io`].
 //! - **Change the graph.** [`add`](Graph::add), [`add_output`](Graph::add_output),
-//!   [`connect`](Graph::connect), [`disconnect`](Graph::disconnect) and
-//!   [`remove`](Graph::remove), then [`commit`](Graph::commit).
+//!   [`connect_audio`](Graph::connect_audio), [`connect_events`](Graph::connect_events),
+//!   [`disconnect`](Graph::disconnect) and [`remove`](Graph::remove), then
+//!   [`commit`](Graph::commit).
+//! - **Wire another port,** such as a side chain or a control input. Look its index up in the
+//!   [`Declaration`] that `add` returns, and give [`connect`](Graph::connect) a [`Wire`].
 //! - **Send MIDI between nodes.** Wires also carry *events*; see
 //!   the example of [sending events](Graph::connect).
 //! - **Change a node's table or file while it plays.** See

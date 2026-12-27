@@ -26,6 +26,17 @@ pub enum EditError {
         /// How many ports of that kind the node has.
         port_count: usize,
     },
+    /// The node has no main port of that kind, so it cannot be wired without naming a port.
+    /// [`Declaration`](tutti_graph_node::Declaration#main-ports) says which port is the main
+    /// one.
+    #[error("the node {node} has no main {port_kind} port")]
+    NoMainPort {
+        /// The node asked for its main port.
+        node: NodeKey,
+        /// The signal and side asked for: [`PortKind::AudioInput`], [`PortKind::AudioOutput`],
+        /// [`PortKind::EventInput`] or [`PortKind::EventOutput`].
+        port_kind: PortKind,
+    },
     /// An audio wire joins two ports with different channel maps.
     #[error("a wire cannot join the channel map {from:?} to the channel map {to:?}")]
     ChannelMismatch {

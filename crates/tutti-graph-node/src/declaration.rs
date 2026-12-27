@@ -2,8 +2,8 @@
 
 use crate::continuity::Continuity;
 use crate::port::{
-    AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
-    EventSource, PortIndex, index,
+    AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,
+    EventOutput, EventSink, EventSource, PortIndex, index,
 };
 use crate::rate::{FixedRate, OutputRate, Rate};
 use core::marker::PhantomData;
@@ -211,6 +211,33 @@ impl<P: PortIndex, V> Ports<P, V> {
 /// It is built like [`std::process::Command`]. [`new`](Self::new) makes an empty one, and each
 /// call that adds a port returns the new port's index. Keep the indices in your processor.
 ///
+/// # Main ports
+///
+/// The *main* port of a node is the one its signal goes through: the one a graph's
+/// `connect_audio` and `connect_events` wire, with no index. A node has at most one for each
+/// signal and side:
+///
+/// - The main audio input is the first in-place audio port, else the first audio input that is
+///   not a [control input](Self::control_input).
+/// - The main audio output is the first in-place audio port, else the first audio output.
+/// - The main event input is the first in-place event port, else the first event input.
+/// - The main event output is the first in-place event port, else the first event output.
+///
+/// So add the signal of a node before a side chain or any other plain port of its kind, and add
+/// an input that moves a setting as a control input. A node whose only audio inputs are
+/// controls, such as an oscillator, has no main audio input.
+///
+/// ```
+/// use tutti_buffers::ChannelMap;
+/// use tutti_graph_node::{AudioSource, Declaration, PortLabel};
+///
+/// let mut oscillator = Declaration::new();
+/// oscillator.control_input(ChannelMap::MONO, PortLabel::new(0));
+/// let out = oscillator.audio_output(ChannelMap::MONO);
+/// assert_eq!(oscillator.main_audio_input(), None);
+/// assert_eq!(oscillator.main_audio_output(), Some(AudioSource::Output(out)));
+/// ```
+///
 /// # Examples
 ///
 /// A stereo effect that also takes notes and sends events:
@@ -259,6 +286,8 @@ pub struct Declaration {
     event_in_place: Ports<EventInPlace, FixedRate>,
     /// The labelled audio inputs, in the order they were added.
     labels: Vec<(AudioInput, PortLabel)>,
+    /// The audio inputs that move a setting.
+    controls: Vec<AudioInput>,
 }
 
 /// A number you give an audio input, so that the code wiring the node can find it.
@@ -321,6 +350,7 @@ impl Declaration {
             event_outputs: Ports::new(),
             event_in_place: Ports::new(),
             labels: Vec::new(),
+            controls: Vec::new(),
         }
     }
 
@@ -405,6 +435,33 @@ impl Declaration {
     pub fn labelled_audio_input(&mut self, map: ChannelMap, label: PortLabel) -> AudioInput {
         let port = self.audio_input(map);
         self.labels.push((port, label));
+        port
+    }
+
+    /// Adds an audio input that moves a setting of the node, such as a filter's cutoff, and
+    /// returns its index.
+    ///
+    /// It is a [labelled input](Self::labelled_audio_input) that is never the node's
+    /// [main input](Self#main-ports).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::{Declaration, PortLabel};
+    ///
+    /// const CUTOFF: PortLabel = PortLabel::new(1);
+    ///
+    /// let mut filter = Declaration::new();
+    /// let signal = filter.audio_input(ChannelMap::STEREO);
+    /// let cutoff = filter.control_input(ChannelMap::MONO, CUTOFF);
+    /// assert!(filter.is_control_input(cutoff));
+    /// assert!(!filter.is_control_input(signal));
+    /// assert_eq!(filter.find_audio_input(CUTOFF), Some(cutoff));
+    /// ```
+    pub fn control_input(&mut self, map: ChannelMap, label: PortLabel) -> AudioInput {
+        let port = self.labelled_audio_input(map, label);
+        self.controls.push(port);
         port
     }
 
@@ -563,6 +620,97 @@ impl Declaration {
     pub fn audio_input_label(&self, port: AudioInput) -> Option<PortLabel> {
         let mut labels = self.labels.iter();
         labels.find_map(|&(given, label)| (given == port).then_some(label))
+    }
+
+    /// Returns whether the audio input `port` was added as a
+    /// [control input](Self::control_input), which has the example.
+    #[must_use]
+    pub fn is_control_input(&self, port: AudioInput) -> bool {
+        self.controls.contains(&port)
+    }
+
+    /// Returns the [main audio input](Self#main-ports), or `None` if the node has none.
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::{Declaration, PortLabel};
+    /// # use tutti_graph_node::AudioSink;
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.control_input(ChannelMap::MONO, PortLabel::new(0));
+    /// let signal = declaration.audio_input(ChannelMap::STEREO);
+    /// assert_eq!(declaration.main_audio_input(), Some(AudioSink::Input(signal)));
+    /// ```
+    #[must_use]
+    pub fn main_audio_input(&self) -> Option<AudioSink> {
+        let in_place = self.audio_in_place.iter().next();
+        let in_place = in_place.map(|(port, _)| AudioSink::InPlace(port));
+        in_place.or_else(|| {
+            let mut inputs = self.audio_inputs.iter().map(|(port, _)| port);
+            let signal = inputs.find(|&port| !self.is_control_input(port));
+            signal.map(AudioSink::Input)
+        })
+    }
+
+    /// Returns the [main audio output](Self#main-ports), or `None` if the node has none.
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::{AudioSource, Declaration};
+    ///
+    /// let mut declaration = Declaration::new();
+    /// let tap = declaration.audio_output(ChannelMap::MONO);
+    /// assert_eq!(declaration.main_audio_output(), Some(AudioSource::Output(tap)));
+    /// let signal = declaration.audio_in_place(ChannelMap::MONO);
+    /// assert_eq!(declaration.main_audio_output(), Some(AudioSource::InPlace(signal)));
+    /// ```
+    #[must_use]
+    pub fn main_audio_output(&self) -> Option<AudioSource> {
+        let in_place = self.audio_in_place.iter().next();
+        let in_place = in_place.map(|(port, _)| AudioSource::InPlace(port));
+        in_place.or_else(|| {
+            let first = self.audio_outputs.iter().next();
+            first.map(|(port, _)| AudioSource::Output(port))
+        })
+    }
+
+    /// Returns the [main event input](Self#main-ports), or `None` if the node has none.
+    ///
+    /// ```
+    /// use tutti_graph_node::{Declaration, EventSink};
+    ///
+    /// let mut declaration = Declaration::new();
+    /// assert_eq!(declaration.main_event_input(), None);
+    /// let notes = declaration.event_input();
+    /// assert_eq!(declaration.main_event_input(), Some(EventSink::Input(notes)));
+    /// ```
+    #[must_use]
+    pub fn main_event_input(&self) -> Option<EventSink> {
+        let in_place = self.event_in_place.iter().next();
+        let in_place = in_place.map(|(port, _)| EventSink::InPlace(port));
+        in_place.or_else(|| {
+            let first = self.event_inputs.iter().next();
+            first.map(|(port, ())| EventSink::Input(port))
+        })
+    }
+
+    /// Returns the [main event output](Self#main-ports), or `None` if the node has none.
+    ///
+    /// ```
+    /// use tutti_graph_node::{Declaration, EventSource, FixedRate};
+    ///
+    /// let mut declaration = Declaration::new();
+    /// let notes = declaration.event_output(FixedRate::new(16).unwrap());
+    /// assert_eq!(declaration.main_event_output(), Some(EventSource::Output(notes)));
+    /// ```
+    #[must_use]
+    pub fn main_event_output(&self) -> Option<EventSource> {
+        let in_place = self.event_in_place.iter().next();
+        let in_place = in_place.map(|(port, _)| EventSource::InPlace(port));
+        in_place.or_else(|| {
+            let first = self.event_outputs.iter().next();
+            first.map(|(port, _)| EventSource::Output(port))
+        })
     }
 
     /// Returns the audio outputs, each with its channels.

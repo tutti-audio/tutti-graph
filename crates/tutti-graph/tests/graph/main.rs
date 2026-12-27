@@ -11,6 +11,7 @@ static ALLOC: alloc_gate::AllocGate = alloc_gate::AllocGate;
 mod commit;
 mod concurrent;
 mod config;
+mod connect;
 mod continuity;
 mod draining;
 mod figures;
