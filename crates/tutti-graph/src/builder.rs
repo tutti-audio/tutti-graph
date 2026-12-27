@@ -1,6 +1,7 @@
 //! [`GraphBuilder`]: the settings of a graph and its renderer.
 
 use crate::graph::Graph;
+use crate::work::{WorkQueue, WorkSender};
 use crate::workers::PoolSettings;
 use core::marker::PhantomData;
 use std::io;
@@ -193,16 +194,18 @@ impl<F: Float> GraphBuilder<F> {
         let mut memory = Memory::new();
         memory.set_limit(self.memory_limit);
         let (renderer, control, log) = Renderer::new(pool, self.config, self.log_capacity);
-        let graph = Graph::new(control, memory, workers);
+        let (sender, work) = WorkSender::pair(control.metrics().clone());
+        let graph = Graph::new(control, memory, workers, sender);
         Ok(GraphParts {
             graph,
+            work,
             renderer,
             log,
         })
     }
 }
 
-/// The three parts of a new graph, which [`GraphBuilder::build`] returns.
+/// The parts of a new graph, which [`GraphBuilder::build`] returns.
 ///
 /// The renderer goes to the audio thread. The graph and the log stay on ordinary threads.
 ///
@@ -226,6 +229,8 @@ impl<F: Float> GraphBuilder<F> {
 pub struct GraphParts<F: Float> {
     /// The graph you edit and commit.
     pub graph: Graph<F>,
+    /// The background work of the nodes, to serve on threads of your own.
+    pub work: WorkQueue,
     /// The renderer that plays the graph.
     pub renderer: Renderer<F>,
     /// The records the nodes log, to read on an ordinary thread.

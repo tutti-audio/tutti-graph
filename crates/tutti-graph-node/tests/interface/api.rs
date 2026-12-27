@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const IO: &str = include_str!("../../src/io.rs");
 const NODE: &str = include_str!("../../src/node.rs");
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 7] = [
+    include_str!("../../src/identity.rs"),
+    include_str!("../../src/work.rs"),
     include_str!("../../src/declaration.rs"),
     IO,
     NODE,
@@ -119,7 +121,7 @@ fn io_has_no_loss_counter_and_no_log() {
 }
 
 #[test]
-fn the_processor_trait_has_process_and_defaulted_end_release_and_wakes() {
+fn the_processor_trait_has_process_and_defaulted_end_release_wakes_and_adopted() {
     let start = NODE.find("pub trait Processor<F: Float>: Send {").unwrap();
     let body = &NODE[start..];
     let body = &body[..body.find("\n}\n").unwrap()];
@@ -127,9 +129,9 @@ fn the_processor_trait_has_process_and_defaulted_end_release_and_wakes() {
         .lines()
         .filter(|l| l.trim_start().starts_with("fn "))
         .collect();
-    // `process` is the one method a node must write; `end`, `release` and `wakes` have bodies, so
-    // they are optional.
-    assert_eq!(methods.len(), 4, "{methods:?}");
+    // `process` is the one method a node must write; `end`, `release`, `wakes` and `adopted` have
+    // bodies, so they are optional.
+    assert_eq!(methods.len(), 5, "{methods:?}");
     assert!(methods[0].contains("fn process(&mut self, io: &mut Io<'_, '_, F>);"));
     assert!(methods[1].contains("fn end(&mut self, io: &mut Io<'_, '_, F>) {"));
     assert!(methods[2].contains("fn release(&mut self, port: EventOutput"));
@@ -137,17 +139,25 @@ fn the_processor_trait_has_process_and_defaulted_end_release_and_wakes() {
         methods[3]
             .contains("fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {")
     );
+    assert!(methods[4].contains("fn adopted(&mut self, generation: Generation) {"));
 }
 
 #[test]
-fn the_public_traits_are_node_processor_and_the_index_bound() {
+fn the_public_traits_are_the_nodes_its_work_and_the_index_bound() {
     let traits: BTreeSet<&str> = SOURCES
         .iter()
         .flat_map(|source| source.lines())
         .filter_map(|line| line.strip_prefix("pub trait "))
         .map(|rest| &rest[..rest.find(['<', ':', ' ']).unwrap()])
         .collect();
-    let expected: BTreeSet<&str> = ["Node", "Processor", "PortIndex"].into();
+    let expected: BTreeSet<&str> = [
+        "Node",
+        "Processor",
+        "PortIndex",
+        "BackgroundWork",
+        "Readiness",
+    ]
+    .into();
     assert_eq!(traits, expected);
 }
 

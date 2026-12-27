@@ -54,6 +54,8 @@ tutti-rt-slot = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3
 tutti-rt-metrics = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
 tutti-rt-seqlock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
 tutti-rt-log = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
+tutti-rt-notify = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
+tutti-rt-lock = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
 tutti-rt-scope = { git = "https://github.com/tutti-audio/tutti-rt", rev = "381ce3aa80b1306392c83a32bef2dd321cf5fa4c", version = "0.1.0" }
 flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "b438703814f8e762ef4a953408e132473f42f267", version = "0.1.0" }
 # The cells a node reads non-scalar state from, whose old values the graph frees.

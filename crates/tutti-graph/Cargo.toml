@@ -35,6 +35,12 @@ tutti-graph-render.workspace = true
 tutti-graph-memory.workspace = true
 # The pool the renderer runs over.
 tutti-graph-pool.workspace = true
+# What wakes the queue of background work.
+tutti-rt-notify.workspace = true
+# The locks of the queue, which refuse to be taken in an audio block.
+tutti-rt-lock.workspace = true
+# `Instant` on every target, for the queue's deadlines.
+web-time.workspace = true
 # The fuse a node's `prepare` runs under.
 tutti-rt-panic.workspace = true
 # `Generation`, the ticket of a commit.

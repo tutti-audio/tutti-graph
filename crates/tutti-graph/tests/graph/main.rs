@@ -26,3 +26,4 @@ mod release;
 mod rest;
 mod rig;
 mod silence;
+mod work;

@@ -4,14 +4,17 @@ use crate::builder::GraphBuilder;
 use crate::link::Link;
 use crate::nodes::Nodes;
 use crate::store::Store;
+use crate::work::WorkSender;
 use crate::workers::Workers;
 use arc_lend::Collector;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PrepareContext, PrepareError, RenderConfig,
 };
+use tutti_graph_node::{BackgroundWork, Readiness};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
@@ -104,6 +107,20 @@ pub struct Graph<F: Float> {
     /// `Collector` is not) and only `Debug` takes it.
     cells: Mutex<Collector>,
     workers: Workers,
+    work: WorkSender,
+    extras: BTreeMap<NodeKey, Extras>,
+    /// Work of removed nodes, each with the commit that takes its node out, once one is sent.
+    leaving: Vec<(u64, Option<Generation>)>,
+}
+
+/// What a node handed over when it was added.
+#[derive(Default)]
+struct Extras {
+    /// The work of a node that no commit has sent yet. The lock is for `Sync` alone.
+    unsent: Option<Mutex<Box<dyn BackgroundWork>>>,
+    /// What the queue knows the work by.
+    work: Option<u64>,
+    readiness: Option<Box<dyn Readiness>>,
 }
 
 impl<F: Float> core::fmt::Debug for Graph<F> {
@@ -128,7 +145,12 @@ impl<F: Float> Graph<F> {
         GraphBuilder::new()
     }
 
-    pub(crate) fn new(control: Control<F>, memory: Memory, workers: Workers) -> Self {
+    pub(crate) fn new(
+        control: Control<F>,
+        memory: Memory,
+        workers: Workers,
+        work: WorkSender,
+    ) -> Self {
         Self {
             topology: Topology::new(),
             edited: false,
@@ -137,6 +159,9 @@ impl<F: Float> Graph<F> {
             link: Link::new(control),
             cells: Mutex::new(Collector::new()),
             workers,
+            work,
+            extras: BTreeMap::new(),
+            leaving: Vec::new(),
         }
     }
 
@@ -216,6 +241,17 @@ impl<F: Float> Graph<F> {
             return Err(AddError::Edit(error, node));
         }
         self.nodes.insert(key, processor, &declaration);
+        // Now that nothing can fail. A panic here leaves a node without work, which is silent
+        // if it needs it.
+        let extras = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
+            Fused::Ran((readiness, work)) => Extras {
+                unsent: work.map(Mutex::new),
+                work: None,
+                readiness,
+            },
+            Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => Extras::default(),
+        };
+        self.extras.insert(key, extras);
         self.edited = true;
         Ok(declaration)
     }
@@ -281,6 +317,10 @@ impl<F: Float> Graph<F> {
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         self.topology.remove(key)?;
         self.nodes.remove(key);
+        // Work that was never sent is dropped here, and no thread has seen it.
+        if let Some(work) = self.extras.remove(&key).and_then(|extras| extras.work) {
+            self.leaving.push((work, None));
+        }
         self.edited = true;
         Ok(())
     }
@@ -489,6 +529,7 @@ impl<F: Float> Graph<F> {
         }
         self.link.take_back(&mut self.store);
         self.link.record_adoption();
+        self.drop_left();
         let (generation, pending) = self
             .link
             .prepare(&self.topology, |key| self.nodes.add_of(key));
@@ -498,6 +539,17 @@ impl<F: Float> Graph<F> {
                 .build(plan, self.link.control(), &self.nodes.handles(), generation)?;
         self.link.send(instance, pending, &mut self.store)?;
         self.edited = false;
+        // The queue gets the work of a node only once the node is sent, so that an edit taken
+        // back before that starts no work.
+        for (&key, extras) in &mut self.extras {
+            if let Some(work) = extras.unsent.take() {
+                let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
+                extras.work = self.work.add(key, work);
+            }
+        }
+        for (_, sent) in &mut self.leaving {
+            sent.get_or_insert(generation);
+        }
         Ok(generation)
     }
 
@@ -592,6 +644,38 @@ impl<F: Float> Graph<F> {
             .unwrap_or_else(PoisonError::into_inner)
             .tick();
         self.store.reclaim();
+        self.drop_left();
+    }
+
+    /// Has the work of the removed nodes that the renderer no longer plays dropped.
+    fn drop_left(&mut self) {
+        let running = self.link.metrics().running_generation();
+        let gone = |sent: &Option<Generation>| sent.is_some_and(|sent| running.has_reached(sent));
+        for (work, _) in self.leaving.extract_if(.., |(_, sent)| gone(sent)) {
+            self.work.remove(work);
+        }
+    }
+
+    /// Returns whether every node has what it needs to start where the song is, after `locates`
+    /// moves of it.
+    ///
+    /// Each node answers for itself with its [`Readiness`](crate::Readiness); one without answers
+    /// yes. Ask it before you start the song after a move, so that no node starts late.
+    ///
+    /// ```
+    /// use tutti_graph::Graph;
+    ///
+    /// let graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// assert!(graph.is_prepared(0)); // No node has anything to wait for.
+    /// # Ok::<(), tutti_graph::GraphBuildError>(())
+    /// ```
+    #[must_use]
+    pub fn is_prepared(&self, locates: u64) -> bool {
+        let mut readiness = self
+            .extras
+            .values()
+            .filter_map(|extras| extras.readiness.as_ref());
+        readiness.all(|readiness| readiness.is_prepared(locates))
     }
 
     /// Returns `true` once the renderer plays the commit that gave `generation`, or a later one.

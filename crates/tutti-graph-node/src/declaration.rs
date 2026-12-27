@@ -1,5 +1,6 @@
 //! A node's list of ports and its latency: the [`Declaration`] and what it is made of.
 
+use crate::identity::Continuity;
 use crate::port::{
     AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
     EventSource, PortIndex, index,
@@ -7,7 +8,7 @@ use crate::port::{
 use crate::rate::{FixedRate, OutputRate, Rate};
 use core::marker::PhantomData;
 use tutti_buffers::ChannelMap;
-use tutti_units::Latency;
+use tutti_units::{Latency, Samples};
 
 /// The most ports of one kind a node may have: 64.
 ///
@@ -170,6 +171,25 @@ impl<P: PortIndex, V> Ports<P, V> {
             .map(|(value, position)| (index::<P>(position), value))
     }
 
+    /// Returns the index of the port at `position`, counted from zero, or `None` if there are not
+    /// that many.
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::Declaration;
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.audio_output(ChannelMap::STEREO);
+    /// let second = declaration.audio_output(ChannelMap::MONO);
+    /// assert_eq!(declaration.audio_outputs().nth(1), Some(second));
+    /// assert_eq!(declaration.audio_outputs().nth(2), None);
+    /// ```
+    #[must_use]
+    pub fn nth(&self, position: usize) -> Option<P> {
+        let position = u8::try_from(position).ok()?;
+        (usize::from(position) < self.values.len()).then(|| index::<P>(position))
+    }
+
     /// Returns the indices of all the ports, when there are exactly `N` of them.
     ///
     /// It is how code outside a node, such as a test or the code that wires it, gets the indices.
@@ -248,6 +268,9 @@ impl<P: PortIndex, V> Ports<P, V> {
 pub struct Declaration {
     latency: Latency,
     final_call: Option<FixedRate>,
+    continuity: Option<Continuity>,
+    adoption_call: bool,
+    fade_out: Option<Samples>,
     audio_inputs: Ports<AudioInput, ChannelMap>,
     audio_outputs: Ports<AudioOutput, ChannelMap>,
     audio_in_place: Ports<AudioInPlace, ChannelMap>,
@@ -309,6 +332,9 @@ impl Declaration {
         Self {
             latency: Latency::ZERO,
             final_call: None,
+            continuity: None,
+            adoption_call: false,
+            fade_out: None,
             audio_inputs: Ports::new(),
             audio_outputs: Ports::new(),
             audio_in_place: Ports::new(),
@@ -353,6 +379,63 @@ impl Declaration {
     /// ```
     pub const fn set_final_call(&mut self, releases: FixedRate) {
         self.final_call = Some(releases);
+    }
+
+    /// Says that the node carries on every other node of this [`Continuity`]. See there.
+    pub const fn set_continuity(&mut self, continuity: Continuity) {
+        self.continuity = Some(continuity);
+    }
+
+    /// Returns what was passed to [`set_continuity`](Self::set_continuity).
+    #[must_use]
+    pub const fn continuity(&self) -> Option<Continuity> {
+        self.continuity
+    }
+
+    /// Asks for [`Processor::adopted`](crate::Processor::adopted) each time the renderer takes a
+    /// new plan that has this node.
+    ///
+    /// ```
+    /// use tutti_graph_node::Declaration;
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.set_adoption_call();
+    /// assert!(declaration.has_adoption_call());
+    /// ```
+    pub const fn set_adoption_call(&mut self) {
+        self.adoption_call = true;
+    }
+
+    /// Returns whether [`set_adoption_call`](Self::set_adoption_call) was called.
+    #[must_use]
+    pub const fn has_adoption_call(&self) -> bool {
+        self.adoption_call
+    }
+
+    /// Asks that the node's audio fades to silence over `length` before the node is removed,
+    /// instead of being cut.
+    ///
+    /// The commit that removes the node is then taken `length` later, plus the graph's latency, so
+    /// the whole edit waits that long. Until then the old graph plays, and the node is called as
+    /// before. The fade is linear. It covers a node removed or replaced, and not one that another
+    /// [continues](Continuity), or a wire you disconnect.
+    ///
+    /// ```
+    /// use tutti_graph_node::Declaration;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut declaration = Declaration::new();
+    /// declaration.set_fade_out(Samples::new(240)); // 5 ms at 48 kHz
+    /// assert_eq!(declaration.fade_out(), Some(Samples::new(240)));
+    /// ```
+    pub const fn set_fade_out(&mut self, length: Samples) {
+        self.fade_out = Some(length);
+    }
+
+    /// Returns what was passed to [`set_fade_out`](Self::set_fade_out).
+    #[must_use]
+    pub const fn fade_out(&self) -> Option<Samples> {
+        self.fade_out
     }
 
     /// Adds an audio input with the channels of `map`, and returns its index.

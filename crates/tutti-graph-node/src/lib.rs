@@ -441,11 +441,13 @@
 
 mod context;
 mod declaration;
+mod identity;
 mod io;
 mod node;
 mod port;
 mod rate;
 mod rate_limiter;
+mod work;
 
 #[cfg(feature = "testing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
@@ -456,6 +458,7 @@ pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,
     WrongPortCount,
 };
+pub use identity::Continuity;
 pub use io::{
     Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews,
     RestSlotsError,
@@ -467,6 +470,7 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+pub use work::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
 
 // The crates whose types and traits appear in the signatures above.
 /// The `Publisher` and `Reader` that [`PrepareContext::reader`] takes and returns.
@@ -475,6 +479,10 @@ pub use arc_lend;
 pub use tutti_buffers;
 /// The events a node reads and writes, such as `Timed`.
 pub use tutti_events;
+// `Notifier` and `Notifiers`, which work and a graph take.
+pub use tutti_rt_notify;
+// `Generation`, the ticket of a commit.
+pub use tutti_rt_seqlock;
 /// The MIDI packet of an event, `Ump`.
 pub use tutti_ump;
 /// The units, such as `Samples` and `SampleRate`.

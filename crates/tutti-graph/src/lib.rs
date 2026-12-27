@@ -367,14 +367,19 @@ mod link;
 mod nodes;
 mod priority;
 mod store;
+mod work;
 mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
 pub use graph::{AddError, CommitError, Graph};
+pub use work::WorkQueue;
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, Memory};
+// What a node's work is made of.
+pub use tutti_graph_node::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
+// What a graph and a work notify with.
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,
@@ -384,6 +389,7 @@ pub use tutti_graph_node::{
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};
 pub use tutti_graph_spec::{EditError, NodeKey, Port, Signal, VerifyError, Wire};
+pub use tutti_rt_notify::{Notifier, Notifiers};
 pub use tutti_rt_seqlock::Generation;
 pub use tutti_ump::Ump;
 pub use tutti_units::{Frame, Latency, SampleRate, Samples, Seconds};

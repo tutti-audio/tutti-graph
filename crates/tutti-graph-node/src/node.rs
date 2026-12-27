@@ -5,8 +5,10 @@ use crate::declaration::{Declaration, DeclarationError, WrongPortCount};
 use crate::io::Io;
 use crate::port::EventOutput;
 use crate::rate_limiter::EventWriter;
+use crate::work::{BackgroundWork, Readiness};
 use std::error::Error;
 use tutti_buffers::{Float, MaxBlock};
+use tutti_rt_seqlock::Generation;
 use tutti_units::{Frame, SampleRate, Samples};
 
 /// A sound generator or effect, as your program creates it before a graph runs it.
@@ -94,6 +96,26 @@ pub trait Node<F: Float>: Send {
         &mut self,
         cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError>;
+
+    /// Hands over what must be done for the node away from the audio thread, such as reading its
+    /// file. The default is none.
+    ///
+    /// A graph calls it once, after [`prepare`](Self::prepare), when the node is accepted and
+    /// nothing can fail any more. A node that is prepared for
+    /// [`RenderMode::Offline`](RenderMode::Offline) may return none and do the work in
+    /// [`Processor::process`], which may then block.
+    ///
+    /// A node that wraps another passes this on, and [`readiness`](Self::readiness).
+    fn take_work(&mut self) -> Option<Box<dyn BackgroundWork>> {
+        None
+    }
+
+    /// Returns what says whether the node can start where the song has moved to. The default is
+    /// none, for a node that has nothing to wait for. A graph calls it as it calls
+    /// [`take_work`](Self::take_work).
+    fn readiness(&self) -> Option<Box<dyn Readiness>> {
+        None
+    }
 }
 
 /// A boxed node is a node, so a node chosen at run time is added as any other.
@@ -103,6 +125,14 @@ impl<F: Float, N: Node<F> + ?Sized> Node<F> for Box<N> {
         cx: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<F>>), PrepareError> {
         (**self).prepare(cx)
+    }
+
+    fn take_work(&mut self) -> Option<Box<dyn BackgroundWork>> {
+        (**self).take_work()
+    }
+
+    fn readiness(&self) -> Option<Box<dyn Readiness>> {
+        (**self).readiness()
     }
 }
 
@@ -316,6 +346,35 @@ pub trait Processor<F: Float>: Send {
     fn wakes(&mut self, output_frame: Frame, block_frames: Samples) -> bool {
         let _ = (output_frame, block_frames);
         false
+    }
+
+    /// The renderer took a new plan that has this node.
+    ///
+    /// Only a node that called [`Declaration::set_adoption_call`] gets it: once for each plan,
+    /// before any node of the plan runs, on the audio thread. It follows the rules of
+    /// [`process`](Self::process). `generation` is the ticket of the commit.
+    ///
+    /// Two nodes that share one thing, such as the old and the new node of a plugin while both are
+    /// in a plan, can tell from it which of them a plan still has.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::{Io, Processor};
+    /// use tutti_rt_seqlock::Generation;
+    ///
+    /// struct Latest(Option<Generation>);
+    ///
+    /// impl Processor<f32> for Latest {
+    ///     fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    ///
+    ///     fn adopted(&mut self, generation: Generation) {
+    ///         self.0 = Some(generation);
+    ///     }
+    /// }
+    /// ```
+    fn adopted(&mut self, generation: Generation) {
+        let _ = generation;
     }
 }
 
