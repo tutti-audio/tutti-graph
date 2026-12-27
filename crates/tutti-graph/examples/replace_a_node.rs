@@ -40,28 +40,31 @@ impl Processor<f32> for ToneProcessor {
     }
 }
 
-const NODE: NodeKey = NodeKey::new(1);
-const SPEAKER: NodeKey = NodeKey::new(2);
+const TONE_KEY: NodeKey = NodeKey::new(1);
+const SPEAKER_KEY: NodeKey = NodeKey::new(2);
 
 /// Puts `tone` where the node is, wired to the speaker, and commits.
-fn play(graph: &mut Graph<f32>, tone: Tone) -> Result<Generation, Box<dyn std::error::Error>> {
-    graph.remove(NODE).ok();
-    let [out] = graph.add(NODE, tone)?.audio_outputs().indices()?;
+fn commit_tone(
+    graph: &mut Graph<f32>,
+    tone: Tone,
+) -> Result<Generation, Box<dyn std::error::Error>> {
+    graph.remove(TONE_KEY).ok();
+    let [out] = graph.add(TONE_KEY, tone)?.audio_outputs().indices()?;
     let speaker = graph
         .topology()
-        .declaration(SPEAKER)
+        .declaration(SPEAKER_KEY)
         .ok_or("no speaker")?
         .audio_inputs()
         .indices::<1>()?[0];
     graph.connect(Wire::audio(
-        Port::new(NODE, out),
-        Port::new(SPEAKER, speaker),
+        Port::new(TONE_KEY, out),
+        Port::new(SPEAKER_KEY, speaker),
     ))?;
     Ok(graph.commit()?)
 }
 
 /// One block, in place of a sound card.
-fn block(renderer: &mut Renderer<f32>) -> f32 {
+fn render_block(renderer: &mut Renderer<f32>) -> f32 {
     let mut last = 0.0;
     renderer.render(Samples::new(64), |_, _, planes| {
         last = planes.plane(0).last().copied().unwrap_or(0.0);
@@ -72,34 +75,34 @@ fn block(renderer: &mut Renderer<f32>) -> f32 {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let parts = Graph::<f32>::builder().workers(0).build()?;
     let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-    graph.add_output(SPEAKER, ChannelMap::MONO)?;
+    graph.add_output(SPEAKER_KEY, ChannelMap::MONO)?;
 
     // An app that waits for commits gets a notification; see `tutti_graph::Notifiers`.
     let (notifiers, _tick) = Notifiers::new();
     let (notifier, _listener) = notifiers.notifier();
     graph.add_change_notifier(notifier);
 
-    let plugin = Continuity::new();
-    let version = |level| Tone {
+    let plugin_continuity = Continuity::new();
+    let plugin_version = |level| Tone {
         level,
-        continuity: Some(plugin),
+        continuity: Some(plugin_continuity),
     };
-    let other = Tone {
+    let unrelated_tone = Tone {
         level: 1.0,
         continuity: None,
     };
 
-    play(&mut graph, other)?;
-    println!("plays {}", block(&mut renderer));
-    let ticket = play(&mut graph, version(0.5))?;
+    commit_tone(&mut graph, unrelated_tone)?;
+    println!("plays {}", render_block(&mut renderer));
+    let ticket = commit_tone(&mut graph, plugin_version(0.5))?;
     while !graph.is_running(ticket) {
-        println!("then {}", block(&mut renderer));
+        println!("then {}", render_block(&mut renderer));
         graph.reclaim();
     }
     let running = graph.running();
     println!("the new node plays from frame {}", running.since.get());
 
-    play(&mut graph, version(0.25))?;
-    println!("carried on at once: {}", block(&mut renderer));
+    commit_tone(&mut graph, plugin_version(0.25))?;
+    println!("carried on at once: {}", render_block(&mut renderer));
     Ok(())
 }
