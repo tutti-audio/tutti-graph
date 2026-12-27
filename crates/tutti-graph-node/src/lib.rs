@@ -429,7 +429,7 @@
 //!
 //! A node that reads a file does not read it in [`Processor::process`]. It hands the reading over
 //! as [`BackgroundWork`] with [`Node::take_work`], and its processor
-//! [notifies](WorkContext::notifier) when more is wanted. See [`BackgroundWork`].
+//! [notifies](PrepareContext::notifier) it when more is wanted. See [`BackgroundWork`].
 //!
 //! # Re-exports
 //!
