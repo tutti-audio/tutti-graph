@@ -53,7 +53,7 @@ pub struct Running {
 /// assert_eq!(reader.get().generation, Generation::new(3));
 /// assert_eq!(reader.get().since, Frame::new(128));
 ///
-/// // An older one, as from a block that began before, changes nothing.
+/// // An older one changes nothing.
 /// writer.set(Generation::new(2), Frame::new(256));
 /// assert_eq!(reader.get().generation, Generation::new(3));
 ///
@@ -70,7 +70,7 @@ pub fn running_gauge() -> (RunningWriter, RunningReader) {
     };
     let writer = RunningWriter {
         cell,
-        last: Generation::new(0),
+        last: None,
         _alive: alive,
     };
     (writer, reader)
@@ -80,7 +80,8 @@ pub fn running_gauge() -> (RunningWriter, RunningReader) {
 #[derive(Debug)]
 pub struct RunningWriter {
     cell: SeqLockWriter<[u64; 2]>,
-    last: Generation,
+    /// `None` before the first, which is noted whatever its number.
+    last: Option<Generation>,
     _alive: Arc<()>,
 }
 
@@ -88,10 +89,14 @@ impl RunningWriter {
     /// Notes that what `generation` numbers runs from `first_frame` on, unless it, or a later
     /// one, is noted already. So a node may call it in every block with what it used.
     ///
+    /// The first call is noted whatever its number. From then on one is later if
+    /// [`has_reached`](Generation::has_reached) says so, which also holds where the numbers wrap.
+    ///
     /// It neither locks nor allocates. See [`running_gauge`] for an example.
     pub fn set(&mut self, generation: Generation, first_frame: Frame) {
-        if generation != self.last && generation.has_reached(self.last) {
-            self.last = generation;
+        let is_later = |last| generation != last && generation.has_reached(last);
+        if self.last.is_none_or(is_later) {
+            self.last = Some(generation);
             self.cell
                 .write([u64::from(generation.get()), first_frame.get()]);
         }
@@ -100,7 +105,7 @@ impl RunningWriter {
     /// Returns the generation noted last, or zero before the first.
     #[must_use]
     pub fn generation(&self) -> Generation {
-        self.last
+        self.last.unwrap_or(Generation::new(0))
     }
 }
 

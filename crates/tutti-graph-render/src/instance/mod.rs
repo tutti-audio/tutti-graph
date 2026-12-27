@@ -106,9 +106,9 @@ impl<F: Float> core::fmt::Debug for Instance<F> {
 impl<F: Float> Instance<F> {
     /// Makes `plan` ready to play on the renderer whose control end is `control`.
     ///
-    /// `generation` is a ticket you choose;
-    /// [`Metrics::running`](crate::Metrics::running) shows it once the
-    /// renderer plays this instance. `nodes` holds the state of each node of the plan, each
+    /// `generation` is a ticket you choose. Each one must be later than the last, as
+    /// [`Generation::next`] makes it, or [`Metrics::running`](crate::Metrics::running) does not
+    /// show it once the renderer plays this instance. `nodes` holds the state of each node of the plan, each
     /// prepared for [`Control::config`]. Signals and delays take their space from `memory`.
     ///
     /// # Delays across a change

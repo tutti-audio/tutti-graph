@@ -1313,6 +1313,31 @@ fn a_slow_drop_on_one_thread_leaves_the_others_their_notifications() {
     join(threads);
 }
 
+/// The one look that finds the removed work also finds the other one to be asked.
+#[test]
+fn a_slow_drop_does_not_hold_up_a_work_found_in_the_same_look() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (removed, other) = (Probe::pending(), Arc::new(Probe::default()));
+    let (open, gate) = mpsc::channel::<()>();
+    *removed.on_drop.lock().unwrap() = Some(Box::new(move || {
+        let _ = gate.recv_timeout(2 * HANG);
+    }));
+    graph.add(NodeKey::new(1), worker(&removed)).unwrap();
+    let _ = queue.add(Box::new(Work(Arc::clone(&other))));
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    other.want();
+    let (threads, _errors) = serve(&queue, 2);
+    wait_until("a step while the drop goes on", || other.step_count() == 1);
+    open.send(()).unwrap();
+    drop(graph);
+    join(threads);
+}
+
 #[test]
 fn a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread() {
     let (mut graph, mut renderer, queue) = graph();

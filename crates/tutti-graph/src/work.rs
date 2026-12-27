@@ -506,13 +506,14 @@ impl Queue {
         }
     }
 
-    /// Drops what was taken out to be dropped, asks each other work how urgent it is, and puts it
+    /// Asks each work how urgent it is and puts it back, and then drops what was taken out to be
+    /// dropped. In this order, as a drop can be slow and no other thread has a work before it is
     /// back.
     fn ask(&self, Asks { asks, now, over }: Asks, report: &mut Report<'_>) {
-        for entry in over {
-            discard(entry);
-        }
         if asks.is_empty() {
+            for entry in over {
+                discard(entry);
+            }
             return;
         }
         let rendered = self.rendered();
@@ -562,7 +563,7 @@ impl Queue {
         for work in left {
             discard(work);
         }
-        for entry in gone {
+        for entry in over.into_iter().chain(gone) {
             discard(entry);
         }
         // A node may have become ready by what made its work worth asking.
