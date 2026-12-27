@@ -7,7 +7,7 @@ mod order;
 mod storage;
 mod wiring;
 
-use crate::plan::{Draft, Traits, ValueLayout, VerifiedFacts};
+use crate::plan::{CrossPlanDeclaration, Draft, ValueLayout, VerifiedFacts};
 use crate::program::{Input, PortValues, ValueId, ValueSizes};
 use crate::signal::{AudioLineSource, AudioSignal, EventSignal, SignalKind};
 use crate::taskgraph::OperationId;
@@ -41,7 +41,7 @@ pub(crate) fn check(
         arrivals: derived.arrivals(),
         event_rates: group_by_node(derived.source_rates()),
         final_calls: final_calls(topology),
-        traits: traits(topology),
+        cross_plan_declarations: cross_plan_declarations(topology),
         audio_lines: derived.audio.lines,
         event_lines: derived.events.lines,
     })
@@ -57,18 +57,18 @@ fn final_calls(topology: &Topology) -> BTreeMap<NodeKey, FixedRate> {
 }
 
 /// What each node of `topology` declared about its life across plans.
-fn traits(topology: &Topology) -> BTreeMap<NodeKey, Traits> {
+fn cross_plan_declarations(topology: &Topology) -> BTreeMap<NodeKey, CrossPlanDeclaration> {
     topology
         .topological_order()
         .iter()
         .filter_map(|&node| {
             let declaration = topology.declaration(node)?;
-            let traits = Traits {
+            let declared = CrossPlanDeclaration {
                 continuity: declaration.continuity(),
-                adoption_call: declaration.has_adoption_call(),
+                has_adoption_call: declaration.has_adoption_call(),
             };
-            let none = traits.continuity.is_none() && !traits.adoption_call;
-            (!none).then_some((node, traits))
+            let declares_nothing = declared.continuity.is_none() && !declared.has_adoption_call;
+            (!declares_nothing).then_some((node, declared))
         })
         .collect()
 }
