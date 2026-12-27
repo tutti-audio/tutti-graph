@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut heard = Vec::new();
     renderer.render(Samples::new(64), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
     assert_eq!(heard, [1.0; 64]);
-    assert_eq!(control.metrics().running_generation(), ticket);
+    assert_eq!(control.metrics().running().generation, ticket);
 
     // Dropping the renderer gives every instance back, to free on this side.
     drop(renderer);

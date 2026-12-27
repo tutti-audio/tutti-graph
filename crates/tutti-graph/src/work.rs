@@ -428,7 +428,7 @@ impl Queue {
     /// Takes out the works that are to be asked, and those that are to be dropped.
     fn take_asks(&self, works: &mut Works) -> Asks {
         let now = Instant::now();
-        let running = self.frames.running_generation();
+        let running = self.frames.running().generation;
         let marked = std::mem::take(&mut *self.marked.ids.lock());
         for id in marked {
             if let Some(entry) = works.by_id.get_mut(&id) {
@@ -459,7 +459,7 @@ impl Queue {
     /// Takes the due step that runs out first, of equals the one served longest ago.
     fn choose(&self, works: &mut Works) -> Choice {
         let now = Instant::now();
-        let running = self.frames.running_generation();
+        let running = self.frames.running().generation;
         let far = now + FOREVER;
         let mut due = 0_usize;
         let mut first: Option<(Instant, u64, u64)> = None;
@@ -531,7 +531,7 @@ impl Queue {
         {
             let mut works = self.works.lock();
             let until = works.ticker_until;
-            let running = self.frames.running_generation();
+            let running = self.frames.running().generation;
             for (ask, due) in answers {
                 let id = ask.id;
                 let Some(entry) = works.by_id.get_mut(&id) else {
@@ -600,7 +600,7 @@ impl Queue {
             works.steps += 1;
             let steps = works.steps;
             let until = works.ticker_until;
-            let running = self.frames.running_generation();
+            let running = self.frames.running().generation;
             let is_over = panicked.is_some()
                 || works
                     .by_id

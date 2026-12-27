@@ -31,6 +31,8 @@ struct Probe {
     /// How long until this one runs out, in milliseconds, of a pending step.
     runs_out: AtomicUsize,
     delay: AtomicUsize,
+    /// The node is ready after more steps than this.
+    steps_wanted: AtomicUsize,
     fails: AtomicBool,
     panics: AtomicBool,
     panics_in_due: AtomicBool,
@@ -174,8 +176,8 @@ impl Processor<f32> for WorkerProcessor {
 struct Stepped(Arc<Probe>);
 
 impl Readiness for Stepped {
-    fn is_ready(&self, locates: u64) -> bool {
-        self.0.step_count() as u64 > locates
+    fn is_ready(&self) -> bool {
+        self.0.step_count() > self.0.steps_wanted.load(Ordering::SeqCst)
     }
 }
 
@@ -499,11 +501,14 @@ fn a_node_that_notifies_in_every_block_is_stepped() {
     // Through a box, which passes the work and the readiness on.
     let boxed: Box<dyn Node<f32>> = Box::new(node);
     graph.add(NodeKey::new(1), boxed).unwrap();
-    assert!(!graph.is_ready(0));
+    assert!(!graph.is_ready());
     graph.commit().unwrap();
     drain(&queue);
-    assert!(graph.is_ready(0));
-    assert!(!graph.is_ready(1));
+    assert!(graph.is_ready());
+    // It answers anew at each question.
+    probe.steps_wanted.store(1, Ordering::SeqCst);
+    assert!(!graph.is_ready());
+    probe.steps_wanted.store(0, Ordering::SeqCst);
 
     let notifying = Probe::pending();
     let node = Worker {
@@ -899,14 +904,15 @@ fn a_node_whose_work_is_gone_is_ready() {
         probe.panics.store(true, Ordering::SeqCst);
         graph.add(NodeKey::new(1), worker(&probe)).unwrap();
         // `Worker` is ready after more steps than this.
-        assert!(!graph.is_ready(5), "{gone}");
+        probe.steps_wanted.store(5, Ordering::SeqCst);
+        assert!(!graph.is_ready(), "{gone}");
         if gone == "a closed queue" {
             queue.close();
         }
         graph.commit().unwrap();
         drain(&queue);
         assert_eq!(probe.drop_count(), 1, "{gone}");
-        assert!(graph.is_ready(5), "{gone}");
+        assert!(graph.is_ready(), "{gone}");
     }
 }
 
@@ -919,12 +925,12 @@ fn a_graph_is_ready_when_every_node_is() {
     graph.commit().unwrap();
     drain(&queue);
     assert_eq!((stepped.step_count(), waiting.step_count()), (1, 0));
-    assert!(!graph.is_ready(0));
+    assert!(!graph.is_ready());
     waiting.pending.store(true, Ordering::SeqCst);
     waiting.notify();
     thread::sleep(Duration::from_millis(15));
     drain(&queue);
-    assert!(graph.is_ready(0));
+    assert!(graph.is_ready());
 }
 
 #[test]
@@ -1076,7 +1082,7 @@ fn a_change_is_told_to_every_listener() {
 struct Grudging;
 
 impl Readiness for Grudging {
-    fn is_ready(&self, _: u64) -> bool {
+    fn is_ready(&self) -> bool {
         true
     }
 }

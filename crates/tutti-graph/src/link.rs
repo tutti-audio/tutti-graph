@@ -73,7 +73,7 @@ impl<F: Float> Link<F> {
     /// Fixes the adoption frame of each draining wire whose replacing plan is adopted.
     pub(crate) fn record_adoption(&mut self) {
         let metrics = self.control.metrics();
-        let adopted = metrics.running_generation();
+        let adopted = metrics.running().generation;
         // Read after the generation: the frames are those of the adoption block or later.
         let frames = metrics.frames_rendered();
         self.wires.record_adoption(adopted, frames);

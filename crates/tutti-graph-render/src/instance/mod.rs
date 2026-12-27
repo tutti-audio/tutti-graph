@@ -107,7 +107,7 @@ impl<F: Float> Instance<F> {
     /// Makes `plan` ready to play on the renderer whose control end is `control`.
     ///
     /// `generation` is a ticket you choose;
-    /// [`Metrics::running_generation`](crate::Metrics::running_generation) shows it once the
+    /// [`Metrics::running`](crate::Metrics::running) shows it once the
     /// renderer plays this instance. `nodes` holds the state of each node of the plan, each
     /// prepared for [`Control::config`]. Signals and delays take their space from `memory`.
     ///

@@ -446,8 +446,8 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod context;
+mod continuity;
 mod declaration;
-mod identity;
 mod io;
 mod key;
 mod node;
@@ -462,11 +462,11 @@ mod work;
 pub mod testing;
 
 pub use context::PrepareContext;
+pub use continuity::Continuity;
 pub use declaration::{
     Declaration, DeclarationError, MAX_PORTS_PER_KIND, PortKind, PortLabel, Ports, TooManyPorts,
     WrongPortCount,
 };
-pub use identity::Continuity;
 pub use io::{
     Alignment, Arrival, AudioInputs, AudioOutputs, Io, IoError, OutputFrame, PortViews,
     RestSlotsError,
@@ -479,7 +479,7 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
-pub use running::Running;
+pub use running::{Running, RunningReader, RunningWriter, running_gauge};
 pub use work::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
 
 // The crates whose types and traits appear in the signatures above.

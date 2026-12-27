@@ -5,7 +5,9 @@ use crate::log::LogDrain;
 use crate::run::{BlockContext, Participant};
 use std::sync::Arc;
 use tutti_buffers::{Float, Planes};
-use tutti_graph_node::{RenderConfig, RenderMode, Running};
+use tutti_graph_node::{
+    RenderConfig, RenderMode, Running, RunningReader, RunningWriter, running_gauge,
+};
 use tutti_graph_pool::{PerThread, ThreadPool};
 use tutti_graph_spec::NodeKey;
 use tutti_rt_log::{LevelFilter, MaxLevel};
@@ -13,7 +15,6 @@ use tutti_rt_metrics::{
     Gauge, GaugeWriter, SharedCounter, SharedCounterWriter, gauge, shared_counter,
 };
 use tutti_rt_scope::RealtimeScope;
-use tutti_rt_seqlock::{Attempt, Generation, SeqLockReader, SeqLockWriter};
 use tutti_rt_slot::{Returned, SlotReceiver, SlotSender, slot};
 use tutti_units::{Frame, Samples};
 
@@ -34,7 +35,7 @@ use tutti_units::{Frame, Samples};
 pub struct Renderer<F: Float> {
     receiver: SlotReceiver<Box<Instance<F>>>,
     /// The generation that runs and the first frame rendered with it.
-    adopted_writer: SeqLockWriter<[u64; 2]>,
+    running_writer: RunningWriter,
     config: RenderConfig,
     clock: Clock,
     threads: Threads,
@@ -113,7 +114,7 @@ impl<F: Float> core::fmt::Debug for Control<F> {
 #[derive(Clone, Debug)]
 pub struct Metrics {
     frames: Gauge<u64>,
-    adopted: SeqLockReader<[u64; 2]>,
+    running: RunningReader,
     skipped: SharedCounter<u64>,
     lost_line_events: SharedCounter<u64>,
 }
@@ -125,12 +126,6 @@ impl Metrics {
         self.frames.get()
     }
 
-    /// Returns the ticket of the instance that the renderer is playing.
-    #[must_use]
-    pub fn running_generation(&self) -> Generation {
-        self.running().generation
-    }
-
     /// Returns the ticket of the instance that the renderer is playing, and the first frame it
     /// played. Before the first one, both are zero.
     ///
@@ -139,18 +134,7 @@ impl Metrics {
     /// See the [crate's quick start](crate#quick-start) for an example.
     #[must_use]
     pub fn running(&self) -> Running {
-        // A pair is written once a plan, so a read that a write spoiled is soon made again.
-        let [generation, since] = loop {
-            match self.adopted.read_once() {
-                Attempt::Unwritten => break [0, 0],
-                Attempt::Stable(_, pair) => break pair,
-                Attempt::Torn => std::hint::spin_loop(),
-            }
-        };
-        Running {
-            generation: Generation::new(u32::try_from(generation).unwrap_or_default()),
-            since: Frame::new(since),
-        }
+        self.running.get()
     }
 
     /// Returns how many calls of idle nodes were skipped.
@@ -202,8 +186,7 @@ impl<F: Float> Renderer<F> {
             }
         });
         let (published, frames) = gauge(0u64);
-        let adopted_writer = SeqLockWriter::new();
-        let adopted = adopted_writer.reader();
+        let (running_writer, running) = running_gauge();
         let (skipped_writer, skipped) = shared_counter();
         let (lost_line_events_writer, lost_line_events) = shared_counter();
         let counters = Counters {
@@ -212,13 +195,13 @@ impl<F: Float> Renderer<F> {
         };
         let metrics = Metrics {
             frames,
-            adopted,
+            running,
             skipped,
             lost_line_events,
         };
         let renderer = Self {
             receiver,
-            adopted_writer,
+            running_writer,
             config,
             clock: Clock {
                 frame: Frame::new(0),
@@ -309,7 +292,7 @@ impl<F: Float> Renderer<F> {
         let realtime = self.is_realtime();
         let Self {
             receiver,
-            adopted_writer,
+            running_writer,
             clock,
             threads,
             counters,
@@ -354,7 +337,7 @@ impl<F: Float> Renderer<F> {
         if generation.get() != *told {
             *told = generation.get();
             instance.operations.tell_adopted(generation);
-            adopted_writer.write([u64::from(generation.get()), clock.frame.get()]);
+            running_writer.set(generation, Frame::new(clock.frame.get()));
             for notifier in &*instance.taken {
                 notifier.notify();
             }

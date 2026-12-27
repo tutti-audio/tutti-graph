@@ -217,8 +217,11 @@ impl Rig {
         let late = graph.topology().declaration(NodeKey::new(8)).unwrap();
         let listener = graph.topology().declaration(LISTENER).unwrap();
         let wire = Wire::audio(
-            Port::new(NodeKey::new(8), late.audio_outputs().nth(0).unwrap()),
-            Port::new(LISTENER, listener.audio_inputs().nth(0).unwrap()),
+            Port::new(
+                NodeKey::new(8),
+                late.audio_outputs().indices::<1>().unwrap()[0],
+            ),
+            Port::new(LISTENER, listener.audio_inputs().indices::<1>().unwrap()[0]),
         );
         graph.connect(wire).unwrap();
         Self {
@@ -244,8 +247,8 @@ impl Rig {
         let source = self.graph.topology().declaration(from).unwrap();
         let sink = self.graph.topology().declaration(LISTENER).unwrap();
         let wire = Wire::event(
-            Port::new(from, source.event_outputs().nth(0).unwrap()),
-            Port::new(LISTENER, sink.event_inputs().nth(0).unwrap()),
+            Port::new(from, source.event_outputs().indices::<1>().unwrap()[0]),
+            Port::new(LISTENER, sink.event_inputs().indices::<1>().unwrap()[0]),
         );
         self.graph.connect(wire).unwrap();
     }
@@ -386,8 +389,8 @@ fn a_wire_removed_as_its_source_is_carried_on_is_released_once() {
     let source = rig.graph.topology().declaration(HELD).unwrap();
     let sink = rig.graph.topology().declaration(LISTENER).unwrap();
     let wire = Wire::event(
-        Port::new(HELD, source.event_outputs().nth(0).unwrap()),
-        Port::new(LISTENER, sink.event_inputs().nth(0).unwrap()),
+        Port::new(HELD, source.event_outputs().indices::<1>().unwrap()[0]),
+        Port::new(LISTENER, sink.event_inputs().indices::<1>().unwrap()[0]),
     );
     rig.graph.disconnect(wire).unwrap();
     rig.graph.commit().unwrap();

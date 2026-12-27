@@ -736,8 +736,9 @@ impl<F: Float> Graph<F> {
     /// Returns the commit the renderer is playing, and the first frame it played. Before the
     /// renderer took one, both are zero.
     ///
-    /// A commit is in force once `running().generation` has reached its ticket. Nothing that a
-    /// commit changes is heard before `since`.
+    /// A commit is running once `running().generation` has reached its ticket, which
+    /// [`is_running`](Self::is_running) asks in short. Nothing that a commit changes is heard
+    /// before `since`.
     ///
     /// ```
     /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
@@ -790,13 +791,13 @@ impl<F: Float> Graph<F> {
         self.work.add_listener(notifier);
     }
 
-    /// Returns whether every node has what it needs to start where the song is, after `locates`
-    /// moves of it.
+    /// Returns whether every node has what it needs to start.
     ///
-    /// Each node answers for itself with its [`Readiness`]; one without answers
-    /// yes, and so does one whose work is gone, since waiting would not help it. Ask it before you
-    /// start the song after a move, so that no node starts late.
-    /// [`add_change_notifier`](Self::add_change_notifier) says when to ask again.
+    /// Each node answers for itself with its [`Readiness`]; one without answers yes, and so does
+    /// one whose work is gone, since waiting would not help it. A node that follows a transport
+    /// answers for where that one is going, so ask after you move a song and before you start
+    /// it, so that no node starts late. [`add_change_notifier`](Self::add_change_notifier) says
+    /// when to ask again.
     ///
     /// A queue that is dropped or closed drops all work, so every node then reads ready, and one
     /// that needed its work is silent. Keep the [`WorkQueue`](crate::WorkQueue) and serve it.
@@ -805,17 +806,17 @@ impl<F: Float> Graph<F> {
     /// use tutti_graph::Graph;
     ///
     /// let graph = Graph::<f32>::builder().workers(0).build()?.graph;
-    /// assert!(graph.is_ready(0)); // No node has anything to wait for.
+    /// assert!(graph.is_ready()); // No node has anything to wait for.
     /// # Ok::<(), tutti_graph::GraphBuildError>(())
     /// ```
     #[must_use]
-    pub fn is_ready(&self, locates: u64) -> bool {
+    pub fn is_ready(&self) -> bool {
         self.extras.values().all(|extras| {
             extras.is_over.load(Ordering::Acquire)
                 || extras
                     .readiness
                     .as_ref()
-                    .is_none_or(|readiness| readiness.is_ready(locates))
+                    .is_none_or(|readiness| readiness.is_ready())
         })
     }
 
@@ -824,10 +825,7 @@ impl<F: Float> Graph<F> {
     /// See [`commit`](Self::commit) for an example.
     #[must_use]
     pub fn is_running(&self, generation: Generation) -> bool {
-        self.link
-            .metrics()
-            .running_generation()
-            .has_reached(generation)
+        self.running().generation.has_reached(generation)
     }
 
     /// Returns the latency of the last commit: how many frames late every output comes out.

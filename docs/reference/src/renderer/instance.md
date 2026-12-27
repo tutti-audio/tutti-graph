@@ -35,7 +35,7 @@ the audio path can fail. `Instance::new` is the renderer's constructor; the veri
 ([R52](failure.md#r52)), its `idle_breaches` count ([D70](../model/boundary-types.md#d70)) and its `refused_events`
 count ([R139](../requirements/event-rates.md#r139)).
 
-`Metrics` is the renderer's: `frames_rendered`, `running_generation`, the calls skipped while idle (`skipped_calls`) and
+`Metrics` is the renderer's: `frames_rendered`, `running`, the calls skipped while idle (`skipped_calls`) and
 the events a delay line lost (`lost_line_events`, [D70](../model/boundary-types.md#d70)); the log losses are the
 `LogDrain`'s ([R131](panics-logs.md#r131)). Each reading is written on the audio side and read on the control side with
 no wait.

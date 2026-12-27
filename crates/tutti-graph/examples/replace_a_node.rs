@@ -52,8 +52,7 @@ fn play(graph: &mut Graph<f32>, tone: Tone) -> Result<Generation, Box<dyn std::e
         .declaration(SPEAKER)
         .ok_or("no speaker")?
         .audio_inputs()
-        .nth(0)
-        .ok_or("no input")?;
+        .indices::<1>()?[0];
     graph.connect(Wire::audio(
         Port::new(NODE, out),
         Port::new(SPEAKER, speaker),

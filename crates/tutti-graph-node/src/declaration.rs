@@ -1,6 +1,6 @@
 //! A node's list of ports and its latency: the [`Declaration`] and what it is made of.
 
-use crate::identity::Continuity;
+use crate::continuity::Continuity;
 use crate::port::{
     AudioInPlace, AudioInput, AudioOutput, EventInPlace, EventInput, EventOutput, EventSink,
     EventSource, PortIndex, index,
@@ -169,25 +169,6 @@ impl<P: PortIndex, V> Ports<P, V> {
             .iter()
             .zip(0..u8::MAX)
             .map(|(value, position)| (index::<P>(position), value))
-    }
-
-    /// Returns the index of the port at `position`, counted from zero, or `None` if there are not
-    /// that many.
-    ///
-    /// ```
-    /// use tutti_buffers::ChannelMap;
-    /// use tutti_graph_node::Declaration;
-    ///
-    /// let mut declaration = Declaration::new();
-    /// declaration.audio_output(ChannelMap::STEREO);
-    /// let second = declaration.audio_output(ChannelMap::MONO);
-    /// assert_eq!(declaration.audio_outputs().nth(1), Some(second));
-    /// assert_eq!(declaration.audio_outputs().nth(2), None);
-    /// ```
-    #[must_use]
-    pub fn nth(&self, position: usize) -> Option<P> {
-        let position = u8::try_from(position).ok()?;
-        (usize::from(position) < self.values.len()).then(|| index::<P>(position))
     }
 
     /// Returns the indices of all the ports, when there are exactly `N` of them.

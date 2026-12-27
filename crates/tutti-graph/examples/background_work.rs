@@ -105,7 +105,7 @@ impl Node<f32> for Player {
 struct Filled(Arc<AtomicUsize>);
 
 impl Readiness for Filled {
-    fn is_ready(&self, _: u64) -> bool {
+    fn is_ready(&self) -> bool {
         self.0.load(Ordering::Acquire) > 0
     }
 }
@@ -182,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
     graph.connect(Wire::audio(Port::new(player, out), speaker))?;
     graph.commit()?;
-    while !graph.is_ready(0) {
+    while !graph.is_ready() {
         thread::sleep(Duration::from_millis(1));
     }
 

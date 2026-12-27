@@ -1,9 +1,12 @@
-//! [`Running`], which says what the renderer runs and since when.
+//! [`Running`], which says what runs and since when, and the pair that tells it from the audio
+//! thread.
 
-use tutti_rt_seqlock::Generation;
+use std::sync::{Arc, Weak};
+
+use tutti_rt_seqlock::{Attempt, Generation, SeqLockReader, SeqLockWriter};
 use tutti_units::Frame;
 
-/// What is in force on the audio thread: a ticket, and the first frame rendered with it.
+/// What runs on the audio thread: a ticket, and the first frame rendered with it.
 ///
 /// `tutti-graph`'s `Graph::running` returns one for the running commit. A node's handle can return
 /// one for its own settings, so that an app knows from which frame a change is heard.
@@ -27,4 +30,111 @@ pub struct Running {
     pub generation: Generation,
     /// The first frame rendered with it, counted as the renderer counts its frames.
     pub since: Frame,
+}
+
+/// Creates the two ends through which the audio thread tells what it runs: the renderer its
+/// commits, and a node its own settings.
+///
+/// It allocates, so call it away from the audio thread.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_node::running_gauge;
+/// use tutti_graph_node::tutti_rt_seqlock::Generation;
+/// use tutti_units::Frame;
+///
+/// let (mut writer, reader) = running_gauge();
+/// assert_eq!(reader.get().generation, Generation::new(0));
+///
+/// // Each block, on the audio thread: what it used, and the block's first frame.
+/// writer.set(Generation::new(3), Frame::new(128));
+/// writer.set(Generation::new(3), Frame::new(192));
+/// assert_eq!(reader.get().generation, Generation::new(3));
+/// assert_eq!(reader.get().since, Frame::new(128));
+///
+/// // An older one, as from a block that began before, changes nothing.
+/// writer.set(Generation::new(2), Frame::new(256));
+/// assert_eq!(reader.get().generation, Generation::new(3));
+///
+/// drop(writer);
+/// assert!(reader.is_closed());
+/// ```
+#[must_use]
+pub fn running_gauge() -> (RunningWriter, RunningReader) {
+    let cell = SeqLockWriter::new();
+    let alive = Arc::new(());
+    let reader = RunningReader {
+        cell: cell.reader(),
+        alive: Arc::downgrade(&alive),
+    };
+    let writer = RunningWriter {
+        cell,
+        last: Generation::new(0),
+        _alive: alive,
+    };
+    (writer, reader)
+}
+
+/// The end of a [`running_gauge`] that the audio thread writes.
+#[derive(Debug)]
+pub struct RunningWriter {
+    cell: SeqLockWriter<[u64; 2]>,
+    last: Generation,
+    _alive: Arc<()>,
+}
+
+impl RunningWriter {
+    /// Notes that what `generation` numbers runs from `first_frame` on, unless it, or a later
+    /// one, is noted already. So a node may call it in every block with what it used.
+    ///
+    /// It neither locks nor allocates. See [`running_gauge`] for an example.
+    pub fn set(&mut self, generation: Generation, first_frame: Frame) {
+        if generation != self.last && generation.has_reached(self.last) {
+            self.last = generation;
+            self.cell
+                .write([u64::from(generation.get()), first_frame.get()]);
+        }
+    }
+
+    /// Returns the generation noted last, or zero before the first.
+    #[must_use]
+    pub fn generation(&self) -> Generation {
+        self.last
+    }
+}
+
+/// The end of a [`running_gauge`] that says what runs. Every clone reads the same.
+#[derive(Clone, Debug)]
+pub struct RunningReader {
+    cell: SeqLockReader<[u64; 2]>,
+    alive: Weak<()>,
+}
+
+impl RunningReader {
+    /// Returns what was noted last, with the first frame it ran. Before the first
+    /// [`set`](RunningWriter::set), both are zero.
+    ///
+    /// See [`running_gauge`] for an example.
+    #[must_use]
+    pub fn get(&self) -> Running {
+        // A pair is written once a change, so a read that a write spoiled is soon made again.
+        let [generation, since] = loop {
+            match self.cell.read_once() {
+                Attempt::Unwritten => break [0, 0],
+                Attempt::Stable(_, pair) => break pair,
+                Attempt::Torn => core::hint::spin_loop(),
+            }
+        };
+        Running {
+            generation: Generation::new(u32::try_from(generation).unwrap_or_default()),
+            since: Frame::new(since),
+        }
+    }
+
+    /// Returns whether the writer is gone, so that nothing more will be noted.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.alive.strong_count() == 0
+    }
 }

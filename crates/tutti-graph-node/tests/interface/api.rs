@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const IO: &str = include_str!("../../src/io.rs");
 const NODE: &str = include_str!("../../src/node.rs");
 const SOURCES: [&str; 7] = [
-    include_str!("../../src/identity.rs"),
+    include_str!("../../src/continuity.rs"),
     include_str!("../../src/work.rs"),
     include_str!("../../src/declaration.rs"),
     IO,

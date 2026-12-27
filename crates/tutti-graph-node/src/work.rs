@@ -230,8 +230,7 @@ impl Error for WorkError {
     }
 }
 
-/// Whether a node can start where the song has moved to, such as a clip that has read what comes
-/// next.
+/// Whether a node can start, such as a clip that has read what comes where its song is.
 ///
 /// A node returns one from [`Node::readiness`](crate::Node::readiness), and `tutti-graph` asks all
 /// of them in `Graph::is_ready`. It is read on ordinary threads. A node whose work is gone, because
@@ -241,21 +240,23 @@ impl Error for WorkError {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use std::sync::atomic::{AtomicU64, Ordering};
+/// use std::sync::atomic::{AtomicBool, Ordering};
 /// use tutti_graph_node::Readiness;
 ///
-/// /// The number of moves of the song the node has read for, plus one.
-/// struct Read(Arc<AtomicU64>);
+/// /// Whether the node's work has read the start of its file.
+/// struct Read(Arc<AtomicBool>);
 ///
 /// impl Readiness for Read {
-///     fn is_ready(&self, locates: u64) -> bool {
-///         self.0.load(Ordering::Acquire) > locates
+///     fn is_ready(&self) -> bool {
+///         self.0.load(Ordering::Acquire)
 ///     }
 /// }
 /// ```
 pub trait Readiness: Send + Sync {
-    /// Returns whether the node has nothing more to wait for after `locates` moves of the song.
+    /// Returns whether the node has nothing more to wait for.
     ///
-    /// A node that has failed returns `true`: waiting would not help it.
-    fn is_ready(&self, locates: u64) -> bool;
+    /// A node that follows a transport answers for where that transport is, with the commands
+    /// that still wait to take effect, so that `false` comes as soon as it has been sent
+    /// elsewhere. A node that has failed returns `true`: waiting would not help it.
+    fn is_ready(&self) -> bool;
 }
