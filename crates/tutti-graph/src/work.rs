@@ -329,6 +329,20 @@ impl Drop for FinishedSignal {
     }
 }
 
+/// A work that a closed queue did not take. Its drop is code of the app, so the caller of
+/// [`WorkSender::add`] says when it is dropped.
+pub(crate) struct RefusedWork {
+    /// The lock is for `Sync` alone.
+    work: Mutex<Option<Box<dyn BackgroundWork>>>,
+}
+
+impl Drop for RefusedWork {
+    fn drop(&mut self) {
+        let work = self.work.lock().take();
+        drop_catching_panic(work);
+    }
+}
+
 /// The works a notification was made for, since the queue last looked.
 struct NotifiedWorks {
     work_ids: Mutex<Vec<u64>>,
@@ -935,7 +949,7 @@ impl Queue {
         (notifier, listener): (Notifier, Listener),
         is_finished: Arc<AtomicBool>,
         is_node_removed: Arc<AtomicBool>,
-    ) -> Option<u64> {
+    ) -> Result<u64, RefusedWork> {
         let finished_signal = FinishedSignal {
             is_finished,
             change_notifiers: key.map(|_| Arc::clone(&self.change_notifiers)),
@@ -943,8 +957,11 @@ impl Queue {
         let mut work_table = self.work_table.lock();
         if work_table.notifiers.is_none() {
             drop(work_table);
-            drop_catching_panic(work);
-            return None;
+            // At once: no step comes, so what the node says of itself is final.
+            drop(finished_signal);
+            return Err(RefusedWork {
+                work: Mutex::new(Some(work)),
+            });
         }
         work_table.next_id += 1;
         let id = work_table.next_id;
@@ -969,7 +986,7 @@ impl Queue {
         };
         work_table.entries.insert(id, entry);
         self.wake_threads(work_table);
-        Some(id)
+        Ok(id)
     }
 
     /// Makes a waiting thread look again.
@@ -1083,8 +1100,8 @@ impl WorkSender {
     }
 
     /// Adds the work of the node `key`, with the notifier its `prepare` asked for if it did, and
-    /// returns what [`remove_at_commit`](Self::remove_at_commit) takes, or `None` if the queue is
-    /// closed. `is_finished` is set once the work is gone.
+    /// returns what [`remove_at_commit`](Self::remove_at_commit) takes. `is_finished` is set once
+    /// the work is gone, or refused: a closed queue gives it back.
     pub(crate) fn add(
         &self,
         key: NodeKey,
@@ -1092,7 +1109,7 @@ impl WorkSender {
         notifier: Option<(Notifier, Listener)>,
         is_finished: Arc<AtomicBool>,
         is_node_removed: Arc<AtomicBool>,
-    ) -> Option<u64> {
+    ) -> Result<u64, RefusedWork> {
         let notifier = notifier.unwrap_or_else(|| self.queue.notifiers_handle.notifier());
         self.queue
             .add(Some(key), work, notifier, is_finished, is_node_removed)
@@ -1153,13 +1170,15 @@ impl WorkQueue {
         let (notifier, listener) = self.queue.notifiers_handle.notifier();
         let is_finished = Arc::new(AtomicBool::new(false));
         let notifier_and_listener = (notifier.clone(), listener);
-        let work_id = self.queue.add(
+        let added = self.queue.add(
             None,
             work,
             notifier_and_listener,
             Arc::clone(&is_finished),
             Arc::default(),
         );
+        // A refused work is dropped here.
+        let work_id = added.ok();
         WorkHandle {
             queue: Arc::downgrade(&self.queue),
             work_id,

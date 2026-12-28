@@ -1,12 +1,12 @@
 //! [`Graph`], the control side of a running graph.
 
 use crate::builder::GraphBuilder;
-use crate::lifetime::PendingWires;
-use crate::link::RendererLink;
+use crate::lifetime::WireHistory;
+use crate::link::{RendererLink, SentPlan, WiresAndLines};
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
-use crate::work::{NodeErrors, WorkSender, drop_catching_panic};
+use crate::work::{NodeErrors, RefusedWork, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ use tutti_graph_node::{
 };
 use tutti_graph_node::{BackgroundWork, Readiness, Running};
 use tutti_graph_plan::{CompileError, compile};
-use tutti_graph_render::{BuildError, Control, Instance, Metrics, NodeMetrics};
+use tutti_graph_render::{BuildError, Control, Instance, LineSnapshot, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 use tutti_rt_notify::{Listener, Notifier};
 use tutti_rt_panic::{Fuse, Fused};
@@ -121,6 +121,31 @@ pub struct Graph<F: Float> {
     unrendered_work_ids: BTreeSet<u64>,
     /// A record of each open [transaction](Self::transaction), the innermost last.
     open_transactions: Vec<TransactionRecord<F>>,
+    /// The commit that is built and not sent: that of a [`PreparedCommit`], or one the renderer
+    /// overtook, until it is discarded.
+    prepared: Option<BuiltCommit<F>>,
+    /// The works a send found the queue closed for, until they are dropped: their drop is code of
+    /// the app.
+    refused_works: Vec<RefusedWork>,
+}
+
+/// An instance built and not sent.
+struct BuiltCommit<F: Float> {
+    instance: Box<Instance<F>>,
+    wires: WireHistory,
+    sent_plan: SentPlan,
+    base: Base<F>,
+}
+
+/// What an instance was built on, and so how it is sent and how it is discarded.
+enum Base<F: Float> {
+    /// Nothing waits: it follows the one last sent.
+    Following { lines_before: LineSnapshot<F> },
+    /// It takes the place of the one last sent, which waits.
+    Replacing {
+        state_of_last_send: WiresAndLines<F>,
+        last_generation: Generation,
+    },
 }
 
 /// What a transaction does when it ends, also by a panic.
@@ -212,6 +237,8 @@ impl<F: Float> Graph<F> {
             removed_work_ids: Vec::new(),
             unrendered_work_ids: BTreeSet::new(),
             open_transactions: Vec::new(),
+            prepared: None,
+            refused_works: Vec::new(),
         }
     }
 
@@ -884,85 +911,125 @@ impl<F: Float> Graph<F> {
     /// The order in which nodes are computed follows how long each took last time. It changes how
     /// the work is shared among threads, never the sound.
     pub fn commit(&mut self) -> Result<Commit, CommitError> {
+        loop {
+            let sent = self.prepare_commit()?.send();
+            // At once, as what was displaced may hold much memory.
+            self.free_discarded();
+            match sent {
+                Ok(commit) => return Ok(commit),
+                Err(SendError::Disconnected) => return Err(CommitError::Disconnected),
+                // What it was built on is gone: build it again, to follow what the renderer took.
+                Err(SendError::Overtaken) => {}
+            }
+        }
+    }
+
+    /// Builds what [`commit`](Self::commit) would send, to be sent by
+    /// [`PreparedCommit::send`].
+    ///
+    /// Use the two to keep a lock of your own only while the graph is handed over, and not while it
+    /// is built. This call does the slow part: it frees what the renderer gave back and what the
+    /// last send displaced, which drops processors, and builds the graph. `send` runs no code of
+    /// the app, drops no processor and takes a time that does not grow with the graph.
+    ///
+    /// The [`PreparedCommit`] borrows the graph, so no edit comes between the two. If it is
+    /// dropped unsent, nothing is sent, the sound plays on as it was, and your edits wait for the
+    /// next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`commit`](Self::commit), but for [`CommitError::Disconnected`], which `send` returns.
+    ///
+    /// # Examples
+    ///
+    /// A lock that another thread takes to read where the song is, taken for the send alone:
+    ///
+    /// ```
+    /// use std::sync::Mutex;
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, SendError};
+    ///
+    /// let parts = Graph::<f32>::builder().workers(0).build()?;
+    /// let (mut graph, _renderer) = (parts.graph, parts.renderer);
+    /// let shared = Mutex::new(Vec::new());
+    /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+    ///
+    /// let commit = loop {
+    ///     // Without the lock.
+    ///     let prepared = graph.prepare_commit()?;
+    ///     let mut sent_so_far = shared.lock().unwrap();
+    ///     match prepared.send() {
+    ///         Ok(commit) => {
+    ///             sent_so_far.push(commit.generation);
+    ///             break commit;
+    ///         }
+    ///         // The renderer took the commit that this one was to replace: build it again.
+    ///         Err(SendError::Overtaken) => {}
+    ///         Err(error) => return Err(error.into()),
+    ///     }
+    /// };
+    /// assert_eq!(*shared.lock().unwrap(), [commit.generation]);
+    /// // Without the lock, when it suits you.
+    /// graph.reclaim();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn prepare_commit(&mut self) -> Result<PreparedCommit<'_, F>, CommitError> {
         if !self.open_transactions.is_empty() {
             return Err(CommitError::InTransaction);
         }
-        if !self.edited {
-            return Ok(Commit {
-                generation: self.renderer_link.sent_generation(),
-                replaced: None,
-            });
+        self.discard_prepared();
+        self.free_discarded();
+        let mut new_works = Vec::new();
+        if self.edited {
+            self.build_commit()?;
+            let uncommitted = self.work_and_readiness.iter();
+            let uncommitted = uncommitted.filter(|(_, work)| work.uncommitted_work.is_some());
+            new_works.extend(uncommitted.map(|(&key, _)| key));
+            self.renderer_link.reserve_for_send();
         }
+        Ok(PreparedCommit {
+            graph: self,
+            new_works,
+            is_discarded_on_drop: true,
+        })
+    }
+
+    /// Builds the instance of the edits into `prepared`.
+    fn build_commit(&mut self) -> Result<(), CommitError> {
         self.renderer_link.take_back(&mut self.store);
         self.renderer_link.record_adoption();
         // A plan the renderer has not taken is replaced: this one is built as if it had never
         // been sent.
         let last_generation = self.renderer_link.sent_generation();
-        if let Some(state_of_last_send) = self.renderer_link.rewind_last_send(&mut self.store) {
-            let (instance, pending) = match self.build_instance() {
-                Ok(built) => built,
-                Err(error) => {
-                    self.renderer_link
-                        .restore_last_send(state_of_last_send, &mut self.store);
-                    return Err(error);
-                }
-            };
-            let generation = instance.generation();
-            self.end_removed_works_at(generation);
-            let replaced = self.renderer_link.replace_pending(
-                instance,
-                pending,
+        let base = match self.renderer_link.rewind_last_send(&mut self.store) {
+            Some(state_of_last_send) => Base::Replacing {
                 state_of_last_send,
-                &mut self.store,
-            )?;
-            if let Some(replaced) = replaced {
-                for work_id in &self.removed_work_ids {
-                    if self.unrendered_work_ids.remove(work_id) {
-                        self.work_sender.cancel(*work_id);
-                    }
-                }
-                self.mark_edits_sent();
-                // Last, as it drops processors, which is code of the app.
-                self.store.free(*replaced);
-                return Ok(Commit {
-                    generation,
-                    replaced: Some(last_generation),
-                });
-            }
-        }
-        let lines = self.store.lines();
-        let (instance, pending) = self.build_instance()?;
-        let generation = instance.generation();
-        self.end_removed_works_at(generation);
-        let waiting = match self
-            .renderer_link
-            .send(instance, pending, lines, &mut self.store)
-        {
-            Ok(waiting) => waiting,
-            Err(error) => {
-                if matches!(error, CommitError::Disconnected) {
-                    self.work_sender.cancel_removed_works();
-                    self.removed_work_ids.clear();
-                }
-                return Err(error);
-            }
+                last_generation,
+            },
+            None => Base::Following {
+                lines_before: self.store.lines(),
+            },
         };
-        // The renderer has taken all that was sent before this one.
-        self.unrendered_work_ids.clear();
-        self.mark_edits_sent();
-        if let Some(waiting) = waiting {
-            self.store.free(*waiting);
-            debug_assert!(false, "a sent instance waited where none may");
+        match self.build_instance() {
+            Ok((instance, wires, sent_plan)) => {
+                self.end_removed_works_at(instance.generation());
+                self.prepared = Some(BuiltCommit {
+                    instance,
+                    wires,
+                    sent_plan,
+                    base,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.restore_base(base);
+                Err(error)
+            }
         }
-        Ok(Commit {
-            generation,
-            replaced: None,
-        })
     }
 
-    /// The instance of the graph as it is, and its event wires.
-    fn build_instance(&mut self) -> Result<(Instance<F>, PendingWires), CommitError> {
-        let (generation, pending) = self
+    /// The instance of the graph as it is, its event wires and the figures of its plan.
+    fn build_instance(&mut self) -> Result<(Box<Instance<F>>, WireHistory, SentPlan), CommitError> {
+        let (generation, mut pending) = self
             .renderer_link
             .prepare(&self.topology, |key| self.nodes.add_number_of(key));
         let plan = compile(&self.topology, pending.lifetimes(), &self.nodes.weights())?;
@@ -973,7 +1040,120 @@ impl<F: Float> Graph<F> {
             generation,
         )?;
         instance.set_commit_notifiers(self.work_sender.commit_notifiers());
-        Ok((instance, pending))
+        match self
+            .renderer_link
+            .finish_instance(&mut instance, &mut pending)
+        {
+            // Its history alone: the rest is freed here, not in the send.
+            Ok(sent_plan) => Ok((Box::new(instance), pending.into_history(), sent_plan)),
+            Err(error) => {
+                self.store.free(instance);
+                Err(CommitError::Build(error))
+            }
+        }
+    }
+
+    /// Takes the lines and wires back to what they were before an instance was built on `base`.
+    fn restore_base(&mut self, base: Base<F>) {
+        match base {
+            Base::Following { lines_before } => self.store.restore_lines(lines_before),
+            Base::Replacing {
+                state_of_last_send, ..
+            } => self
+                .renderer_link
+                .restore_last_send(state_of_last_send, &mut self.store),
+        }
+    }
+
+    /// Frees the instance that was built and not sent, and leaves the graph as it was before.
+    fn discard_prepared(&mut self) {
+        if let Some(built) = self.prepared.take() {
+            self.restore_base(built.base);
+            // Every node of it is in the graph or in an instance that was sent, so this drops
+            // none.
+            self.store.free(*built.instance);
+        }
+    }
+
+    /// Frees what sends put aside.
+    fn free_discarded(&mut self) {
+        self.renderer_link.free_discarded(&mut self.store);
+        self.refused_works.clear();
+    }
+
+    /// Hands over the instance in `prepared`, with the works of the nodes `new_works`. It drops
+    /// nothing that is code of the app.
+    fn send_prepared(&mut self, new_works: &[NodeKey]) -> Result<Commit, SendError> {
+        let Some(built) = self.prepared.take() else {
+            return Ok(Commit {
+                generation: self.renderer_link.sent_generation(),
+                replaced: None,
+            });
+        };
+        let BuiltCommit {
+            instance,
+            wires,
+            sent_plan,
+            base,
+        } = built;
+        let generation = instance.generation();
+        let replaced = match base {
+            Base::Replacing {
+                state_of_last_send,
+                last_generation,
+            } => {
+                if let Err((instance, wires)) = self
+                    .renderer_link
+                    .replace_pending(instance, wires, sent_plan)
+                {
+                    // Kept, to be discarded by a call that may take its time.
+                    self.prepared = Some(BuiltCommit {
+                        instance,
+                        wires,
+                        sent_plan,
+                        base: Base::Replacing {
+                            state_of_last_send,
+                            last_generation,
+                        },
+                    });
+                    if !self.renderer_link.is_renderer_dropped() {
+                        return Err(SendError::Overtaken);
+                    }
+                    self.cancel_removed_works();
+                    return Err(SendError::Disconnected);
+                }
+                self.renderer_link.discard_state(state_of_last_send);
+                for work_id in &self.removed_work_ids {
+                    if self.unrendered_work_ids.remove(work_id) {
+                        self.work_sender.cancel(*work_id);
+                    }
+                }
+                Some(last_generation)
+            }
+            Base::Following { lines_before } => {
+                let sent = self
+                    .renderer_link
+                    .send(instance, wires, sent_plan, lines_before);
+                if sent.is_err() {
+                    self.cancel_removed_works();
+                    return Err(SendError::Disconnected);
+                }
+                // The renderer has taken all that was sent before this one.
+                self.unrendered_work_ids.clear();
+                None
+            }
+        };
+        self.mark_edits_sent(new_works);
+        Ok(Commit {
+            generation,
+            replaced,
+        })
+    }
+
+    /// Has the works of the removed nodes end now, as no renderer is left to take a commit.
+    fn cancel_removed_works(&mut self) {
+        self.work_sender.cancel_removed_works();
+        self.removed_work_ids.clear();
     }
 
     /// Has the works of the removed nodes end once the plan `generation` is taken. Said before
@@ -984,24 +1164,33 @@ impl<F: Float> Graph<F> {
         }
     }
 
-    /// Takes the edits as sent, and hands the queue the work of the new nodes.
-    fn mark_edits_sent(&mut self) {
+    /// Takes the edits as sent, and hands the queue the work of the new nodes, those of
+    /// `new_works`.
+    fn mark_edits_sent(&mut self, new_works: &[NodeKey]) {
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
         // back before that starts no work.
-        for (&key, work_and_readiness) in &mut self.work_and_readiness {
+        for &key in new_works {
+            let Some(work_and_readiness) = self.work_and_readiness.get_mut(&key) else {
+                continue;
+            };
             if let Some(work) = work_and_readiness.uncommitted_work.take() {
                 let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
                 let is_finished = Arc::clone(&work_and_readiness.is_work_finished);
-                work_and_readiness.queued_work_id = self.work_sender.add(
+                let added = self.work_sender.add(
                     key,
                     work,
                     work_and_readiness.notifier.take(),
                     is_finished,
                     Arc::clone(&work_and_readiness.is_node_removed),
                 );
-                self.unrendered_work_ids
-                    .extend(work_and_readiness.queued_work_id);
+                match added {
+                    Ok(work_id) => {
+                        work_and_readiness.queued_work_id = Some(work_id);
+                        self.unrendered_work_ids.insert(work_id);
+                    }
+                    Err(refused) => self.refused_works.push(refused),
+                }
             }
         }
         self.removed_work_ids.clear();
@@ -1283,6 +1472,8 @@ impl<F: Float> Graph<F> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn reclaim(&mut self) {
+        self.discard_prepared();
+        self.free_discarded();
         // In this order. The instances the renderer replaced are freed first; the last one to run
         // a removed node drops its processor, and with it the processor's readers. Then each cell
         // a node named is reclaimed, so a value only such a reader kept goes in this call, and a
@@ -1497,6 +1688,92 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
             Self::Edit(error, _) => f.debug_tuple("Edit").field(error).finish_non_exhaustive(),
         }
     }
+}
+
+/// A commit that is built and not sent, from [`Graph::prepare_commit`].
+///
+/// It borrows the graph. Dropped unsent, it sends nothing, and the edits wait for the next commit.
+#[must_use = "nothing is sent until `send`"]
+pub struct PreparedCommit<'a, F: Float> {
+    graph: &'a mut Graph<F>,
+    /// The nodes whose work the send hands to the queue.
+    new_works: Vec<NodeKey>,
+    is_discarded_on_drop: bool,
+}
+
+impl<F: Float> PreparedCommit<'_, F> {
+    /// Returns what [`Graph::output_latency`] returns once this is sent.
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
+    ///
+    /// let mut graph = Graph::<f32>::builder().workers(0).build()?.graph;
+    /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+    /// let prepared = graph.prepare_commit()?;
+    /// assert_eq!(prepared.output_latency().get(), Samples::ZERO);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn output_latency(&self) -> Alignment {
+        self.graph.prepared.as_ref().map_or_else(
+            || self.graph.renderer_link.sent_alignment(),
+            |built| built.sent_plan.alignment(),
+        )
+    }
+
+    /// Hands the commit to the renderer, and returns a ticket for it, as
+    /// [`Graph::commit`] does.
+    ///
+    /// It runs no code of the app, drops no processor, never waits for the renderer to render, and
+    /// takes a time that does not grow with the graph, only with the number of nodes added or
+    /// removed that have [background work](BackgroundWork). What it displaces, such as a replaced
+    /// commit and the processors only that one had, is kept until [`Graph::reclaim`] or the next
+    /// [`Graph::prepare_commit`] frees it. So is the work of a new node if the
+    /// [`WorkQueue`](crate::WorkQueue) is closed. It allocates a little, so do not call it on the audio
+    /// thread.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is sent, and the edits wait.
+    ///
+    /// - [`SendError::Overtaken`] if the commit was built to replace one the renderer had not
+    ///   taken, and the renderer has taken it since. Prepare again. The next one follows what was
+    ///   taken, so it is not overtaken.
+    /// - [`SendError::Disconnected`] if the renderer is dropped.
+    ///
+    /// See [`Graph::prepare_commit`] for an example.
+    pub fn send(mut self) -> Result<Commit, SendError> {
+        // What is not sent is left for a call that may take its time.
+        self.is_discarded_on_drop = false;
+        let new_works = std::mem::take(&mut self.new_works);
+        self.graph.send_prepared(&new_works)
+    }
+}
+
+impl<F: Float> Drop for PreparedCommit<'_, F> {
+    fn drop(&mut self) {
+        if self.is_discarded_on_drop {
+            self.graph.discard_prepared();
+        }
+    }
+}
+
+impl<F: Float> core::fmt::Debug for PreparedCommit<'_, F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PreparedCommit").finish_non_exhaustive()
+    }
+}
+
+/// The error of [`PreparedCommit::send`]: nothing was sent, and your edits wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SendError {
+    /// The renderer took the commit that this one was built to replace. Prepare again.
+    #[error("the renderer took the commit that this one was to replace")]
+    Overtaken,
+    /// The renderer is dropped, so nothing can play the graph.
+    #[error("the renderer is dropped")]
+    Disconnected,
 }
 
 /// What one [`Graph::commit`] sent.

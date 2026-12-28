@@ -10,6 +10,16 @@ thread_local! {
     /// The allocations left before the call, or `usize::MAX` if none is set.
     static ALLOCATIONS_BEFORE_CALL: Cell<usize> = const { Cell::new(usize::MAX) };
     static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// The allocations and frees of this thread so far.
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static FREES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many allocations and frees `run` made on this thread.
+pub(crate) fn count_allocations<R>(run: impl FnOnce() -> R) -> (R, usize, usize) {
+    let (allocations, frees) = (ALLOCATIONS.get(), FREES.get());
+    let result = run();
+    (result, ALLOCATIONS.get() - allocations, FREES.get() - frees)
 }
 
 pub(crate) struct HookedAllocator;
@@ -19,6 +29,7 @@ pub(crate) struct HookedAllocator;
 // It does not unwind out of `alloc`: a panic in it aborts.
 unsafe impl GlobalAlloc for HookedAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         match ALLOCATIONS_BEFORE_CALL.get() {
             usize::MAX => {}
             0 => {
@@ -36,6 +47,7 @@ unsafe impl GlobalAlloc for HookedAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        FREES.set(FREES.get() + 1);
         // SAFETY: the caller's obligations for `dealloc` are `AllocGate`'s.
         unsafe { AllocGate.dealloc(ptr, layout) }
     }

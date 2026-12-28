@@ -249,6 +249,65 @@ fn commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits() {
     assert!(replaced > 1000, "{replaced}");
 }
 
+/// One graph builds commits and drops them unsent between its commits, also while one waits; the
+/// other never does. The renderer takes the same plans from both, and what was built and dropped
+/// leaves no trace.
+#[test]
+fn a_built_commit_that_is_dropped_unsent_leaves_the_graph_as_it_was() {
+    let (mut dropped, mut replacements) = (0, 0);
+    for seed in 1..=300u64 {
+        let (mut often, mut once) = (Playing::new(), Playing::new());
+        let (mut often_rng, mut once_rng) = (Rng(seed), Rng(seed));
+        let mut script = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for step in 0..60 {
+            let edits = script.below(5);
+            let mut is_waiting = false;
+            for _ in 0..edits {
+                often.edit(&mut often_rng);
+                once.edit(&mut once_rng);
+                match script.below(3) {
+                    0 => {
+                        drop(often.graph.prepare_commit().unwrap());
+                        dropped += 1;
+                        replacements += u32::from(is_waiting);
+                    }
+                    1 => {
+                        often.graph.commit().unwrap();
+                        is_waiting = true;
+                    }
+                    _ => {}
+                }
+            }
+            often.graph.commit().unwrap();
+            once.graph.commit().unwrap();
+            for block in 0..1 + script.below(3) {
+                assert_eq!(
+                    often.render(),
+                    once.render(),
+                    "seed {seed} step {step} block {block}"
+                );
+            }
+            assert_eq!(often.recorded(), once.recorded(), "seed {seed} step {step}");
+        }
+        for _ in 0..40 {
+            assert_eq!(often.render(), once.render(), "seed {seed} at the end");
+        }
+        for _ in 0..8 {
+            often.graph.reclaim();
+            once.graph.reclaim();
+        }
+        assert_eq!(
+            often.graph.memory().allocated(),
+            once.graph.memory().allocated(),
+            "seed {seed}"
+        );
+    }
+    assert!(
+        dropped > 1000 && replacements > 100,
+        "{dropped} {replacements}"
+    );
+}
+
 /// A source of its number, in every frame.
 struct Numbered(u64, Arc<Heard>);
 struct NumberedProcessor(u64, Arc<Heard>);

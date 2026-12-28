@@ -292,6 +292,51 @@ fn the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it() {
     assert_eq!(probe.drop_count(), 1);
 }
 
+/// A commit built and dropped unsent starts and ends no work; the next commit does both.
+#[test]
+fn the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (removed, added) = (Probe::pending(), Probe::pending());
+    graph.add(NodeKey::new(1), worker(&removed)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.add(NodeKey::new(2), worker(&added)).unwrap();
+    drop(graph.prepare_commit().unwrap());
+    render(&mut renderer);
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!((removed.drop_count(), added.ask_count()), (0, 0));
+
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+    assert_eq!((removed.drop_count(), added.step_count()), (1, 1));
+}
+
+/// The drop of a work is code of the app, so the send leaves it to a call without a lock.
+#[test]
+fn a_send_keeps_the_work_that_a_closed_queue_refuses() {
+    let (mut graph, _renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    let prepared = graph.prepare_commit().unwrap();
+    queue.close();
+    prepared.send().unwrap();
+    assert_eq!(probe.drop_count(), 0);
+    // No step will come, so the node does not keep the graph waiting.
+    assert!(graph.is_ready());
+    graph.reclaim();
+    assert_eq!(probe.drop_count(), 1);
+
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(2), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    assert_eq!(probe.drop_count(), 1, "a commit drops it at once");
+}
+
 /// The commit that removed the node is never run: the work goes once the one that replaced it is.
 #[test]
 fn the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs() {
