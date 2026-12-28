@@ -20,7 +20,7 @@ pub(crate) struct Nodes<F: Float> {
 
 /// A node of the graph: its state, which every instance that runs it shares, its metrics and the
 /// number of its add.
-struct NodeEntry<F: Float> {
+pub(crate) struct NodeEntry<F: Float> {
     handle: NodeHandle<F>,
     metrics: NodeMetrics,
     /// A node removed and added again under its key is another node, of another number, unless
@@ -64,9 +64,14 @@ impl<F: Float> Nodes<F> {
         );
     }
 
-    /// Lets go of the node `key`; a key of no node, as an output's, changes nothing.
-    pub(crate) fn remove(&mut self, key: NodeKey) {
-        self.entries.remove(&key);
+    /// Takes out the node `key`; `None` for a key of no node, as an output's.
+    pub(crate) fn remove(&mut self, key: NodeKey) -> Option<NodeEntry<F>> {
+        self.entries.remove(&key)
+    }
+
+    /// Puts back the node [`remove`](Self::remove) took out of `key`, with the add number it had.
+    pub(crate) fn restore(&mut self, key: NodeKey, entry: NodeEntry<F>) {
+        self.entries.insert(key, entry);
     }
 
     /// The number of the add of the node `key`.

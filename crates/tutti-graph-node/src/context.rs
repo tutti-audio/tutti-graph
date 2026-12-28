@@ -104,6 +104,10 @@ impl<'a> PrepareContext<'a> {
     /// where every `prepare` can write it again, such as a `Mutex<Option<Notifier>>` shared with
     /// the node. A [`OnceLock`](std::sync::OnceLock) would keep the first one, which goes dead.
     ///
+    /// A graph can also roll back the node that was prepared last. So a handle that several nodes
+    /// share keeps a list of notifiers, or refuses a second `prepare` while the first processor
+    /// lives.
+    ///
     /// Notifying does nothing if the node hands over no work, and for a context that was not made
     /// [with notifiers](Self::with_notifiers).
     ///

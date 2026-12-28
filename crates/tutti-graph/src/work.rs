@@ -910,6 +910,27 @@ impl WorkSender {
         self.queue.wake_threads(work_table);
     }
 
+    /// Takes back [`remove_at_commit`](Self::remove_at_commit) for a commit that was not sent.
+    pub(crate) fn cancel_removal(&self, id: u64) {
+        if let Some(entry) = self.queue.work_table.lock().entries.get_mut(&id) {
+            entry.removing_commit = None;
+        }
+    }
+
+    /// Has the work `id` asked again, as if it were notified.
+    pub(crate) fn ask_again(&self, id: u64) {
+        let notifier = {
+            let work_table = self.queue.work_table.lock();
+            work_table
+                .entries
+                .get(&id)
+                .map(|entry| entry.notifier.clone())
+        };
+        if let Some(notifier) = notifier {
+            notifier.notify();
+        }
+    }
+
     /// Has the work `id` dropped, by a thread that serves, once the renderer has taken the commit
     /// `commit`: its drop is code of the app, which must not run inside an edit of the graph. Call
     /// it before that commit is sent, so that its taking finds this.
