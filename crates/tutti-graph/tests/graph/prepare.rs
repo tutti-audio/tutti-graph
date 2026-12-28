@@ -146,6 +146,23 @@ fn a_send_to_a_dropped_renderer_keeps_what_it_gave_back() {
     assert_drops(&drops, 1);
 }
 
+/// The same with a commit that waits, which nobody has overtaken.
+#[test]
+fn a_replacing_send_says_that_the_renderer_is_dropped() {
+    let drops = Arc::new(Drops::default());
+    let (mut graph, renderer) = playing(&drops);
+    graph.commit().unwrap();
+    graph.remove(key(1)).unwrap();
+    let prepared = graph.prepare_commit().unwrap();
+    drop(renderer);
+    let lock = drops.lock.lock().unwrap();
+    assert_eq!(prepared.send(), Err(SendError::Disconnected));
+    assert_drops(&drops, 0);
+    drop(lock);
+    graph.reclaim();
+    assert_drops(&drops, 1);
+}
+
 /// What the renderer had when the commit was built to follow it stays what is heard until the send.
 #[test]
 fn a_built_commit_is_heard_once_it_is_sent() {

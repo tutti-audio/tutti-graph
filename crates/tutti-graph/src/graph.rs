@@ -6,7 +6,7 @@ use crate::link::{RendererLink, SentPlan, WiresAndLines};
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
-use crate::work::{NodeErrors, WorkSender, drop_catching_panic};
+use crate::work::{NodeErrors, RefusedWork, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +124,9 @@ pub struct Graph<F: Float> {
     /// The commit that is built and not sent: that of a [`PreparedCommit`], or one the renderer
     /// overtook, until it is discarded.
     prepared: Option<BuiltCommit<F>>,
+    /// The works a send found the queue closed for, until they are dropped: their drop is code of
+    /// the app.
+    refused_works: Vec<RefusedWork>,
 }
 
 /// An instance built and not sent.
@@ -235,6 +238,7 @@ impl<F: Float> Graph<F> {
             unrendered_work_ids: BTreeSet::new(),
             open_transactions: Vec::new(),
             prepared: None,
+            refused_works: Vec::new(),
         }
     }
 
@@ -1074,6 +1078,7 @@ impl<F: Float> Graph<F> {
     /// Frees what sends put aside.
     fn free_discarded(&mut self) {
         self.renderer_link.free_discarded(&mut self.store);
+        self.refused_works.clear();
     }
 
     /// Hands over the instance in `prepared`, with the works of the nodes `new_works`. It drops
@@ -1111,7 +1116,11 @@ impl<F: Float> Graph<F> {
                             last_generation,
                         },
                     });
-                    return Err(SendError::Overtaken);
+                    if !self.renderer_link.is_renderer_dropped() {
+                        return Err(SendError::Overtaken);
+                    }
+                    self.cancel_removed_works();
+                    return Err(SendError::Disconnected);
                 }
                 self.renderer_link.discard_state(state_of_last_send);
                 for work_id in &self.removed_work_ids {
@@ -1126,8 +1135,7 @@ impl<F: Float> Graph<F> {
                     .renderer_link
                     .send(instance, wires, sent_plan, lines_before);
                 if sent.is_err() {
-                    self.work_sender.cancel_removed_works();
-                    self.removed_work_ids.clear();
+                    self.cancel_removed_works();
                     return Err(SendError::Disconnected);
                 }
                 // The renderer has taken all that was sent before this one.
@@ -1140,6 +1148,12 @@ impl<F: Float> Graph<F> {
             generation,
             replaced,
         })
+    }
+
+    /// Has the works of the removed nodes end now, as no renderer is left to take a commit.
+    fn cancel_removed_works(&mut self) {
+        self.work_sender.cancel_removed_works();
+        self.removed_work_ids.clear();
     }
 
     /// Has the works of the removed nodes end once the plan `generation` is taken. Said before
@@ -1163,7 +1177,6 @@ impl<F: Float> Graph<F> {
             if let Some(work) = work_and_readiness.uncommitted_work.take() {
                 let work = work.into_inner().unwrap_or_else(PoisonError::into_inner);
                 let is_finished = Arc::clone(&work_and_readiness.is_work_finished);
-                // The queue is open while the graph lives, so it drops no work here.
                 let added = self.work_sender.add(
                     key,
                     work,
@@ -1171,8 +1184,13 @@ impl<F: Float> Graph<F> {
                     is_finished,
                     Arc::clone(&work_and_readiness.is_node_removed),
                 );
-                work_and_readiness.queued_work_id = added;
-                self.unrendered_work_ids.extend(added);
+                match added {
+                    Ok(work_id) => {
+                        work_and_readiness.queued_work_id = Some(work_id);
+                        self.unrendered_work_ids.insert(work_id);
+                    }
+                    Err(refused) => self.refused_works.push(refused),
+                }
             }
         }
         self.removed_work_ids.clear();
@@ -1710,7 +1728,8 @@ impl<F: Float> PreparedCommit<'_, F> {
     /// takes a time that does not grow with the graph, only with the number of nodes added or
     /// removed that have [background work](BackgroundWork). What it displaces, such as a replaced
     /// commit and the processors only that one had, is kept until [`Graph::reclaim`] or the next
-    /// [`Graph::prepare_commit`] frees it. It allocates a little, so do not call it on the audio
+    /// [`Graph::prepare_commit`] frees it. So is the work of a new node if the
+    /// [`WorkQueue`](crate::WorkQueue) is closed. It allocates a little, so do not call it on the audio
     /// thread.
     ///
     /// # Errors

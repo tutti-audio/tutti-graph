@@ -79,7 +79,7 @@ the hand-over alone.
 `send` runs no code of the app, drops no processor and never waits for the renderer to render. Its time does not grow
 with the graph, only with the number of nodes with background work that were added or removed. What it displaces (the
 replaced instance, the instances the renderer gave back, the wires and lines it no longer goes back to) is kept until the
-next `prepare_commit` or `reclaim` frees it. If it was built to replace an instance that the renderer has taken since, it
+next `prepare_commit` or `reclaim` frees it, as is the work of a new node that a closed `WorkQueue` refuses. If it was built to replace an instance that the renderer has taken since, it
 sends nothing and returns `SendError::Overtaken`; the next one follows the taken instance, so it is not overtaken. With
 the renderer gone it returns `SendError::Disconnected`.
 
@@ -91,7 +91,8 @@ next commit, as after an error of `commit`.
 `a_send_that_is_overtaken_keeps_what_the_renderer_gave_back`; `a_send_to_a_dropped_renderer_keeps_what_it_gave_back`;
 `a_send_allocates_as_little_for_a_large_graph_as_for_a_small_one`; `a_built_commit_is_heard_once_it_is_sent`;
 `a_built_commit_that_is_dropped_unsent_leaves_the_graph_as_it_was`;
-`the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit`.
+`the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit`;
+`a_send_keeps_the_work_that_a_closed_queue_refuses`; `a_replacing_send_says_that_the_renderer_is_dropped`.
 
 <a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks after
 `Metrics::frames_rendered` as read when `commit` returns. A last block of the graph before, for final calls or

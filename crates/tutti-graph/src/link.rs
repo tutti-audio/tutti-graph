@@ -117,6 +117,11 @@ impl<F: Float> RendererLink<F> {
         self.discarded_wires.reserve(1);
     }
 
+    /// Returns `true` once the renderer is dropped.
+    pub(crate) fn is_renderer_dropped(&self) -> bool {
+        self.control.is_renderer_dropped()
+    }
+
     /// Keeps what [`rewind_last_send`](Self::rewind_last_send) returned until it is freed, once a
     /// send has made it of no use.
     pub(crate) fn discard_state(&mut self, state: WiresAndLines<F>) {
