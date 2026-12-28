@@ -292,6 +292,30 @@ fn the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it() {
     assert_eq!(probe.drop_count(), 1);
 }
 
+/// A commit built and dropped unsent starts and ends no work; the next commit does both.
+#[test]
+fn the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (removed, added) = (Probe::pending(), Probe::pending());
+    graph.add(NodeKey::new(1), worker(&removed)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    graph.add(NodeKey::new(2), worker(&added)).unwrap();
+    drop(graph.prepare_commit().unwrap());
+    render(&mut renderer);
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!((removed.drop_count(), added.ask_count()), (0, 0));
+
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+    assert_eq!((removed.drop_count(), added.step_count()), (1, 1));
+}
+
 /// The commit that removed the node is never run: the work goes once the one that replaced it is.
 #[test]
 fn the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs() {

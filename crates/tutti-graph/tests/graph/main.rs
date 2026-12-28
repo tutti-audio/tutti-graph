@@ -24,6 +24,7 @@ mod log;
 mod memory;
 mod nodes;
 mod numeric;
+mod prepare;
 mod random;
 mod rates;
 mod release;

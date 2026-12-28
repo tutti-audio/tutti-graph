@@ -395,7 +395,7 @@ mod work;
 mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
-pub use graph::{AddError, Commit, CommitError, Graph};
+pub use graph::{AddError, Commit, CommitError, Graph, PreparedCommit, SendError};
 pub use work::{WorkFailure, WorkHandle, WorkQueue};
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};

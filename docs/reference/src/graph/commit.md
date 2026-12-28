@@ -6,7 +6,8 @@ This page follows a `commit` from your thread to the audio thread and back. Afte
 `let ticket = graph.commit()?.generation`, `graph.is_running(ticket)` is `false` until the renderer has started a block
 with the new plan.
 
-`commit()` does these, in this order:
+`commit()` is `prepare_commit()` and then `send` ([R164](commit.md#r164)), and does both again if the send is
+overtaken. The two do these, in this order:
 
 1. refuse `InTransaction` inside a `transaction` ([R159](edits.md#r159)), and else return the last ticket if no edit waits;
 2. take back and free each instance the renderer gave back;
@@ -21,6 +22,8 @@ with the new plan.
 8. put it in the place of the one that waits, or else send it;
 9. keep the new plan's wires and their rates.
 
+Steps 2 to 7 are `prepare_commit`, which also frees what the send before put aside; 8 and 9 are `send`.
+
 A compile or build that fails changes none of it, and an instance that waited stays sent.
 
 `reclaim()` takes back and frees the returned instances, fixes the ends of draining wires, reclaims the cells the nodes
@@ -29,7 +32,7 @@ nothing points into, in that order: a returned instance drops the readers of the
 cells are reclaimed.
 
 <a id="r96"></a>**R96.** The `Graph` shall have no `tick`: nothing runs on its own, and each call has one job. `commit` sends edits and frees only the
-instances the next send needs taken back; `reclaim` frees and sends nothing; the log drains apart
+what the renderer and earlier sends let go of; `reclaim` frees and sends nothing; the log drains apart
 ([D79](../renderer/panics-logs.md#d79)). An app in a frame loop calls `commit` and `reclaim` once a frame.
 
 *Test*
@@ -68,6 +71,27 @@ when a commit without the node replaces them; any other removed node's work ends
 `the_work_of_a_node_that_both_commits_had_goes_once_a_later_one_runs`;
 `the_work_of_a_node_outlives_a_commit_that_the_renderer_overtakes`;
 `a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step`.
+
+<a id="r164"></a>**R164. A commit in two parts.** So that a caller can hold a lock of its own while the graph is handed over and
+not while it is built, `Graph::prepare_commit` shall do all of a commit but the hand-over, and `PreparedCommit::send`
+the hand-over alone.
+
+`send` runs no code of the app, drops no processor and never waits for the renderer to render. Its time does not grow
+with the graph, only with the number of nodes with background work that were added or removed. What it displaces (the
+replaced instance, the instances the renderer gave back, the wires and lines it no longer goes back to) is kept until the
+next `prepare_commit` or `reclaim` frees it. If it was built to replace an instance that the renderer has taken since, it
+sends nothing and returns `SendError::Overtaken`; the next one follows the taken instance, so it is not overtaken. With
+the renderer gone it returns `SendError::Disconnected`.
+
+A `PreparedCommit` borrows the graph, so no edit comes between the two parts. Dropped unsent, it leaves the waiting
+instance, the wires and the delay lines as they were, and its edits, removed works and removed nodes go out with the
+next commit, as after an error of `commit`.
+
+*Test* (`tutti-graph`): `a_send_keeps_the_processors_of_the_commit_it_replaces`;
+`a_send_that_is_overtaken_keeps_what_the_renderer_gave_back`; `a_send_to_a_dropped_renderer_keeps_what_it_gave_back`;
+`a_send_allocates_as_little_for_a_large_graph_as_for_a_small_one`; `a_built_commit_is_heard_once_it_is_sent`;
+`a_built_commit_that_is_dropped_unsent_leaves_the_graph_as_it_was`;
+`the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit`.
 
 <a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks after
 `Metrics::frames_rendered` as read when `commit` returns. A last block of the graph before, for final calls or
@@ -169,6 +193,7 @@ never refused because the last one is not adopted. It builds the whole graph aga
 faster than linearly.
 
 It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them.
+It can be made in two parts, to build apart from handing over ([R164](commit.md#r164)).
 
 The other control-side work has its own call, which sends nothing and waits for nothing: `reclaim()` frees what the
 renderer let go of (taken-back instances, lines nothing reads, old values of the cells the nodes read, arenas nothing
