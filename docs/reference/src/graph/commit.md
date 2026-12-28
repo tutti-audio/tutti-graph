@@ -50,7 +50,10 @@ The wires and delay lines from before the replaced send are kept until the rende
 is compiled from them. The replaced instance is freed on the control side; no node of it is ever called, and
 `Commit::replaced` names its ticket, which `is_running` reports as running once a later plan runs. If the renderer begins
 to take the instance while its replacement is built, nothing is replaced: the replacement is built again, against it, and
-sent after it. A compile or build that fails leaves the waiting instance to be taken.
+sent after it. A compile or build that fails leaves the waiting instance to be taken. Both instances are in memory while
+one is built to replace the other, so near the memory limit a replacing commit can fail where one commit of all the
+edits would fit, until the renderer takes the waiting one. The work of a node that only instances never taken held ends
+when a commit without the node replaces them; any other removed node's work ends when the renderer takes the commit.
 
 *Test* (`tutti-graph`): `commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits`;
 `a_commit_names_the_one_it_replaced`; `a_commit_that_fails_leaves_the_untaken_one_to_be_taken`;
@@ -59,7 +62,11 @@ sent after it. A compile or build that fails leaves the waiting instance to be t
 `a_commit_that_fails_leaves_the_wires_of_the_untaken_one`;
 `a_commit_that_the_renderer_overtakes_follows_the_one_it_took`;
 `the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs`;
-`the_work_of_a_node_removed_by_a_replacing_commit_goes_once_it_runs`.
+`the_work_of_a_node_removed_by_a_replacing_commit_goes_once_it_runs`;
+`the_work_of_a_node_the_renderer_never_had_goes_with_the_replacing_commit`;
+`the_work_of_a_node_that_both_commits_had_goes_once_a_later_one_runs`;
+`the_work_of_a_node_outlives_a_commit_that_the_renderer_overtakes`;
+`a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step`.
 
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
