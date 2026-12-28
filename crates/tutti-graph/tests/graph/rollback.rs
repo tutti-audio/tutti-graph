@@ -4,6 +4,8 @@ use crate::nodes::{
     Counter, EventLatency, EventLog, Gain, LatencyDelay, OncePerBlockSource, Recorder, event_log,
 };
 use crate::rig::{BLOCK, Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tutti_graph::{ChannelMap, CommitError, EditError, Graph, Node, Port, Renderer, Wire};
 
 /// Sounds with state: two counters, one behind a gain and a delay, and events on a delayed way to
@@ -32,12 +34,16 @@ impl PlayingGraph {
         graph.add(key(7), Recorder(events.clone())).unwrap();
         graph.add_output(key(100), ChannelMap::MONO).unwrap();
         graph.add_output(key(101), ChannelMap::MONO).unwrap();
+        graph.add_output(key(104), ChannelMap::STEREO).unwrap();
+        // Its way to the recorder is shorter, so its events wait on the wire.
+        graph.add(key(10), OncePerBlockSource(5)).unwrap();
         graph.connect_audio(key(1), key(2)).unwrap();
         graph.connect_audio(key(2), key(3)).unwrap();
         wire_to_output(&mut graph, 3, 100);
         wire_to_output(&mut graph, 4, 101);
         graph.connect_events(key(5), key(6)).unwrap();
         graph.connect_events(key(6), key(7)).unwrap();
+        graph.connect_events(key(10), key(7)).unwrap();
         graph.commit().unwrap();
         Self {
             graph,
@@ -79,6 +85,8 @@ fn edit_everything(graph: &mut Graph<f64>) {
     // An output taken out and put back with other channels.
     graph.remove(key(101)).unwrap();
     graph.add_output(key(101), ChannelMap::STEREO).unwrap();
+    // A stereo output gone.
+    graph.remove(key(104)).unwrap();
     // New nodes and a new output.
     graph.add(key(8), LatencyDelay(7)).unwrap();
     graph.add_output(key(102), ChannelMap::MONO).unwrap();
@@ -171,6 +179,96 @@ fn a_rollback_undoes_a_key_removed_added_and_removed_again() {
     assert_eq!(*edited.graph.topology(), before);
     edited.graph.commit().unwrap();
     assert_eq!(edited.render(5), untouched.render(5));
+}
+
+#[test]
+fn events_on_their_way_arrive_after_a_removed_node_is_rolled_back() {
+    // The recorder, and the source whose events wait on the wire to it.
+    for removed in [7, 10] {
+        let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
+        edited.render(3);
+        untouched.render(3);
+        edited.graph.remove(key(removed)).unwrap();
+        edited.graph.rollback();
+        for playing in [&mut edited, &mut untouched] {
+            playing.graph.add(key(9), Gain(0.5)).unwrap();
+            playing.graph.commit().unwrap();
+        }
+        assert_eq!(edited.render(20), untouched.render(20));
+        assert_eq!(edited.recorded(), untouched.recorded(), "node {removed}");
+    }
+}
+
+#[test]
+fn a_rollback_takes_back_a_wire_turned_round() {
+    let (mut graph, _renderer, _log) = graph_f64(0, BLOCK);
+    graph.add(key(1), Gain(1.0)).unwrap();
+    graph.add(key(2), Gain(1.0)).unwrap();
+    let forward = graph.connect_audio(key(1), key(2)).unwrap();
+    graph.commit().unwrap();
+    let before = graph.topology().clone();
+    assert!(graph.disconnect(forward).unwrap());
+    graph.connect_audio(key(2), key(1)).unwrap();
+    graph.rollback();
+    assert_eq!(*graph.topology(), before);
+}
+
+#[test]
+fn a_rollback_after_a_commit_that_failed_drops_what_was_added() {
+    let parts = Graph::<f64>::builder()
+        .max_block(crate::rig::max_block(BLOCK))
+        .memory_limit(256 * 1024)
+        .workers(0)
+        .build()
+        .unwrap();
+    let mut graph = parts.graph;
+    let drop_count = Arc::new(AtomicUsize::new(0));
+    graph
+        .add(key(9), DropCounted(Arc::clone(&drop_count)))
+        .unwrap();
+    graph.add(key(1), LatencyDelay(1 << 20)).unwrap();
+    graph.add(key(2), ConstantSource(1.0)).unwrap();
+    graph.add_output(key(100), ChannelMap::MONO).unwrap();
+    graph.connect_audio(key(2), key(1)).unwrap();
+    graph.connect_audio(key(2), key(100)).unwrap();
+    wire_to_output(&mut graph, 1, 100);
+    assert!(matches!(graph.commit(), Err(CommitError::Build(_))));
+    assert_eq!(drop_count.load(Ordering::SeqCst), 0);
+    graph.rollback();
+    assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+}
+
+/// A node with no ports whose processor counts its drop.
+struct DropCounted(Arc<AtomicUsize>);
+
+struct DropCountedProcessor(Arc<AtomicUsize>);
+
+impl Node<f64> for DropCounted {
+    fn prepare(
+        &mut self,
+        _: &mut tutti_graph::PrepareContext<'_>,
+    ) -> Result<
+        (
+            tutti_graph::Declaration,
+            Box<dyn tutti_graph::Processor<f64>>,
+        ),
+        tutti_graph::PrepareError,
+    > {
+        Ok((
+            tutti_graph::Declaration::new(),
+            Box::new(DropCountedProcessor(Arc::clone(&self.0))),
+        ))
+    }
+}
+
+impl tutti_graph::Processor<f64> for DropCountedProcessor {
+    fn process(&mut self, _: &mut tutti_graph::Io<'_, '_, f64>) {}
+}
+
+impl Drop for DropCountedProcessor {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[test]
@@ -312,8 +410,8 @@ fn wire_between(graph: &Graph<f64>, model: &GraphModel, from: u64, to: u64) -> W
     }
 }
 
-/// One random edit, made to the graph and to the model. A wire only goes to a greater key, so
-/// none closes a loop.
+/// One random edit, made to the graph and to the model. Wires go both ways; one that would close
+/// a loop is refused and left out.
 fn edit_at_random(graph: &mut Graph<f64>, model: &mut GraphModel, rng: &mut Rng) {
     match rng.below(5) {
         0 | 1 => {
@@ -352,16 +450,18 @@ fn edit_at_random(graph: &mut Graph<f64>, model: &mut GraphModel, rng: &mut Rng)
             }
             let from = sources[rng.below(sources.len() as u64) as usize];
             let to = sinks[rng.below(sinks.len() as u64) as usize];
-            let is_output = matches!(model.nodes[&to], NodeKind::Output);
-            if from >= to && !is_output {
+            if from == to {
                 return;
             }
             let wire = wire_between(graph, model, from, to);
             if model.wires.remove(&(from, to)) {
                 assert!(graph.disconnect(wire).unwrap());
             } else {
-                graph.connect(wire).unwrap();
-                model.wires.insert((from, to));
+                match graph.connect(wire) {
+                    Ok(()) => drop(model.wires.insert((from, to))),
+                    Err(EditError::Cycle(_)) => {}
+                    Err(error) => panic!("{error}"),
+                }
             }
         }
     }
@@ -374,6 +474,7 @@ fn build_from_model(model: &GraphModel) -> (Graph<f64>, Renderer<f64>) {
         add_node_of_kind(&mut graph, number, kind);
     }
     for &(from, to) in &model.wires {
+        // The wires of a graph close no loop, in any order of connecting.
         let wire = wire_between(&graph, model, from, to);
         graph.connect(wire).unwrap();
     }

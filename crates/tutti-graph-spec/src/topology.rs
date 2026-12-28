@@ -385,6 +385,35 @@ impl Topology {
     ///
     /// Returns [`EditError::UnknownNode`] if the key is neither.
     pub fn remove(&mut self, node: NodeKey) -> Result<(), EditError> {
+        self.remove_with_wires(node).map(drop)
+    }
+
+    /// Removes a node or output as [`remove`](Self::remove) does, and returns the wires that went
+    /// with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::UnknownNode`] if the key is neither.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelMap;
+    /// use tutti_graph_node::Declaration;
+    /// use tutti_graph_spec::{NodeKey, Port, Topology, Wire};
+    ///
+    /// let mut declaration = Declaration::new();
+    /// let out = declaration.audio_output(ChannelMap::MONO);
+    /// let mut graph = Topology::new();
+    /// graph.add_node(NodeKey::new(1), declaration)?;
+    /// let speaker = graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
+    /// let wire = Wire::audio(Port::new(NodeKey::new(1), out), speaker);
+    /// graph.connect(wire)?;
+    ///
+    /// assert_eq!(graph.remove_with_wires(NodeKey::new(1))?, [wire]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn remove_with_wires(&mut self, node: NodeKey) -> Result<Vec<Wire>, EditError> {
         if self.nodes.remove(&node).is_none() && self.outputs.remove(&node).is_none() {
             return Err(EditError::UnknownNode(node));
         }
@@ -398,10 +427,10 @@ impl Topology {
                 from == node || to == node
             })
             .collect();
-        for wire in touching {
+        for &wire in &touching {
             self.remove_wire(wire);
         }
-        Ok(())
+        Ok(touching)
     }
 
     /// Adds `wire`.

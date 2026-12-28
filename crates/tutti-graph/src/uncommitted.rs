@@ -10,16 +10,16 @@ use tutti_graph_node::Declaration;
 use tutti_graph_spec::{NodeKey, Wire};
 
 /// The keys and wires edited since the last commit, each as that commit had it. What has no entry
-/// is as it was, so an edit costs the same however large the graph is.
+/// is as it was. Only what edits touch is recorded, so nothing is copied at a commit.
 pub(crate) struct UncommittedEdits<F: Float> {
     /// Each key added or removed since the last commit, with what that commit had under it.
-    pub(crate) edited_keys: BTreeMap<NodeKey, Option<CommittedKey<F>>>,
+    pub(crate) edited_keys: BTreeMap<NodeKey, Option<CommittedEntry<F>>>,
     /// Each wire an edit touched since the last commit, and whether that commit had it.
     pub(crate) edited_wires: BTreeMap<Wire, bool>,
 }
 
 /// What a key stood for at the last commit.
-pub(crate) enum CommittedKey<F: Float> {
+pub(crate) enum CommittedEntry<F: Float> {
     Output(ChannelMap),
     Node(RemovedNode<F>),
 }
@@ -35,12 +35,12 @@ impl<F: Float> RemovedNode<F> {
     /// Drops what is the app's code, on this thread, and catches each panic.
     pub(crate) fn discard(self) {
         drop_catching_panic(self.entry);
-        drop_catching_panic(self.work_and_readiness.uncommitted_work);
-        drop_catching_panic(self.work_and_readiness.readiness);
+        // Catches its own.
+        drop(self.work_and_readiness);
     }
 }
 
-impl<F: Float> CommittedKey<F> {
+impl<F: Float> CommittedEntry<F> {
     pub(crate) fn discard(self) {
         if let Self::Node(node) = self {
             node.discard();
@@ -68,8 +68,8 @@ impl<F: Float> UncommittedEdits<F> {
     pub(crate) fn record_removed_key(
         &mut self,
         key: NodeKey,
-        removed: CommittedKey<F>,
-    ) -> Option<CommittedKey<F>> {
+        removed: CommittedEntry<F>,
+    ) -> Option<CommittedEntry<F>> {
         match self.edited_keys.entry(key) {
             Entry::Vacant(vacant) => {
                 vacant.insert(Some(removed));
@@ -91,8 +91,8 @@ impl<F: Float> UncommittedEdits<F> {
         self.edited_keys
             .values()
             .filter_map(|committed| match committed {
-                Some(CommittedKey::Node(node)) => node.work_and_readiness.queued_work_id,
-                Some(CommittedKey::Output(_)) | None => None,
+                Some(CommittedEntry::Node(node)) => node.work_and_readiness.queued_work_id,
+                Some(CommittedEntry::Output(_)) | None => None,
             })
     }
 

@@ -4,8 +4,8 @@ use crate::builder::GraphBuilder;
 use crate::link::RendererLink;
 use crate::nodes::Nodes;
 use crate::store::Store;
-use crate::uncommitted::{CommittedKey, RemovedNode, UncommittedEdits};
-use crate::work::WorkSender;
+use crate::uncommitted::{CommittedEntry, RemovedNode, UncommittedEdits};
+use crate::work::{WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::BTreeMap;
@@ -129,6 +129,15 @@ pub(crate) struct NodeWorkAndReadiness {
     /// Set by the queue once the work is gone, when no step will change what the node says.
     pub(crate) is_work_finished: Arc<AtomicBool>,
     pub(crate) readiness: Option<Box<dyn Readiness>>,
+}
+
+impl Drop for NodeWorkAndReadiness {
+    /// Both are code of the app, whose panic must not get out of a commit, a rollback or the drop
+    /// of the graph.
+    fn drop(&mut self) {
+        drop_catching_panic(self.uncommitted_work.take());
+        drop_catching_panic(self.readiness.take());
+    }
 }
 
 impl<F: Float> core::fmt::Debug for Graph<F> {
@@ -339,32 +348,24 @@ impl<F: Float> Graph<F> {
     #[must_use = "a removal of a key that is not in the graph is refused"]
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
         let declaration = self.declaration(key)?.clone();
-        let wires: Vec<Wire> = self
-            .topology
-            .wires()
-            .filter(|wire| {
-                let (from, to) = wire.endpoints();
-                from == key || to == key
-            })
-            .collect();
         // An output is all its channel map.
         let map = declaration
             .audio_inputs()
             .iter()
             .map(|(_, map)| *map)
             .next();
-        self.topology.remove(key)?;
+        let wires = self.topology.remove_with_wires(key)?;
         self.edited = true;
         for wire in wires {
             self.uncommitted_edits.record_wire_edit(wire, true);
         }
         let removed = match (self.nodes.remove(key), self.work_and_readiness.remove(&key)) {
-            (Some(entry), Some(work_and_readiness)) => Some(CommittedKey::Node(RemovedNode {
+            (Some(entry), Some(work_and_readiness)) => Some(CommittedEntry::Node(RemovedNode {
                 declaration,
                 entry,
                 work_and_readiness,
             })),
-            _ => map.map(CommittedKey::Output),
+            _ => map.map(CommittedEntry::Output),
         };
         if let Some(removed) = removed
             && let Some(added_since_commit) =
@@ -829,11 +830,11 @@ impl<F: Float> Graph<F> {
         Ok(generation)
     }
 
-    /// Undoes every edit made since the last [`commit`](Self::commit).
+    /// Undoes every edit made since the last [`commit`](Self::commit) that succeeded.
     ///
     /// Use it to apply several edits as one, all or none: make them, and if one fails, roll back.
     /// The graph then has the nodes, outputs and wires it had at that commit, or nothing before the
-    /// first commit. Nothing is sent to the renderer, which plays on without a gap.
+    /// first one. Nothing is sent to the renderer, which plays on without a gap.
     ///
     /// A removed node comes back as it was, with what it has played so far, its background work
     /// and its [`Readiness`]. Its `prepare` does not run again. Its work is asked once more.
@@ -841,16 +842,24 @@ impl<F: Float> Graph<F> {
     /// A node added since the commit is dropped here, on this thread, and a panic in the drop is
     /// caught.
     ///
-    /// A commit that returns an error keeps your edits, so you can still roll them back. After
+    /// A commit that returns an error keeps your edits, so you can still roll them back. That
+    /// includes [`CommitError::InFlight`]: edits made before that call still wait, and a later
+    /// rollback undoes them with the rest. After
     /// [`CommitError::Disconnected`] the work of a removed node is already dropped, and does not
     /// come back.
     ///
     /// # What `prepare` changed outside the graph
     ///
-    /// Only the graph is rolled back. Suppose a new node shares a handle with the node it was to
-    /// replace, and its `prepare` wrote its [notifier](PrepareContext::notifier) there. The handle
-    /// then keeps a notifier that reaches no work. The old work gets its own notifier each time it
-    /// is asked, so have it write that one to the handle again.
+    /// Only the graph is rolled back. Suppose a new node shares a handle with a node of the graph,
+    /// and its `prepare` wrote its [notifier](PrepareContext::notifier) there. The handle then
+    /// keeps a notifier that reaches no work.
+    ///
+    /// So let a handle that several nodes share keep a list of notifiers, or refuse a second
+    /// `prepare` while the first processor lives.
+    ///
+    /// A work can also write its own notifier to the handle each time it is asked. That helps only
+    /// where a rollback asks it: for a removed node that comes back. A node that was never removed
+    /// is not asked, such as one whose handle a new node under another key shared.
     ///
     /// # Examples
     ///
@@ -928,10 +937,10 @@ impl<F: Float> Graph<F> {
         for (key, committed) in edited_keys {
             // Each key is free: whatever had it was just removed.
             match committed {
-                Some(CommittedKey::Output(map)) => {
+                Some(CommittedEntry::Output(map)) => {
                     let _ = self.topology.add_output(key, map);
                 }
-                Some(CommittedKey::Node(node)) => {
+                Some(CommittedEntry::Node(node)) => {
                     let _ = self.topology.add_node(key, node.declaration);
                     self.nodes.restore(key, node.entry);
                     restored_work_ids.extend(node.work_and_readiness.queued_work_id);

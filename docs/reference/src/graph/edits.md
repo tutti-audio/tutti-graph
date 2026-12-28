@@ -68,17 +68,20 @@ No block runs a partial set of the edits of one commit.
 `an_edit_keeps_node_state_and_delay_contents_across_the_swap`.
 
 <a id="r159"></a>**R159. Rollback.** `rollback()` shall leave the `Topology` as it was at the last successful commit, or empty
-before the first, and shall send nothing to the renderer.
+before the first one, and shall send nothing to the renderer.
 
 A node that was removed comes back with its processor, its background work and its `Readiness`, and `prepare` does not
 run again: its work is asked once more. What was added since the commit is dropped on the calling thread, each drop with
 its panic caught. A commit that returns an error keeps the edits, so they can still be rolled back; after
 `Disconnected` the work of a removed node is already dropped.
 
-Until the commit, the graph keeps each removed node that the last commit had. An edit records only the key or wire it
-touches, so the record costs the same however large the graph is.
+Until the commit, the graph keeps each removed node that the last commit had. Only what edits touch is recorded, so
+nothing is copied at a commit.
+
+A commit refused as `InFlight` sends nothing, so the edits before it still wait and a later rollback undoes them too.
 
 What `prepare` changed outside the graph, such as a notifier it wrote into a handle that two nodes share, is not undone.
+A rollback asks only the work of a removed node that comes back.
 
 *Test*
 - (`tutti-graph`): `a_rollback_before_any_commit_gives_the_empty_graph`;
@@ -92,6 +95,10 @@ What `prepare` changed outside the graph, such as a notifier it wrote into a han
 - `a_rollback_keeps_the_work_and_readiness_of_a_removed_node`;
 - `a_rollback_asks_the_work_of_a_restored_node_again`;
 - `a_removed_node_keeps_its_readiness_until_the_commit`;
+- `events_on_their_way_arrive_after_a_removed_node_is_rolled_back`;
+- `a_rollback_takes_back_a_wire_turned_round`;
+- `a_rollback_after_a_commit_that_failed_drops_what_was_added`;
+- `a_panic_as_a_readiness_drops_with_the_graph_is_caught`;
 - `a_panic_as_an_added_node_is_dropped_by_a_rollback_is_caught`.
 
 <a id="r150"></a>**R150. A removed node's last block.** A node may ask in its Declaration for a final call,

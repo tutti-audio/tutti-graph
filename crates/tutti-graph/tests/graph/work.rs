@@ -1393,20 +1393,24 @@ fn a_rollback_keeps_the_work_and_readiness_of_a_removed_node() {
 #[test]
 fn a_rollback_asks_the_work_of_a_restored_node_again() {
     let (mut graph, mut renderer, queue) = graph();
-    let probe = Probe::pending();
-    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    let probes = [Probe::pending(), Probe::pending()];
+    for (number, probe) in (1..).zip(&probes) {
+        graph.add(NodeKey::new(number), worker(probe)).unwrap();
+    }
     graph.commit().unwrap();
     render(&mut renderer);
     drain(&queue);
-    let asked = probe.ask_count();
-    graph.remove(NodeKey::new(1)).unwrap();
+    let asked = probes.each_ref().map(|probe| probe.ask_count());
+    for number in [1, 2] {
+        graph.remove(NodeKey::new(number)).unwrap();
+    }
     drain(&queue);
-    assert_eq!(probe.ask_count(), asked);
+    assert_eq!(probes.each_ref().map(|probe| probe.ask_count()), asked);
     graph.rollback();
     // A notification right after a step is answered a little later.
-    wait_until("the work is asked again", || {
+    wait_until("both works are asked again", || {
         drain(&queue);
-        probe.ask_count() == asked + 1
+        probes.each_ref().map(|probe| probe.ask_count()) == asked.map(|count| count + 1)
     });
 }
 
@@ -1436,4 +1440,20 @@ fn a_panic_as_an_added_node_is_dropped_by_a_rollback_is_caught() {
     // And by a removal of a node no commit has sent.
     graph.add(NodeKey::new(3), Faulty("drop")).unwrap();
     graph.remove(NodeKey::new(3)).unwrap();
+}
+
+/// A readiness that the graph still keeps, of a node in it or of a removed one, is dropped with
+/// the graph.
+#[test]
+fn a_panic_as_a_readiness_drops_with_the_graph_is_caught() {
+    for is_removed in [false, true] {
+        let (mut graph, mut renderer, _queue) = graph();
+        graph.add(NodeKey::new(1), Faulty("drop")).unwrap();
+        graph.commit().unwrap();
+        render(&mut renderer);
+        if is_removed {
+            graph.remove(NodeKey::new(1)).unwrap();
+        }
+        drop(graph);
+    }
 }
