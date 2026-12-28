@@ -188,8 +188,8 @@
 //!
 //! # Several edits as one
 //!
-//! Edits wait for [`Graph::commit`]. When one of several fails, [`Graph::rollback`] undoes the
-//! others, and a node you removed comes back as it was.
+//! [`Graph::transaction`] makes several edits all or none. When one fails, the others are undone,
+//! and a node you removed comes back as it was. Edits made before it stay.
 //!
 //! # Replacing a node
 //!
@@ -390,7 +390,7 @@ mod link;
 mod nodes;
 mod priority;
 mod store;
-mod uncommitted;
+mod transaction;
 mod work;
 mod workers;
 

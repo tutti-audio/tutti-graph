@@ -1,9 +1,11 @@
-//! [`Graph::rollback`]: the graph, its sound and what its nodes hold are as at the last commit.
+//! [`Graph::transaction`]: after one that fails, the graph, its sound and what its nodes hold are as
+//! when it began.
 
 use crate::nodes::{
     Counter, EventLatency, EventLog, Gain, LatencyDelay, OncePerBlockSource, Recorder, event_log,
 };
 use crate::rig::{BLOCK, Bits, Rng, audio_wire, event_wire, graph_f64, key, render_bits};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tutti_graph::{ChannelMap, CommitError, EditError, Graph, Node, Port, Renderer, Wire};
@@ -94,13 +96,32 @@ fn edit_everything(graph: &mut Graph<f64>) {
     wire_to_output(graph, 8, 102);
 }
 
+/// A transaction that makes the edits of `edit` and then fails.
+fn edit_and_undo(graph: &mut Graph<f64>, edit: impl FnOnce(&mut Graph<f64>)) {
+    let result: Result<(), ()> = graph.transaction(|graph| {
+        edit(graph);
+        Err(())
+    });
+    assert_eq!(result, Err(()));
+}
+
+/// A transaction that makes the edits of `edit` and keeps them.
+fn edit_and_keep(graph: &mut Graph<f64>, edit: impl FnOnce(&mut Graph<f64>)) {
+    let result: Result<(), ()> = graph.transaction(|graph| {
+        edit(graph);
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
+}
+
 #[test]
-fn a_rollback_before_any_commit_gives_the_empty_graph() {
+fn a_failed_transaction_in_a_new_graph_leaves_it_empty() {
     let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
-    graph.add(key(1), Counter(1.0)).unwrap();
-    graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    wire_to_output(&mut graph, 1, 100);
-    graph.rollback();
+    edit_and_undo(&mut graph, |graph| {
+        graph.add(key(1), Counter(1.0)).unwrap();
+        graph.add_output(key(100), ChannelMap::MONO).unwrap();
+        wire_to_output(graph, 1, 100);
+    });
     let empty = graph_f64(0, BLOCK).0;
     assert_eq!(graph.topology(), empty.topology());
     assert!(graph.node_metrics(key(1)).is_none());
@@ -112,16 +133,17 @@ fn a_rollback_before_any_commit_gives_the_empty_graph() {
 }
 
 #[test]
-fn a_rollback_leaves_the_sound_and_what_the_nodes_hold_as_they_were() {
+fn a_failed_transaction_leaves_the_sound_and_what_the_nodes_hold_as_they_were() {
     let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
     assert_eq!(edited.render(5), untouched.render(5));
     let before = edited.graph.topology().clone();
     let latency = edited.graph.output_latency();
     let ticket = edited.graph.commit().unwrap();
 
-    edit_everything(&mut edited.graph);
-    assert_ne!(*edited.graph.topology(), before);
-    edited.graph.rollback();
+    edit_and_undo(&mut edited.graph, |graph| {
+        edit_everything(graph);
+        assert_ne!(*graph.topology(), before);
+    });
 
     assert_eq!(*edited.graph.topology(), before);
     assert_eq!(edited.graph.commit().unwrap(), ticket, "nothing to send");
@@ -145,51 +167,176 @@ fn a_rollback_leaves_the_sound_and_what_the_nodes_hold_as_they_were() {
     assert!(!edited.recorded().is_empty());
 }
 
+/// Edits that no commit has sent: a node replaced, a new one and its output.
+fn edit_without_commit(graph: &mut Graph<f64>) {
+    graph.remove(key(4)).unwrap();
+    graph.add(key(4), Counter(3.0)).unwrap();
+    wire_to_output(graph, 4, 101);
+    graph.add(key(11), Counter(100.0)).unwrap();
+    graph.add_output(key(105), ChannelMap::MONO).unwrap();
+    wire_to_output(graph, 11, 105);
+}
+
 #[test]
-fn a_rollback_while_a_commit_is_on_its_way_keeps_that_commit() {
+fn a_failed_transaction_keeps_the_edits_made_before_it() {
+    let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
+    assert_eq!(edited.render(3), untouched.render(3));
+    edit_without_commit(&mut edited.graph);
+    edit_without_commit(&mut untouched.graph);
+    let before = edited.graph.topology().clone();
+    edit_and_undo(&mut edited.graph, |graph| {
+        // What no commit has sent is removed, and one of its keys used again.
+        graph.remove(key(11)).unwrap();
+        graph.remove(key(105)).unwrap();
+        graph.remove(key(4)).unwrap();
+        graph.add(key(4), Gain(1.0)).unwrap();
+        graph.add(key(11), Counter(7.0)).unwrap();
+        graph.remove(key(1)).unwrap();
+    });
+    assert_eq!(*edited.graph.topology(), before);
+    edited.graph.commit().unwrap();
+    untouched.graph.commit().unwrap();
+    assert_eq!(edited.render(10), untouched.render(10));
+    assert_eq!(edited.recorded(), untouched.recorded());
+}
+
+#[test]
+fn edits_refused_as_in_flight_are_heard_after_a_failed_transaction() {
     let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
     for playing in [&mut edited, &mut untouched] {
         playing.render(3);
         playing.graph.remove(key(2)).unwrap();
         playing.graph.commit().unwrap();
+        // The renderer has not taken that commit.
+        edit_without_commit(&mut playing.graph);
+        assert!(matches!(playing.graph.commit(), Err(CommitError::InFlight)));
     }
-    let before = edited.graph.topology().clone();
-    edited.graph.remove(key(1)).unwrap();
-    assert!(matches!(edited.graph.commit(), Err(CommitError::InFlight)));
-    edited.graph.rollback();
-    assert_eq!(*edited.graph.topology(), before);
-    assert_eq!(edited.render(5), untouched.render(5));
+    edit_and_undo(&mut edited.graph, |graph| {
+        graph.remove(key(11)).unwrap();
+        graph.remove(key(1)).unwrap();
+    });
+    for playing in [&mut edited, &mut untouched] {
+        playing.render(2);
+        playing.graph.commit().unwrap();
+    }
+    let heard = edited.render(5);
+    assert_eq!(heard, untouched.render(5));
+    assert!(heard[4].contains_key(&105), "the first edits are heard");
 }
 
 #[test]
-fn a_rollback_undoes_a_key_removed_added_and_removed_again() {
+fn a_kept_transaction_waits_for_the_commit() {
+    let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
+    edited.render(3);
+    untouched.render(3);
+    edit_and_keep(&mut edited.graph, edit_without_commit);
+    edit_without_commit(&mut untouched.graph);
+    assert_eq!(edited.graph.topology(), untouched.graph.topology());
+    edited.graph.commit().unwrap();
+    untouched.graph.commit().unwrap();
+    assert_eq!(edited.render(10), untouched.render(10));
+}
+
+#[test]
+fn a_transaction_inside_another_is_kept_or_undone_by_itself() {
+    let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
+    edited.render(3);
+    untouched.render(3);
+    // Inner fails, outer keeps.
+    edit_and_keep(&mut edited.graph, |graph| {
+        edit_without_commit(graph);
+        edit_and_undo(graph, |graph| {
+            graph.remove(key(11)).unwrap();
+            graph.remove(key(2)).unwrap();
+        });
+    });
+    edit_without_commit(&mut untouched.graph);
+    assert_eq!(edited.graph.topology(), untouched.graph.topology());
+
+    // Inner keeps, outer fails: both are undone, with what only the inner one removed, and what
+    // the outer one had added by then.
+    let before = edited.graph.topology().clone();
+    edit_and_undo(&mut edited.graph, |graph| {
+        graph.add(key(12), Counter(1.0)).unwrap();
+        graph.remove(key(1)).unwrap();
+        edit_and_keep(graph, |graph| {
+            graph.remove(key(2)).unwrap();
+            graph.remove(key(12)).unwrap();
+            graph.add(key(1), Counter(9.0)).unwrap();
+            graph.add(key(12), Gain(1.0)).unwrap();
+        });
+    });
+    assert_eq!(*edited.graph.topology(), before);
+    edited.graph.commit().unwrap();
+    untouched.graph.commit().unwrap();
+    assert_eq!(edited.render(10), untouched.render(10));
+    assert_eq!(edited.recorded(), untouched.recorded());
+}
+
+#[test]
+fn a_commit_inside_a_transaction_is_refused() {
+    let mut playing = PlayingGraph::new();
+    let before = playing.graph.topology().clone();
+    let result = playing.graph.transaction(|graph| {
+        assert!(matches!(graph.commit(), Err(CommitError::InTransaction)));
+        graph.remove(key(1)).unwrap();
+        edit_and_keep(graph, |graph| {
+            assert!(matches!(graph.commit(), Err(CommitError::InTransaction)));
+        });
+        graph.commit()
+    });
+    assert!(matches!(result, Err(CommitError::InTransaction)));
+    assert_eq!(*playing.graph.topology(), before);
+    playing.graph.commit().unwrap();
+}
+
+#[test]
+fn a_panic_in_a_transaction_undoes_its_edits() {
+    let mut playing = PlayingGraph::new();
+    let before = playing.graph.topology().clone();
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        playing.graph.transaction(|graph| -> Result<(), ()> {
+            graph.remove(key(1)).unwrap();
+            panic!("half way");
+        })
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(*playing.graph.topology(), before);
+    // No transaction is left open.
+    playing.graph.commit().unwrap();
+}
+
+#[test]
+fn a_failed_transaction_undoes_a_key_removed_added_and_removed_again() {
     let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
     edited.render(2);
     untouched.render(2);
     let before = edited.graph.topology().clone();
-    edited.graph.remove(key(4)).unwrap();
-    edited.graph.add(key(4), Gain(1.0)).unwrap();
-    edited.graph.remove(key(4)).unwrap();
-    edited.graph.add(key(4), Counter(7.0)).unwrap();
-    // And a key that the last commit did not have.
-    edited.graph.add(key(9), Counter(1.0)).unwrap();
-    edited.graph.remove(key(9)).unwrap();
-    edited.graph.add_output(key(9), ChannelMap::MONO).unwrap();
-    edited.graph.rollback();
+    edit_and_undo(&mut edited.graph, |graph| {
+        graph.remove(key(4)).unwrap();
+        graph.add(key(4), Gain(1.0)).unwrap();
+        graph.remove(key(4)).unwrap();
+        graph.add(key(4), Counter(7.0)).unwrap();
+        // And a key that was free.
+        graph.add(key(9), Counter(1.0)).unwrap();
+        graph.remove(key(9)).unwrap();
+        graph.add_output(key(9), ChannelMap::MONO).unwrap();
+    });
     assert_eq!(*edited.graph.topology(), before);
     edited.graph.commit().unwrap();
     assert_eq!(edited.render(5), untouched.render(5));
 }
 
 #[test]
-fn events_on_their_way_arrive_after_a_removed_node_is_rolled_back() {
+fn events_on_their_way_arrive_after_a_removed_node_is_brought_back() {
     // The recorder, and the source whose events wait on the wire to it.
     for removed in [7, 10] {
         let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
         edited.render(3);
         untouched.render(3);
-        edited.graph.remove(key(removed)).unwrap();
-        edited.graph.rollback();
+        edit_and_undo(&mut edited.graph, |graph| {
+            graph.remove(key(removed)).unwrap()
+        });
         for playing in [&mut edited, &mut untouched] {
             playing.graph.add(key(9), Gain(0.5)).unwrap();
             playing.graph.commit().unwrap();
@@ -200,41 +347,43 @@ fn events_on_their_way_arrive_after_a_removed_node_is_rolled_back() {
 }
 
 #[test]
-fn a_rollback_takes_back_a_wire_turned_round() {
+fn a_failed_transaction_takes_back_a_wire_turned_round() {
     let (mut graph, _renderer, _log) = graph_f64(0, BLOCK);
     graph.add(key(1), Gain(1.0)).unwrap();
     graph.add(key(2), Gain(1.0)).unwrap();
     let forward = graph.connect_audio(key(1), key(2)).unwrap();
-    graph.commit().unwrap();
     let before = graph.topology().clone();
-    assert!(graph.disconnect(forward).unwrap());
-    graph.connect_audio(key(2), key(1)).unwrap();
-    graph.rollback();
+    edit_and_undo(&mut graph, |graph| {
+        assert!(graph.disconnect(forward).unwrap());
+        graph.connect_audio(key(2), key(1)).unwrap();
+    });
     assert_eq!(*graph.topology(), before);
 }
 
 #[test]
-fn a_rollback_after_a_commit_that_failed_drops_what_was_added() {
-    let parts = Graph::<f64>::builder()
-        .max_block(crate::rig::max_block(BLOCK))
-        .memory_limit(256 * 1024)
-        .workers(0)
-        .build()
-        .unwrap();
-    let mut graph = parts.graph;
+fn a_failed_transaction_drops_what_it_added() {
+    let mut graph = graph_f64(0, BLOCK).0;
+    let drop_count = Arc::new(AtomicUsize::new(0));
+    edit_and_undo(&mut graph, |graph| {
+        graph
+            .add(key(9), DropCounted(Arc::clone(&drop_count)))
+            .unwrap();
+        assert_eq!(drop_count.load(Ordering::SeqCst), 0);
+    });
+    assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_node_removed_in_a_kept_transaction_is_dropped_when_it_ends() {
+    let mut graph = graph_f64(0, BLOCK).0;
     let drop_count = Arc::new(AtomicUsize::new(0));
     graph
         .add(key(9), DropCounted(Arc::clone(&drop_count)))
         .unwrap();
-    graph.add(key(1), LatencyDelay(1 << 20)).unwrap();
-    graph.add(key(2), ConstantSource(1.0)).unwrap();
-    graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    graph.connect_audio(key(2), key(1)).unwrap();
-    graph.connect_audio(key(2), key(100)).unwrap();
-    wire_to_output(&mut graph, 1, 100);
-    assert!(matches!(graph.commit(), Err(CommitError::Build(_))));
-    assert_eq!(drop_count.load(Ordering::SeqCst), 0);
-    graph.rollback();
+    edit_and_keep(&mut graph, |graph| {
+        edit_and_keep(graph, |graph| graph.remove(key(9)).unwrap());
+        assert_eq!(drop_count.load(Ordering::SeqCst), 0);
+    });
     assert_eq!(drop_count.load(Ordering::SeqCst), 1);
 }
 
@@ -272,65 +421,31 @@ impl Drop for DropCountedProcessor {
 }
 
 #[test]
-fn a_rollback_with_no_edit_changes_nothing() {
+fn a_transaction_with_no_edit_changes_nothing() {
     let mut playing = PlayingGraph::new();
     let before = playing.graph.topology().clone();
     let ticket = playing.graph.commit().unwrap();
-    playing.graph.rollback();
-    // A refused call is no edit.
-    assert_eq!(
-        playing.graph.remove(key(50)),
-        Err(EditError::UnknownNode(key(50)))
-    );
-    playing.graph.rollback();
+    edit_and_undo(&mut playing.graph, |graph| {
+        // A refused call is no edit.
+        assert_eq!(graph.remove(key(50)), Err(EditError::UnknownNode(key(50))));
+    });
+    edit_and_keep(&mut playing.graph, |_| {});
     assert_eq!(*playing.graph.topology(), before);
     assert_eq!(playing.graph.commit().unwrap(), ticket);
 }
 
 #[test]
-fn a_rollback_after_a_commit_that_failed_puts_the_graph_back() {
-    let parts = Graph::<f64>::builder()
-        .max_block(crate::rig::max_block(BLOCK))
-        .memory_limit(256 * 1024)
-        .workers(0)
-        .build()
-        .unwrap();
-    let (mut graph, mut renderer) = (parts.graph, parts.renderer);
-    graph.add(key(1), Counter(1.0)).unwrap();
-    graph.add_output(key(100), ChannelMap::MONO).unwrap();
-    wire_to_output(&mut graph, 1, 100);
-    graph.commit().unwrap();
-    let first = render_bits(&mut renderer, BLOCK);
-    let before = graph.topology().clone();
-
-    // A delay line past the memory limit.
-    graph.remove(key(1)).unwrap();
-    graph.add(key(2), LatencyDelay(1 << 20)).unwrap();
-    graph.add(key(3), Counter(1.0)).unwrap();
-    graph.connect_audio(key(3), key(2)).unwrap();
-    wire_to_output(&mut graph, 2, 100);
-    wire_to_output(&mut graph, 3, 100);
-    assert!(matches!(graph.commit(), Err(CommitError::Build(_))));
-    graph.rollback();
-
-    assert_eq!(*graph.topology(), before);
-    let second = render_bits(&mut renderer, BLOCK);
-    let next_frame = f64::from_bits(first[&100][BLOCK - 1]) + 1.0;
-    assert_eq!(f64::from_bits(second[&100][0]), next_frame);
-}
-
-#[test]
-fn a_rollback_once_the_renderer_is_dropped_puts_the_topology_back() {
+fn a_failed_transaction_once_the_renderer_is_dropped_puts_the_topology_back() {
     let mut playing = PlayingGraph::new();
     let before = playing.graph.topology().clone();
     drop(playing.renderer);
-    edit_everything(&mut playing.graph);
+    edit_and_undo(&mut playing.graph, edit_everything);
+    assert_eq!(*playing.graph.topology(), before);
+    playing.graph.add(key(9), Gain(0.5)).unwrap();
     assert!(matches!(
         playing.graph.commit(),
         Err(CommitError::Disconnected)
     ));
-    playing.graph.rollback();
-    assert_eq!(*playing.graph.topology(), before);
 }
 
 // ------------------------------------------------------------------ random edits against a model
@@ -490,39 +605,48 @@ fn steady_sound(renderer: &mut Renderer<f64>) -> Bits {
     render_bits(renderer, BLOCK)
 }
 
+/// Some random edits in a transaction, with more transactions inside, which is kept or undone at
+/// random. The model is what the graph should have after it.
+fn transact_at_random(graph: &mut Graph<f64>, model: &mut GraphModel, rng: &mut Rng, depth: u32) {
+    let before = model.clone();
+    let result = graph.transaction(|graph| {
+        for _ in 0..rng.below(8) {
+            if depth < 3 && rng.below(6) == 0 {
+                transact_at_random(graph, model, rng, depth + 1);
+            } else {
+                edit_at_random(graph, model, rng);
+            }
+        }
+        if rng.below(2) == 0 { Ok(()) } else { Err(()) }
+    });
+    if result.is_err() {
+        *model = before;
+    }
+}
+
 #[test]
-fn random_edits_rolled_back_leave_the_graph_of_the_last_commit() {
+fn random_transactions_leave_the_graph_the_model_says() {
     for seed in 1..=200u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
-        let mut committed = GraphModel::default();
-        for round in 0..6 {
+        let mut model = GraphModel::default();
+        for round in 0..8 {
             let at = format!("seed {seed}, round {round}");
-            // Edits, then taken back.
-            let mut model = committed.clone();
-            for _ in 0..rng.below(16) {
+            // Edits outside any transaction, which may wait through several of them.
+            for _ in 0..rng.below(5) {
                 edit_at_random(&mut graph, &mut model, &mut rng);
             }
-            graph.rollback();
-            let (direct, mut direct_renderer) = build_from_model(&committed);
+            transact_at_random(&mut graph, &mut model, &mut rng, 1);
+            let (direct, mut direct_renderer) = build_from_model(&model);
             assert_eq!(graph.topology(), direct.topology(), "{at}");
-            assert_eq!(
-                steady_sound(&mut renderer),
-                steady_sound(&mut direct_renderer),
-                "{at}"
-            );
-            // Edits, then committed.
-            for _ in 0..rng.below(16) {
-                edit_at_random(&mut graph, &mut committed, &mut rng);
+            if rng.below(3) != 0 {
+                graph.commit().unwrap();
+                assert_eq!(
+                    steady_sound(&mut renderer),
+                    steady_sound(&mut direct_renderer),
+                    "{at}"
+                );
             }
-            graph.commit().unwrap();
-            let (direct, mut direct_renderer) = build_from_model(&committed);
-            assert_eq!(graph.topology(), direct.topology(), "{at}");
-            assert_eq!(
-                steady_sound(&mut renderer),
-                steady_sound(&mut direct_renderer),
-                "{at}"
-            );
         }
     }
 }

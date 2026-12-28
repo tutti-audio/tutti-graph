@@ -4,7 +4,7 @@ use crate::builder::GraphBuilder;
 use crate::link::RendererLink;
 use crate::nodes::Nodes;
 use crate::store::Store;
-use crate::uncommitted::{CommittedEntry, RemovedNode, UncommittedEdits};
+use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
 use crate::work::{WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
@@ -28,8 +28,8 @@ use tutti_rt_seqlock::Generation;
 ///
 /// It holds the nodes and wires you want. An edit changes this value only; [`commit`](Self::commit)
 /// sends every edit to the [`Renderer`](crate::Renderer), which takes them all at the start of one
-/// block, and [`rollback`](Self::rollback) undoes them instead. No method waits for the audio
-/// thread.
+/// block. No method waits for the audio thread. To make several edits all or none, use a
+/// [`transaction`](Self::transaction).
 ///
 /// Make one with [`Graph::builder`]. `F` is the sample type, `f32` or `f64`. An edit that returns
 /// an error changes nothing.
@@ -113,8 +113,26 @@ pub struct Graph<F: Float> {
     workers: Workers,
     work_sender: WorkSender,
     work_and_readiness: BTreeMap<NodeKey, NodeWorkAndReadiness>,
-    /// What the last commit had where edits changed it since.
-    uncommitted_edits: UncommittedEdits<F>,
+    /// Work of nodes that the next commit takes out.
+    removed_work_ids: Vec<u64>,
+    /// A record of each open [transaction](Self::transaction), the innermost last.
+    open_transactions: Vec<TransactionRecord<F>>,
+}
+
+/// What a transaction does when it ends, also by a panic.
+struct OpenTransaction<'a, F: Float> {
+    graph: &'a mut Graph<F>,
+    is_kept: bool,
+}
+
+impl<F: Float> Drop for OpenTransaction<'_, F> {
+    fn drop(&mut self) {
+        if self.is_kept {
+            self.graph.keep_transaction();
+        } else {
+            self.graph.undo_transaction();
+        }
+    }
 }
 
 /// What a node handed over when it was added.
@@ -132,8 +150,7 @@ pub(crate) struct NodeWorkAndReadiness {
 }
 
 impl Drop for NodeWorkAndReadiness {
-    /// Both are code of the app, whose panic must not get out of a commit, a rollback or the drop
-    /// of the graph.
+    /// Both are code of the app, whose panic must not get out of an edit or the drop of the graph.
     fn drop(&mut self) {
         drop_catching_panic(self.uncommitted_work.take());
         drop_catching_panic(self.readiness.take());
@@ -178,7 +195,8 @@ impl<F: Float> Graph<F> {
             workers,
             work_sender,
             work_and_readiness: BTreeMap::new(),
-            uncommitted_edits: UncommittedEdits::new(),
+            removed_work_ids: Vec::new(),
+            open_transactions: Vec::new(),
         }
     }
 
@@ -279,7 +297,7 @@ impl<F: Float> Graph<F> {
         };
         self.nodes.insert(key, processor, &declaration);
         self.work_and_readiness.insert(key, work_and_readiness);
-        self.uncommitted_edits.record_added_key(key);
+        self.record_added_key(key);
         self.edited = true;
         Ok(declaration)
     }
@@ -311,7 +329,7 @@ impl<F: Float> Graph<F> {
         map: ChannelMap,
     ) -> Result<Port<AudioInput>, EditError> {
         let port = self.topology.add_output(key, map)?;
-        self.uncommitted_edits.record_added_key(key);
+        self.record_added_key(key);
         self.edited = true;
         Ok(port)
     }
@@ -319,10 +337,11 @@ impl<F: Float> Graph<F> {
     /// Removes the node or output `key`, and every wire to and from it.
     ///
     /// The node keeps playing until the renderer takes the next commit. Its processor is then
-    /// dropped on an ordinary thread, never on the audio thread. Until the commit the graph keeps
-    /// the node, so that [`rollback`](Self::rollback) can bring it back.
+    /// dropped on an ordinary thread, never on the audio thread.
     ///
-    /// A node added since the last commit is dropped by this call, on this thread.
+    /// A node that no commit has sent is dropped by this call, on this thread. Inside a
+    /// [`transaction`](Self::transaction) the graph keeps a removed node until the transaction
+    /// ends.
     ///
     /// A node that asked for a [final call](Declaration::set_final_call) gets
     /// [`Processor::end`](crate::Processor::end) in one last block over the old wires. That commit
@@ -356,22 +375,30 @@ impl<F: Float> Graph<F> {
             .next();
         let wires = self.topology.remove_with_wires(key)?;
         self.edited = true;
-        for wire in wires {
-            self.uncommitted_edits.record_wire_edit(wire, true);
-        }
         let removed = match (self.nodes.remove(key), self.work_and_readiness.remove(&key)) {
-            (Some(entry), Some(work_and_readiness)) => Some(CommittedEntry::Node(RemovedNode {
-                declaration,
-                entry,
-                work_and_readiness,
-            })),
-            _ => map.map(CommittedEntry::Output),
+            (Some(entry), Some(work_and_readiness)) => {
+                self.removed_work_ids
+                    .extend(work_and_readiness.queued_work_id);
+                Some(RemovedEntry::Node(RemovedNode {
+                    declaration,
+                    entry,
+                    work_and_readiness,
+                }))
+            }
+            _ => map.map(RemovedEntry::Output),
         };
-        if let Some(removed) = removed
-            && let Some(added_since_commit) =
-                self.uncommitted_edits.record_removed_key(key, removed)
-        {
-            added_since_commit.discard();
+        // A transaction keeps what was there when it began, to bring it back.
+        let unwanted = match (self.open_transactions.last_mut(), removed) {
+            (Some(record), Some(removed)) => {
+                for wire in wires {
+                    record.record_wire_edit(wire, true);
+                }
+                record.record_removed_key(key, removed)
+            }
+            (_, removed) => removed,
+        };
+        if let Some(unwanted) = unwanted {
+            unwanted.discard();
         }
         Ok(())
     }
@@ -475,7 +502,7 @@ impl<F: Float> Graph<F> {
     /// ```
     pub fn connect(&mut self, wire: Wire) -> Result<(), EditError> {
         self.topology.connect(wire)?;
-        self.uncommitted_edits.record_wire_edit(wire, false);
+        self.record_wire_edit(wire, false);
         self.edited = true;
         Ok(())
     }
@@ -725,7 +752,7 @@ impl<F: Float> Graph<F> {
     pub fn disconnect(&mut self, wire: Wire) -> Result<bool, EditError> {
         let removed = self.topology.disconnect(wire)?;
         if removed {
-            self.uncommitted_edits.record_wire_edit(wire, true);
+            self.record_wire_edit(wire, true);
         }
         self.edited |= removed;
         Ok(removed)
@@ -745,6 +772,7 @@ impl<F: Float> Graph<F> {
     /// On an error nothing is sent, the sound plays on as it was, and your edits wait for the next
     /// commit.
     ///
+    /// - [`CommitError::InTransaction`] inside a [`transaction`](Self::transaction).
     /// - [`CommitError::InFlight`] if the renderer has not taken the last commit yet.
     /// - [`CommitError::Compile`] if the graph cannot be turned into a plan of work.
     /// - [`CommitError::Build`] if it does not fit in memory, for example past
@@ -775,6 +803,9 @@ impl<F: Float> Graph<F> {
     /// The order in which nodes are computed follows how long each took last time. It changes how
     /// the work is shared among threads, never the sound.
     pub fn commit(&mut self) -> Result<Generation, CommitError> {
+        if !self.open_transactions.is_empty() {
+            return Err(CommitError::InTransaction);
+        }
         if !self.edited {
             return Ok(self.renderer_link.sent_generation());
         }
@@ -795,18 +826,13 @@ impl<F: Float> Graph<F> {
         )?;
         instance.set_commit_notifiers(self.work_sender.commit_notifiers());
         // Before the send, so that the queue finds it when the renderer takes the commit.
-        for work_id in self.uncommitted_edits.removed_work_ids() {
+        for &work_id in &self.removed_work_ids {
             self.work_sender.remove_at_commit(work_id, generation);
         }
         if let Err(error) = self.renderer_link.send(instance, pending, &mut self.store) {
             if matches!(error, CommitError::Disconnected) {
                 self.work_sender.cancel_removed_works();
-            } else {
-                // Nothing was sent, and the next commit gets the same generation. A rollback
-                // may bring these nodes back before it, so it must not take their work.
-                for work_id in self.uncommitted_edits.removed_work_ids() {
-                    self.work_sender.cancel_removal(work_id);
-                }
+                self.removed_work_ids.clear();
             }
             return Err(error);
         }
@@ -825,48 +851,53 @@ impl<F: Float> Graph<F> {
                 );
             }
         }
-        // Last, since it runs code of the app.
-        std::mem::replace(&mut self.uncommitted_edits, UncommittedEdits::new()).discard();
+        self.removed_work_ids.clear();
         Ok(generation)
     }
 
-    /// Undoes every edit made since the last [`commit`](Self::commit) that succeeded.
+    /// Makes several edits, all or none.
     ///
-    /// Use it to apply several edits as one, all or none: make them, and if one fails, roll back.
-    /// The graph then has the nodes, outputs and wires it had at that commit, or nothing before the
-    /// first one. Nothing is sent to the renderer, which plays on without a gap.
+    /// `edit` gets the graph and edits it. If it returns `Ok`, the edits stay, and wait for a
+    /// [`commit`](Self::commit) like any other. If it returns `Err`, they are undone, and `?`
+    /// inside it does that on the first failure. Edits made before the call stay either way.
     ///
-    /// A removed node comes back as it was, with what it has played so far, its background work
-    /// and its [`Readiness`]. Its `prepare` does not run again. Its work is asked once more.
+    /// A panic in `edit` undoes its edits too, and then goes on.
     ///
-    /// A node added since the commit is dropped here, on this thread, and a panic in the drop is
-    /// caught.
+    /// Undoing sends nothing to the renderer, which plays on without a gap. A removed node comes
+    /// back as it was, with what it has played so far, its background work and its
+    /// [`Readiness`], and its `prepare` does not run again. A node that `edit` added is dropped on
+    /// this thread, and a panic in the drop is caught.
     ///
-    /// A commit that returns an error keeps your edits, so you can still roll them back. That
-    /// includes [`CommitError::InFlight`]: edits made before that call still wait, and a later
-    /// rollback undoes them with the rest. After
-    /// [`CommitError::Disconnected`] the work of a removed node is already dropped, and does not
-    /// come back.
+    /// A transaction inside another is kept or undone by itself. Undoing the outer one undoes it
+    /// too.
+    ///
+    /// # Commits
+    ///
+    /// [`commit`](Self::commit) returns [`CommitError::InTransaction`] inside `edit`, so what a
+    /// transaction may still undo is never heard. Commit after it.
     ///
     /// # What `prepare` changed outside the graph
     ///
-    /// Only the graph is rolled back. Suppose a new node shares a handle with a node of the graph,
+    /// Only the graph is put back. Suppose a new node shares a handle with a node of the graph,
     /// and its `prepare` wrote its [notifier](PrepareContext::notifier) there. The handle then
     /// keeps a notifier that reaches no work.
     ///
     /// So let a handle that several nodes share keep a list of notifiers, or refuse a second
     /// `prepare` while the first processor lives.
     ///
-    /// A work can also write its own notifier to the handle each time it is asked. That helps only
-    /// where a rollback asks it: for a removed node that comes back. A node that was never removed
-    /// is not asked, such as one whose handle a new node under another key shared.
+    /// A work can also write its own notifier to the handle each time it is asked. Undoing asks it
+    /// only for a removed node that comes back and that a commit had sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `edit`.
     ///
     /// # Examples
     ///
-    /// A node is replaced, and the next step fails:
+    /// An edit is made, and then a node is replaced, which fails half way:
     ///
     /// ```
-    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Port, Samples, Wire};
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
     /// # use tutti_graph::{AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor};
     /// # struct Constant(f32);
     /// # struct ConstantProcessor(AudioOutput, f32);
@@ -890,34 +921,80 @@ impl<F: Float> Graph<F> {
     /// graph.add(source, Constant(0.5))?;
     /// graph.add_output(speaker, ChannelMap::MONO)?;
     /// graph.connect_audio(source, speaker)?;
+    ///
+    /// let replaced = graph.transaction(|graph| {
+    ///     graph.remove(source)?;
+    ///     graph.add(source, Constant(0.25))?;
+    ///     graph.add(speaker, Constant(1.0))?; // Refused: the key is taken.
+    ///     Ok::<_, Box<dyn std::error::Error>>(())
+    /// });
+    /// assert!(replaced.is_err());
     /// graph.commit()?;
     ///
-    /// graph.remove(source)?;
-    /// graph.add(source, Constant(0.25))?;
-    /// let taken = graph.add(speaker, Constant(1.0)); // Refused: the key is taken.
-    /// assert!(taken.is_err());
-    /// graph.rollback();
-    /// graph.commit()?; // Nothing to send.
-    ///
+    /// // What was there before the transaction is heard.
     /// let mut heard = Vec::new();
     /// renderer.render(Samples::new(16), |_, _, planes| heard.extend_from_slice(planes.plane(0)));
     /// assert_eq!(heard, [0.5; 16]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn rollback(&mut self) {
-        let UncommittedEdits {
-            edited_keys,
-            edited_wires,
-        } = std::mem::replace(&mut self.uncommitted_edits, UncommittedEdits::new());
+    pub fn transaction<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let record = TransactionRecord::new(self.removed_work_ids.len(), self.edited);
+        self.open_transactions.push(record);
+        let mut open = OpenTransaction {
+            graph: self,
+            is_kept: false,
+        };
+        let result = edit(open.graph);
+        open.is_kept = result.is_ok();
+        result
+    }
+
+    fn record_added_key(&mut self, key: NodeKey) {
+        if let Some(record) = self.open_transactions.last_mut() {
+            record.record_added_key(key);
+        }
+    }
+
+    fn record_wire_edit(&mut self, wire: Wire, was_there: bool) {
+        if let Some(record) = self.open_transactions.last_mut() {
+            record.record_wire_edit(wire, was_there);
+        }
+    }
+
+    /// Ends the innermost transaction and keeps its edits.
+    fn keep_transaction(&mut self) {
+        let Some(record) = self.open_transactions.pop() else {
+            return;
+        };
+        match self.open_transactions.last_mut() {
+            Some(outer) => outer.append(record),
+            None => record.discard(),
+        }
+    }
+
+    /// Ends the innermost transaction and undoes its edits.
+    fn undo_transaction(&mut self) {
+        let Some(TransactionRecord {
+            keys_before,
+            wires_before,
+            removed_work_count,
+            was_edited,
+        }) = self.open_transactions.pop()
+        else {
+            return;
+        };
         // Every removal comes before every return, so that the wires never close a loop on the way.
-        for (&wire, &was_committed) in &edited_wires {
-            if !was_committed && self.topology.contains_wire(wire) {
+        for (&wire, &was_there) in &wires_before {
+            if !was_there && self.topology.contains_wire(wire) {
                 // It is there, so its ports are.
                 let _ = self.topology.disconnect(wire);
             }
         }
         let mut added_nodes = Vec::new();
-        for &key in edited_keys.keys() {
+        for &key in keys_before.keys() {
             let Some(declaration) = self.topology.declaration(key).cloned() else {
                 continue;
             };
@@ -934,13 +1011,13 @@ impl<F: Float> Graph<F> {
             }
         }
         let mut restored_work_ids = Vec::new();
-        for (key, committed) in edited_keys {
+        for (key, before) in keys_before {
             // Each key is free: whatever had it was just removed.
-            match committed {
-                Some(CommittedEntry::Output(map)) => {
+            match before {
+                Some(RemovedEntry::Output(map)) => {
                     let _ = self.topology.add_output(key, map);
                 }
-                Some(CommittedEntry::Node(node)) => {
+                Some(RemovedEntry::Node(node)) => {
                     let _ = self.topology.add_node(key, node.declaration);
                     self.nodes.restore(key, node.entry);
                     restored_work_ids.extend(node.work_and_readiness.queued_work_id);
@@ -949,13 +1026,14 @@ impl<F: Float> Graph<F> {
                 None => {}
             }
         }
-        for (wire, was_committed) in edited_wires {
-            if was_committed && !self.topology.contains_wire(wire) {
-                // The wires are some of those of the last commit, so none is refused.
+        for (wire, was_there) in wires_before {
+            if was_there && !self.topology.contains_wire(wire) {
+                // The wires are some of those at the start, so none is refused.
                 let _ = self.topology.connect(wire);
             }
         }
-        self.edited = false;
+        self.removed_work_ids.truncate(removed_work_count);
+        self.edited = was_edited;
         for work_id in restored_work_ids {
             self.work_sender.ask_again(work_id);
         }
@@ -1256,8 +1334,7 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
     }
 }
 
-/// The error of [`Graph::commit`]: nothing was sent, and your edits wait for another commit or a
-/// [`rollback`](Graph::rollback).
+/// The error of [`Graph::commit`]: nothing was sent, and your edits wait.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommitError {
@@ -1266,6 +1343,9 @@ pub enum CommitError {
     /// [`Graph::add_change_notifier`] tells when.
     #[error("the last commit is not adopted yet")]
     InFlight,
+    /// A [transaction](Graph::transaction) is open. Commit after it.
+    #[error("a transaction is open")]
+    InTransaction,
     /// The renderer is dropped, so nothing can play the graph.
     #[error("the renderer is dropped")]
     Disconnected,

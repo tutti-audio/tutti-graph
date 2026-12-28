@@ -7,7 +7,7 @@ This page follows a `commit` from your thread to the audio thread and back. Afte
 
 `commit()` does these, in this order:
 
-1. return the last ticket if no edit waits;
+1. refuse `InTransaction` inside a `transaction` ([R159](edits.md#r159)), and else return the last ticket if no edit waits;
 2. refuse `InFlight` if the last send is not adopted;
 3. take back and free each instance the renderer replaced;
 4. fix the adoption frame of each draining wire whose replacing plan is adopted ([D80](../model/editing.md#d80));
