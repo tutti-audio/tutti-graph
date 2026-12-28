@@ -12,8 +12,9 @@
 //!
 //! # Lock order
 //!
-//! `work_table` is the queue's lock. `notified_works` and `change_notifiers` are leaves: a waker
-//! takes the first and nothing else, and only notifications are made under the second.
+//! `work_table` is the queue's lock. `notified_works` is a leaf: a waker takes it and nothing
+//! else. `change_notifiers` is a [`NotifierList`], under whose own lock only notifications are
+//! made.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -29,7 +30,7 @@ use tutti_graph_node::{BackgroundWork, Due, ErrorReceiver, WorkContext, WorkErro
 use tutti_graph_render::Metrics;
 use tutti_graph_spec::NodeKey;
 use tutti_rt_lock::{Condvar, Mutex};
-use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle, Tick};
+use tutti_rt_notify::{Listener, Notifier, NotifierList, Notifiers, NotifiersHandle, Tick};
 use tutti_rt_panic::{Payload, catch};
 use tutti_rt_seqlock::Generation;
 use tutti_units::{Frame, Seconds};
@@ -195,23 +196,11 @@ struct Queue {
     error_receivers: Mutex<Vec<NodeErrors>>,
     /// Held by the thread that reports those errors, so that each node's stay in order.
     report_order_lock: Mutex<()>,
-    change_notifiers: Arc<ChangeNotifiers>,
+    /// Who is told that the renderer took a commit, or that what a graph is ready for may have
+    /// changed.
+    change_notifiers: NotifierList,
     renderer_metrics: Metrics,
     queue_clones: AtomicUsize,
-}
-
-/// Who is told that the renderer took a commit, or that what a graph is ready for may have
-/// changed.
-#[derive(Default)]
-struct ChangeNotifiers {
-    notifiers: Mutex<Vec<Notifier>>,
-}
-
-impl ChangeNotifiers {
-    fn notify(&self) {
-        let notifiers = self.notifiers.lock();
-        notifiers.iter().for_each(Notifier::notify);
-    }
 }
 
 /// What takes the errors that one node reports outside its work.
@@ -317,7 +306,7 @@ impl core::fmt::Debug for WorkFailure {
 struct FinishedSignal {
     is_finished: Arc<AtomicBool>,
     /// Told of the work of a node.
-    change_notifiers: Option<Arc<ChangeNotifiers>>,
+    change_notifiers: Option<NotifierList>,
 }
 
 impl Drop for FinishedSignal {
@@ -952,7 +941,7 @@ impl Queue {
     ) -> Result<u64, RefusedWork> {
         let finished_signal = FinishedSignal {
             is_finished,
-            change_notifiers: key.map(|_| Arc::clone(&self.change_notifiers)),
+            change_notifiers: key.map(|_| self.change_notifiers.clone()),
         };
         let mut work_table = self.work_table.lock();
         if work_table.notifiers.is_none() {
@@ -1047,7 +1036,7 @@ impl WorkSender {
             }),
             error_receivers: Mutex::new(Vec::new()),
             report_order_lock: Mutex::new(()),
-            change_notifiers: Arc::default(),
+            change_notifiers: NotifierList::new(),
             renderer_metrics,
             queue_clones: AtomicUsize::new(1),
         });
@@ -1083,19 +1072,14 @@ impl WorkSender {
 
     /// Adds `notifier` to those told of commits taken and of readiness.
     pub(crate) fn add_change_notifier(&self, notifier: Notifier) {
-        let mut change_notifiers = self.queue.change_notifiers.notifiers.lock();
-        change_notifiers.retain(|notifier| !notifier.is_closed());
-        change_notifiers.push(notifier);
+        self.queue.change_notifiers.add(notifier);
     }
 
     /// Returns what the renderer notifies when it takes a commit: the queue, which drops the work
     /// of the nodes that left, and the listeners.
     pub(crate) fn commit_notifiers(&self) -> Box<[Notifier]> {
-        let mut change_notifiers = self.queue.change_notifiers.notifiers.lock();
-        change_notifiers.retain(|notifier| !notifier.is_closed());
-        std::iter::once(&self.queue.waiter_wake)
-            .chain(change_notifiers.iter())
-            .cloned()
+        std::iter::once(self.queue.waiter_wake.clone())
+            .chain(self.queue.change_notifiers.to_vec())
             .collect()
     }
 
