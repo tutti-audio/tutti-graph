@@ -72,6 +72,21 @@ call the queue. A node whose work is gone counts as ready.
 `a_node_whose_work_is_gone_is_ready`; `a_graph_is_ready_when_every_node_is`;
 `no_step_of_a_work_starts_once_it_is_cancelled`.
 
+<a id="r160"></a>**R160. Errors outside the work.** `PrepareContext::error_reporter` gives a node an `ErrorReporter`, for an error it
+meets outside its work, such as a clip that reads in its processor in a graph that renders offline. `report` locks and
+may allocate, so it is not for the audio thread of a graph that plays live. A thread that serves the queue shall be woken
+by it, and shall give each error to the callback of `run` or `run_for` with the key of the node, each node's in the order
+reported, also once the node is removed. The errors of a node that `add` refused or that an undone transaction added
+shall not be given, and those of a node added in a transaction only once it is kept. Where nobody serves, the last 8 of a
+node wait and the older are dropped. The drop of a `WorkError` shall catch a panic of the drop of the error inside.
+
+*Test* (`tutti-graph`): `what_a_processor_reports_comes_in_order_with_the_key_of_its_node`;
+`a_report_wakes_a_thread_in_run`; `errors_reported_before_a_node_is_removed_still_come`;
+`a_node_of_an_undone_transaction_reports_nothing`; `a_node_of_a_kept_transaction_reports_once_it_is_kept`;
+`only_the_last_eight_errors_of_a_node_wait`; `an_error_whose_drop_panics_is_dropped_all_the_same`.
+
+*Test* (`tutti-graph-node`): `a_scope_reports_to_the_reporter_of_its_node`.
+
 ## Which plan plays
 
 <a id="d83"></a>**D83 The running plan.** `Graph::running() -> Running { generation, since }` is the ticket of the

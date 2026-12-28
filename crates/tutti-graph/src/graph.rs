@@ -263,7 +263,8 @@ impl<F: Float> Graph<F> {
         let cells = self.cells.get_mut().unwrap_or_else(PoisonError::into_inner);
         let mut cx = PrepareContext::new(&config, cells)
             .with_key(key)
-            .with_notifiers(self.work_sender.notifiers_handle());
+            .with_notifiers(self.work_sender.notifiers_handle())
+            .with_error_notifier(self.work_sender.error_notifier());
         let (declaration, processor) = match Fuse::new().run(|| node.prepare(&mut cx)) {
             Fused::Ran(Ok(prepared)) => prepared,
             Fused::Ran(Err(error)) => return Err(AddError::Prepare(error, node)),
@@ -271,6 +272,7 @@ impl<F: Float> Graph<F> {
                 return Err(AddError::Prepare(PrepareError::Panicked, node));
             }
         };
+        let error_receiver = cx.take_error_receiver();
         let notifier = cx.into_notifier();
         if let Err(error) = declaration.check() {
             return Err(AddError::Prepare(error.into(), node));
@@ -298,6 +300,13 @@ impl<F: Float> Graph<F> {
         self.nodes.insert(key, processor, &declaration);
         self.work_and_readiness.insert(key, work_and_readiness);
         self.record_added_key(key);
+        if let Some(receiver) = error_receiver {
+            match self.open_transactions.last_mut() {
+                // An undone node's errors are not reported.
+                Some(record) => record.added_error_receivers.push((key, receiver)),
+                None => self.work_sender.add_error_receiver(key, receiver),
+            }
+        }
         self.edited = true;
         Ok(declaration)
     }
@@ -977,12 +986,17 @@ impl<F: Float> Graph<F> {
 
     /// Ends the innermost transaction and keeps its edits.
     fn keep_transaction(&mut self) {
-        let Some(record) = self.open_transactions.pop() else {
+        let Some(mut record) = self.open_transactions.pop() else {
             return;
         };
         match self.open_transactions.last_mut() {
             Some(outer) => outer.append(record),
-            None => record.discard(),
+            None => {
+                for (key, receiver) in std::mem::take(&mut record.added_error_receivers) {
+                    self.work_sender.add_error_receiver(key, receiver);
+                }
+                record.discard();
+            }
         }
     }
 
@@ -993,6 +1007,7 @@ impl<F: Float> Graph<F> {
             wires_before,
             removed_work_count,
             was_edited,
+            added_error_receivers,
         }) = self.open_transactions.pop()
         else {
             return;
@@ -1049,6 +1064,7 @@ impl<F: Float> Graph<F> {
             self.work_sender.ask_again(work_id);
         }
         // Last, since it runs code of the app.
+        drop(added_error_receivers);
         for node in added_nodes {
             node.discard();
         }

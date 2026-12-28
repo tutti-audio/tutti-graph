@@ -454,6 +454,7 @@ mod node;
 mod port;
 mod rate;
 mod rate_limiter;
+mod report;
 mod running;
 mod work;
 
@@ -479,6 +480,7 @@ pub use port::{
 };
 pub use rate::{FixedRate, OutputRate, Rate, RelativeRate};
 pub use rate_limiter::{EventPortState, EventWriter, RateLimiter, RingTooLarge};
+pub use report::{ErrorReceiver, ErrorReporter};
 pub use running::{Running, RunningReader, RunningWriter, running_gauge};
 pub use work::{BackgroundWork, Due, Readiness, WorkContext, WorkError};
 

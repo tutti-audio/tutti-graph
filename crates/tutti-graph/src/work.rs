@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
-use tutti_graph_node::{BackgroundWork, Due, WorkContext, WorkError};
+use tutti_graph_node::{BackgroundWork, Due, ErrorReceiver, WorkContext, WorkError};
 use tutti_graph_render::Metrics;
 use tutti_graph_spec::NodeKey;
 use tutti_rt_lock::{Condvar, Mutex};
@@ -191,6 +191,10 @@ struct Queue {
     /// Makes the notifiers of the works.
     notifiers_handle: NotifiersHandle,
     notified_works: Arc<NotifiedWorks>,
+    /// What takes the errors of the nodes that report them outside their work.
+    error_receivers: Mutex<Vec<(NodeKey, ErrorReceiver)>>,
+    /// Held by the thread that reports those errors, so that each node's stay in order.
+    reporting: Mutex<()>,
     change_notifiers: Arc<ChangeNotifiers>,
     renderer_metrics: Metrics,
     queue_clones: AtomicUsize,
@@ -684,11 +688,42 @@ impl Queue {
         }
     }
 
+    /// Reports what the nodes have reported with their error reporters, unless another thread is
+    /// doing that.
+    fn report_node_errors(&self, report: &mut ReportError<'_>) {
+        let Some(reporting) = self.reporting.try_lock() else {
+            return;
+        };
+        let mut errors = Vec::new();
+        self.error_receivers.lock().retain(|(key, receiver)| {
+            // Read first, so that what was reported before the last reporter was dropped is taken.
+            let is_closed = receiver.is_closed();
+            errors.extend(receiver.take_errors().map(|error| (*key, error)));
+            !is_closed
+        });
+        for (key, error) in errors {
+            if let Err(payload) = catch(|| report(Some(key), error)) {
+                drop_catching_panic(payload);
+            }
+        }
+        drop(reporting);
+        // What came meanwhile is for the next look: one pass, so that a node that keeps reporting
+        // holds up no step.
+        let error_receivers = self.error_receivers.lock();
+        if error_receivers
+            .iter()
+            .any(|(_, receiver)| !receiver.is_empty())
+        {
+            self.waiter_wake.notify();
+        }
+    }
+
     fn serve_until_closed(&self, report: &mut ReportError<'_>) {
         loop {
             // Here too, and not only while waiting: a thread that always finds a step to take
             // never waits.
             self.collect_notifications();
+            self.report_node_errors(report);
             let mut work_table = self.work_table.lock();
             if work_table.notifiers.is_none() {
                 return;
@@ -820,6 +855,9 @@ impl Queue {
                 work_table.notifiers.take(),
             )
         };
+        let error_receivers = std::mem::take(&mut *self.error_receivers.lock());
+        // Outside the lock, since it drops errors of the app.
+        drop(error_receivers);
         // Dropping the set ends the wait of the thread with the tick.
         drop(notifiers);
         self.idle_threads.notify_all();
@@ -853,6 +891,8 @@ impl WorkSender {
             notified_works: Arc::new(NotifiedWorks {
                 work_ids: Mutex::new(Vec::new()),
             }),
+            error_receivers: Mutex::new(Vec::new()),
+            reporting: Mutex::new(()),
             change_notifiers: Arc::default(),
             renderer_metrics,
             queue_clones: AtomicUsize::new(1),
@@ -866,6 +906,25 @@ impl WorkSender {
     /// Makes the notifiers of the works.
     pub(crate) fn notifiers_handle(&self) -> &NotifiersHandle {
         &self.queue.notifiers_handle
+    }
+
+    /// Returns what a node's error reporter notifies.
+    pub(crate) fn error_notifier(&self) -> &Notifier {
+        &self.queue.waiter_wake
+    }
+
+    /// Has a thread that serves report what `receiver` takes, as errors of the node `key`.
+    pub(crate) fn add_error_receiver(&self, key: NodeKey, receiver: ErrorReceiver) {
+        // Held, so that a queue closed meanwhile does not keep it.
+        let work_table = self.queue.work_table.lock();
+        if work_table.notifiers.is_none() {
+            return;
+        }
+        let mut error_receivers = self.queue.error_receivers.lock();
+        // Those of nodes that are gone, so that the list does not grow where nobody serves.
+        error_receivers.retain(|(_, receiver)| !receiver.is_closed() || !receiver.is_empty());
+        error_receivers.push((key, receiver));
+        self.queue.waiter_wake.notify();
     }
 
     /// Adds `notifier` to those told of commits taken and of readiness.
@@ -970,7 +1029,8 @@ impl WorkQueue {
     ///
     /// `report` gets each error a work returns, with the key of its node, or `None` for work you
     /// [added](Self::add). A work that panics is reported the same way and dropped; the others go
-    /// on.
+    /// on. It gets the errors that nodes report with an [`ErrorReporter`](crate::ErrorReporter)
+    /// too, each node's in the order reported, also those reported before a node was removed.
     ///
     /// It blocks, so it is not for a web page: use [`run_for`](Self::run_for) there. See
     /// [`WorkQueue`] for an example.
@@ -1007,6 +1067,7 @@ impl WorkQueue {
         let start = Instant::now();
         loop {
             self.queue.collect_notifications();
+            self.queue.report_node_errors(&mut report);
             // A thread in `run` that found the waiter gone waits without it, and this thread
             // will not wait on it.
             self.queue.idle_threads.notify_one();

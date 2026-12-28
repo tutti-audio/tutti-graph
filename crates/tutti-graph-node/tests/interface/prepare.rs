@@ -6,7 +6,7 @@ use tutti_buffers::{ChannelMap, MaxBlock};
 use tutti_graph_node::testing::prepare_alone;
 use tutti_graph_node::{
     Declaration, Io, Node, NodeKey, PrepareContext, PrepareError, Processor, RenderConfig,
-    RenderMode,
+    RenderMode, WorkError,
 };
 use tutti_units::{SampleRate, Samples};
 
@@ -66,4 +66,25 @@ fn a_context_has_no_key_without_a_graph_and_scope_keeps_the_one_it_has() {
     assert_eq!(keyed.key(), Some(NodeKey::new(9)));
     assert_eq!(keyed.scope(&config, |cx| cx.key()), Some(NodeKey::new(9)));
     assert_eq!(keyed.key(), Some(NodeKey::new(9)));
+}
+
+#[test]
+fn a_scope_reports_to_the_reporter_of_its_node() {
+    let config = RenderConfig::default();
+    let mut collector = Collector::new();
+    let mut cx = PrepareContext::new(&config, &mut collector);
+    assert!(cx.take_error_receiver().is_none(), "nobody asked");
+
+    let inner = cx.scope(&config, |cx| cx.error_reporter());
+    let outer = cx.error_reporter();
+    let receiver = cx.take_error_receiver().expect("it was asked for");
+    inner.report(WorkError::new("inner"));
+    outer.report(WorkError::new("outer"));
+    let errors: Vec<_> = receiver.take_errors().map(|e| e.to_string()).collect();
+    assert_eq!(errors, ["inner", "outer"]);
+    assert!(receiver.is_empty());
+
+    assert!(!receiver.is_closed());
+    drop((inner, outer));
+    assert!(receiver.is_closed());
 }

@@ -6,7 +6,7 @@ use crate::work::drop_catching_panic;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use tutti_buffers::{ChannelMap, Float};
-use tutti_graph_node::Declaration;
+use tutti_graph_node::{Declaration, ErrorReceiver};
 use tutti_graph_spec::{NodeKey, Wire};
 
 /// The keys and wires edited since a transaction began, each as it was then. What has no entry is
@@ -20,6 +20,8 @@ pub(crate) struct TransactionRecord<F: Float> {
     pub(crate) removed_work_count: usize,
     /// Whether an edit waited for a commit when the transaction began.
     pub(crate) was_edited: bool,
+    /// What takes the errors of the nodes added since, to be served once this is kept.
+    pub(crate) added_error_receivers: Vec<(NodeKey, ErrorReceiver)>,
 }
 
 /// What a key stood for before it was removed.
@@ -59,6 +61,7 @@ impl<F: Float> TransactionRecord<F> {
             wires_before: BTreeMap::new(),
             removed_work_count,
             was_edited,
+            added_error_receivers: Vec::new(),
         }
     }
 
@@ -94,6 +97,8 @@ impl<F: Float> TransactionRecord<F> {
     /// Takes over the record of a transaction inside this one that is kept, so that undoing this
     /// one undoes that one too. What this record knows of a key or wire is older, and stays.
     pub(crate) fn append(&mut self, inner: Self) {
+        self.added_error_receivers
+            .extend(inner.added_error_receivers);
         for (key, before) in inner.keys_before {
             match before {
                 Some(removed) => {
