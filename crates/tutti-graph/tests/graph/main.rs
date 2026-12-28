@@ -25,6 +25,7 @@ mod numeric;
 mod random;
 mod rates;
 mod release;
+mod replace;
 mod report;
 mod rest;
 mod rig;

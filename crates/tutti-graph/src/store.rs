@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use tutti_buffers::Float;
 use tutti_graph_memory::Memory;
-use tutti_graph_render::{BuildError, Control, Instance, LineStorage, NodeHandle};
+use tutti_graph_render::{BuildError, Control, Instance, LineSnapshot, LineStorage, NodeHandle};
 use tutti_graph_spec::{NodeKey, Plan};
 use tutti_rt_seqlock::Generation;
 
@@ -24,6 +24,16 @@ impl<F: Float> Store<F> {
 
     pub(crate) const fn memory(&self) -> &Memory {
         &self.memory
+    }
+
+    /// The lines of the last instance built.
+    pub(crate) fn lines(&self) -> LineSnapshot<F> {
+        self.lines.snapshot()
+    }
+
+    /// Goes back to the lines `before`, those of an instance built earlier.
+    pub(crate) fn restore_lines(&mut self, before: LineSnapshot<F>) {
+        self.lines.restore(before);
     }
 
     /// Frees the lines nothing reads any more, and the arenas nothing points into.

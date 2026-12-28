@@ -20,7 +20,7 @@ fn commit(criterion: &mut Criterion) {
                     let start = Instant::now();
                     rig.graph.commit().unwrap();
                     total += start.elapsed();
-                    // The renderer adopts the plan, so the next commit is not in flight.
+                    // The renderer adopts the plan, so the next commit replaces nothing.
                     rig.render();
                     rig.graph.reclaim();
                 }

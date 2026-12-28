@@ -1141,10 +1141,10 @@ fn a_node_that_panics_as_it_is_taken_apart_is_refused() {
 fn a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent() {
     let (mut graph, mut renderer, _queue) = graph();
     graph.add(NodeKey::new(1), Faulty("drop")).unwrap();
-    let added = graph.commit().unwrap();
+    let added = graph.commit().unwrap().generation;
     render(&mut renderer);
     graph.remove(NodeKey::new(1)).unwrap();
-    assert_ne!(graph.commit().unwrap(), added);
+    assert_ne!(graph.commit().unwrap().generation, added);
 }
 
 /// A thread that always has a step to take never waits, and still hears of the others.

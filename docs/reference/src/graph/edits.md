@@ -87,7 +87,7 @@ What `prepare` changed outside the graph, such as a notifier it wrote into a han
 - (`tutti-graph`): `a_failed_transaction_in_a_new_graph_leaves_it_empty`;
 - `a_failed_transaction_leaves_the_sound_and_what_the_nodes_hold_as_they_were`;
 - `a_failed_transaction_keeps_the_edits_made_before_it`;
-- `edits_refused_as_in_flight_are_heard_after_a_failed_transaction`;
+- `edits_made_over_an_untaken_commit_are_heard_after_a_failed_transaction`;
 - `a_kept_transaction_waits_for_the_commit`;
 - `a_transaction_inside_another_is_kept_or_undone_by_itself`;
 - `a_commit_inside_a_transaction_is_refused`;

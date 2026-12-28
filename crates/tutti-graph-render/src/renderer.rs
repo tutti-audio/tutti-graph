@@ -399,8 +399,11 @@ impl<F: Float> Control<F> {
     ///
     /// # Errors
     ///
-    /// Returns `instance` back if the one sent before has not been taken yet, or if it was built
-    /// for a renderer with another largest block.
+    /// Returns `instance` back if the one sent before still waits for the renderer (use
+    /// [`replace_pending`](Self::replace_pending)), if the renderer is dropped or being dropped,
+    /// or if `instance` was built for a renderer with another largest block. It is also returned
+    /// while one the renderer gave back has not been [taken back](Self::take_back); while the
+    /// renderer is taking the last one sent, one such may still wait.
     ///
     /// # Examples
     ///
@@ -413,8 +416,39 @@ impl<F: Float> Control<F> {
         self.sender.send(instance)
     }
 
-    /// Returns `true` while a sent instance waits to be taken. Until then [`send`](Self::send) is
-    /// refused.
+    /// Puts `instance` in the place of a sent one that the renderer has not taken, and returns
+    /// that one. The renderer takes one of the two at its next block.
+    ///
+    /// # Errors
+    ///
+    /// Returns `instance` back if no sent instance waits (the renderer took it, is taking it, or
+    /// is dropped), or if `instance` was built for a renderer with another largest block.
+    ///
+    /// # Examples
+    ///
+    /// Instances are built as for [`send`](Self::send); see the
+    /// [crate's quick start](crate#quick-start).
+    pub fn replace_pending(
+        &mut self,
+        instance: Box<Instance<F>>,
+    ) -> Result<Box<Instance<F>>, Box<Instance<F>>> {
+        if instance.arenas.block != self.config.max_block().samples().get() {
+            return Err(instance);
+        }
+        self.sender.replace_pending(instance)
+    }
+
+    /// Returns `true` once the renderer is dropped. [`send`](Self::send) is then refused.
+    #[must_use]
+    pub fn is_renderer_dropped(&self) -> bool {
+        self.sender.is_receiver_dropped()
+    }
+
+    /// Returns `true` while a sent instance waits to be taken, or is being taken.
+    ///
+    /// A [`send`](Self::send) can be accepted while this is `true`, once the renderer has begun
+    /// to take the last one. A renderer being dropped keeps it `true` until it has given the
+    /// instance back.
     #[must_use]
     pub fn is_pending(&self) -> bool {
         self.sender.is_pending()

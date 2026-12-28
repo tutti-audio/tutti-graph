@@ -154,7 +154,7 @@ fn a_removed_node_releases_its_note_in_the_last_block_of_the_plan_that_has_it() 
     block(&mut renderer);
     assert_eq!(offs(&log), []);
     graph.remove(key(1)).unwrap();
-    let removal = graph.commit().unwrap();
+    let removal = graph.commit().unwrap().generation;
     block(&mut renderer);
     assert_eq!(offs(&log), [(start_of(1), note_off(5))]);
     assert!(!graph.is_running(removal));
@@ -314,11 +314,11 @@ fn a_plan_sent_right_after_a_final_block_waits_for_the_one_before_to_render() {
     };
     graph.remove(key(1)).unwrap();
     output(&mut graph, 10);
-    let second = graph.commit().unwrap();
+    let second = graph.commit().unwrap().generation;
     // The last block of the first plan.
     assert_eq!(block(&mut renderer).len(), 0);
     output(&mut graph, 11);
-    let third = graph.commit().unwrap();
+    let third = graph.commit().unwrap().generation;
     let heard: Vec<u64> = block(&mut renderer).into_keys().collect();
     assert_eq!(heard, [10]);
     assert!(graph.is_running(second));
@@ -400,7 +400,7 @@ fn a_panic_in_the_final_call_silences_the_node_and_the_next_plan_renders() {
     assert_eq!(block(&mut renderer)[&10], [1f64.to_bits(); BLOCK]);
     let metrics = graph.node_metrics(key(1)).unwrap().clone();
     graph.remove(key(1)).unwrap();
-    let removal = graph.commit().unwrap();
+    let removal = graph.commit().unwrap().generation;
     // The panic's message allocates, so this block is outside the gate.
     let last = render_bits(&mut renderer, BLOCK);
     assert_eq!(last[&10], [0; BLOCK]);

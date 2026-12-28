@@ -1,6 +1,7 @@
 //! [`Graph`], the control side of a running graph.
 
 use crate::builder::GraphBuilder;
+use crate::lifetime::PendingWires;
 use crate::link::RendererLink;
 use crate::nodes::Nodes;
 use crate::store::Store;
@@ -18,7 +19,7 @@ use tutti_graph_node::{
 };
 use tutti_graph_node::{BackgroundWork, Readiness, Running};
 use tutti_graph_plan::{CompileError, compile};
-use tutti_graph_render::{BuildError, Control, Metrics, NodeMetrics};
+use tutti_graph_render::{BuildError, Control, Instance, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
 use tutti_rt_notify::{Listener, Notifier};
 use tutti_rt_panic::{Fuse, Fused};
@@ -797,19 +798,42 @@ impl<F: Float> Graph<F> {
     /// Sends every edit to the renderer, and returns a ticket for them.
     ///
     /// The renderer takes them at the start of a block. Ask [`is_running`](Self::is_running) with
-    /// the ticket to know when. With no edit since the last commit, nothing is sent and the last
-    /// ticket comes back.
+    /// the [`generation`](Commit::generation) to know when. With no edit since the last commit,
+    /// nothing is sent and the last ticket comes back.
     ///
-    /// Only one commit is on its way at a time. This call also frees the previous version that the
-    /// renderer gave back; [`reclaim`](Self::reclaim) frees the rest.
+    /// This call also frees the previous version that the renderer gave back;
+    /// [`reclaim`](Self::reclaim) frees the rest.
+    ///
+    /// # Replacing a commit
+    ///
+    /// If the renderer has not taken the last commit yet, this one takes its place. The renderer
+    /// goes from the version it has straight to the newest, and
+    /// [`replaced`](Commit::replaced) names the commit it never runs. Sound, node states and
+    /// delay lines carry on as if that commit had not been made.
+    ///
+    /// If the renderer is in the middle of taking the last commit, nothing is replaced: this one
+    /// follows it, a block later.
+    ///
+    /// # What it costs
+    ///
+    /// Every commit builds the whole graph again, however small the edit. With 1,000 sources into
+    /// one bus that is about 2.5 ms, and with 10,000 about 85 ms: the time grows faster than the
+    /// graph, and fastest for long chains of nodes. So make all your edits and then one commit.
+    ///
+    /// A commit that replaces one builds once, as any other. One that meets the renderer in the
+    /// middle of taking the last may build twice.
+    ///
+    /// # Threads
+    ///
+    /// Call it from any thread but the audio thread: it allocates, and it takes as long as above.
+    /// It never waits for the renderer to render.
     ///
     /// # Errors
     ///
     /// On an error nothing is sent, the sound plays on as it was, and your edits wait for the next
-    /// commit.
+    /// commit. A commit that was not taken yet still is sent.
     ///
     /// - [`CommitError::InTransaction`] inside a [`transaction`](Self::transaction).
-    /// - [`CommitError::InFlight`] if the renderer has not taken the last commit yet.
     /// - [`CommitError::Compile`] if the graph cannot be turned into a plan of work.
     /// - [`CommitError::Build`] if it does not fit in memory, for example past
     ///   [`memory_limit`](crate::GraphBuilder::memory_limit).
@@ -817,39 +841,91 @@ impl<F: Float> Graph<F> {
     ///
     /// # Examples
     ///
-    /// A commit made before the renderer took the last one is refused:
+    /// A commit made before the renderer took the last one replaces it:
     ///
     /// ```
-    /// use tutti_graph::{ChannelMap, CommitError, Graph, NodeKey, Samples};
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
     ///
     /// let parts = Graph::<f32>::builder().workers(0).build()?;
     /// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
     /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
     /// let first = graph.commit()?;
     /// graph.add_output(NodeKey::new(2), ChannelMap::MONO)?;
-    /// assert!(matches!(graph.commit(), Err(CommitError::InFlight)));
+    /// let second = graph.commit()?;
+    /// assert_eq!(second.replaced, Some(first.generation));
     ///
-    /// renderer.render(Samples::new(64), |_, _, _| {});
-    /// assert!(graph.is_running(first));
-    /// let second = graph.commit()?; // Now the second output goes.
-    /// assert!(!graph.is_running(second));
+    /// let mut outputs = 0;
+    /// renderer.render(Samples::new(64), |_, _, _| outputs += 1);
+    /// assert_eq!(outputs, 2);
+    /// // What the first commit asked for is running too, as part of the second.
+    /// assert!(graph.is_running(second.generation) && graph.is_running(first.generation));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// The order in which nodes are computed follows how long each took last time. It changes how
     /// the work is shared among threads, never the sound.
-    pub fn commit(&mut self) -> Result<Generation, CommitError> {
+    pub fn commit(&mut self) -> Result<Commit, CommitError> {
         if !self.open_transactions.is_empty() {
             return Err(CommitError::InTransaction);
         }
         if !self.edited {
-            return Ok(self.renderer_link.sent_generation());
-        }
-        if self.renderer_link.is_pending() {
-            return Err(CommitError::InFlight);
+            return Ok(Commit {
+                generation: self.renderer_link.sent_generation(),
+                replaced: None,
+            });
         }
         self.renderer_link.take_back(&mut self.store);
         self.renderer_link.record_adoption();
+        // A plan the renderer has not taken is replaced: this one is built as if it had never
+        // been sent.
+        let last_generation = self.renderer_link.sent_generation();
+        if let Some(sent_history) = self.renderer_link.rewind_last_send(&mut self.store) {
+            let (instance, pending) = match self.build_instance() {
+                Ok(built) => built,
+                Err(error) => {
+                    self.renderer_link
+                        .restore_last_send(sent_history, &mut self.store);
+                    return Err(error);
+                }
+            };
+            let generation = instance.generation();
+            self.end_removed_works_at(generation);
+            if self.renderer_link.replace_pending(
+                instance,
+                pending,
+                sent_history,
+                &mut self.store,
+            )? {
+                self.finish_send();
+                return Ok(Commit {
+                    generation,
+                    replaced: Some(last_generation),
+                });
+            }
+        }
+        let lines = self.store.lines();
+        let (instance, pending) = self.build_instance()?;
+        let generation = instance.generation();
+        self.end_removed_works_at(generation);
+        if let Err(error) = self
+            .renderer_link
+            .send(instance, pending, lines, &mut self.store)
+        {
+            if matches!(error, CommitError::Disconnected) {
+                self.work_sender.cancel_removed_works();
+                self.removed_work_ids.clear();
+            }
+            return Err(error);
+        }
+        self.finish_send();
+        Ok(Commit {
+            generation,
+            replaced: None,
+        })
+    }
+
+    /// The instance of the graph as it is, and its event wires.
+    fn build_instance(&mut self) -> Result<(Instance<F>, PendingWires), CommitError> {
         let (generation, pending) = self
             .renderer_link
             .prepare(&self.topology, |key| self.nodes.add_number_of(key));
@@ -861,17 +937,19 @@ impl<F: Float> Graph<F> {
             generation,
         )?;
         instance.set_commit_notifiers(self.work_sender.commit_notifiers());
-        // Before the send, so that the queue finds it when the renderer takes the commit.
+        Ok((instance, pending))
+    }
+
+    /// Has the works of the removed nodes end once the plan `generation` is taken. Said before
+    /// the send, so that the queue finds it when the renderer takes it.
+    fn end_removed_works_at(&mut self, generation: Generation) {
         for &work_id in &self.removed_work_ids {
             self.work_sender.remove_at_commit(work_id, generation);
         }
-        if let Err(error) = self.renderer_link.send(instance, pending, &mut self.store) {
-            if matches!(error, CommitError::Disconnected) {
-                self.work_sender.cancel_removed_works();
-                self.removed_work_ids.clear();
-            }
-            return Err(error);
-        }
+    }
+
+    /// Takes the edits as sent, and hands the queue the work of the new nodes.
+    fn finish_send(&mut self) {
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
         // back before that starts no work.
@@ -889,7 +967,6 @@ impl<F: Float> Graph<F> {
             }
         }
         self.removed_work_ids.clear();
-        Ok(generation)
     }
 
     /// Makes several edits, all or none.
@@ -1175,6 +1252,7 @@ impl<F: Float> Graph<F> {
         // then the arenas nothing points into.
         self.renderer_link.take_back(&mut self.store);
         self.renderer_link.record_adoption();
+        self.renderer_link.forget_taken_send();
         // After the take-back, which drops the readers of the processors it frees. What a cell
         // still keeps is its readers' business, so the count is not read.
         let _ = self
@@ -1197,7 +1275,7 @@ impl<F: Float> Graph<F> {
     ///
     /// let mut parts = Graph::<f32>::builder().workers(0).build()?;
     /// parts.graph.add_output(NodeKey::new(0), ChannelMap::MONO)?;
-    /// let ticket = parts.graph.commit()?;
+    /// let ticket = parts.graph.commit()?.generation;
     /// assert!(!parts.graph.running().generation.has_reached(ticket));
     ///
     /// parts.renderer.render(Samples::new(64), |_, _, _| {});
@@ -1231,7 +1309,7 @@ impl<F: Float> Graph<F> {
     /// let (notifier, mut listener) = notifiers.notifier();
     /// parts.graph.add_change_notifier(notifier);
     /// parts.graph.add_output(NodeKey::new(0), ChannelMap::MONO)?;
-    /// let ticket = parts.graph.commit()?;
+    /// let ticket = parts.graph.commit()?.generation;
     /// parts.renderer.render(Samples::new(64), |_, _, _| {});
     ///
     /// // Await `listener.notified()` while another thread runs the tick.
@@ -1383,15 +1461,23 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
     }
 }
 
+/// What one [`Graph::commit`] sent.
+///
+/// See [`Graph::commit`] for an example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Commit {
+    /// The ticket of the graph as this commit left it, to ask [`Graph::is_running`] with.
+    pub generation: Generation,
+    /// The ticket of an earlier commit that this one took the place of, which the renderer never
+    /// runs. [`Graph::is_running`] says `true` for it once it runs this one or a later one.
+    pub replaced: Option<Generation>,
+}
+
 /// The error of [`Graph::commit`]: nothing was sent, and your edits wait.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommitError {
-    /// The renderer has not taken the last commit yet. Try again after it has rendered: one block
-    /// is usually enough, and two are needed if it was still ending nodes of the commit before.
-    /// [`Graph::add_change_notifier`] tells when.
-    #[error("the last commit is not adopted yet")]
-    InFlight,
     /// A [transaction](Graph::transaction) is open. Commit after it.
     #[error("a transaction is open")]
     InTransaction,

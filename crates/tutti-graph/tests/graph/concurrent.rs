@@ -4,7 +4,7 @@ use crate::nodes::{Counter, Gain, Meeting, Threads};
 use crate::rig::{add_speaker, audio_wire, declaration_of, graph_f64, key};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tutti_graph::{ChannelMap, CommitError, Generation, Graph, Node, Port, Renderer, Samples};
+use tutti_graph::{ChannelMap, Generation, Graph, Node, Port, Renderer, Samples};
 
 /// The most turns a loop below takes before the test fails: it only guards a hang.
 const TURNS: usize = 10_000_000;
@@ -16,22 +16,20 @@ fn add_to_output(graph: &mut Graph<f64>, node_key: u64, node: Box<dyn Node<f64>>
     graph.connect(wire).unwrap();
 }
 
-/// Commits, retrying while the renderer has not adopted the previous commit.
-fn commit_when_adopted(
+/// Commits, and waits until the renderer has adopted the commit, so that the next one replaces nothing: each is heard.
+fn commit_and_wait_until_adopted(
     graph: &mut Graph<f64>,
     audio: &std::thread::JoinHandle<(Vec<f64>, Vec<f64>)>,
 ) -> Generation {
+    let ticket = graph.commit().expect("the commit").generation;
     for _ in 0..TURNS {
-        match graph.commit() {
-            Ok(ticket) => return ticket,
-            Err(CommitError::InFlight) => {
-                assert!(!audio.is_finished(), "the renderer ended before it adopted");
-                std::thread::yield_now();
-            }
-            Err(other) => panic!("the commit failed: {other}"),
+        if graph.is_running(ticket) {
+            return ticket;
         }
+        assert!(!audio.is_finished(), "the renderer ended before it adopted");
+        std::thread::yield_now();
     }
-    panic!("the renderer never adopted the previous commit");
+    panic!("the renderer never adopted the commit");
 }
 
 /// A control thread edits and commits while another thread renders: the counter chain on output 901, which no edit
@@ -65,17 +63,17 @@ fn the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_a
         (seen, churn)
     });
     // Each round adds a node to the other output and removes it, so each is a commit.
-    let mut last = commit_when_adopted(&mut graph, &audio);
+    let mut last = commit_and_wait_until_adopted(&mut graph, &audio);
     for round in 0..ROUNDS as u64 {
         let node_key = 100 + round;
         add_to_output(&mut graph, node_key, Box::new(Counter(3.0)), 900);
-        let ticket = commit_when_adopted(&mut graph, &audio);
+        let ticket = commit_and_wait_until_adopted(&mut graph, &audio);
         assert!(ticket != last && ticket.has_reached(last));
         last = ticket;
         graph.remove(key(node_key)).unwrap();
         graph.reclaim();
     }
-    let ticket = commit_when_adopted(&mut graph, &audio);
+    let ticket = commit_and_wait_until_adopted(&mut graph, &audio);
     for _ in 0..TURNS {
         if graph.is_running(ticket) {
             break;
@@ -200,14 +198,14 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
         }
         (renderer, heard)
     });
-    let mut last = graph.commit().unwrap();
+    let mut last = graph.commit().unwrap().generation;
     for _ in 0..ROUNDS {
         graph.remove(key(1)).unwrap();
         let source = crate::rig::add_constant(&mut graph, 1, 0, 0.5);
         graph
             .connect(tutti_graph::Wire::audio(source, output))
             .unwrap();
-        let ticket = loop_commit(&mut graph, &audio);
+        let ticket = commit_and_wait_for_the_renderer(&mut graph, &audio);
         assert!(ticket != last && ticket.has_reached(last));
         last = ticket;
     }
@@ -227,20 +225,18 @@ fn commits_racing_renders_leave_one_instance_in_memory_and_each_is_adopted() {
     assert_eq!(graph.memory().allocated(), one);
 }
 
-/// Commits, retrying while the renderer has not adopted the previous commit.
-fn loop_commit(
+/// [`commit_and_wait_until_adopted`], with the renderer itself in the thread's result.
+fn commit_and_wait_for_the_renderer(
     graph: &mut Graph<f32>,
     audio: &std::thread::JoinHandle<(Renderer<f32>, Vec<f32>)>,
 ) -> Generation {
+    let ticket = graph.commit().expect("the commit").generation;
     for _ in 0..TURNS {
-        match graph.commit() {
-            Ok(ticket) => return ticket,
-            Err(CommitError::InFlight) => {
-                assert!(!audio.is_finished(), "the renderer ended before it adopted");
-                std::thread::yield_now();
-            }
-            Err(other) => panic!("the commit failed: {other}"),
+        if graph.is_running(ticket) {
+            return ticket;
         }
+        assert!(!audio.is_finished(), "the renderer ended before it adopted");
+        std::thread::yield_now();
     }
-    panic!("the renderer never adopted the previous commit");
+    panic!("the renderer never adopted the commit");
 }

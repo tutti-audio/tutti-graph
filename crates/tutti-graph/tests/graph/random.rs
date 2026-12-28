@@ -586,7 +586,7 @@ fn run_sequence(seed: u64, limit: usize, tally: &mut Tally) {
         graph.reclaim();
         // A commit is adopted at the start of the next block: the nodes it brings start there.
         let ticket = match graph.commit() {
-            Ok(ticket) => ticket,
+            Ok(commit) => commit.generation,
             Err(CommitError::Build(BuildError::Alloc(AllocError::NoRoom { .. }))) => {
                 // Refused by name: the plan that runs stays, and the edits wait for the next commit.
                 tally.refused_commits += 1;

@@ -125,7 +125,7 @@ fn a_failed_transaction_in_a_new_graph_leaves_it_empty() {
     let empty = graph_f64(0, BLOCK).0;
     assert_eq!(graph.topology(), empty.topology());
     assert!(graph.node_metrics(key(1)).is_none());
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     assert_eq!(ticket.get(), 0, "nothing is sent");
     assert!(render_bits(&mut renderer, BLOCK).is_empty());
     // The keys are free.
@@ -138,7 +138,7 @@ fn a_failed_transaction_leaves_the_sound_and_what_the_nodes_hold_as_they_were() 
     assert_eq!(edited.render(5), untouched.render(5));
     let before = edited.graph.topology().clone();
     let latency = edited.graph.output_latency();
-    let ticket = edited.graph.commit().unwrap();
+    let ticket = edited.graph.commit().unwrap().generation;
 
     edit_and_undo(&mut edited.graph, |graph| {
         edit_everything(graph);
@@ -146,7 +146,11 @@ fn a_failed_transaction_leaves_the_sound_and_what_the_nodes_hold_as_they_were() 
     });
 
     assert_eq!(*edited.graph.topology(), before);
-    assert_eq!(edited.graph.commit().unwrap(), ticket, "nothing to send");
+    assert_eq!(
+        edited.graph.commit().unwrap().generation,
+        ticket,
+        "nothing to send"
+    );
     assert_eq!(edited.graph.output_latency(), latency);
     assert_eq!(edited.render(10), untouched.render(10));
     assert_eq!(edited.recorded(), untouched.recorded());
@@ -201,7 +205,7 @@ fn a_failed_transaction_keeps_the_edits_made_before_it() {
 }
 
 #[test]
-fn edits_refused_as_in_flight_are_heard_after_a_failed_transaction() {
+fn edits_made_over_an_untaken_commit_are_heard_after_a_failed_transaction() {
     let (mut edited, mut untouched) = (PlayingGraph::new(), PlayingGraph::new());
     for playing in [&mut edited, &mut untouched] {
         playing.render(3);
@@ -209,7 +213,6 @@ fn edits_refused_as_in_flight_are_heard_after_a_failed_transaction() {
         playing.graph.commit().unwrap();
         // The renderer has not taken that commit.
         edit_without_commit(&mut playing.graph);
-        assert!(matches!(playing.graph.commit(), Err(CommitError::InFlight)));
     }
     edit_and_undo(&mut edited.graph, |graph| {
         graph.remove(key(11)).unwrap();
@@ -424,14 +427,14 @@ impl Drop for DropCountedProcessor {
 fn a_transaction_with_no_edit_changes_nothing() {
     let mut playing = PlayingGraph::new();
     let before = playing.graph.topology().clone();
-    let ticket = playing.graph.commit().unwrap();
+    let ticket = playing.graph.commit().unwrap().generation;
     edit_and_undo(&mut playing.graph, |graph| {
         // A refused call is no edit.
         assert_eq!(graph.remove(key(50)), Err(EditError::UnknownNode(key(50))));
     });
     edit_and_keep(&mut playing.graph, |_| {});
     assert_eq!(*playing.graph.topology(), before);
-    assert_eq!(playing.graph.commit().unwrap(), ticket);
+    assert_eq!(playing.graph.commit().unwrap().generation, ticket);
 }
 
 #[test]

@@ -169,7 +169,7 @@ fn a_disconnected_wire_gets_the_release_after_the_blocks_own_events() {
     graph.commit().unwrap();
     block(&mut renderer);
     disconnect(&mut graph, 1, 2);
-    let removal = graph.commit().unwrap();
+    let removal = graph.commit().unwrap().generation;
     block(&mut renderer);
     assert!(!graph.is_running(removal));
     block(&mut renderer);
@@ -448,7 +448,7 @@ fn a_node_that_asks_for_no_final_call_is_not_asked_to_release() {
     graph.commit().unwrap();
     block(&mut renderer);
     disconnect(&mut graph, 1, 2);
-    let removal = graph.commit().unwrap();
+    let removal = graph.commit().unwrap().generation;
     block(&mut renderer);
     assert!(graph.is_running(removal));
     assert_eq!((released.get(), offs(&log).len()), (0, 0));
@@ -469,7 +469,7 @@ fn a_panic_in_a_release_silences_the_node_and_the_next_plan_renders() {
     graph.commit().unwrap();
     block(&mut renderer);
     disconnect(&mut graph, 1, 2);
-    let removal = graph.commit().unwrap();
+    let removal = graph.commit().unwrap().generation;
     // The panic's message allocates, so this block is outside the gate.
     renderer.render(Samples::new(BLOCK), |_, _, _| {});
     block(&mut renderer);

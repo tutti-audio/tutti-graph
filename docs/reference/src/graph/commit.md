@@ -8,17 +8,19 @@ This page follows a `commit` from your thread to the audio thread and back. Afte
 `commit()` does these, in this order:
 
 1. refuse `InTransaction` inside a `transaction` ([R159](edits.md#r159)), and else return the last ticket if no edit waits;
-2. refuse `InFlight` if the last send is not adopted;
-3. take back and free each instance the renderer replaced;
-4. fix the adoption frame of each draining wire whose replacing plan is adopted ([D80](../model/editing.md#d80));
-5. compare the running plan's event wires with the topology's, keep the first plan (`GenerationRange::start`) of each
-   unchanged wire, make the others draining wires, and drop the draining wires whose sink is gone or whose end has come;
+2. take back and free each instance the renderer gave back;
+3. fix the adoption frame of each draining wire whose replacing plan is adopted ([D80](../model/editing.md#d80));
+4. if the last instance sent still waits for the renderer, go back to the wires and lines from before that send
+   ([R162](commit.md#r162));
+5. compare the event wires of the plan it starts from with the topology's, keep the first plan (`GenerationRange::start`)
+   of each unchanged wire, make the others draining wires, and drop the draining wires whose sink is gone or whose end
+   has come;
 6. compile with these lifetimes and with the weights of the nodes' last call times (which verifies);
 7. build the instance;
-8. send it;
+8. put it in the place of the one that waits, or else send it;
 9. keep the new plan's wires and their rates.
 
-A compile or build that fails changes none of it.
+A compile or build that fails changes none of it, and an instance that waited stays sent.
 
 `reclaim()` takes back and frees the returned instances, fixes the ends of draining wires, reclaims the cells the nodes
 named ([R17](../requirements/nodes-wires.md#r17)), frees the lines `LineStorage::reclaim` can free and then the arenas
@@ -31,30 +33,46 @@ instances the next send needs taken back; `reclaim` frees and sends nothing; the
 
 *Test*
 - (`tutti-graph`): `a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket`;
-- `a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_next`;
+- `a_commit_while_the_last_is_not_adopted_replaces_it`;
 - `reclaim_frees_what_the_renderer_let_go_of_and_nothing_before_it_is_let_go`;
 - `a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit`.
 
-<a id="r27"></a>**R27.** At most one instance shall be in flight. Every commit is compiled against the running plan; edits made while one is
-in flight accumulate in the `Topology`, the latest winning, and the next commit is built from the graph as it then stands.
+<a id="r27"></a>**R27.** At most one instance shall wait for the renderer. Every commit is compiled against the plan the renderer
+runs or is taking; a commit made while an instance waits takes its place ([R162](commit.md#r162)).
 
-*Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`.
+*Test* (`tutti-graph`): `commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits`;
+`state_and_events_carry_on_while_commits_replace_each_other`.
+
+<a id="r162"></a>**R162. Replacing a commit.** A commit made while the last instance sent still waits shall be built as if that
+instance had never been sent, and shall take its place with no moment at which the renderer finds neither.
+
+The wires and delay lines from before the replaced send are kept until the renderer takes the instance, and the new plan
+is compiled from them. The replaced instance is freed on the control side; no node of it is ever called, and
+`Commit::replaced` names its ticket, which `is_running` reports as running once a later plan runs. If the renderer begins
+to take the instance while its replacement is built, nothing is replaced: the replacement is built again, against it, and
+sent after it. A compile or build that fails leaves the waiting instance to be taken.
+
+*Test* (`tutti-graph`): `commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits`;
+`a_commit_names_the_one_it_replaced`; `a_commit_that_fails_leaves_the_untaken_one_to_be_taken`;
+`a_commit_after_one_that_failed_replaces_the_untaken_one`;
+`a_commit_that_fails_leaves_the_delay_lines_of_the_untaken_one`.
 
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
 ([D73](../model/delay-lines.md#d73)), so the slot's `keep` hook is empty.
 
-The slot holds at most one pending instance and returns the replaced one through `take_back`; neither end allocates,
-frees or waits; `send` is refused while an instance is pending or a return has not been taken, and a refused instance
-comes back whole.
+The slot holds at most one pending instance, which `replace_pending` changes for another and returns. It returns the
+instance adoption replaced through `take_back`. Neither end allocates, frees or waits on the audio thread; `send` is
+refused while an instance waits or while a return has not been taken (one may wait while the renderer is taking the last),
+and a refused instance comes back whole.
 
 *Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time` (40 swaps across threads).
 
-<a id="r117"></a>**R117. Send protocol.** To send, the `Graph` shall read `is_pending` first, then drain `take_back`,
-then `send`.
+<a id="r117"></a>**R117. Send protocol.** To send, the `Graph` shall first try `replace_pending` if the last instance may still
+wait; else drain `take_back`, then `send`, and do both again while `send` is refused and the renderer is there.
 
-The audio side pushes the instance it replaced before it lowers `pending`, so every return it will make for the last
-instance is in the queue once `pending` is seen lowered, and the drain empties it.
+The audio side pushes the instance it replaced before it ends its take, so every return it will make for an instance is
+in the queue once `is_pending` is seen false, and the drain empties it.
 
 An instance the slot refuses because the renderer is gone is freed on the control side and the commit returns
 `CommitError::Disconnected`. (`tutti-rt-slot` documents this order with an example; that is outside this repository.)
@@ -114,8 +132,8 @@ The buffers it takes hold the old plan's values, so the guarantee depends on nod
 *Test* (`tutti-graph`): `an_edit_takes_only_what_the_old_instance_cannot_give` (one new line, the one the added chain
 needs); `an_edit_that_raises_the_alignment_gives_every_line_a_new_ring`. 
 
-<a id="d78"></a>**D78 Committed and adopted.** `Graph::commit() -> Result<Generation, CommitError>` returns a ticket for
-the plan it sent. `Graph::output_latency()` reads the alignment `A` of the plan last committed, at once.
+<a id="d78"></a>**D78 Committed and adopted.** `Graph::commit() -> Result<Commit, CommitError>` returns the ticket of the
+plan it sent, and the ticket of the plan it replaced, if it replaced one ([R162](commit.md#r162)). `Graph::output_latency()` reads the alignment `A` of the plan last committed, at once.
 
 `Graph::is_running(Generation) -> bool` reads whether the renderer has adopted that plan: the renderer publishes the
 generation of the instance it adopts, after the adoption and in the block that first renders it ([R150](edits.md#r150)),
@@ -124,9 +142,9 @@ and the `Graph` compares with `Generation::has_reached`.
 Nothing waits: a caller that needs the latency it hears polls `is_running`. The ticket is `tutti-rt-seqlock`'s
 `Generation`, the house type for an applied value.
 
-A commit has one job, to send the edits: with no edit since the last it sends nothing and returns the last ticket, and
-while the last is not adopted it is refused as `CommitError::InFlight`, its edits kept for the next (at most one
-instance is on its way, [R27](commit.md#r27)).
+A commit has one job, to send the edits: with no edit since the last it sends nothing and returns the last ticket. It is
+never refused because the last one is not adopted. It builds the whole graph again, so its time grows with the graph,
+faster than linearly.
 
 It takes back the instances the renderer replaced, because the slot admits no send before they are, and frees them.
 

@@ -160,7 +160,7 @@
 //! let second = NodeKey::new(4);
 //! graph.add(second, Constant(0.25))?;
 //! graph.connect_audio(second, gain)?;
-//! let ticket = graph.commit()?;
+//! let ticket = graph.commit()?.generation;
 //! assert!(!graph.is_running(ticket)); // Sent, but no block has started since.
 //!
 //! let mut heard = Vec::new();
@@ -395,7 +395,7 @@ mod work;
 mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
-pub use graph::{AddError, CommitError, Graph};
+pub use graph::{AddError, Commit, CommitError, Graph};
 pub use work::{WorkFailure, WorkHandle, WorkQueue};
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};

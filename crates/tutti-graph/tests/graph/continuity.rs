@@ -321,7 +321,7 @@ fn each_plan_is_told_to_the_nodes_that_ask_before_they_run() {
     silent.asks = false;
     rig.graph.add(HELD, rig.holder(1, None)).unwrap();
     rig.graph.add(NodeKey::new(2), silent).unwrap();
-    let first = rig.graph.commit().unwrap();
+    let first = rig.graph.commit().unwrap().generation;
     rig.render(2);
     let seen = rig.seen.take();
     let of = |seen: &[(u32, What)], id| {
@@ -340,7 +340,7 @@ fn each_plan_is_told_to_the_nodes_that_ask_before_they_run() {
     rig.graph
         .add_output(NodeKey::new(20), ChannelMap::MONO)
         .unwrap();
-    let second = rig.graph.commit().unwrap();
+    let second = rig.graph.commit().unwrap().generation;
     rig.render(1);
     assert_eq!(
         of(&rig.seen.take(), 1),
@@ -364,7 +364,7 @@ fn removing_the_newer_of_two_tells_the_older_one_again() {
     rig.render(1);
     rig.seen.take();
     rig.graph.remove(NodeKey::new(2)).unwrap();
-    let last = rig.graph.commit().unwrap();
+    let last = rig.graph.commit().unwrap().generation;
     rig.render(3);
     let seen = rig.seen.take();
     assert!(seen.contains(&(1, What::Adopted(last))), "{seen:?}");
