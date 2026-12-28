@@ -1355,3 +1355,85 @@ fn a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread() {
     drop(graph);
     join(threads);
 }
+
+#[test]
+fn a_rollback_keeps_the_work_and_readiness_of_a_removed_node() {
+    let (mut graph, mut renderer, queue) = graph();
+    let (old, new) = (Probe::pending(), Probe::pending());
+    // Never ready.
+    old.steps_wanted.store(usize::MAX, Ordering::SeqCst);
+    graph.add(NodeKey::new(1), worker(&old)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    assert!(graph.is_ready(), "a removed node is not waited for");
+    graph.add(NodeKey::new(1), worker(&new)).unwrap();
+    graph.rollback();
+
+    // What was added is dropped by the rollback, and no thread has seen its work.
+    assert_eq!((new.drop_count(), new.ask_count()), (1, 0));
+    assert_eq!(old.drop_count(), 0);
+    assert!(!graph.is_ready(), "the node is waited for again");
+
+    // The next commit takes nothing from it.
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    old.want();
+    // A notification right after a step is answered a little later.
+    wait_until("the second step", || {
+        drain(&queue);
+        old.step_count() == 2
+    });
+    assert_eq!(old.drop_count(), 0);
+}
+
+#[test]
+fn a_rollback_asks_the_work_of_a_restored_node_again() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+    let asked = probe.ask_count();
+    graph.remove(NodeKey::new(1)).unwrap();
+    drain(&queue);
+    assert_eq!(probe.ask_count(), asked);
+    graph.rollback();
+    // A notification right after a step is answered a little later.
+    wait_until("the work is asked again", || {
+        drain(&queue);
+        probe.ask_count() == asked + 1
+    });
+}
+
+#[test]
+fn a_removed_node_keeps_its_readiness_until_the_commit() {
+    let (mut graph, mut renderer, _queue) = graph();
+    // The node, its work and its readiness each hold the probe.
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    let holder_count = Arc::strong_count(&probe);
+    graph.remove(NodeKey::new(1)).unwrap();
+    assert_eq!(Arc::strong_count(&probe), holder_count);
+    graph.commit().unwrap();
+    assert_eq!(Arc::strong_count(&probe), holder_count - 1);
+}
+
+#[test]
+fn a_panic_as_an_added_node_is_dropped_by_a_rollback_is_caught() {
+    let (mut graph, _renderer, _queue) = graph();
+    graph.add(NodeKey::new(1), Faulty("drop")).unwrap();
+    graph.add(NodeKey::new(2), Faulty("drop")).unwrap();
+    graph.rollback();
+    assert!(graph.topology().declaration(NodeKey::new(1)).is_none());
+    graph.add(NodeKey::new(1), Faulty("nothing")).unwrap();
+    // And by a removal of a node no commit has sent.
+    graph.add(NodeKey::new(3), Faulty("drop")).unwrap();
+    graph.remove(NodeKey::new(3)).unwrap();
+}

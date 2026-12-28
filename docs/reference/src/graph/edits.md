@@ -13,6 +13,7 @@ cycle, for example, fails at the call and changes nothing.
 | `connect(wire)` | `Result<(), EditError>` | `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire`, `Cycle` |
 | `connect_audio(from, to)`, `connect_events(from, to)` | `Result<Wire, EditError>` | `UnknownNode`, `NoMainPort`, then those of `connect` |
 | `disconnect(wire)` | `Result<bool, EditError>` | `UnknownNode`, `UnknownPort` |
+| `rollback()` | `()` | none |
 
 A refused call changes nothing. `add` refuses a key already taken before it prepares the node, then runs `prepare` under
 a fuse, in which the node builds its readers, naming their cells ([R17](../requirements/nodes-wires.md#r17)), and then
@@ -65,6 +66,33 @@ No block runs a partial set of the edits of one commit.
 
 *Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`;
 `an_edit_keeps_node_state_and_delay_contents_across_the_swap`.
+
+<a id="r159"></a>**R159. Rollback.** `rollback()` shall leave the `Topology` as it was at the last successful commit, or empty
+before the first, and shall send nothing to the renderer.
+
+A node that was removed comes back with its processor, its background work and its `Readiness`, and `prepare` does not
+run again: its work is asked once more. What was added since the commit is dropped on the calling thread, each drop with
+its panic caught. A commit that returns an error keeps the edits, so they can still be rolled back; after
+`Disconnected` the work of a removed node is already dropped.
+
+Until the commit, the graph keeps each removed node that the last commit had. An edit records only the key or wire it
+touches, so the record costs the same however large the graph is.
+
+What `prepare` changed outside the graph, such as a notifier it wrote into a handle that two nodes share, is not undone.
+
+*Test*
+- (`tutti-graph`): `a_rollback_before_any_commit_gives_the_empty_graph`;
+- `a_rollback_leaves_the_sound_and_what_the_nodes_hold_as_they_were`;
+- `random_edits_rolled_back_leave_the_graph_of_the_last_commit`;
+- `a_rollback_while_a_commit_is_on_its_way_keeps_that_commit`;
+- `a_rollback_undoes_a_key_removed_added_and_removed_again`;
+- `a_rollback_with_no_edit_changes_nothing`;
+- `a_rollback_after_a_commit_that_failed_puts_the_graph_back`;
+- `a_rollback_once_the_renderer_is_dropped_puts_the_topology_back`;
+- `a_rollback_keeps_the_work_and_readiness_of_a_removed_node`;
+- `a_rollback_asks_the_work_of_a_restored_node_again`;
+- `a_removed_node_keeps_its_readiness_until_the_commit`;
+- `a_panic_as_an_added_node_is_dropped_by_a_rollback_is_caught`.
 
 <a id="r150"></a>**R150. A removed node's last block.** A node may ask in its Declaration for a final call,
 `set_final_call(releases)`.

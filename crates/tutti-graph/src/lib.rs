@@ -186,6 +186,11 @@
 //! [`Graph::add_change_notifier`] tells when to ask again. `examples/background_work.rs` is a whole
 //! program.
 //!
+//! # Several edits as one
+//!
+//! Edits wait for [`Graph::commit`]. When one of several fails, [`Graph::rollback`] undoes the
+//! others, and a node you removed comes back as it was.
+//!
 //! # Replacing a node
 //!
 //! A node removed and added under its key again is another node: the old one ends what it
@@ -385,6 +390,7 @@ mod link;
 mod nodes;
 mod priority;
 mod store;
+mod uncommitted;
 mod work;
 mod workers;
 
