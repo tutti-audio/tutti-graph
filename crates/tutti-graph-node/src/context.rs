@@ -1,7 +1,7 @@
 //! [`PrepareContext`], what [`Node::prepare`](crate::Node::prepare) is given.
 
-use crate::NodeKey;
 use crate::node::RenderConfig;
+use crate::{ErrorReceiver, ErrorReporter, NodeKey};
 use arc_lend::{Collector, Publisher, Reader};
 use tutti_rt_notify::{Listener, Notifier, Notifiers, NotifiersHandle};
 
@@ -30,6 +30,9 @@ pub struct PrepareContext<'a> {
     notifiers: Option<&'a NotifiersHandle>,
     /// Made when first asked for.
     notifier: Option<(Notifier, Listener)>,
+    error_notifier: Option<&'a Notifier>,
+    /// Made when first asked for.
+    error_reporter: Option<ErrorReporter>,
 }
 
 impl<'a> PrepareContext<'a> {
@@ -43,6 +46,8 @@ impl<'a> PrepareContext<'a> {
             key: None,
             notifiers: None,
             notifier: None,
+            error_notifier: None,
+            error_reporter: None,
         }
     }
 
@@ -136,6 +141,69 @@ impl<'a> PrepareContext<'a> {
         notifier
     }
 
+    /// Has each [`report`](ErrorReporter::report) of the node's
+    /// [error reporter](Self::error_reporter) notify `notifier`, which wakes who takes the errors.
+    ///
+    /// A graph does this for you.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::tutti_rt_notify::Notifiers;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig};
+    ///
+    /// let (notifiers, _tick) = Notifiers::new();
+    /// let (notifier, _listener) = notifiers.notifier();
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let cx = PrepareContext::new(&config, &mut collector).with_error_notifier(&notifier);
+    /// ```
+    #[must_use]
+    pub fn with_error_notifier(mut self, notifier: &'a Notifier) -> Self {
+        self.error_notifier = Some(notifier);
+        self
+    }
+
+    /// Returns what the node reports an error with outside its background work, such as a
+    /// processor that reads a file in a graph that renders offline. See [`ErrorReporter`].
+    ///
+    /// Each call returns a clone of the same reporter. It is made at the first call, so a node that
+    /// does not ask costs nothing. A graph takes what is reported once the node is added, or, for
+    /// a node added in a transaction, once the transaction is kept: what a node reports that the
+    /// graph refuses or an undone transaction added is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arc_lend::Collector;
+    /// use tutti_graph_node::{PrepareContext, RenderConfig, WorkError};
+    ///
+    /// let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    /// let mut cx = PrepareContext::new(&config, &mut collector);
+    /// let reporter = cx.error_reporter();
+    /// reporter.report(WorkError::new("the file ends early"));
+    /// ```
+    pub fn error_reporter(&mut self) -> ErrorReporter {
+        let notifier = self.error_notifier;
+        self.error_reporter
+            .get_or_insert_with(|| {
+                let notifier = notifier.cloned().unwrap_or_else(|| new_closed_notifier().0);
+                ErrorReporter::new(notifier)
+            })
+            .clone()
+    }
+
+    /// Returns what takes the errors that the node reports, if
+    /// [`error_reporter`](Self::error_reporter) was called.
+    ///
+    /// This is for whoever serves the errors, such as a graph, or a test that looks at what a node
+    /// reports. See [`ErrorReporter`] for an example.
+    pub fn take_error_receiver(&mut self) -> Option<ErrorReceiver> {
+        self.error_reporter
+            .take()
+            .map(|reporter| reporter.receiver())
+    }
+
     /// Ends the context and returns the notifier and its listener, if
     /// [`notifier`](Self::notifier) was called.
     ///
@@ -166,8 +234,8 @@ impl<'a> PrepareContext<'a> {
 
     /// Calls `prepare` with a context like this one, but for `config`, as a node does that prepares
     /// another one inside it at another block size or sample rate. Both get the same
-    /// [notifier](Self::notifier), since the outer node hands over the work of both, and the same
-    /// [key](Self::key).
+    /// [notifier](Self::notifier), since the outer node hands over the work of both, the same
+    /// [error reporter](Self::error_reporter) and the same [key](Self::key).
     ///
     /// # Examples
     ///
@@ -199,9 +267,12 @@ impl<'a> PrepareContext<'a> {
             key: self.key,
             notifiers: self.notifiers,
             notifier: self.notifier.take(),
+            error_notifier: self.error_notifier,
+            error_reporter: self.error_reporter.take(),
         };
         let result = prepare(&mut inner);
         self.notifier = inner.notifier;
+        self.error_reporter = inner.error_reporter;
         result
     }
 

@@ -409,7 +409,8 @@ pub use tutti_graph_node::{
     RenderConfig, RenderMode, RingTooLarge,
 };
 pub use tutti_graph_node::{
-    BackgroundWork, Continuity, Due, Readiness, Running, WorkContext, WorkError,
+    BackgroundWork, Continuity, Due, ErrorReceiver, ErrorReporter, Readiness, Running, WorkContext,
+    WorkError,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

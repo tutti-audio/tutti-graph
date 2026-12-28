@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,7 +149,7 @@ impl<'a> WorkContext<'a> {
 
 /// Why a step of [`BackgroundWork`] failed.
 ///
-/// A clone is the same error.
+/// A clone is the same error. Its drop catches a panic of the drop of the error inside.
 ///
 /// # Examples
 ///
@@ -161,10 +162,11 @@ impl<'a> WorkContext<'a> {
 /// assert_eq!(error.to_string(), "kick.wav: the disk is gone");
 /// assert!(error.get_ref().is::<io::Error>());
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorkError {
     name: Option<Arc<str>>,
-    source: Arc<dyn Error + Send + Sync>,
+    /// `None` only in the drop.
+    source: Option<Arc<dyn Error + Send + Sync>>,
 }
 
 impl WorkError {
@@ -173,7 +175,7 @@ impl WorkError {
     pub fn new(error: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self {
             name: None,
-            source: Arc::from(error.into()),
+            source: Some(Arc::from(error.into())),
         }
     }
 
@@ -194,7 +196,7 @@ impl WorkError {
     pub fn from_shared(error: Arc<dyn Error + Send + Sync>) -> Self {
         Self {
             name: None,
-            source: error,
+            source: Some(error),
         }
     }
 
@@ -214,22 +216,48 @@ impl WorkError {
     /// Returns the error that was passed to [`new`](Self::new).
     #[must_use]
     pub fn get_ref(&self) -> &(dyn Error + Send + Sync + 'static) {
-        &*self.source
+        match &self.source {
+            Some(source) => &**source,
+            None => &fmt::Error,
+        }
+    }
+}
+
+impl fmt::Debug for WorkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkError")
+            .field("name", &self.name)
+            .field("source", &self.get_ref())
+            .finish()
+    }
+}
+
+impl Drop for WorkError {
+    /// The last clone drops the error that was passed in, which is code of the app. Its panic is
+    /// caught, so that whoever drops a `WorkError` need not.
+    fn drop(&mut self) {
+        let source = self.source.take();
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(source))) {
+            // The payload of that panic could panic again in its own drop.
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(payload);
+            }
+        }
     }
 }
 
 impl fmt::Display for WorkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.name {
-            Some(name) => write!(f, "{name}: {}", self.source),
-            None => fmt::Display::fmt(&self.source, f),
+            Some(name) => write!(f, "{name}: {}", self.get_ref()),
+            None => fmt::Display::fmt(self.get_ref(), f),
         }
     }
 }
 
 impl Error for WorkError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.source)
+        Some(self.get_ref())
     }
 }
 

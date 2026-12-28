@@ -63,14 +63,36 @@ passed. A thread in `run` beside it shall be told of what it leaves to be done.
 `a_slow_drop_on_one_thread_leaves_the_others_their_notifications`;
 `cancel_wakes_an_idle_thread_which_drops_the_work`.
 
-<a id="r156"></a>**R156. Errors and panics.** An error of a step shall be reported with the key of its node. A work that
-panics is reported and dropped, and the others go on. `due`, `step`, the drop of a work and the report of an error may
-call the queue. A node whose work is gone counts as ready.
+<a id="r156"></a>**R156. Errors and panics.** An error of a step shall be reported with the key of its node, unless
+R160 says it is removed. A work that panics is reported and dropped, and the others go on. `due`, `step`, the drop of a
+work and the report of an error may call the queue. A node whose work is gone counts as ready.
 
 *Test* (`tutti-graph`): `errors_come_with_the_key_and_a_panic_ends_only_its_own_work`;
 `a_drop_and_a_report_that_call_back_do_not_deadlock`; `due_may_call_the_queue`;
 `a_node_whose_work_is_gone_is_ready`; `a_graph_is_ready_when_every_node_is`;
 `no_step_of_a_work_starts_once_it_is_cancelled`.
+
+<a id="r160"></a>**R160. Errors outside the work.** `PrepareContext::error_reporter` gives a node an `ErrorReporter`,
+for an error it meets outside its work, such as a clip that reads in its processor in a graph that renders offline.
+`report` locks and may allocate, so it is not for the audio thread of a graph that plays live. A thread that serves the
+queue shall be woken by it, and shall give each error to the callback of `run` or `run_for` with the key of the node,
+each node's in the order reported. Once a node is removed for good, at `remove` outside a transaction and when the
+outermost one is kept inside, nothing of it shall be given: neither an error or a panic of its work nor what waits of
+its reporter. An undone removal reports as before, and a call of the callback that runs already is not taken back. The
+errors of a node that `add` refused or that an undone transaction added shall not be given, and those of a node added
+in a transaction only once it is kept. While 8 of a node wait, its later ones are dropped. A thread in `run` shall give
+what was reported before the queue closed before it returns. The drop of a `WorkError` shall catch a panic of the drop
+of the error inside.
+
+*Test* (`tutti-graph`): `what_a_processor_reports_comes_in_order_with_the_key_of_its_node`;
+`a_report_wakes_a_thread_in_run`; `nothing_of_a_removed_node_is_reported`; `an_undone_removal_reports_as_before`;
+`what_a_work_fails_with_after_its_node_is_removed_is_not_reported`;
+`a_node_of_an_undone_transaction_reports_nothing`; `a_node_of_a_kept_transaction_reports_once_it_is_kept`;
+`only_the_first_eight_errors_of_a_node_wait`; `an_error_whose_drop_panics_is_dropped_all_the_same`;
+`what_is_reported_before_the_queue_closes_is_given_by_run`;
+`errors_from_many_threads_come_in_order_and_none_is_left_waiting`.
+
+*Test* (`tutti-graph-node`): `a_scope_reports_to_the_reporter_of_its_node`.
 
 ## Which plan plays
 
