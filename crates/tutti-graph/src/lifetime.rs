@@ -96,7 +96,7 @@ struct DrainingWireEntry {
 /// (`adopted_at`), plus its sink's latency, its length, the longest path after the sink of line
 /// lengths and latencies in the last plan that had it and every plan since (`downstream_frames`),
 /// and the largest block. A wire whose sink is removed leaves at once: nothing reads it.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct WireHistory {
     connected: Vec<ConnectedWire>,
     draining: Vec<DrainingWireEntry>,
@@ -126,6 +126,11 @@ struct ReleasedWire {
 }
 
 impl PendingWires {
+    /// The wires as they are once the plan is sent.
+    pub(crate) fn into_history(self) -> WireHistory {
+        self.next
+    }
+
     /// What the plan is compiled with.
     pub(crate) const fn lifetimes(&self) -> &Lifetimes {
         &self.lifetimes
@@ -367,11 +372,6 @@ impl WireHistory {
             last_frame: 0,
             release: None,
         }
-    }
-
-    /// Takes the wires of `next` once its plan is sent.
-    pub(crate) fn commit(&mut self, next: PendingWires) {
-        *self = next.next;
     }
 }
 

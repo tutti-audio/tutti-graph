@@ -168,7 +168,7 @@ fn an_edit_keeps_node_state_and_delay_contents_across_the_swap() {
     add_output(&mut graph, 11);
     wire(&mut graph, 1, 10);
     wire(&mut graph, 10, 11);
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     let after = render_many(&mut renderer, &[64, 64, 5], 4);
     assert!(graph.is_running(ticket));
     let all: Vec<f64> = before.into_iter().chain(after).collect();

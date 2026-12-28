@@ -60,7 +60,7 @@ fn commit_tone(
         Port::new(TONE_KEY, out),
         Port::new(SPEAKER_KEY, speaker),
     ))?;
-    Ok(graph.commit()?)
+    Ok(graph.commit()?.generation)
 }
 
 /// One block, in place of a sound card.

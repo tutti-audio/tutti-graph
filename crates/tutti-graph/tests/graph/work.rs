@@ -1,7 +1,9 @@
 //! The queue of background work: when work arrives, is asked, is stepped and is dropped.
 
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -9,6 +11,7 @@ use std::task::{Context, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::alloc_hook::call_at_allocation;
 use tutti_graph::{
     AddError, AudioOutput, BackgroundWork, ChannelMap, CommitError, Declaration, Due, Graph, Io,
     Node, NodeKey, Notifier, PrepareContext, PrepareError, Processor, Readiness, Renderer, Samples,
@@ -287,6 +290,140 @@ fn the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it() {
     assert_eq!(probe.drop_count(), 0, "not on the audio thread");
     drain(&queue);
     assert_eq!(probe.drop_count(), 1);
+}
+
+/// The commit that removed the node is never run: the work goes once the one that replaced it is.
+#[test]
+fn the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    let removal = graph.commit().unwrap().generation;
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    assert_eq!(graph.commit().unwrap().replaced, Some(removal));
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 0, "the node still plays");
+    render(&mut renderer);
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 1);
+}
+
+/// The commit that replaces is the one that removes the node: its work goes once that one runs.
+#[test]
+fn the_work_of_a_node_removed_by_a_replacing_commit_goes_once_it_runs() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    let replaced = graph.commit().unwrap().generation;
+    graph.remove(NodeKey::new(1)).unwrap();
+    assert_eq!(graph.commit().unwrap().replaced, Some(replaced));
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 0, "the node still plays");
+    render(&mut renderer);
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 1);
+}
+
+/// A node that was only in commits the renderer never took: its work goes with the commit that
+/// replaces them without it, with no block rendered, and is not stepped after that.
+#[test]
+fn the_work_of_a_node_the_renderer_never_had_goes_with_the_replacing_commit() {
+    for between in [0, 2] {
+        let (mut graph, _renderer, queue) = graph();
+        let probe = Probe::pending();
+        graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+        graph.commit().unwrap();
+        // Commits that replace one another and keep the node.
+        for output in 0..between {
+            graph
+                .add_output(NodeKey::new(2 + output), ChannelMap::MONO)
+                .unwrap();
+            assert!(graph.commit().unwrap().replaced.is_some());
+        }
+        graph.remove(NodeKey::new(1)).unwrap();
+        assert!(graph.commit().unwrap().replaced.is_some());
+        drain(&queue);
+        assert_eq!(
+            (probe.drop_count(), probe.step_count()),
+            (1, 0),
+            "{between} between"
+        );
+    }
+}
+
+/// A node added in a commit that was replaced by one that keeps it is like any other once the
+/// renderer has taken that one.
+#[test]
+fn the_work_of_a_node_that_both_commits_had_goes_once_a_later_one_runs() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    assert!(graph.commit().unwrap().replaced.is_some());
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    assert!(graph.commit().unwrap().replaced.is_none());
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 0, "the node still plays");
+    render(&mut renderer);
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 1);
+}
+
+/// The renderer takes the commit that added a node at every point of the commit that removes it:
+/// the work goes at once only if that commit was replaced.
+#[test]
+fn the_work_of_a_node_outlives_a_commit_that_the_renderer_overtakes() {
+    let (mut overtaken, mut at) = (0, 0);
+    loop {
+        let (mut graph, renderer, queue) = graph();
+        let renderer = Rc::new(RefCell::new(renderer));
+        let is_rendered = Rc::new(Cell::new(false));
+        let probe = Probe::pending();
+        graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+        graph.commit().unwrap();
+        graph.remove(NodeKey::new(1)).unwrap();
+        let within = {
+            let (renderer, is_rendered) = (Rc::clone(&renderer), Rc::clone(&is_rendered));
+            move || {
+                render(&mut renderer.borrow_mut());
+                is_rendered.set(true);
+            }
+        };
+        let commit = call_at_allocation(at, within, || graph.commit().unwrap());
+        if !is_rendered.get() {
+            break;
+        }
+        drain(&queue);
+        if commit.replaced.is_none() {
+            overtaken += 1;
+            assert_eq!(
+                probe.drop_count(),
+                0,
+                "allocation {at}: the node still plays"
+            );
+            render(&mut renderer.borrow_mut());
+            drain(&queue);
+        }
+        assert_eq!(probe.drop_count(), 1, "allocation {at}");
+        at += 1;
+    }
+    assert!(overtaken > 5, "{overtaken} of {at}");
 }
 
 #[test]
@@ -1141,10 +1278,10 @@ fn a_node_that_panics_as_it_is_taken_apart_is_refused() {
 fn a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent() {
     let (mut graph, mut renderer, _queue) = graph();
     graph.add(NodeKey::new(1), Faulty("drop")).unwrap();
-    let added = graph.commit().unwrap();
+    let added = graph.commit().unwrap().generation;
     render(&mut renderer);
     graph.remove(NodeKey::new(1)).unwrap();
-    assert_ne!(graph.commit().unwrap(), added);
+    assert_ne!(graph.commit().unwrap().generation, added);
 }
 
 /// A thread that always has a step to take never waits, and still hears of the others.

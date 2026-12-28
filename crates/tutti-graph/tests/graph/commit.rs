@@ -26,7 +26,7 @@ fn a_commit_is_heard_from_the_block_that_adopts_it_and_its_ticket_reads_adopted_
     let (mut graph, mut renderer, _log) = graph();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     add_speaker(&mut graph, 9, source);
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     assert!(!graph.is_running(ticket));
     let heard = render(&mut renderer, BLOCK, 9);
     assert!(graph.is_running(ticket));
@@ -38,24 +38,22 @@ fn a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket() {
     let (mut graph, _renderer, _log) = graph();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     add_speaker(&mut graph, 9, source);
-    let ticket = graph.commit().unwrap();
-    // Not adopted yet, so a send would be refused: none is made.
-    assert_eq!(graph.commit().unwrap(), ticket);
+    let ticket = graph.commit().unwrap().generation;
+    // Not adopted yet, and still nothing is sent.
+    assert_eq!(graph.commit().unwrap().generation, ticket);
 }
 
 #[test]
-fn a_commit_while_the_last_is_not_adopted_is_refused_and_its_edits_wait_for_the_next() {
+fn a_commit_while_the_last_is_not_adopted_replaces_it() {
     let (mut graph, mut renderer, _log) = graph();
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
     let first = add_constant(&mut graph, 1, 0, 0.5);
     graph.connect(Wire::audio(first, output)).unwrap();
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     graph.remove(NodeKey::new(1)).unwrap();
     let second = add_constant(&mut graph, 2, 0, 0.25);
     graph.connect(Wire::audio(second, output)).unwrap();
-    assert!(matches!(graph.commit(), Err(CommitError::InFlight)));
-    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
-    let next = graph.commit().unwrap();
+    let next = graph.commit().unwrap().generation;
     assert!(next.has_reached(ticket) && next != ticket);
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.25; BLOCK]);
 }
@@ -222,12 +220,12 @@ fn a_commit_ordered_by_measured_times_renders_the_same_bits() {
             .build()
             .unwrap();
         add_busy_nodes(&mut graph);
-        let first = graph.commit().unwrap();
+        let first = graph.commit().unwrap().generation;
         let mut heard = render(&mut renderer, BLOCK * 3, 99);
         if again {
             // The nodes are measured now. The edit is a node nothing hears.
             add_constant(&mut graph, 98, 0, 0.5);
-            let next = graph.commit().unwrap();
+            let next = graph.commit().unwrap().generation;
             assert!(next.has_reached(first) && next != first);
         }
         heard.extend(render(&mut renderer, BLOCK * 3 + 5, 99));
@@ -241,23 +239,53 @@ fn a_commit_ordered_by_measured_times_renders_the_same_bits() {
 }
 
 #[test]
+fn a_commit_names_the_one_it_replaced() {
+    let (mut graph, mut renderer, _log) = graph();
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    add_speaker(&mut graph, 9, source);
+    let first = graph.commit().unwrap();
+    assert_eq!(first.replaced, None, "there was none before it");
+    add_constant(&mut graph, 2, 0, 0.25);
+    let second = graph.commit().unwrap();
+    assert_eq!(second.replaced, Some(first.generation));
+    add_constant(&mut graph, 3, 0, 0.25);
+    let third = graph.commit().unwrap();
+    assert_eq!(third.replaced, Some(second.generation));
+    let unchanged = graph.commit().unwrap();
+    assert_eq!(
+        (unchanged.generation, unchanged.replaced),
+        (third.generation, None),
+        "nothing to send"
+    );
+    assert!(!graph.is_running(first.generation));
+    render(&mut renderer, BLOCK, 9);
+    assert!(graph.is_running(first.generation) && graph.is_running(third.generation));
+    add_constant(&mut graph, 4, 0, 0.25);
+    assert_eq!(
+        graph.commit().unwrap().replaced,
+        None,
+        "the last one was taken"
+    );
+}
+
+#[test]
 fn a_disconnect_of_a_wire_that_is_not_there_leaves_nothing_to_commit() {
     let (mut graph, mut renderer, _log) = graph();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     let output = add_speaker(&mut graph, 9, source);
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
     let other = add_constant(&mut graph, 2, 0, 0.25);
     let ticket = {
-        let added = graph.commit().unwrap();
+        let added = graph.commit().unwrap().generation;
         assert_ne!(added, ticket);
         render(&mut renderer, BLOCK, 9);
         added
     };
     assert!(!graph.disconnect(Wire::audio(other, output)).unwrap());
-    assert_eq!(graph.commit().unwrap(), ticket);
+    assert_eq!(graph.commit().unwrap().generation, ticket);
     assert!(graph.disconnect(Wire::audio(source, output)).unwrap());
-    assert_ne!(graph.commit().unwrap(), ticket);
+    assert_ne!(graph.commit().unwrap().generation, ticket);
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.0; BLOCK]);
 }
 
@@ -266,7 +294,7 @@ fn a_refused_edit_leaves_the_graph_and_nothing_to_commit() {
     let (mut graph, mut renderer, _log) = graph();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     let output = add_speaker(&mut graph, 9, source);
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
     let before = graph.topology().clone();
     assert_eq!(
@@ -279,7 +307,7 @@ fn a_refused_edit_leaves_the_graph_and_nothing_to_commit() {
     let elsewhere = Port::new(NodeKey::new(5), source.index);
     assert!(graph.disconnect(Wire::audio(elsewhere, output)).is_err());
     assert_eq!(*graph.topology(), before);
-    assert_eq!(graph.commit().unwrap(), ticket);
+    assert_eq!(graph.commit().unwrap().generation, ticket);
 }
 
 #[test]
@@ -297,9 +325,10 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     let (mut graph, mut renderer, _log) = graph();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     add_speaker(&mut graph, 9, source);
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
-    // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
+    // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past
+    // u64.
     let mut declaration = declaration_with_latency(0);
     let out = declaration.event_output(FixedRate::new(1 << 20).unwrap());
     graph

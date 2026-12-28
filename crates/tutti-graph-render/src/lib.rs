@@ -127,7 +127,7 @@ mod run;
 mod value;
 
 pub use instance::{BuildError, Instance};
-pub use line::LineStorage;
+pub use line::{LineSnapshot, LineStorage};
 pub use log::LogDrain;
 pub use node::{NodeHandle, NodeMetrics, NodeState};
 pub use release::{Release, ReleaseQueue, ReleaseSource};

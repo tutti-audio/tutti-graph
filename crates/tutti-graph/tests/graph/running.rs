@@ -18,7 +18,7 @@ fn since_is_the_first_frame_the_commit_played() {
     assert_eq!(graph.running().generation, Generation::new(0));
 
     graph.add_output(NodeKey::new(0), ChannelMap::MONO).unwrap();
-    let first = graph.commit().unwrap();
+    let first = graph.commit().unwrap().generation;
     render(&mut renderer, 64);
     render(&mut renderer, 64);
     assert_eq!(
@@ -30,7 +30,7 @@ fn since_is_the_first_frame_the_commit_played() {
     );
 
     graph.add_output(NodeKey::new(1), ChannelMap::MONO).unwrap();
-    let second = graph.commit().unwrap();
+    let second = graph.commit().unwrap().generation;
     assert_eq!(graph.running().generation, first);
     render(&mut renderer, 40);
     render(&mut renderer, 40);

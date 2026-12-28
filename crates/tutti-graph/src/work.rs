@@ -1098,6 +1098,11 @@ impl WorkSender {
             .add(Some(key), work, notifier, is_finished, is_node_removed)
     }
 
+    /// Has a thread that serves drop the work `id`, without waiting for a commit.
+    pub(crate) fn cancel(&self, id: u64) {
+        self.queue.cancel(id);
+    }
+
     /// Has a thread that serves drop the work of every node that was to leave with a commit,
     /// when no renderer is left to take one.
     pub(crate) fn cancel_removed_works(&self) {

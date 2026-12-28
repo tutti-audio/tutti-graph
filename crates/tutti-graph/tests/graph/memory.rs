@@ -1,9 +1,10 @@
 //! The memory: what a commit takes, what `reclaim` gives back, the old values of the cells the
 //! nodes read included, and the limit.
 
+use crate::nodes::{Counter, EventLatency, LatencyDelay, OncePerBlockSource, Recorder, event_log};
 use crate::rig::{
     BLOCK, FnProcessor, PremadeNode, add_constant, add_speaker, declaration_with_latency, graph,
-    render,
+    key, render, render_bits,
 };
 use arc_lend::{Publisher, Reader};
 use std::sync::{Arc, Weak};
@@ -90,7 +91,7 @@ fn a_commit_the_memory_limit_cannot_place_is_refused_by_name_and_the_running_pla
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
     let source = add_constant(&mut graph, 1, 0, 0.5);
     graph.connect(Wire::audio(source, output)).unwrap();
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
     // A latency of a second makes the source's line 48 000 frames: 192 000 bytes of f32.
     let late = add_constant(&mut graph, 2, 48_000, 0.25);
@@ -153,7 +154,7 @@ fn latencies_that_sum_past_any_memory_are_refused_by_name_and_the_running_plan_s
     let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
     let near = add_constant(&mut graph, 3, 0, 0.5);
     graph.connect(Wire::audio(near, output)).unwrap();
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
     assert!(graph.is_running(ticket));
     // Two chained nodes of the largest latency: the wire of the near source waits twice that, past any memory.
@@ -204,7 +205,7 @@ fn removing_a_wire_that_raises_a_wait_past_the_limit_is_refused_at_the_commit_an
     graph.connect(feed).unwrap();
     graph.connect(audio(from_relay, output)).unwrap();
     graph.connect(audio(late, output)).unwrap();
-    let ticket = graph.commit().unwrap();
+    let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
     assert!(graph.is_running(ticket));
     // Removing the wire into the relay makes the relay's wire wait 600 frames: more than the limit holds.
@@ -429,4 +430,162 @@ fn a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchange
         "{refused:?}"
     );
     assert_eq!(*graph.topology(), before);
+}
+
+/// The plan sent is not taken yet when the next commit fails: it stays sent.
+#[test]
+fn a_commit_that_fails_leaves_the_untaken_one_to_be_taken() {
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
+        .workers(0)
+        .memory_limit(64 * 1024)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
+        .build()
+        .unwrap();
+    let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    graph.connect(Wire::audio(source, output)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer, BLOCK, 9);
+    // Not taken: a second source.
+    let second = add_constant(&mut graph, 3, 0, 0.125);
+    graph.connect(Wire::audio(second, output)).unwrap();
+    let sent = graph.commit().unwrap().generation;
+    let late = add_constant(&mut graph, 2, 48_000, 0.25);
+    graph.connect(Wire::audio(late, output)).unwrap();
+    assert!(graph.commit().is_err());
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.625; BLOCK]);
+    assert!(graph.is_running(sent));
+    graph.remove(NodeKey::new(2)).unwrap();
+    graph.remove(NodeKey::new(3)).unwrap();
+    assert!(graph.commit().is_ok());
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.5; BLOCK]);
+}
+
+/// The plan sent is not taken yet when a commit fails: the next commit that succeeds replaces it.
+#[test]
+fn a_commit_after_one_that_failed_replaces_the_untaken_one() {
+    let GraphParts {
+        mut graph,
+        mut renderer,
+        log: _log,
+        ..
+    } = Graph::<f32>::builder()
+        .workers(0)
+        .memory_limit(64 * 1024)
+        .max_block(crate::rig::max_block(crate::rig::BLOCK))
+        .build()
+        .unwrap();
+    let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+    let source = add_constant(&mut graph, 1, 0, 0.5);
+    graph.connect(Wire::audio(source, output)).unwrap();
+    let sent = graph.commit().unwrap().generation;
+    let late = add_constant(&mut graph, 2, 48_000, 0.25);
+    graph.connect(Wire::audio(late, output)).unwrap();
+    assert!(graph.commit().is_err());
+    graph.remove(NodeKey::new(2)).unwrap();
+    let second = add_constant(&mut graph, 3, 0, 0.125);
+    graph.connect(Wire::audio(second, output)).unwrap();
+    assert_eq!(graph.commit().unwrap().replaced, Some(sent));
+    assert_eq!(render(&mut renderer, BLOCK, 9), [0.625; BLOCK]);
+}
+
+/// A commit that fails while another waits leaves the graph as the waiting one has it: once that
+/// is taken, a later commit carries on from its delay lines, as if nothing had failed.
+#[test]
+fn a_commit_that_fails_leaves_the_delay_lines_of_the_untaken_one() {
+    let heard = |fail: bool| {
+        let GraphParts {
+            mut graph,
+            mut renderer,
+            log: _log,
+            ..
+        } = Graph::<f32>::builder()
+            .workers(0)
+            .memory_limit(64 * 1024)
+            .max_block(crate::rig::max_block(crate::rig::BLOCK))
+            .build()
+            .unwrap();
+        let output = graph.add_output(NodeKey::new(9), ChannelMap::MONO).unwrap();
+        let source = add_constant(&mut graph, 1, 0, 0.5);
+        graph.connect(Wire::audio(source, output)).unwrap();
+        graph.commit().unwrap();
+        render(&mut renderer, BLOCK, 9);
+        // Not taken: a source with a latency, which gives the first one a delay line.
+        let delayed = add_constant(&mut graph, 3, 100, 0.125);
+        graph.connect(Wire::audio(delayed, output)).unwrap();
+        graph.commit().unwrap();
+        if fail {
+            let too_late = add_constant(&mut graph, 2, 48_000, 0.25);
+            graph.connect(Wire::audio(too_late, output)).unwrap();
+            assert!(graph.commit().is_err());
+            graph.remove(NodeKey::new(2)).unwrap();
+        }
+        let mut heard = Vec::new();
+        for _ in 0..3 {
+            heard.extend(render(&mut renderer, BLOCK, 9));
+        }
+        add_constant(&mut graph, 4, 0, 0.0);
+        graph.commit().unwrap();
+        for _ in 0..4 {
+            heard.extend(render(&mut renderer, BLOCK, 9));
+        }
+        heard
+    };
+    assert_eq!(heard(true), heard(false));
+}
+
+/// A commit that fails while another waits leaves the wires as the waiting one has them: once
+/// that is taken, a later commit carries the events on as if nothing had failed.
+#[test]
+fn a_commit_that_fails_leaves_the_wires_of_the_untaken_one() {
+    let recorded = |fail: bool| {
+        let GraphParts {
+            mut graph,
+            mut renderer,
+            log: _log,
+            ..
+        } = Graph::<f64>::builder()
+            .workers(0)
+            .memory_limit(512 * 1024)
+            .max_block(crate::rig::max_block(crate::rig::BLOCK))
+            .build()
+            .unwrap();
+        let events = event_log();
+        graph.add(key(1), OncePerBlockSource(5)).unwrap();
+        graph.add(key(2), Recorder(events.clone())).unwrap();
+        graph.connect_events(key(1), key(2)).unwrap();
+        graph.commit().unwrap();
+        render_bits(&mut renderer, crate::rig::BLOCK);
+        // Not taken: a second way into the recorder, with a latency.
+        graph.add(key(3), EventLatency(100)).unwrap();
+        graph.connect_events(key(1), key(3)).unwrap();
+        graph.connect_events(key(3), key(2)).unwrap();
+        graph.commit().unwrap();
+        if fail {
+            graph.add(key(4), LatencyDelay(200_000)).unwrap();
+            graph.add(key(5), Counter(1.0)).unwrap();
+            graph.add_output(key(9), ChannelMap::MONO).unwrap();
+            graph.connect_audio(key(5), key(4)).unwrap();
+            graph.connect_audio(key(4), key(9)).unwrap();
+            graph.connect_audio(key(5), key(9)).unwrap();
+            assert!(matches!(graph.commit(), Err(CommitError::Build(_))));
+            for node in [4, 5, 9] {
+                graph.remove(key(node)).unwrap();
+            }
+        }
+        render_bits(&mut renderer, crate::rig::BLOCK);
+        graph.commit().unwrap();
+        for _ in 0..20 {
+            render_bits(&mut renderer, crate::rig::BLOCK);
+        }
+        events.lock().unwrap().clone()
+    };
+    let with_no_failure = recorded(false);
+    assert!(!with_no_failure.is_empty());
+    assert_eq!(recorded(true), with_no_failure);
 }

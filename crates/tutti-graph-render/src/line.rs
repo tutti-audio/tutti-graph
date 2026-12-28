@@ -7,7 +7,7 @@
 
 use atomic_refcell::AtomicRefCell;
 use bytemuck::Zeroable;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_events::Timed;
@@ -663,6 +663,29 @@ pub struct LineStorage<F: Float> {
     pub(crate) events: LineSet<Port<EventSource>, EventList>,
 }
 
+/// The lines of one instance, from [`LineStorage::snapshot`]. For `tutti-graph`, which goes back
+/// to them when it replaces a commit.
+#[doc(hidden)]
+pub struct LineSnapshot<F: Float> {
+    audio: BTreeMap<AudioLineSource, Arc<AudioRing<F>>>,
+    events: BTreeMap<Port<EventSource>, Arc<EventList>>,
+}
+
+impl<F: Float> Clone for LineSnapshot<F> {
+    fn clone(&self) -> Self {
+        Self {
+            audio: self.audio.clone(),
+            events: self.events.clone(),
+        }
+    }
+}
+
+impl<F: Float> core::fmt::Debug for LineSnapshot<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LineSnapshot").finish_non_exhaustive()
+    }
+}
+
 /// The lines of one signal: those of the last instance built, by source, and the ones it let go of
 /// that wait for [`LineStorage::reclaim`].
 pub(crate) struct LineSet<K, T> {
@@ -687,6 +710,17 @@ impl<K: Ord, T> LineSet<K, T> {
     fn release_all(&mut self) {
         let live = std::mem::take(&mut self.live);
         self.unused.extend(live.into_values());
+    }
+
+    /// Replaces the lines with those of `before`, which were the lines before the instances
+    /// built since.
+    fn restore(&mut self, before: BTreeMap<K, Arc<T>>) {
+        self.replace(before);
+        // A line that is live again waits no more, or its two handles there and here would keep
+        // each other from ever being freed.
+        let live: BTreeSet<*const T> = self.live.values().map(Arc::as_ptr).collect();
+        self.unused
+            .retain(|line| !live.contains(&Arc::as_ptr(line)));
     }
 
     /// Replaces the lines with `live`, releasing every one `live` does not have as the same
@@ -804,6 +838,24 @@ impl<F: Float> LineStorage<F> {
     pub fn release_all(&mut self) {
         self.audio.release_all();
         self.events.release_all();
+    }
+
+    /// Returns the lines of the last instance built, to go back to with
+    /// [`restore`](Self::restore) if the instance built next is never taken.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn snapshot(&self) -> LineSnapshot<F> {
+        LineSnapshot {
+            audio: self.audio.live.clone(),
+            events: self.events.live.clone(),
+        }
+    }
+
+    /// Makes the lines of `before` those of the last instance again, and releases the others.
+    #[doc(hidden)]
+    pub fn restore(&mut self, before: LineSnapshot<F>) {
+        self.audio.restore(before.audio);
+        self.events.restore(before.events);
     }
 
     /// Replaces the lines with `audio` and `events`, releasing every one they no longer hold.
