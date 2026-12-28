@@ -817,8 +817,9 @@ impl<F: Float> Graph<F> {
     /// # What it costs
     ///
     /// Every commit builds the whole graph again, however small the edit. With 1,000 sources into
-    /// one bus that is about 2.5 ms, and with 10,000 about 85 ms: the time grows faster than the
-    /// graph, and fastest for long chains of nodes. So make all your edits and then one commit.
+    /// one bus that is about 2.5 ms. With 10,000 nodes it is about 85 ms to 650 ms, by the shape
+    /// of the graph: the time grows faster than the graph. So make all your edits and then one
+    /// commit.
     ///
     /// A commit that replaces one builds once, as any other. One that meets the renderer in the
     /// middle of taking the last may build twice.
@@ -879,24 +880,22 @@ impl<F: Float> Graph<F> {
         // A plan the renderer has not taken is replaced: this one is built as if it had never
         // been sent.
         let last_generation = self.renderer_link.sent_generation();
-        if let Some(sent_history) = self.renderer_link.rewind_last_send(&mut self.store) {
+        if let Some(set_aside) = self.renderer_link.rewind_last_send(&mut self.store) {
             let (instance, pending) = match self.build_instance() {
                 Ok(built) => built,
                 Err(error) => {
                     self.renderer_link
-                        .restore_last_send(sent_history, &mut self.store);
+                        .restore_last_send(set_aside, &mut self.store);
                     return Err(error);
                 }
             };
             let generation = instance.generation();
             self.end_removed_works_at(generation);
-            if self.renderer_link.replace_pending(
-                instance,
-                pending,
-                sent_history,
-                &mut self.store,
-            )? {
-                self.finish_send();
+            if self
+                .renderer_link
+                .replace_pending(instance, pending, set_aside, &mut self.store)?
+            {
+                self.mark_edits_sent();
                 return Ok(Commit {
                     generation,
                     replaced: Some(last_generation),
@@ -917,7 +916,7 @@ impl<F: Float> Graph<F> {
             }
             return Err(error);
         }
-        self.finish_send();
+        self.mark_edits_sent();
         Ok(Commit {
             generation,
             replaced: None,
@@ -949,7 +948,7 @@ impl<F: Float> Graph<F> {
     }
 
     /// Takes the edits as sent, and hands the queue the work of the new nodes.
-    fn finish_send(&mut self) {
+    fn mark_edits_sent(&mut self) {
         self.edited = false;
         // The queue gets the work of a node only once the node is sent, so that an edit taken
         // back before that starts no work.
@@ -1464,7 +1463,7 @@ impl<F: Float> core::fmt::Debug for AddError<F> {
 /// What one [`Graph::commit`] sent.
 ///
 /// See [`Graph::commit`] for an example.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Commit {
     /// The ticket of the graph as this commit left it, to ask [`Graph::is_running`] with.
