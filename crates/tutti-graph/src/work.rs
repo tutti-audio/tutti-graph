@@ -334,8 +334,6 @@ impl Drop for FinishedSignal {
 pub(crate) struct RefusedWork {
     /// The lock is for `Sync` alone.
     work: Mutex<Option<Box<dyn BackgroundWork>>>,
-    /// Dropped after the work, as in a [`WorkEntry`].
-    _finished_signal: FinishedSignal,
 }
 
 impl Drop for RefusedWork {
@@ -958,9 +956,11 @@ impl Queue {
         };
         let mut work_table = self.work_table.lock();
         if work_table.notifiers.is_none() {
+            drop(work_table);
+            // At once: no step comes, so what the node says of itself is final.
+            drop(finished_signal);
             return Err(RefusedWork {
                 work: Mutex::new(Some(work)),
-                _finished_signal: finished_signal,
             });
         }
         work_table.next_id += 1;
@@ -1101,7 +1101,7 @@ impl WorkSender {
 
     /// Adds the work of the node `key`, with the notifier its `prepare` asked for if it did, and
     /// returns what [`remove_at_commit`](Self::remove_at_commit) takes. `is_finished` is set once
-    /// the work is gone. A closed queue gives the work back.
+    /// the work is gone, or refused: a closed queue gives it back.
     pub(crate) fn add(
         &self,
         key: NodeKey,

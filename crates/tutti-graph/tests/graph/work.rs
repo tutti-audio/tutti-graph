@@ -326,6 +326,8 @@ fn a_send_keeps_the_work_that_a_closed_queue_refuses() {
     queue.close();
     prepared.send().unwrap();
     assert_eq!(probe.drop_count(), 0);
+    // No step will come, so the node does not keep the graph waiting.
+    assert!(graph.is_ready());
     graph.reclaim();
     assert_eq!(probe.drop_count(), 1);
 
