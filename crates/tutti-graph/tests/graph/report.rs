@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tutti_graph::{
     AudioOutput, BackgroundWork, ChannelMap, Declaration, Due, ErrorReporter, Graph, Io, Node,
     NodeKey, PrepareContext, PrepareError, Processor, Renderer, Samples, Seconds, WorkContext,
-    WorkError, WorkQueue,
+    WorkError, WorkFailure, WorkQueue,
 };
 
 /// A guard against a hang, never a speed claim.
@@ -82,8 +82,9 @@ fn report(reporter: &ErrorReporter, message: &str) {
 /// Takes what the queue has to report on this thread.
 fn served(queue: &WorkQueue) -> Vec<(u64, String)> {
     let mut errors = Vec::new();
-    let _ = queue.run_for(Duration::from_millis(1), |key, error| {
-        errors.push((key.expect("a node's").get(), error.to_string()));
+    let _ = queue.run_for(Duration::from_millis(1), |failure| {
+        let key = failure.key().expect("a node's");
+        errors.push((key.get(), failure.error().to_string()));
     });
     errors
 }
@@ -242,8 +243,8 @@ fn a_report_wakes_a_thread_in_run() {
     let thread = thread::spawn({
         let queue = queue.clone();
         move || {
-            queue.run(|key, error| {
-                let _ = sender.send((key, error.to_string()));
+            queue.run(|failure| {
+                let _ = sender.send((failure.key(), failure.error().to_string()));
             });
         }
     });
@@ -298,7 +299,7 @@ fn an_error_whose_drop_panics_is_dropped_all_the_same() {
     );
     // A report that panics drops the error while the panic unwinds, and the others still come.
     let mut reports = 0;
-    let _ = queue.run_for(Duration::from_millis(1), |_, _error| {
+    let _ = queue.run_for(Duration::from_millis(1), |_failure| {
         reports += 1;
         assert!(reports > 1, "a bug in the report");
     });
@@ -329,7 +330,7 @@ impl BackgroundWork for ReportsThenCloses {
 fn what_is_reported_before_the_queue_closes_is_given_by_run() {
     let run = |queue: &WorkQueue| {
         let mut errors = Vec::new();
-        queue.run(|_, error| errors.push(error.to_string()));
+        queue.run(|failure| errors.push(failure.error().to_string()));
         errors
     };
     // The graph is dropped before a thread comes to serve.
@@ -358,9 +359,10 @@ fn errors_from_many_threads_come_in_order_and_none_is_left_waiting() {
                 let queue = queue.clone();
                 let (last_seen, is_out_of_order) = (last_seen.clone(), is_out_of_order.clone());
                 thread::spawn(move || {
-                    queue.run(|key, error| {
-                        let node = usize::try_from(key.expect("a node's").get()).unwrap();
-                        let n: usize = error.to_string().parse().unwrap();
+                    queue.run(|failure| {
+                        let key = failure.key().expect("a node's").get();
+                        let node = usize::try_from(key).unwrap();
+                        let n: usize = failure.error().to_string().parse().unwrap();
                         // Room for another thread to overtake, were it let.
                         thread::yield_now();
                         if last_seen[node].swap(n, Ordering::SeqCst) != n - 1 {
@@ -508,8 +510,8 @@ fn errors_after(fails_as: FailsAs, edit: impl FnOnce(&mut Graph<f32>)) -> usize 
         let queue = queue.clone();
         move || {
             let mut errors = 0;
-            queue.run(|key, _| {
-                assert_eq!(key, Some(NodeKey::new(1)));
+            queue.run(|failure| {
+                assert_eq!(failure.key(), Some(NodeKey::new(1)));
                 errors += 1;
             });
             errors
@@ -562,5 +564,118 @@ fn what_a_work_fails_with_after_its_node_is_removed_is_not_reported() {
             1,
             "the removal is undone"
         );
+    }
+}
+
+/// The failures that wait, to be looked at after later edits.
+fn failures(queue: &WorkQueue) -> Vec<WorkFailure> {
+    let mut failures = Vec::new();
+    let _ = queue.run_for(Duration::from_millis(1), |failure| failures.push(failure));
+    failures
+}
+
+/// The callback has passed every check of the queue and waits for the app's lock, while the app
+/// puts another node under the key.
+#[test]
+fn a_callback_that_waits_for_a_lock_is_told_that_its_node_is_removed() {
+    let (mut graph, _renderer, queue) = graph();
+    report(&add(&mut graph, 1), "the read failed");
+    let app = Arc::new(Mutex::new(graph));
+    let patch = app.lock().unwrap();
+    let (entered, is_entered) = mpsc::channel();
+    let thread = thread::spawn({
+        let (app, queue) = (Arc::clone(&app), queue.clone());
+        move || {
+            let mut blamed = Vec::new();
+            let _ = queue.run_for(Duration::from_millis(1), |failure| {
+                entered.send(()).unwrap();
+                let _graph = app.lock().unwrap();
+                blamed.push((failure.key(), failure.is_node_removed()));
+            });
+            blamed
+        }
+    });
+    is_entered.recv_timeout(HANG).expect("the callback runs");
+    let mut graph = patch;
+    replace(&mut graph);
+    drop(graph);
+    assert_eq!(thread.join().unwrap(), [(Some(NodeKey::new(1)), true)]);
+}
+
+#[test]
+fn a_failure_says_removed_only_once_no_transaction_can_undo_that() {
+    let (mut graph, _renderer, queue) = graph();
+    report(&add(&mut graph, 1), "one");
+    let failure = failures(&queue).pop().expect("it was reported");
+    assert!(!failure.is_node_removed());
+    let remove = |graph: &mut Graph<f32>| graph.remove(NodeKey::new(1)).unwrap();
+
+    let _: Result<(), ()> = graph.transaction(|graph| {
+        remove(graph);
+        assert!(!failure.is_node_removed());
+        add(graph, 1);
+        Err(())
+    });
+    assert!(!failure.is_node_removed(), "undone");
+
+    // Kept by the inner transaction, undone with the outer one.
+    let _: Result<(), ()> = graph.transaction(|graph| {
+        let inner: Result<(), ()> = graph.transaction(|graph| {
+            remove(graph);
+            add(graph, 1);
+            Ok(())
+        });
+        inner?;
+        assert!(!failure.is_node_removed());
+        Err(())
+    });
+    assert!(!failure.is_node_removed(), "undone by the outer one");
+
+    let kept: Result<(), ()> = graph.transaction(|graph| {
+        remove(graph);
+        assert!(!failure.is_node_removed());
+        Ok(())
+    });
+    assert_eq!(kept, Ok(()));
+    assert!(failure.is_node_removed());
+    add(&mut graph, 1);
+    assert!(failure.is_node_removed(), "it stays so");
+    assert_eq!(failure.into_error().to_string(), "one");
+}
+
+/// Where the queue closes while a work is asked, its entry is gone when the answer comes.
+#[test]
+fn an_answer_that_panics_as_the_queue_closes_is_reported() {
+    for is_removed in [false, true] {
+        let (mut graph, mut renderer, queue) = graph();
+        let (entered, is_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let node = Failing {
+            fails_as: FailsAs::AnswerPanic,
+            gate: Some((entered, released)),
+        };
+        graph.add(NodeKey::new(1), node).unwrap();
+        graph.commit().unwrap();
+        renderer.render(Samples::new(64), |_, _, _| {});
+        let thread = thread::spawn({
+            let queue = queue.clone();
+            move || {
+                let mut keys = Vec::new();
+                queue.run(|failure| keys.push(failure.key()));
+                keys
+            }
+        });
+        is_entered.recv_timeout(HANG).expect("the work is asked");
+        if is_removed {
+            graph.remove(NodeKey::new(1)).unwrap();
+        }
+        queue.close();
+        release.send(()).unwrap();
+        let expected: &[_] = if is_removed {
+            &[]
+        } else {
+            &[Some(NodeKey::new(1))]
+        };
+        assert_eq!(thread.join().unwrap(), expected);
     }
 }

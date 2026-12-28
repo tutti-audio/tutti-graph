@@ -175,7 +175,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let threads: Vec<_> = (0..2)
         .map(|_| {
             let work = parts.work_queue.clone();
-            thread::spawn(move || work.run(|key, error| eprintln!("{key:?}: {error}")))
+            thread::spawn(move || {
+                work.run(|failure| eprintln!("{:?}: {}", failure.key(), failure.error()));
+            })
         })
         .collect();
 

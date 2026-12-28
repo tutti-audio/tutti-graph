@@ -94,6 +94,16 @@ of the error inside.
 
 *Test* (`tutti-graph-node`): `a_scope_reports_to_the_reporter_of_its_node`.
 
+<a id="r161"></a>**R161. Who failed.** The callback of `run` and `run_for` shall get each failure as a `WorkFailure`: the key, the
+error, and `is_node_removed`. A callback may wait for the app's lock while the node is replaced under its key, after the
+queue has looked, so it asks again under the lock under which the app removes nodes. It shall say `true` only once the
+node is removed for good: never for a removal that a transaction can still undo or has undone. A `due` that panics while
+the queue closes shall be reported like any other.
+
+*Test* (`tutti-graph`): `a_callback_that_waits_for_a_lock_is_told_that_its_node_is_removed`;
+`a_failure_says_removed_only_once_no_transaction_can_undo_that`;
+`an_answer_that_panics_as_the_queue_closes_is_reported`.
+
 ## Which plan plays
 
 <a id="d83"></a>**D83 The running plan.** `Graph::running() -> Running { generation, since }` is the ticket of the
