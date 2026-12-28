@@ -88,7 +88,7 @@ const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 /// let threads: Vec<_> = (0..2)
 ///     .map(|_| {
 ///         let (queue, error_sender) = (parts.work_queue.clone(), error_sender.clone());
-///         thread::spawn(move || queue.run(|_, error| drop(error_sender.send(error.to_string()))))
+///         thread::spawn(move || queue.run(|failure| drop(error_sender.send(failure.error().to_string()))))
 ///     })
 ///     .collect();
 ///
@@ -134,7 +134,7 @@ pub struct WorkQueue {
 /// assert!(!handle.is_finished());
 ///
 /// handle.cancel();
-/// parts.work_queue.run_for(Duration::from_millis(1), |_, _| {}); // A thread that serves drops it.
+/// parts.work_queue.run_for(Duration::from_millis(1), |_| {}); // A thread that serves drops it.
 /// assert!(handle.is_finished());
 /// # Ok::<(), tutti_graph::GraphBuildError>(())
 /// ```
@@ -226,6 +226,90 @@ impl NodeErrors {
     fn is_done(&self) -> bool {
         self.is_node_removed.load(Ordering::Acquire)
             || self.receiver.is_closed() && self.receiver.is_empty()
+    }
+}
+
+/// An error that [`WorkQueue::run`] or [`WorkQueue::run_for`] hands to its callback: what a
+/// node's work returned, what it panicked with, what the node reported with an
+/// [`ErrorReporter`](crate::ErrorReporter), or the same of work added by hand.
+///
+/// Nothing of a node that is removed for good is handed over. A node can still be removed between
+/// that and what the callback does with the failure: while the callback waits for a lock, another
+/// thread may remove the node and add another one under its key. So a callback that waits for the
+/// lock under which the app removes nodes shall ask [`is_node_removed`](Self::is_node_removed)
+/// once it holds it, or it blames the new node.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Mutex;
+/// use std::time::Duration;
+/// use tutti_graph::{Graph, WorkFailure};
+///
+/// /// Marks the node of `failure` as broken. The app edits its graph under the same lock.
+/// fn mark_broken(app: &Mutex<Graph<f32>>, failure: WorkFailure) {
+///     let graph = app.lock().expect("no edit panicked");
+///     if failure.is_node_removed() {
+///         return; // Its key may mean another node now.
+///     }
+///     if let Some(key) = failure.key() {
+///         eprintln!("{key:?}, one of {graph:?}: {}", failure.error());
+///     }
+/// }
+///
+/// let parts = Graph::<f32>::builder().workers(0).build()?;
+/// let app = Mutex::new(parts.graph);
+/// parts
+///     .work_queue
+///     .run_for(Duration::from_millis(4), |failure| mark_broken(&app, failure));
+/// # Ok::<(), tutti_graph::GraphBuildError>(())
+/// ```
+pub struct WorkFailure {
+    key: Option<NodeKey>,
+    error: WorkError,
+    is_node_removed: Arc<AtomicBool>,
+}
+
+impl WorkFailure {
+    /// Returns the key of the node, or `None` for work [added](WorkQueue::add) by hand.
+    #[must_use]
+    pub fn key(&self) -> Option<NodeKey> {
+        self.key
+    }
+
+    /// Returns the error. For a panic, it says so and has the panic's message.
+    #[must_use]
+    pub fn error(&self) -> &WorkError {
+        &self.error
+    }
+
+    /// Returns the error, to keep it.
+    #[must_use]
+    pub fn into_error(self) -> WorkError {
+        self.error
+    }
+
+    /// Returns whether the node has been removed for good by now, so that its key may mean another
+    /// node: by [`Graph::remove`](crate::Graph::remove), or, in a
+    /// [transaction](crate::Graph::transaction), once the outermost one is kept. It is `false`
+    /// while a transaction could still bring the node back, and for work added by hand. Once
+    /// `true`, it stays so. A graph that is dropped has not removed its nodes.
+    ///
+    /// The answer holds for as long as no other thread can edit the graph: ask under the lock
+    /// under which the app removes nodes, held for a whole transaction. See [`WorkFailure`].
+    #[must_use]
+    pub fn is_node_removed(&self) -> bool {
+        self.is_node_removed.load(Ordering::Acquire)
+    }
+}
+
+impl core::fmt::Debug for WorkFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WorkFailure")
+            .field("key", &self.key)
+            .field("error", &self.error)
+            .field("is_node_removed", &self.is_node_removed())
+            .finish()
     }
 }
 
@@ -358,6 +442,8 @@ impl WorkEntry {
         }
         Some(AskedWork {
             id: 0,
+            key: self.key,
+            is_node_removed: Arc::clone(&self.is_node_removed),
             work,
             notifier: self.notifier.clone(),
         })
@@ -401,6 +487,9 @@ impl WorkEntry {
 /// A work to ask.
 struct AskedWork {
     id: u64,
+    /// As the entry's, which is gone once the queue is closed.
+    key: Option<NodeKey>,
+    is_node_removed: Arc<AtomicBool>,
     work: Box<dyn BackgroundWork>,
     notifier: Notifier,
 }
@@ -432,7 +521,7 @@ struct StepSelection {
     wake_at: Instant,
 }
 
-type ReportError<'a> = dyn FnMut(Option<NodeKey>, WorkError) + 'a;
+type ReportError<'a> = dyn FnMut(WorkFailure) + 'a;
 
 /// Drops a value of the app's, whose drop may panic.
 pub(crate) fn drop_catching_panic<T>(value: T) {
@@ -444,16 +533,11 @@ pub(crate) fn drop_catching_panic<T>(value: T) {
 
 /// Calls `report`, unless the node of the error is removed for good: whoever removed it does not
 /// ask any more, and its key may mean another node.
-fn report_unless_removed(
-    report: &mut ReportError<'_>,
-    key: Option<NodeKey>,
-    is_node_removed: &AtomicBool,
-    error: WorkError,
-) {
-    if is_node_removed.load(Ordering::Acquire) {
+fn report_unless_removed(report: &mut ReportError<'_>, failure: WorkFailure) {
+    if failure.is_node_removed() {
         return;
     }
-    if let Err(payload) = catch(|| report(key, error)) {
+    if let Err(payload) = catch(|| report(failure)) {
         drop_catching_panic(payload);
     }
 }
@@ -461,12 +545,17 @@ fn report_unless_removed(
 fn report_panic(
     report: &mut ReportError<'_>,
     key: Option<NodeKey>,
-    is_node_removed: &AtomicBool,
+    is_node_removed: Arc<AtomicBool>,
     payload: Payload,
 ) {
     let error = WorkError::new(format!("the work panicked: {}", payload.message()));
     drop_catching_panic(payload);
-    report_unless_removed(report, key, is_node_removed, error);
+    let failure = WorkFailure {
+        key,
+        error,
+        is_node_removed,
+    };
+    report_unless_removed(report, failure);
 }
 
 impl Queue {
@@ -605,7 +694,10 @@ impl Queue {
             for (asked, due) in answers {
                 let id = asked.id;
                 let Some(entry) = work_table.entries.get_mut(&id) else {
-                    // The queue was closed meanwhile.
+                    // The queue was closed meanwhile. A panic is reported all the same.
+                    if let Err(payload) = due {
+                        panicked.push((asked.key, asked.is_node_removed, payload));
+                    }
                     orphaned_works.push(asked.work);
                     continue;
                 };
@@ -640,7 +732,7 @@ impl Queue {
             drop_catching_panic(entry);
         }
         for (key, is_node_removed, payload) in panicked {
-            report_panic(report, key, &is_node_removed, payload);
+            report_panic(report, key, is_node_removed, payload);
         }
     }
 
@@ -695,10 +787,14 @@ impl Queue {
         drop_catching_panic(work);
         drop_catching_panic(finished_entries);
         if let Some(error) = error {
-            report_unless_removed(report, key, &is_node_removed, error);
-        }
-        if let Some(payload) = panicked {
-            report_panic(report, key, &is_node_removed, payload);
+            let failure = WorkFailure {
+                key,
+                error,
+                is_node_removed,
+            };
+            report_unless_removed(report, failure);
+        } else if let Some(payload) = panicked {
+            report_panic(report, key, is_node_removed, payload);
         }
     }
 
@@ -743,8 +839,13 @@ impl Queue {
             !is_closed && !node.is_node_removed.load(Ordering::Acquire)
         });
         for (key, is_node_removed, error) in errors {
+            let failure = WorkFailure {
+                key: Some(key),
+                error,
+                is_node_removed,
+            };
             // Looked at for each, since a report may remove the node.
-            report_unless_removed(report, Some(key), &is_node_removed, error);
+            report_unless_removed(report, failure);
         }
         drop(order_guard);
         // What came meanwhile is for the next look: one pass, so that a node that keeps reporting
@@ -1069,22 +1170,23 @@ impl WorkQueue {
     /// step it takes, and one of those with nothing to do waits for them. So they are seen while
     /// every thread is busy with a step only once one of those steps ends.
     ///
-    /// `report` gets each error a work returns, with the key of its node, or `None` for work you
-    /// [added](Self::add). A work that panics is reported the same way and dropped; the others go
-    /// on. It gets the errors that nodes report with an [`ErrorReporter`](crate::ErrorReporter)
-    /// too, each node's in the order reported. Of those of one node that wait to be given, the
-    /// first 8 are kept and the later ones dropped. What a node reports before the queue closes
-    /// is given before this returns.
+    /// `report` gets each error a work returns, as a [`WorkFailure`], which has the key of its
+    /// node, or `None` for work you [added](Self::add). A work that panics is reported the same way
+    /// and dropped; the others go on. It gets the errors that nodes report with an
+    /// [`ErrorReporter`](crate::ErrorReporter) too, each node's in the order reported. Of those of
+    /// one node that wait to be given, the first 8 are kept and the later ones dropped. What a node
+    /// reports before the queue closes is given before this returns.
     ///
     /// Nothing of a node is reported once it is removed for good, by
     /// [`Graph::remove`](crate::Graph::remove) or, in a
     /// [transaction](crate::Graph::transaction), when the outermost one is kept: neither an error
     /// or a panic of its work nor what it reported and still waits. Its key may mean another node
-    /// by then. A call of `report` that runs already cannot be taken back.
+    /// by then. A call of `report` that runs already cannot be taken back: where it waits for the
+    /// lock under which you remove nodes, ask [`WorkFailure::is_node_removed`] once it has it.
     ///
     /// It blocks, so it is not for a web page: use [`run_for`](Self::run_for) there. See
     /// [`WorkQueue`] for an example.
-    pub fn run(&self, mut report: impl FnMut(Option<NodeKey>, WorkError)) {
+    pub fn run(&self, mut report: impl FnMut(WorkFailure)) {
         self.queue.serve_until_closed(&mut report);
         // What was reported just before the queue closed.
         self.queue.report_node_errors(&mut report);
@@ -1110,17 +1212,13 @@ impl WorkQueue {
     /// use tutti_graph::Graph;
     ///
     /// let parts = Graph::<f32>::builder().workers(0).build()?;
-    /// let idle = parts.work_queue.run_for(Duration::from_millis(4), |key, error| {
-    ///     eprintln!("{key:?}: {error}");
+    /// let idle = parts.work_queue.run_for(Duration::from_millis(4), |failure| {
+    ///     eprintln!("{:?}: {}", failure.key(), failure.error());
     /// });
     /// assert!(idle > Duration::ZERO); // Nothing to do yet.
     /// # Ok::<(), tutti_graph::GraphBuildError>(())
     /// ```
-    pub fn run_for(
-        &self,
-        budget: Duration,
-        mut report: impl FnMut(Option<NodeKey>, WorkError),
-    ) -> Duration {
+    pub fn run_for(&self, budget: Duration, mut report: impl FnMut(WorkFailure)) -> Duration {
         let start = Instant::now();
         loop {
             self.queue.collect_notifications();

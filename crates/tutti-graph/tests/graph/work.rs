@@ -206,8 +206,8 @@ fn serve(queue: &WorkQueue, count: usize) -> (Vec<thread::JoinHandle<()>>, Error
         .map(|_| {
             let (queue, sender) = (queue.clone(), sender.clone());
             thread::spawn(move || {
-                queue.run(|key, error| {
-                    let _ = sender.send((key, error.to_string()));
+                queue.run(|failure| {
+                    let _ = sender.send((failure.key(), failure.error().to_string()));
                 });
             })
         })
@@ -236,7 +236,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// Takes all steps that are due, on this thread.
 fn drain(queue: &WorkQueue) {
     wait_until("the steps end", || {
-        queue.run_for(Duration::from_millis(1), |_, _| {}) > Duration::ZERO
+        queue.run_for(Duration::from_millis(1), |_| {}) > Duration::ZERO
     });
 }
 
@@ -481,11 +481,11 @@ fn run_for_stops_at_its_budget_and_says_how_long_nothing_is_due() {
         probe.delay.store(5, Ordering::SeqCst);
         let _ = queue.add(Box::new(Work(Arc::clone(probe))));
     }
-    let idle = queue.run_for(Duration::from_millis(1), |_, _| {});
+    let idle = queue.run_for(Duration::from_millis(1), |_| {});
     assert_eq!(idle, Duration::ZERO);
     let steps = || probes.iter().map(|probe| probe.step_count()).sum::<usize>();
     assert_eq!(steps(), 1);
-    let idle = queue.run_for(HANG, |_, _| {});
+    let idle = queue.run_for(HANG, |_| {});
     assert_eq!(steps(), 5);
     assert!(idle > Duration::from_secs(60), "{idle:?}");
 }
@@ -538,7 +538,7 @@ fn a_drop_and_a_report_that_call_back_do_not_deadlock() {
             let calls = Arc::clone(&calls);
             let on_drop: Box<dyn FnOnce() + Send> = Box::new(move || {
                 let _ = queue.add(Box::new(Work(Arc::default())));
-                queue.run_for(Duration::from_millis(1), |_, _| {});
+                queue.run_for(Duration::from_millis(1), |_| {});
                 drop(queue.clone());
                 calls.fetch_add(1, Ordering::SeqCst);
             });
@@ -564,8 +564,8 @@ fn a_drop_and_a_report_that_call_back_do_not_deadlock() {
         probes[1].want();
         thread::sleep(Duration::from_millis(15));
         let inner = queue.clone();
-        queue.run_for(HANG, |_, _| {
-            inner.run_for(Duration::from_millis(1), |_, _| {});
+        queue.run_for(HANG, |_| {
+            inner.run_for(Duration::from_millis(1), |_| {});
             inner.close();
         });
         assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -776,11 +776,11 @@ fn run_beside_run_for_loses_no_notification() {
         busy.want();
         thread::sleep(Duration::from_micros(300));
         wait_until("the busy step", || {
-            queue.run_for(Duration::ZERO, |_, _| {});
+            queue.run_for(Duration::ZERO, |_| {});
             busy.step_count() > steps
         });
         for _ in 0..round % 40 {
-            queue.run_for(Duration::ZERO, |_, _| {});
+            queue.run_for(Duration::ZERO, |_| {});
         }
         // From here on only `run` serves.
         let probe = &probes[(round + 32) % probes.len()];
@@ -872,7 +872,7 @@ struct Adds(WorkQueue, Arc<Probe>);
 impl BackgroundWork for Adds {
     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
         let _ = self.0.add(Box::new(Work(Arc::clone(&self.1))));
-        self.0.run_for(Duration::ZERO, |_, _| {});
+        self.0.run_for(Duration::ZERO, |_| {});
         Due::Done
     }
 
@@ -1012,7 +1012,7 @@ fn a_thread_in_run_hears_of_what_run_for_leaves() {
         }));
         let serving = queue.clone();
         let other = thread::spawn(move || {
-            serving.run_for(Duration::ZERO, |_, _| {});
+            serving.run_for(Duration::ZERO, |_| {});
         });
         wait_until("run_for has it", || entered.load(Ordering::SeqCst));
         let (threads, _errors) = serve(&queue, 1);
@@ -1191,7 +1191,7 @@ fn no_step_of_a_work_starts_once_it_is_cancelled() {
     panicking.panics_in_due.store(true, Ordering::SeqCst);
     let _ = queue.add(Box::new(Work(panicking)));
     // The panic is reported between the answers and the choice of a step.
-    queue.run_for(Duration::from_millis(1), |_, _| added.cancel());
+    queue.run_for(Duration::from_millis(1), |_| added.cancel());
     drain(&queue);
     assert_eq!((cancelled.step_count(), cancelled.drop_count()), (0, 1));
 }
@@ -1265,7 +1265,7 @@ fn only_a_step_waiting_for_its_time_ages() {
     let (patient, busy) = (Arc::new(Probe::default()), Arc::new(Probe::default()));
     let _ = queue.add(Box::new(Turns(Arc::clone(&patient))));
     // Asked, and told to wait.
-    assert!(queue.run_for(Duration::ZERO, |_, _| {}) > Duration::ZERO);
+    assert!(queue.run_for(Duration::ZERO, |_| {}) > Duration::ZERO);
     patient.notify();
     let _ = queue.add(Box::new(Always(Arc::clone(&busy))));
     let (threads, _errors) = serve(&queue, 1);
