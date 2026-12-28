@@ -910,13 +910,6 @@ impl WorkSender {
         self.queue.wake_threads(work_table);
     }
 
-    /// Takes back [`remove_at_commit`](Self::remove_at_commit) for a commit that was not sent.
-    pub(crate) fn cancel_removal(&self, id: u64) {
-        if let Some(entry) = self.queue.work_table.lock().entries.get_mut(&id) {
-            entry.removing_commit = None;
-        }
-    }
-
     /// Has the work `id` asked again, as if it were notified.
     pub(crate) fn ask_again(&self, id: u64) {
         let notifier = {
