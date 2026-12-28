@@ -39,7 +39,7 @@ fn a_commit_with_no_edit_sends_nothing_and_returns_the_last_ticket() {
     let source = add_constant(&mut graph, 1, 0, 0.5);
     add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap().generation;
-    // Not adopted yet, so a send would be refused: none is made.
+    // Not adopted yet, and still nothing is sent.
     assert_eq!(graph.commit().unwrap().generation, ticket);
 }
 
@@ -327,7 +327,8 @@ fn a_rate_that_saturates_is_refused_at_compile_and_the_running_plan_stays() {
     add_speaker(&mut graph, 9, source);
     let ticket = graph.commit().unwrap().generation;
     render(&mut renderer, BLOCK, 9);
-    // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past u64.
+    // A source of the largest rate, 2^20, and two relays that each multiply it by 2^32 - 1: past
+    // u64.
     let mut declaration = declaration_with_latency(0);
     let out = declaration.event_output(FixedRate::new(1 << 20).unwrap());
     graph

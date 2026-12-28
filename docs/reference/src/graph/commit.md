@@ -2,8 +2,8 @@
 
 <a id="s5-3"></a>
 
-This page follows a `commit` from your thread to the audio thread and back. After `let ticket = graph.commit()?`,
-`graph.is_running(ticket)` is `false` until the renderer has started a block with the new plan.
+This page follows a `commit` from your thread to the audio thread and back. After
+`let ticket = graph.commit()?.generation`, `graph.is_running(ticket)` is `false` until the renderer has started a block with the new plan.
 
 `commit()` does these, in this order:
 
@@ -56,7 +56,10 @@ sent after it. A compile or build that fails leaves the waiting instance to be t
 `a_commit_names_the_one_it_replaced`; `a_commit_that_fails_leaves_the_untaken_one_to_be_taken`;
 `a_commit_after_one_that_failed_replaces_the_untaken_one`;
 `a_commit_that_fails_leaves_the_delay_lines_of_the_untaken_one`;
-`the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs`.
+`a_commit_that_fails_leaves_the_wires_of_the_untaken_one`;
+`a_commit_that_the_renderer_overtakes_follows_the_one_it_took`;
+`the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs`;
+`the_work_of_a_node_removed_by_a_replacing_commit_goes_once_it_runs`.
 
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
@@ -70,7 +73,9 @@ and a refused instance comes back whole.
 *Test* (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time` (40 swaps across threads).
 
 <a id="r117"></a>**R117. Send protocol.** To send, the `Graph` shall first try `replace_pending` if the last instance may still
-wait; else drain `take_back`, then `send`, and do both again while `send` is refused and the renderer is there.
+wait; else drain `take_back`, then `send`, and do both again while `send` is refused and the renderer is there. A
+refused `send` is followed by `replace_pending`, which fails unless an instance waits where none may: then it takes that
+place, so that the loop ends, and a debug build panics.
 
 The audio side pushes the instance it replaced before it ends its take, so every return it will make for an instance is
 in the queue once `is_pending` is seen false, and the drain empties it.

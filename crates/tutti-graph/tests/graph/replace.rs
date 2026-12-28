@@ -1,6 +1,8 @@
 //! A commit that replaces one the renderer has not taken: the renderer goes from the plan it has to
 //! the newest, as if the ones in between had never been sent.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -10,6 +12,7 @@ use tutti_graph::{
     PrepareError, Processor, Renderer, Samples, Timed, Ump,
 };
 
+use crate::alloc_hook::call_at_allocation;
 use crate::nodes::{
     Counter, EventLatency, EventLog, LatencyDelay, OncePerBlockSource, Recorder, event_log,
     tagged_note_on,
@@ -228,7 +231,8 @@ fn commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits() {
         for _ in 0..40 {
             assert_eq!(often.render(), once.render(), "seed {seed} at the end");
         }
-        // A line that reads an older one lets it go in one call, and the older is freed in the next.
+        // A line that reads an older one lets it go in one call, and the older is freed in the
+        // next.
         for _ in 0..8 {
             often.graph.reclaim();
             once.graph.reclaim();
@@ -331,24 +335,20 @@ fn publish_after_commit(releasing: bool, margin: u64) -> (u64, u64) {
 #[test]
 fn what_is_published_after_a_commit_is_read_by_no_older_graph() {
     let (late, checked) = publish_after_commit(false, 2);
+    assert!(checked > 0);
     assert_eq!(late, 0, "of {checked}");
 }
 
 #[test]
 fn what_is_published_is_read_by_no_older_graph_while_commits_take_two_blocks() {
-    for releasing in [false, true] {
-        for margin in [1, 2, 3] {
-            let (late, checked) = publish_after_commit(releasing, margin);
-            println!("releasing {releasing}, margin {margin}: {late} late of {checked}");
-            if margin >= 2 {
-                assert_eq!(late, 0, "of {checked}");
-            }
-        }
-    }
+    let (late, checked) = publish_after_commit(true, 2);
+    assert!(checked > 0);
+    assert_eq!(late, 0, "of {checked}");
 }
 
 /// A counter and a delayed note stream play on while commits replace each other under them: no
-/// sample of the counter and no note is lost or heard twice.
+/// sample of the counter and no note is lost or heard twice. Every 64th round stops the renderer
+/// for two commits, so that some commits replace another however the threads are run.
 #[test]
 fn state_and_events_carry_on_while_commits_replace_each_other() {
     let (mut graph, mut renderer, _log) = graph_f64(2, BLOCK);
@@ -368,9 +368,19 @@ fn state_and_events_carry_on_while_commits_replace_each_other() {
     };
     let done = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&done);
+    let pause = Arc::new(AtomicBool::new(false));
+    let is_paused = Arc::new(AtomicBool::new(false));
+    let (asked, answer) = (Arc::clone(&pause), Arc::clone(&is_paused));
     let audio = std::thread::spawn(move || {
         let mut heard = Vec::with_capacity(1 << 24);
         while !stop.load(Ordering::Relaxed) && heard.len() < (1 << 24) - BLOCK {
+            if asked.load(Ordering::Acquire) {
+                answer.store(true, Ordering::Release);
+                while asked.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                answer.store(false, Ordering::Release);
+            }
             renderer.render(Samples::new(BLOCK), |_, _, planes| {
                 heard.extend_from_slice(planes.plane(0));
             });
@@ -378,20 +388,37 @@ fn state_and_events_carry_on_while_commits_replace_each_other() {
         }
         (renderer, heard)
     });
-    let mut replaced = 0;
-    for number in 0..20_000u64 {
-        // Another part of the graph changes, with a node that delays the rest.
+    // Another part of the graph changes, with a node that delays the rest.
+    let change = |graph: &mut Graph<f64>, number: u64| {
         if graph.remove(key(9)).is_err() {
             graph
                 .add(key(9), LatencyDelay(1 + (number % 37) as usize))
                 .unwrap();
         }
+    };
+    let (mut pauses, mut replaced) = (0, 0);
+    for number in 0..20_000u64 {
+        let pauses_here = number % 64 == 0 && !audio.is_finished();
+        if pauses_here {
+            pause.store(true, Ordering::Release);
+            while !is_paused.load(Ordering::Acquire) && !audio.is_finished() {
+                std::thread::yield_now();
+            }
+            change(&mut graph, number);
+            graph.commit().unwrap();
+            pauses += 1;
+        }
+        change(&mut graph, number);
         replaced += u32::from(graph.commit().unwrap().replaced.is_some());
-        if number % 64 == 0 {
+        if pauses_here {
+            pause.store(false, Ordering::Release);
+            while is_paused.load(Ordering::Acquire) && !audio.is_finished() {
+                std::thread::yield_now();
+            }
             graph.reclaim();
         }
     }
-    assert!(replaced > 0, "no commit replaced another");
+    assert!(pauses > 0 && replaced >= pauses, "{replaced} of {pauses}");
     let _ = graph.remove(key(9));
     let last = graph.commit().unwrap().generation;
     while !graph.is_running(last) && !audio.is_finished() {
@@ -415,4 +442,98 @@ fn state_and_events_carry_on_while_commits_replace_each_other() {
     }
     graph.reclaim();
     assert_eq!(graph.memory().allocated(), one);
+}
+
+/// When the renderer takes its block, around the commit that may replace a waiting one.
+#[derive(Clone, Copy)]
+enum Block {
+    Before,
+    After,
+    /// Just before this allocation of the commit, on its own thread.
+    Within(usize),
+}
+
+/// A graph renders, commits a delayed way for audio and events, then commits one more edit, with
+/// one block at `block`. Returns what that block and the next 20 sounded, the events, whether the
+/// last commit replaced the one before, and whether the block was rendered.
+fn commit_around_a_block(block: Block) -> (Vec<Bits>, Vec<(u64, u32)>, bool, bool) {
+    let (mut graph, renderer, _log) = graph_f64(0, BLOCK);
+    let events = event_log();
+    graph.add_output(key(100), ChannelMap::MONO).unwrap();
+    graph.add(key(1), Counter(1.0)).unwrap();
+    graph.add(key(SOURCE), OncePerBlockSource(5)).unwrap();
+    graph.add(key(RECORDER), Recorder(events.clone())).unwrap();
+    graph.connect_audio(key(1), key(100)).unwrap();
+    graph.connect_events(key(SOURCE), key(RECORDER)).unwrap();
+    graph.commit().unwrap();
+    let renderer = Rc::new(RefCell::new(renderer));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let is_rendered = Rc::new(Cell::new(false));
+    let render = {
+        let (renderer, heard) = (Rc::clone(&renderer), Rc::clone(&heard));
+        move || {
+            let bits = render_bits(&mut renderer.borrow_mut(), BLOCK);
+            heard.borrow_mut().push(bits);
+        }
+    };
+    render();
+    graph.add(key(2), LatencyDelay(40)).unwrap();
+    graph.connect_audio(key(1), key(2)).unwrap();
+    graph.connect_audio(key(2), key(100)).unwrap();
+    graph.add(key(LATE), EventLatency(100)).unwrap();
+    graph.connect_events(key(SOURCE), key(LATE)).unwrap();
+    graph.connect_events(key(LATE), key(RECORDER)).unwrap();
+    graph.commit().unwrap();
+    graph.add(key(3), Counter(0.5)).unwrap();
+    graph.connect_audio(key(3), key(100)).unwrap();
+    let within = {
+        let (render, is_rendered) = (render.clone(), Rc::clone(&is_rendered));
+        move || {
+            render();
+            is_rendered.set(true);
+        }
+    };
+    let commit = match block {
+        Block::Before => {
+            within();
+            graph.commit().unwrap()
+        }
+        Block::After => {
+            let commit = graph.commit().unwrap();
+            within();
+            commit
+        }
+        Block::Within(at) => call_at_allocation(at, within, || graph.commit().unwrap()),
+    };
+    for _ in 0..20 {
+        render();
+    }
+    let heard = heard.borrow().clone();
+    let events = events.lock().unwrap().clone();
+    (heard, events, commit.replaced.is_some(), is_rendered.get())
+}
+
+/// The renderer takes its block at every point of a commit that is about to replace the waiting
+/// one, the points after the commit has started to build the replacement included. It then sounds
+/// as if the block had come before the commit, or, once the replacement is in place, after it.
+#[test]
+fn a_commit_that_the_renderer_overtakes_follows_the_one_it_took() {
+    let before = commit_around_a_block(Block::Before);
+    let after = commit_around_a_block(Block::After);
+    assert!(!before.2 && after.2);
+    assert_ne!((&before.0, &before.1), (&after.0, &after.1));
+    let (mut overtaken, mut at) = (0, 0);
+    loop {
+        let (heard, events, replaced, is_rendered) = commit_around_a_block(Block::Within(at));
+        if !is_rendered {
+            break;
+        }
+        let expected = if replaced { &after } else { &before };
+        assert_eq!(heard, expected.0, "allocation {at}");
+        assert_eq!(events, expected.1, "allocation {at}");
+        overtaken += u32::from(!replaced);
+        at += 1;
+    }
+    // The commit allocates many times before it can replace, so most of these overtook it.
+    assert!(overtaken > 10, "{overtaken} of {at}");
 }

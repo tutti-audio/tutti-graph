@@ -27,7 +27,7 @@ under. An end with no such main port is refused with `NoMainPort`, which names t
 `a_control_input_is_passed_over`, `a_refused_shortcut_names_why_and_changes_nothing`.
 
 `connect` raises `UnknownNode`, `UnknownPort`, `ChannelMismatch`, `DuplicateWire` and `Cycle` in that order; the first
-that fails is the error. Sends and frees: `commit() -> Result<Generation, CommitError>` and `reclaim()` (D78, D77).
+that fails is the error. Sends and frees: `commit() -> Result<Commit, CommitError>` and `reclaim()` (D78, D77).
 
 Reads: `topology()`, `node_metrics(key) -> Option<&NodeMetrics>`, `output_latency()` (the alignment of the plan last
 committed, D78), `is_running(generation)` ([D78](commit.md#d78)), `config()`, `metrics()`, `memory()` and

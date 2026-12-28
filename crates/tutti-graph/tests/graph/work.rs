@@ -311,6 +311,26 @@ fn the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_r
     assert_eq!(probe.drop_count(), 1);
 }
 
+/// The commit that replaces is the one that removes the node: its work goes once that one runs.
+#[test]
+fn the_work_of_a_node_removed_by_a_replacing_commit_goes_once_it_runs() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    let replaced = graph.commit().unwrap().generation;
+    graph.remove(NodeKey::new(1)).unwrap();
+    assert_eq!(graph.commit().unwrap().replaced, Some(replaced));
+    render(&mut renderer);
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 1);
+}
+
 #[test]
 fn run_ends_when_the_graph_is_dropped_or_the_queue_closed() {
     for closes in [false, true] {
