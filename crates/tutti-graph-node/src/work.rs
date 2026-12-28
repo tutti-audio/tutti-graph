@@ -162,7 +162,7 @@ impl<'a> WorkContext<'a> {
 /// assert_eq!(error.to_string(), "kick.wav: the disk is gone");
 /// assert!(error.get_ref().is::<io::Error>());
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorkError {
     name: Option<Arc<str>>,
     /// `None` only in the drop.
@@ -220,6 +220,15 @@ impl WorkError {
             Some(source) => &**source,
             None => &fmt::Error,
         }
+    }
+}
+
+impl fmt::Debug for WorkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkError")
+            .field("name", &self.name)
+            .field("source", &self.get_ref())
+            .finish()
     }
 }
 

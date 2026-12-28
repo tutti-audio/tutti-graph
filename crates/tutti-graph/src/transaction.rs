@@ -2,11 +2,11 @@
 
 use crate::graph::NodeWorkAndReadiness;
 use crate::nodes::NodeEntry;
-use crate::work::drop_catching_panic;
+use crate::work::{NodeErrors, drop_catching_panic};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use tutti_buffers::{ChannelMap, Float};
-use tutti_graph_node::{Declaration, ErrorReceiver};
+use tutti_graph_node::Declaration;
 use tutti_graph_spec::{NodeKey, Wire};
 
 /// The keys and wires edited since a transaction began, each as it was then. What has no entry is
@@ -21,7 +21,7 @@ pub(crate) struct TransactionRecord<F: Float> {
     /// Whether an edit waited for a commit when the transaction began.
     pub(crate) was_edited: bool,
     /// What takes the errors of the nodes added since, to be served once this is kept.
-    pub(crate) added_error_receivers: Vec<(NodeKey, ErrorReceiver)>,
+    pub(crate) added_node_errors: Vec<NodeErrors>,
 }
 
 /// What a key stood for before it was removed.
@@ -40,6 +40,7 @@ pub(crate) struct RemovedNode<F: Float> {
 impl<F: Float> RemovedNode<F> {
     /// Drops what is the app's code, on this thread, and catches each panic.
     pub(crate) fn discard(self) {
+        self.work_and_readiness.mark_removed();
         drop_catching_panic(self.entry);
         // Catches its own.
         drop(self.work_and_readiness);
@@ -61,7 +62,7 @@ impl<F: Float> TransactionRecord<F> {
             wires_before: BTreeMap::new(),
             removed_work_count,
             was_edited,
-            added_error_receivers: Vec::new(),
+            added_node_errors: Vec::new(),
         }
     }
 
@@ -97,8 +98,7 @@ impl<F: Float> TransactionRecord<F> {
     /// Takes over the record of a transaction inside this one that is kept, so that undoing this
     /// one undoes that one too. What this record knows of a key or wire is older, and stays.
     pub(crate) fn append(&mut self, inner: Self) {
-        self.added_error_receivers
-            .extend(inner.added_error_receivers);
+        self.added_node_errors.extend(inner.added_node_errors);
         for (key, before) in inner.keys_before {
             match before {
                 Some(removed) => {

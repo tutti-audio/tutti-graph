@@ -5,7 +5,7 @@ use crate::link::RendererLink;
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
-use crate::work::{WorkSender, drop_catching_panic};
+use crate::work::{NodeErrors, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::BTreeMap;
@@ -146,7 +146,17 @@ pub(crate) struct NodeWorkAndReadiness {
     pub(crate) queued_work_id: Option<u64>,
     /// Set by the queue once the work is gone, when no step will change what the node says.
     pub(crate) is_work_finished: Arc<AtomicBool>,
+    /// Set once the node is removed for good, after which the queue reports nothing of it.
+    pub(crate) is_node_removed: Arc<AtomicBool>,
     pub(crate) readiness: Option<Box<dyn Readiness>>,
+}
+
+impl NodeWorkAndReadiness {
+    /// Has the queue report nothing of the node from now on. Not part of the drop, since the graph
+    /// that is dropped has not removed its nodes.
+    pub(crate) fn mark_removed(&self) {
+        self.is_node_removed.store(true, Ordering::Release);
+    }
 }
 
 impl Drop for NodeWorkAndReadiness {
@@ -289,6 +299,7 @@ impl<F: Float> Graph<F> {
                 uncommitted_work: work.map(Mutex::new),
                 queued_work_id: None,
                 is_work_finished: Arc::default(),
+                is_node_removed: Arc::default(),
                 readiness,
             },
             Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {
@@ -297,14 +308,19 @@ impl<F: Float> Graph<F> {
                 return Err(AddError::Prepare(PrepareError::Panicked, node));
             }
         };
+        let node_errors = error_receiver.map(|receiver| NodeErrors {
+            key,
+            receiver,
+            is_node_removed: Arc::clone(&work_and_readiness.is_node_removed),
+        });
         self.nodes.insert(key, processor, &declaration);
         self.work_and_readiness.insert(key, work_and_readiness);
         self.record_added_key(key);
-        if let Some(receiver) = error_receiver {
+        if let Some(node_errors) = node_errors {
             match self.open_transactions.last_mut() {
                 // An undone node's errors are not reported.
-                Some(record) => record.added_error_receivers.push((key, receiver)),
-                None => self.work_sender.add_error_receiver(key, receiver),
+                Some(record) => record.added_node_errors.push(node_errors),
+                None => self.work_sender.add_error_receiver(node_errors),
             }
         }
         self.edited = true;
@@ -391,8 +407,11 @@ impl<F: Float> Graph<F> {
         let (Some(record), Some(declaration)) = (self.open_transactions.last_mut(), declaration)
         else {
             drop_catching_panic(entry);
-            // Catches its own.
-            drop(work_and_readiness);
+            if let Some(work_and_readiness) = work_and_readiness {
+                work_and_readiness.mark_removed();
+                // Catches its own.
+                drop(work_and_readiness);
+            }
             return Ok(());
         };
         let removed = match (entry, work_and_readiness) {
@@ -865,6 +884,7 @@ impl<F: Float> Graph<F> {
                     work,
                     work_and_readiness.notifier.take(),
                     is_finished,
+                    Arc::clone(&work_and_readiness.is_node_removed),
                 );
             }
         }
@@ -992,10 +1012,12 @@ impl<F: Float> Graph<F> {
         match self.open_transactions.last_mut() {
             Some(outer) => outer.append(record),
             None => {
-                for (key, receiver) in std::mem::take(&mut record.added_error_receivers) {
-                    self.work_sender.add_error_receiver(key, receiver);
-                }
+                let added_node_errors = std::mem::take(&mut record.added_node_errors);
+                // First, so that a node that replaces another is served after the other is not.
                 record.discard();
+                for node_errors in added_node_errors {
+                    self.work_sender.add_error_receiver(node_errors);
+                }
             }
         }
     }
@@ -1007,7 +1029,7 @@ impl<F: Float> Graph<F> {
             wires_before,
             removed_work_count,
             was_edited,
-            added_error_receivers,
+            added_node_errors,
         }) = self.open_transactions.pop()
         else {
             return;
@@ -1064,7 +1086,7 @@ impl<F: Float> Graph<F> {
             self.work_sender.ask_again(work_id);
         }
         // Last, since it runs code of the app.
-        drop(added_error_receivers);
+        drop(added_node_errors);
         for node in added_nodes {
             node.discard();
         }

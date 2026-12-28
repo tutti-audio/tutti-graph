@@ -14,9 +14,11 @@ const MAX_WAITING_ERRORS: usize = 8;
 ///
 /// Get one with [`PrepareContext::error_reporter`](crate::PrepareContext::error_reporter). In a
 /// graph, the errors reach the callback of `WorkQueue::run` and `WorkQueue::run_for` of
-/// `tutti-graph`, as the errors of a work do, with the key of the node.
+/// `tutti-graph`, as the errors of a work do, with the key of the node. Nothing is reported of a
+/// node that is removed from its graph: see `WorkQueue::run`.
 ///
-/// Only the last 8 errors wait to be taken: where nobody takes them, the older ones are dropped.
+/// Only 8 errors wait to be taken: while they do, later ones are dropped, as the first is usually
+/// the cause of the others.
 ///
 /// A clone reports for the same node.
 ///
@@ -70,21 +72,22 @@ impl ErrorReporter {
         }
     }
 
-    /// Reports `error`.
+    /// Reports `error`. It is dropped if 8 errors wait already.
     ///
-    /// It locks and may allocate or drop an older error, so do not call it on the audio thread of
-    /// a graph that plays live: report from the [background work](crate::BackgroundWork) there.
+    /// It locks and may allocate or drop `error`, so do not call it on the audio thread of a graph
+    /// that plays live: report from the [background work](crate::BackgroundWork) there.
     pub fn report(&self, error: WorkError) {
-        let oldest = {
+        let refused = {
             let mut queue = self.errors.queue();
-            let oldest = (queue.len() == MAX_WAITING_ERRORS)
-                .then(|| queue.pop_front())
-                .flatten();
-            queue.push_back(error);
-            oldest
+            if queue.len() < MAX_WAITING_ERRORS {
+                queue.push_back(error);
+                None
+            } else {
+                Some(error)
+            }
         };
-        // Its drop is code of the app, which may report.
-        drop(oldest);
+        // Outside the lock: its drop is code of the app, which may report.
+        drop(refused);
         self.errors.notifier.notify();
     }
 }

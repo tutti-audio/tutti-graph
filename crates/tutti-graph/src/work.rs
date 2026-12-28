@@ -192,9 +192,9 @@ struct Queue {
     notifiers_handle: NotifiersHandle,
     notified_works: Arc<NotifiedWorks>,
     /// What takes the errors of the nodes that report them outside their work.
-    error_receivers: Mutex<Vec<(NodeKey, ErrorReceiver)>>,
+    error_receivers: Mutex<Vec<NodeErrors>>,
     /// Held by the thread that reports those errors, so that each node's stay in order.
-    reporting: Mutex<()>,
+    report_order_lock: Mutex<()>,
     change_notifiers: Arc<ChangeNotifiers>,
     renderer_metrics: Metrics,
     queue_clones: AtomicUsize,
@@ -211,6 +211,21 @@ impl ChangeNotifiers {
     fn notify(&self) {
         let notifiers = self.notifiers.lock();
         notifiers.iter().for_each(Notifier::notify);
+    }
+}
+
+/// What takes the errors that one node reports outside its work.
+pub(crate) struct NodeErrors {
+    pub(crate) key: NodeKey,
+    pub(crate) receiver: ErrorReceiver,
+    pub(crate) is_node_removed: Arc<AtomicBool>,
+}
+
+impl NodeErrors {
+    /// Whether nothing is left to take: no more errors come, or none would be reported.
+    fn is_done(&self) -> bool {
+        self.is_node_removed.load(Ordering::Acquire)
+            || self.receiver.is_closed() && self.receiver.is_empty()
     }
 }
 
@@ -269,6 +284,8 @@ struct NotificationWaiter {
 
 struct WorkEntry {
     key: Option<NodeKey>,
+    /// Set once the node is removed for good, after which nothing of it is reported.
+    is_node_removed: Arc<AtomicBool>,
     /// `None` while a thread asks it or does a step of it.
     work: Option<Box<dyn BackgroundWork>>,
     notifier: Notifier,
@@ -392,6 +409,7 @@ struct AskedWork {
 struct DueStep {
     id: u64,
     key: Option<NodeKey>,
+    is_node_removed: Arc<AtomicBool>,
     work: Box<dyn BackgroundWork>,
     notifier: Notifier,
 }
@@ -424,12 +442,31 @@ pub(crate) fn drop_catching_panic<T>(value: T) {
     }
 }
 
-fn report_panic(report: &mut ReportError<'_>, key: Option<NodeKey>, payload: Payload) {
-    let error = WorkError::new(format!("the work panicked: {}", payload.message()));
-    drop_catching_panic(payload);
+/// Calls `report`, unless the node of the error is removed for good: whoever removed it does not
+/// ask any more, and its key may mean another node.
+fn report_unless_removed(
+    report: &mut ReportError<'_>,
+    key: Option<NodeKey>,
+    is_node_removed: &AtomicBool,
+    error: WorkError,
+) {
+    if is_node_removed.load(Ordering::Acquire) {
+        return;
+    }
     if let Err(payload) = catch(|| report(key, error)) {
         drop_catching_panic(payload);
     }
+}
+
+fn report_panic(
+    report: &mut ReportError<'_>,
+    key: Option<NodeKey>,
+    is_node_removed: &AtomicBool,
+    payload: Payload,
+) {
+    let error = WorkError::new(format!("the work panicked: {}", payload.message()));
+    drop_catching_panic(payload);
+    report_unless_removed(report, key, is_node_removed, error);
 }
 
 impl Queue {
@@ -507,6 +544,7 @@ impl Queue {
             Some(DueStep {
                 id,
                 key: entry.key,
+                is_node_removed: Arc::clone(&entry.is_node_removed),
                 work,
                 notifier: entry.notifier.clone(),
             })
@@ -580,7 +618,7 @@ impl Queue {
                         entry.should_drop(running)
                     }
                     Err(payload) => {
-                        panicked.push((entry.key, payload));
+                        panicked.push((entry.key, Arc::clone(&entry.is_node_removed), payload));
                         true
                     }
                 };
@@ -601,8 +639,8 @@ impl Queue {
         for entry in to_drop.into_iter().chain(finished_entries) {
             drop_catching_panic(entry);
         }
-        for (key, payload) in panicked {
-            report_panic(report, key, payload);
+        for (key, is_node_removed, payload) in panicked {
+            report_panic(report, key, &is_node_removed, payload);
         }
     }
 
@@ -611,6 +649,7 @@ impl Queue {
         let DueStep {
             id,
             key,
+            is_node_removed,
             mut work,
             notifier,
         } = due_step;
@@ -655,13 +694,11 @@ impl Queue {
         // while it was stepped.
         drop_catching_panic(work);
         drop_catching_panic(finished_entries);
-        if let Some(error) = error
-            && let Err(payload) = catch(|| report(key, error))
-        {
-            drop_catching_panic(payload);
+        if let Some(error) = error {
+            report_unless_removed(report, key, &is_node_removed, error);
         }
         if let Some(payload) = panicked {
-            report_panic(report, key, payload);
+            report_panic(report, key, &is_node_removed, payload);
         }
     }
 
@@ -691,29 +728,29 @@ impl Queue {
     /// Reports what the nodes have reported with their error reporters, unless another thread is
     /// doing that.
     fn report_node_errors(&self, report: &mut ReportError<'_>) {
-        let Some(reporting) = self.reporting.try_lock() else {
+        let Some(order_guard) = self.report_order_lock.try_lock() else {
             return;
         };
         let mut errors = Vec::new();
-        self.error_receivers.lock().retain(|(key, receiver)| {
+        self.error_receivers.lock().retain(|node| {
             // Read first, so that what was reported before the last reporter was dropped is taken.
-            let is_closed = receiver.is_closed();
-            errors.extend(receiver.take_errors().map(|error| (*key, error)));
-            !is_closed
+            let is_closed = node.receiver.is_closed();
+            errors.extend(
+                node.receiver
+                    .take_errors()
+                    .map(|error| (node.key, Arc::clone(&node.is_node_removed), error)),
+            );
+            !is_closed && !node.is_node_removed.load(Ordering::Acquire)
         });
-        for (key, error) in errors {
-            if let Err(payload) = catch(|| report(Some(key), error)) {
-                drop_catching_panic(payload);
-            }
+        for (key, is_node_removed, error) in errors {
+            // Looked at for each, since a report may remove the node.
+            report_unless_removed(report, Some(key), &is_node_removed, error);
         }
-        drop(reporting);
+        drop(order_guard);
         // What came meanwhile is for the next look: one pass, so that a node that keeps reporting
         // holds up no step.
         let error_receivers = self.error_receivers.lock();
-        if error_receivers
-            .iter()
-            .any(|(_, receiver)| !receiver.is_empty())
-        {
+        if error_receivers.iter().any(|node| !node.receiver.is_empty()) {
             self.waiter_wake.notify();
         }
     }
@@ -796,6 +833,7 @@ impl Queue {
         work: Box<dyn BackgroundWork>,
         (notifier, listener): (Notifier, Listener),
         is_finished: Arc<AtomicBool>,
+        is_node_removed: Arc<AtomicBool>,
     ) -> Option<u64> {
         let finished_signal = FinishedSignal {
             is_finished,
@@ -812,6 +850,7 @@ impl Queue {
         let notified_works = Arc::clone(&self.notified_works);
         let entry = WorkEntry {
             key,
+            is_node_removed,
             work: Some(work),
             notifier,
             listener,
@@ -855,9 +894,6 @@ impl Queue {
                 work_table.notifiers.take(),
             )
         };
-        let error_receivers = std::mem::take(&mut *self.error_receivers.lock());
-        // Outside the lock, since it drops errors of the app.
-        drop(error_receivers);
         // Dropping the set ends the wait of the thread with the tick.
         drop(notifiers);
         self.idle_threads.notify_all();
@@ -892,7 +928,7 @@ impl WorkSender {
                 work_ids: Mutex::new(Vec::new()),
             }),
             error_receivers: Mutex::new(Vec::new()),
-            reporting: Mutex::new(()),
+            report_order_lock: Mutex::new(()),
             change_notifiers: Arc::default(),
             renderer_metrics,
             queue_clones: AtomicUsize::new(1),
@@ -913,8 +949,8 @@ impl WorkSender {
         &self.queue.waiter_wake
     }
 
-    /// Has a thread that serves report what `receiver` takes, as errors of the node `key`.
-    pub(crate) fn add_error_receiver(&self, key: NodeKey, receiver: ErrorReceiver) {
+    /// Has a thread that serves report what `node_errors` takes.
+    pub(crate) fn add_error_receiver(&self, node_errors: NodeErrors) {
         // Held, so that a queue closed meanwhile does not keep it.
         let work_table = self.queue.work_table.lock();
         if work_table.notifiers.is_none() {
@@ -922,8 +958,8 @@ impl WorkSender {
         }
         let mut error_receivers = self.queue.error_receivers.lock();
         // Those of nodes that are gone, so that the list does not grow where nobody serves.
-        error_receivers.retain(|(_, receiver)| !receiver.is_closed() || !receiver.is_empty());
-        error_receivers.push((key, receiver));
+        error_receivers.retain(|node| !node.is_done());
+        error_receivers.push(node_errors);
         self.queue.waiter_wake.notify();
     }
 
@@ -954,9 +990,11 @@ impl WorkSender {
         work: Box<dyn BackgroundWork>,
         notifier: Option<(Notifier, Listener)>,
         is_finished: Arc<AtomicBool>,
+        is_node_removed: Arc<AtomicBool>,
     ) -> Option<u64> {
         let notifier = notifier.unwrap_or_else(|| self.queue.notifiers_handle.notifier());
-        self.queue.add(Some(key), work, notifier, is_finished)
+        self.queue
+            .add(Some(key), work, notifier, is_finished, is_node_removed)
     }
 
     /// Has a thread that serves drop the work of every node that was to leave with a commit,
@@ -1009,9 +1047,13 @@ impl WorkQueue {
         let (notifier, listener) = self.queue.notifiers_handle.notifier();
         let is_finished = Arc::new(AtomicBool::new(false));
         let notifier_and_listener = (notifier.clone(), listener);
-        let work_id = self
-            .queue
-            .add(None, work, notifier_and_listener, Arc::clone(&is_finished));
+        let work_id = self.queue.add(
+            None,
+            work,
+            notifier_and_listener,
+            Arc::clone(&is_finished),
+            Arc::default(),
+        );
         WorkHandle {
             queue: Arc::downgrade(&self.queue),
             work_id,
@@ -1030,12 +1072,22 @@ impl WorkQueue {
     /// `report` gets each error a work returns, with the key of its node, or `None` for work you
     /// [added](Self::add). A work that panics is reported the same way and dropped; the others go
     /// on. It gets the errors that nodes report with an [`ErrorReporter`](crate::ErrorReporter)
-    /// too, each node's in the order reported, also those reported before a node was removed.
+    /// too, each node's in the order reported. Of those of one node that wait to be given, the
+    /// first 8 are kept and the later ones dropped. What a node reports before the queue closes
+    /// is given before this returns.
+    ///
+    /// Nothing of a node is reported once it is removed for good, by
+    /// [`Graph::remove`](crate::Graph::remove) or, in a
+    /// [transaction](crate::Graph::transaction), when the outermost one is kept: neither an error
+    /// or a panic of its work nor what it reported and still waits. Its key may mean another node
+    /// by then. A call of `report` that runs already cannot be taken back.
     ///
     /// It blocks, so it is not for a web page: use [`run_for`](Self::run_for) there. See
     /// [`WorkQueue`] for an example.
     pub fn run(&self, mut report: impl FnMut(Option<NodeKey>, WorkError)) {
         self.queue.serve_until_closed(&mut report);
+        // What was reported just before the queue closed.
+        self.queue.report_node_errors(&mut report);
     }
 
     /// Takes the steps that are due, until none is or `budget` has passed, without ever waiting.
@@ -1045,6 +1097,11 @@ impl WorkQueue {
     ///
     /// Returns how long nothing is due unless something is notified, which is zero when the
     /// budget ran out first. A closed queue returns at once.
+    ///
+    /// `report` gets the errors as that of [`run`](Self::run) does: of those that the nodes report
+    /// with an [`ErrorReporter`](crate::ErrorReporter), the first 8 of a node wait for the next
+    /// call, and the later ones are dropped. Where no thread is in [`run`](Self::run), call this
+    /// after the last render and before the graph is dropped.
     ///
     /// # Examples
     ///
