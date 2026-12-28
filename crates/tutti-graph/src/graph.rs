@@ -120,12 +120,12 @@ pub struct Graph<F: Float> {
 }
 
 /// What a transaction does when it ends, also by a panic.
-struct OpenTransaction<'a, F: Float> {
+struct TransactionGuard<'a, F: Float> {
     graph: &'a mut Graph<F>,
     is_kept: bool,
 }
 
-impl<F: Float> Drop for OpenTransaction<'_, F> {
+impl<F: Float> Drop for TransactionGuard<'_, F> {
     fn drop(&mut self) {
         if self.is_kept {
             self.graph.keep_transaction();
@@ -366,39 +366,47 @@ impl<F: Float> Graph<F> {
     /// ```
     #[must_use = "a removal of a key that is not in the graph is refused"]
     pub fn remove(&mut self, key: NodeKey) -> Result<(), EditError> {
-        let declaration = self.declaration(key)?.clone();
-        // An output is all its channel map.
-        let map = declaration
-            .audio_inputs()
-            .iter()
-            .map(|(_, map)| *map)
-            .next();
+        // Only a transaction keeps what is removed, and so has to know what it was.
+        let declaration = match self.open_transactions.last() {
+            Some(_) => self.topology.declaration(key).cloned(),
+            None => None,
+        };
         let wires = self.topology.remove_with_wires(key)?;
         self.edited = true;
-        let removed = match (self.nodes.remove(key), self.work_and_readiness.remove(&key)) {
-            (Some(entry), Some(work_and_readiness)) => {
-                self.removed_work_ids
-                    .extend(work_and_readiness.queued_work_id);
-                Some(RemovedEntry::Node(RemovedNode {
-                    declaration,
-                    entry,
-                    work_and_readiness,
-                }))
-            }
-            _ => map.map(RemovedEntry::Output),
+        let entry = self.nodes.remove(key);
+        let work_and_readiness = self.work_and_readiness.remove(&key);
+        if let Some(work_and_readiness) = &work_and_readiness {
+            self.removed_work_ids
+                .extend(work_and_readiness.queued_work_id);
+        }
+        let (Some(record), Some(declaration)) = (self.open_transactions.last_mut(), declaration)
+        else {
+            drop_catching_panic(entry);
+            // Catches its own.
+            drop(work_and_readiness);
+            return Ok(());
         };
-        // A transaction keeps what was there when it began, to bring it back.
-        let unwanted = match (self.open_transactions.last_mut(), removed) {
-            (Some(record), Some(removed)) => {
-                for wire in wires {
-                    record.record_wire_edit(wire, true);
-                }
-                record.record_removed_key(key, removed)
-            }
-            (_, removed) => removed,
+        let removed = match (entry, work_and_readiness) {
+            (Some(entry), Some(work_and_readiness)) => Some(RemovedEntry::Node(RemovedNode {
+                declaration,
+                entry,
+                work_and_readiness,
+            })),
+            // An output is all its channel map.
+            _ => declaration
+                .audio_inputs()
+                .iter()
+                .map(|(_, map)| RemovedEntry::Output(*map))
+                .next(),
         };
-        if let Some(unwanted) = unwanted {
-            unwanted.discard();
+        if let Some(removed) = removed {
+            for wire in wires {
+                record.record_wire_edit(wire, true);
+            }
+            // Handed back if this transaction added it, so that no undo brings it back.
+            if let Some(entry_to_drop) = record.record_removed_key(key, removed) {
+                entry_to_drop.discard();
+            }
         }
         Ok(())
     }
@@ -863,6 +871,9 @@ impl<F: Float> Graph<F> {
     ///
     /// A panic in `edit` undoes its edits too, and then goes on.
     ///
+    /// `edit` edits this graph, and must not swap or replace it, as [`std::mem::swap`] would: a
+    /// graph moved out stays in the transaction.
+    ///
     /// Undoing sends nothing to the renderer, which plays on without a gap. A removed node comes
     /// back as it was, with what it has played so far, its background work and its
     /// [`Readiness`], and its `prepare` does not run again. A node that `edit` added is dropped on
@@ -943,12 +954,12 @@ impl<F: Float> Graph<F> {
     ) -> Result<T, E> {
         let record = TransactionRecord::new(self.removed_work_ids.len(), self.edited);
         self.open_transactions.push(record);
-        let mut open = OpenTransaction {
+        let mut guard = TransactionGuard {
             graph: self,
             is_kept: false,
         };
-        let result = edit(open.graph);
-        open.is_kept = result.is_ok();
+        let result = edit(guard.graph);
+        guard.is_kept = result.is_ok();
         result
     }
 
