@@ -17,17 +17,17 @@ pub(crate) struct RendererLink<F: Float> {
     wires: WireHistory,
     /// What the graph held before it sent the last plan, kept while the renderer may still not
     /// have taken that plan.
-    last_send_base: Option<SendBase<F>>,
+    state_before_last_send: Option<StateBeforeSend<F>>,
 }
 
 /// The wires and lines as they were before a send.
-struct SendBase<F: Float> {
+struct StateBeforeSend<F: Float> {
     wires: WireHistory,
     lines: LineSnapshot<F>,
 }
 
 /// The graph as it was before [`RendererLink::rewind_last_send`].
-pub(crate) struct SentHistory<F: Float> {
+pub(crate) struct SetAside<F: Float> {
     wires: WireHistory,
     lines: LineSnapshot<F>,
 }
@@ -48,7 +48,7 @@ impl<F: Float> RendererLink<F> {
                 alignment: Alignment::ZERO,
             },
             wires: WireHistory::default(),
-            last_send_base: None,
+            state_before_last_send: None,
         }
     }
 
@@ -112,31 +112,31 @@ impl<F: Float> RendererLink<F> {
     /// Takes the graph back to what it was before the last send, to build a plan that replaces the
     /// one last sent, and returns how it was, to [`restore_last_send`](Self::restore_last_send)
     /// with. `None` if the renderer has taken that plan, or is taking it.
-    pub(crate) fn rewind_last_send(&mut self, store: &mut Store<F>) -> Option<SentHistory<F>> {
+    pub(crate) fn rewind_last_send(&mut self, store: &mut Store<F>) -> Option<SetAside<F>> {
         self.forget_taken_send();
         // Cloned, not moved out: while a plan may wait, what it was built on stays here, even if
         // building its replacement panics.
-        let base = self.last_send_base.as_ref()?;
-        let sent_history = SentHistory {
+        let base = self.state_before_last_send.as_ref()?;
+        let set_aside = SetAside {
             lines: store.lines(),
             wires: std::mem::replace(&mut self.wires, base.wires.clone()),
         };
         store.restore_lines(base.lines.clone());
         self.record_adoption();
-        Some(sent_history)
+        Some(set_aside)
     }
 
     /// Undoes [`rewind_last_send`](Self::rewind_last_send): the plan last sent stays the last one.
-    pub(crate) fn restore_last_send(&mut self, sent_history: SentHistory<F>, store: &mut Store<F>) {
-        self.wires = sent_history.wires;
-        store.restore_lines(sent_history.lines);
+    pub(crate) fn restore_last_send(&mut self, set_aside: SetAside<F>, store: &mut Store<F>) {
+        self.wires = set_aside.wires;
+        store.restore_lines(set_aside.lines);
         self.record_adoption();
     }
 
     /// Forgets how the graph was before the last send, once the renderer has taken it.
     pub(crate) fn forget_taken_send(&mut self) {
         if !self.control.is_pending() {
-            self.last_send_base = None;
+            self.state_before_last_send = None;
         }
     }
 
@@ -167,20 +167,20 @@ impl<F: Float> RendererLink<F> {
         &mut self,
         mut instance: Instance<F>,
         mut pending: PendingWires,
-        sent_history: SentHistory<F>,
+        set_aside: SetAside<F>,
         store: &mut Store<F>,
     ) -> Result<bool, CommitError> {
         let sent_plan = match self.finish_instance(&mut instance, &mut pending) {
             Ok(sent_plan) => sent_plan,
             Err(error) => {
                 store.free(instance);
-                self.restore_last_send(sent_history, store);
+                self.restore_last_send(set_aside, store);
                 return Err(CommitError::Build(error));
             }
         };
         match self.control.replace_pending(Box::new(instance)) {
-            Ok(untaken) => {
-                store.free(*untaken);
+            Ok(waiting) => {
+                store.free(*waiting);
                 // What was before the replaced one is what is before this one.
                 self.wires = pending.into_history();
                 self.last_sent = sent_plan;
@@ -188,16 +188,16 @@ impl<F: Float> RendererLink<F> {
             }
             Err(instance) => {
                 store.free(*instance);
-                self.restore_last_send(sent_history, store);
+                self.restore_last_send(set_aside, store);
                 // It is taken: there is nothing left to go back to.
-                self.last_send_base = None;
+                self.state_before_last_send = None;
                 Ok(false)
             }
         }
     }
 
-    /// Sends `instance`, built for the wires `pending` over the lines `base_lines`, and keeps them
-    /// as sent.
+    /// Sends `instance`, built for the wires `pending` over the lines `lines_before_send`, and
+    /// keeps them as sent.
     ///
     /// # Errors
     ///
@@ -207,7 +207,7 @@ impl<F: Float> RendererLink<F> {
         &mut self,
         mut instance: Instance<F>,
         mut pending: PendingWires,
-        base_lines: LineSnapshot<F>,
+        lines_before_send: LineSnapshot<F>,
         store: &mut Store<F>,
     ) -> Result<(), CommitError> {
         let sent_plan = match self.finish_instance(&mut instance, &mut pending) {
@@ -229,13 +229,22 @@ impl<F: Float> RendererLink<F> {
                     store.free(*refused);
                     return Err(CommitError::Disconnected);
                 }
-                Err(refused) => instance = refused,
+                // This fails, as nothing of ours waits. If something did, `send` would be refused
+                // for ever: it is replaced after all, so that release builds end the loop too.
+                Err(refused) => match self.control.replace_pending(refused) {
+                    Ok(waiting) => {
+                        store.free(*waiting);
+                        debug_assert!(false, "a sent instance waits where none may");
+                        break;
+                    }
+                    Err(refused) => instance = refused,
+                },
             }
             std::thread::yield_now();
         }
-        self.last_send_base = Some(SendBase {
+        self.state_before_last_send = Some(StateBeforeSend {
             wires: std::mem::replace(&mut self.wires, pending.into_history()),
-            lines: base_lines,
+            lines: lines_before_send,
         });
         self.last_sent = sent_plan;
         Ok(())
