@@ -289,6 +289,28 @@ fn the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it() {
     assert_eq!(probe.drop_count(), 1);
 }
 
+/// The commit that removed the node is never run: the work goes once the one that replaced it is.
+#[test]
+fn the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs() {
+    let (mut graph, mut renderer, queue) = graph();
+    let probe = Probe::pending();
+    graph.add(NodeKey::new(1), worker(&probe)).unwrap();
+    graph.commit().unwrap();
+    render(&mut renderer);
+    drain(&queue);
+
+    graph.remove(NodeKey::new(1)).unwrap();
+    let removal = graph.commit().unwrap().generation;
+    graph.add_output(NodeKey::new(2), ChannelMap::MONO).unwrap();
+    assert_eq!(graph.commit().unwrap().replaced, Some(removal));
+    graph.reclaim();
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 0, "the node still plays");
+    render(&mut renderer);
+    drain(&queue);
+    assert_eq!(probe.drop_count(), 1);
+}
+
 #[test]
 fn run_ends_when_the_graph_is_dropped_or_the_queue_closed() {
     for closes in [false, true] {

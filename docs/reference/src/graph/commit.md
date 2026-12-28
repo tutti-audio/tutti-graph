@@ -55,7 +55,8 @@ sent after it. A compile or build that fails leaves the waiting instance to be t
 *Test* (`tutti-graph`): `commits_that_replace_an_untaken_one_sound_as_one_commit_of_all_the_edits`;
 `a_commit_names_the_one_it_replaced`; `a_commit_that_fails_leaves_the_untaken_one_to_be_taken`;
 `a_commit_after_one_that_failed_replaces_the_untaken_one`;
-`a_commit_that_fails_leaves_the_delay_lines_of_the_untaken_one`.
+`a_commit_that_fails_leaves_the_delay_lines_of_the_untaken_one`;
+`the_work_of_a_node_removed_by_a_replaced_commit_goes_once_the_replacing_one_runs`.
 
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
