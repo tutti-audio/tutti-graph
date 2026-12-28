@@ -822,10 +822,11 @@ impl<F: Float> Graph<F> {
     ///
     /// The first block of a commit begins at most three of the largest blocks after
     /// [`Metrics::frames_rendered`](crate::Metrics::frames_rendered) as read when `commit`
-    /// returns. It is three only if the renderer was then rendering the last block of the graph
-    /// before the commit ahead of this one, for its final calls, and this commit needs such a
-    /// block too: it removes a node with a final call, or releases a wire. With only one of the
-    /// two it is at most two, and with neither at most one.
+    /// returns. A graph needs a last block of its own if the next one lacks a node of it that has
+    /// a final call, or releases a wire. It is three blocks only if the renderer was then
+    /// rendering such a last block for the commit ahead of this one, and needs another for this
+    /// one. With only one of the two it is at most two, and with neither at most one. What a
+    /// replaced commit removed counts for the commit that replaced it.
     ///
     /// # What it costs
     ///
@@ -897,12 +898,12 @@ impl<F: Float> Graph<F> {
         // A plan the renderer has not taken is replaced: this one is built as if it had never
         // been sent.
         let last_generation = self.renderer_link.sent_generation();
-        if let Some(set_aside) = self.renderer_link.rewind_last_send(&mut self.store) {
+        if let Some(state_of_last_send) = self.renderer_link.rewind_last_send(&mut self.store) {
             let (instance, pending) = match self.build_instance() {
                 Ok(built) => built,
                 Err(error) => {
                     self.renderer_link
-                        .restore_last_send(set_aside, &mut self.store);
+                        .restore_last_send(state_of_last_send, &mut self.store);
                     return Err(error);
                 }
             };
@@ -911,7 +912,7 @@ impl<F: Float> Graph<F> {
             let replaced = self.renderer_link.replace_pending(
                 instance,
                 pending,
-                set_aside,
+                state_of_last_send,
                 &mut self.store,
             )?;
             if let Some(replaced) = replaced {

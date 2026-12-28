@@ -3,7 +3,8 @@
 <a id="s5-3"></a>
 
 This page follows a `commit` from your thread to the audio thread and back. After
-`let ticket = graph.commit()?.generation`, `graph.is_running(ticket)` is `false` until the renderer has started a block with the new plan.
+`let ticket = graph.commit()?.generation`, `graph.is_running(ticket)` is `false` until the renderer has started a block
+with the new plan.
 
 `commit()` does these, in this order:
 
@@ -69,8 +70,9 @@ when a commit without the node replaces them; any other removed node's work ends
 `a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step`.
 
 <a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks after
-`Metrics::frames_rendered` as read when `commit` returns. A block for final calls, of this commit or of the one the
-renderer is taking when `commit` returns, is one of the three each: with one of them the bound is two, with neither one.
+`Metrics::frames_rendered` as read when `commit` returns. A last block of the graph before, for final calls or
+released wires, is one of the three each time: the one this commit needs, counting what the commits it replaced removed,
+and the one the renderer is rendering when `commit` returns. With one of them the bound is two; with neither it is one.
 
 *Test* (`tutti-graph`): `a_commit_begins_at_most_three_blocks_after_it_returns`;
 `what_is_published_three_blocks_on_is_read_by_no_older_graph`.

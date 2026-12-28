@@ -8,7 +8,7 @@ mod alloc_gate;
 mod alloc_hook;
 
 #[global_allocator]
-static ALLOC: alloc_hook::Hooked = alloc_hook::Hooked;
+static ALLOC: alloc_hook::HookedAllocator = alloc_hook::HookedAllocator;
 
 mod commit;
 mod concurrent;

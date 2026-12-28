@@ -449,7 +449,7 @@ fn state_and_events_carry_on_while_commits_replace_each_other() {
 
 /// When the renderer takes its block, around the commit that may replace a waiting one.
 #[derive(Clone, Copy)]
-enum Block {
+enum BlockTiming {
     Before,
     After,
     /// Just before this allocation of the commit, on its own thread.
@@ -459,7 +459,7 @@ enum Block {
 /// A graph renders, commits a delayed way for audio and events, then commits one more edit, with
 /// one block at `block`. Returns what that block and the next 20 sounded, the events, whether the
 /// last commit replaced the one before, and whether the block was rendered.
-fn commit_around_a_block(block: Block) -> (Vec<Bits>, Vec<(u64, u32)>, bool, bool) {
+fn commit_around_a_block(block: BlockTiming) -> (Vec<Bits>, Vec<(u64, u32)>, bool, bool) {
     let (mut graph, renderer, _log) = graph_f64(0, BLOCK);
     let events = event_log();
     graph.add_output(key(100), ChannelMap::MONO).unwrap();
@@ -497,16 +497,16 @@ fn commit_around_a_block(block: Block) -> (Vec<Bits>, Vec<(u64, u32)>, bool, boo
         }
     };
     let commit = match block {
-        Block::Before => {
+        BlockTiming::Before => {
             within();
             graph.commit().unwrap()
         }
-        Block::After => {
+        BlockTiming::After => {
             let commit = graph.commit().unwrap();
             within();
             commit
         }
-        Block::Within(at) => call_at_allocation(at, within, || graph.commit().unwrap()),
+        BlockTiming::Within(at) => call_at_allocation(at, within, || graph.commit().unwrap()),
     };
     for _ in 0..20 {
         render();
@@ -521,13 +521,13 @@ fn commit_around_a_block(block: Block) -> (Vec<Bits>, Vec<(u64, u32)>, bool, boo
 /// as if the block had come before the commit, or, once the replacement is in place, after it.
 #[test]
 fn a_commit_that_the_renderer_overtakes_follows_the_one_it_took() {
-    let before = commit_around_a_block(Block::Before);
-    let after = commit_around_a_block(Block::After);
+    let before = commit_around_a_block(BlockTiming::Before);
+    let after = commit_around_a_block(BlockTiming::After);
     assert!(!before.2 && after.2);
     assert_ne!((&before.0, &before.1), (&after.0, &after.1));
     let (mut overtaken, mut at) = (0, 0);
     loop {
-        let (heard, events, replaced, is_rendered) = commit_around_a_block(Block::Within(at));
+        let (heard, events, replaced, is_rendered) = commit_around_a_block(BlockTiming::Within(at));
         if !is_rendered {
             break;
         }
@@ -542,23 +542,23 @@ fn a_commit_that_the_renderer_overtakes_follows_the_one_it_took() {
 }
 
 /// A processor whose drop is a bug of the app.
-struct Bomb;
-struct BombProcessor;
+struct PanicsOnDrop;
+struct PanicsOnDropProcessor;
 
-impl Node<f64> for Bomb {
+impl Node<f64> for PanicsOnDrop {
     fn prepare(
         &mut self,
         _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
-        Ok((Declaration::new(), Box::new(BombProcessor)))
+        Ok((Declaration::new(), Box::new(PanicsOnDropProcessor)))
     }
 }
 
-impl Processor<f64> for BombProcessor {
+impl Processor<f64> for PanicsOnDropProcessor {
     fn process(&mut self, _: &mut Io<'_, '_, f64>) {}
 }
 
-impl Drop for BombProcessor {
+impl Drop for PanicsOnDropProcessor {
     fn drop(&mut self) {
         panic!("the app's drop panics");
     }
@@ -569,11 +569,13 @@ impl Drop for BombProcessor {
 #[test]
 fn a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step() {
     let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
-    graph.add(key(1), Bomb).unwrap();
+    graph.add(key(1), PanicsOnDrop).unwrap();
     let waiting = graph.commit().unwrap().generation;
     graph.remove(key(1)).unwrap();
     let panicked = catch_unwind(AssertUnwindSafe(|| graph.commit().map(|_| ())));
     assert!(panicked.is_err());
+    // The edits count as sent: with no new one, nothing is sent again.
+    assert_eq!(graph.commit().unwrap().replaced, None);
     render_bits(&mut renderer, BLOCK);
     assert!(graph.is_running(waiting));
     graph.add_output(key(100), ChannelMap::MONO).unwrap();
@@ -590,9 +592,9 @@ const GATE_OPEN: usize = 0;
 /// The most a thread below waits for the other: it only guards a hang.
 const HANG: Duration = Duration::from_secs(20);
 
-fn wait_until(state: &AtomicUsize, wanted: usize) {
+fn wait_until(state: &AtomicUsize, expected: usize) {
     let start = Instant::now();
-    while state.load(Ordering::SeqCst) != wanted {
+    while state.load(Ordering::SeqCst) != expected {
         assert!(start.elapsed() < HANG, "the other thread never came");
         std::thread::yield_now();
     }

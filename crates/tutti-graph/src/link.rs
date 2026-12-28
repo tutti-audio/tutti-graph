@@ -27,7 +27,7 @@ struct StateBeforeSend<F: Float> {
 }
 
 /// The graph as it was before [`RendererLink::rewind_last_send`].
-pub(crate) struct SetAside<F: Float> {
+pub(crate) struct StateOfLastSend<F: Float> {
     wires: WireHistory,
     lines: LineSnapshot<F>,
 }
@@ -112,25 +112,29 @@ impl<F: Float> RendererLink<F> {
     /// Takes the graph back to what it was before the last send, to build a plan that replaces the
     /// one last sent, and returns how it was, to [`restore_last_send`](Self::restore_last_send)
     /// with. `None` if the renderer has taken that plan, or is taking it.
-    pub(crate) fn rewind_last_send(&mut self, store: &mut Store<F>) -> Option<SetAside<F>> {
+    pub(crate) fn rewind_last_send(&mut self, store: &mut Store<F>) -> Option<StateOfLastSend<F>> {
         self.forget_taken_send();
         // Cloned, not moved out: while a plan may wait, what it was built on stays here. A panic
         // while its replacement is built leaves the wires and lines rewound. No code of the app
         // runs there.
         let base = self.state_before_last_send.as_ref()?;
-        let set_aside = SetAside {
+        let state_of_last_send = StateOfLastSend {
             lines: store.lines(),
             wires: std::mem::replace(&mut self.wires, base.wires.clone()),
         };
         store.restore_lines(base.lines.clone());
         self.record_adoption();
-        Some(set_aside)
+        Some(state_of_last_send)
     }
 
     /// Undoes [`rewind_last_send`](Self::rewind_last_send): the plan last sent stays the last one.
-    pub(crate) fn restore_last_send(&mut self, set_aside: SetAside<F>, store: &mut Store<F>) {
-        self.wires = set_aside.wires;
-        store.restore_lines(set_aside.lines);
+    pub(crate) fn restore_last_send(
+        &mut self,
+        state_of_last_send: StateOfLastSend<F>,
+        store: &mut Store<F>,
+    ) {
+        self.wires = state_of_last_send.wires;
+        store.restore_lines(state_of_last_send.lines);
         self.record_adoption();
     }
 
@@ -158,9 +162,8 @@ impl<F: Float> RendererLink<F> {
 
     /// Puts `instance`, built for the wires `pending` after
     /// [`rewind_last_send`](Self::rewind_last_send), in the place of the one last sent, and
-    /// returns that one, to free. `Ok(None)`
-    /// if the renderer took that one meanwhile: the instance is freed, the graph is as it was
-    /// before `rewind_last_send`, and it is to be built again.
+    /// returns that one, to free. `Ok(None)` if the renderer took that one meanwhile: the instance
+    /// is freed, the graph is as it was before `rewind_last_send`, and it is to be built again.
     ///
     /// # Errors
     ///
@@ -169,13 +172,13 @@ impl<F: Float> RendererLink<F> {
         &mut self,
         mut instance: Instance<F>,
         mut pending: PendingWires,
-        set_aside: SetAside<F>,
+        state_of_last_send: StateOfLastSend<F>,
         store: &mut Store<F>,
     ) -> Result<Option<Box<Instance<F>>>, CommitError> {
         let sent_plan = match self.finish_instance(&mut instance, &mut pending) {
             Ok(sent_plan) => sent_plan,
             Err(error) => {
-                self.restore_last_send(set_aside, store);
+                self.restore_last_send(state_of_last_send, store);
                 store.free(instance);
                 return Err(CommitError::Build(error));
             }
@@ -188,7 +191,7 @@ impl<F: Float> RendererLink<F> {
                 Ok(Some(waiting))
             }
             Err(instance) => {
-                self.restore_last_send(set_aside, store);
+                self.restore_last_send(state_of_last_send, store);
                 // It is taken: there is nothing left to go back to.
                 self.state_before_last_send = None;
                 store.free(*instance);
