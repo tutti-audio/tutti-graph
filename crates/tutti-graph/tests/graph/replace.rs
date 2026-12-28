@@ -2,6 +2,7 @@
 //! the newest, as if the ones in between had never been sent.
 
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -536,4 +537,45 @@ fn a_commit_that_the_renderer_overtakes_follows_the_one_it_took() {
     }
     // The commit allocates many times before it can replace, so most of these overtook it.
     assert!(overtaken > 10, "{overtaken} of {at}");
+}
+
+/// A processor whose drop is a bug of the app.
+struct Bomb;
+struct BombProcessor;
+
+impl Node<f64> for Bomb {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        Ok((Declaration::new(), Box::new(BombProcessor)))
+    }
+}
+
+impl Processor<f64> for BombProcessor {
+    fn process(&mut self, _: &mut Io<'_, '_, f64>) {}
+}
+
+impl Drop for BombProcessor {
+    fn drop(&mut self) {
+        panic!("the app's drop panics");
+    }
+}
+
+/// The instance a commit replaced holds the last of a removed node's processor, whose drop
+/// panics out of the commit: the replacement is sent all the same, and the graph knows it.
+#[test]
+fn a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step() {
+    let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
+    graph.add(key(1), Bomb).unwrap();
+    let waiting = graph.commit().unwrap().generation;
+    graph.remove(key(1)).unwrap();
+    let panicked = catch_unwind(AssertUnwindSafe(|| graph.commit().map(|_| ())));
+    assert!(panicked.is_err());
+    render_bits(&mut renderer, BLOCK);
+    assert!(graph.is_running(waiting));
+    graph.add_output(key(100), ChannelMap::MONO).unwrap();
+    let next = graph.commit().unwrap();
+    assert_eq!(next.replaced, None);
+    assert!(!graph.is_running(next.generation), "not taken yet");
 }

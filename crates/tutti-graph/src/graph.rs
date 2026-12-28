@@ -9,7 +9,7 @@ use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
 use crate::work::{NodeErrors, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tutti_buffers::{ChannelMap, Float};
@@ -116,6 +116,9 @@ pub struct Graph<F: Float> {
     work_and_readiness: BTreeMap<NodeKey, NodeWorkAndReadiness>,
     /// Work of nodes that the next commit takes out.
     removed_work_ids: Vec<u64>,
+    /// The work of nodes that only commits the renderer has not taken hold. A replacing commit
+    /// without such a node ends its work at once: no block will ever run it.
+    unrendered_work_ids: BTreeSet<u64>,
     /// A record of each open [transaction](Self::transaction), the innermost last.
     open_transactions: Vec<TransactionRecord<F>>,
 }
@@ -207,6 +210,7 @@ impl<F: Float> Graph<F> {
             work_sender,
             work_and_readiness: BTreeMap::new(),
             removed_work_ids: Vec::new(),
+            unrendered_work_ids: BTreeSet::new(),
             open_transactions: Vec::new(),
         }
     }
@@ -812,7 +816,7 @@ impl<F: Float> Graph<F> {
     /// delay lines carry on as if that commit had not been made.
     ///
     /// If the renderer is in the middle of taking the last commit, nothing is replaced: this one
-    /// follows it, a block later.
+    /// follows it, in a later block.
     ///
     /// # What it costs
     ///
@@ -839,6 +843,10 @@ impl<F: Float> Graph<F> {
     /// - [`CommitError::Build`] if it does not fit in memory, for example past
     ///   [`memory_limit`](crate::GraphBuilder::memory_limit).
     /// - [`CommitError::Disconnected`] if the renderer is dropped.
+    ///
+    /// A commit that replaces one needs room for the waiting one too. So near the memory limit it
+    /// can fail where one commit of all the edits would fit. It goes through once the renderer has
+    /// taken the waiting one.
     ///
     /// # Examples
     ///
@@ -891,11 +899,21 @@ impl<F: Float> Graph<F> {
             };
             let generation = instance.generation();
             self.end_removed_works_at(generation);
-            if self
-                .renderer_link
-                .replace_pending(instance, pending, set_aside, &mut self.store)?
-            {
+            let replaced = self.renderer_link.replace_pending(
+                instance,
+                pending,
+                set_aside,
+                &mut self.store,
+            )?;
+            if let Some(replaced) = replaced {
+                for work_id in &self.removed_work_ids {
+                    if self.unrendered_work_ids.remove(work_id) {
+                        self.work_sender.cancel(*work_id);
+                    }
+                }
                 self.mark_edits_sent();
+                // Last, as it drops processors, which is code of the app.
+                self.store.free(*replaced);
                 return Ok(Commit {
                     generation,
                     replaced: Some(last_generation),
@@ -906,17 +924,26 @@ impl<F: Float> Graph<F> {
         let (instance, pending) = self.build_instance()?;
         let generation = instance.generation();
         self.end_removed_works_at(generation);
-        if let Err(error) = self
+        let waiting = match self
             .renderer_link
             .send(instance, pending, lines, &mut self.store)
         {
-            if matches!(error, CommitError::Disconnected) {
-                self.work_sender.cancel_removed_works();
-                self.removed_work_ids.clear();
+            Ok(waiting) => waiting,
+            Err(error) => {
+                if matches!(error, CommitError::Disconnected) {
+                    self.work_sender.cancel_removed_works();
+                    self.removed_work_ids.clear();
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
+        // The renderer has taken all that was sent before this one.
+        self.unrendered_work_ids.clear();
         self.mark_edits_sent();
+        if let Some(waiting) = waiting {
+            self.store.free(*waiting);
+            debug_assert!(false, "a sent instance waited where none may");
+        }
         Ok(Commit {
             generation,
             replaced: None,
@@ -963,6 +990,8 @@ impl<F: Float> Graph<F> {
                     is_finished,
                     Arc::clone(&work_and_readiness.is_node_removed),
                 );
+                self.unrendered_work_ids
+                    .extend(work_and_readiness.queued_work_id);
             }
         }
         self.removed_work_ids.clear();

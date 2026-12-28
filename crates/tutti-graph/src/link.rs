@@ -114,8 +114,9 @@ impl<F: Float> RendererLink<F> {
     /// with. `None` if the renderer has taken that plan, or is taking it.
     pub(crate) fn rewind_last_send(&mut self, store: &mut Store<F>) -> Option<SetAside<F>> {
         self.forget_taken_send();
-        // Cloned, not moved out: while a plan may wait, what it was built on stays here, even if
-        // building its replacement panics.
+        // Cloned, not moved out: while a plan may wait, what it was built on stays here. A panic
+        // while its replacement is built leaves the wires and lines rewound. No code of the app
+        // runs there.
         let base = self.state_before_last_send.as_ref()?;
         let set_aside = SetAside {
             lines: store.lines(),
@@ -156,7 +157,8 @@ impl<F: Float> RendererLink<F> {
     }
 
     /// Puts `instance`, built for the wires `pending` after
-    /// [`rewind_last_send`](Self::rewind_last_send), in the place of the one last sent. `Ok(false)`
+    /// [`rewind_last_send`](Self::rewind_last_send), in the place of the one last sent, and
+    /// returns that one, to free. `Ok(None)`
     /// if the renderer took that one meanwhile: the instance is freed, the graph is as it was
     /// before `rewind_last_send`, and it is to be built again.
     ///
@@ -169,35 +171,35 @@ impl<F: Float> RendererLink<F> {
         mut pending: PendingWires,
         set_aside: SetAside<F>,
         store: &mut Store<F>,
-    ) -> Result<bool, CommitError> {
+    ) -> Result<Option<Box<Instance<F>>>, CommitError> {
         let sent_plan = match self.finish_instance(&mut instance, &mut pending) {
             Ok(sent_plan) => sent_plan,
             Err(error) => {
-                store.free(instance);
                 self.restore_last_send(set_aside, store);
+                store.free(instance);
                 return Err(CommitError::Build(error));
             }
         };
         match self.control.replace_pending(Box::new(instance)) {
             Ok(waiting) => {
-                store.free(*waiting);
                 // What was before the replaced one is what is before this one.
                 self.wires = pending.into_history();
                 self.last_sent = sent_plan;
-                Ok(true)
+                Ok(Some(waiting))
             }
             Err(instance) => {
-                store.free(*instance);
                 self.restore_last_send(set_aside, store);
                 // It is taken: there is nothing left to go back to.
                 self.state_before_last_send = None;
-                Ok(false)
+                store.free(*instance);
+                Ok(None)
             }
         }
     }
 
     /// Sends `instance`, built for the wires `pending` over the lines `lines_before_send`, and
-    /// keeps them as sent.
+    /// keeps them as sent. Returns an instance only if one waited where none may: it was replaced,
+    /// and is the caller's to free.
     ///
     /// # Errors
     ///
@@ -209,7 +211,7 @@ impl<F: Float> RendererLink<F> {
         mut pending: PendingWires,
         lines_before_send: LineSnapshot<F>,
         store: &mut Store<F>,
-    ) -> Result<(), CommitError> {
+    ) -> Result<Option<Box<Instance<F>>>, CommitError> {
         let sent_plan = match self.finish_instance(&mut instance, &mut pending) {
             Ok(sent_plan) => sent_plan,
             Err(error) => {
@@ -220,11 +222,11 @@ impl<F: Float> RendererLink<F> {
         let mut instance = Box::new(instance);
         // Nothing of ours waits, so the slot refuses only while a returned instance is not taken
         // back, or while the renderer is being dropped. Both end by themselves.
-        loop {
+        let waiting = loop {
             // The renderer may give the replaced one back between the two calls.
             self.take_back(store);
             match self.control.send(instance) {
-                Ok(()) => break,
+                Ok(()) => break None,
                 Err(refused) if self.control.is_renderer_dropped() => {
                     store.free(*refused);
                     return Err(CommitError::Disconnected);
@@ -232,21 +234,17 @@ impl<F: Float> RendererLink<F> {
                 // This fails, as nothing of ours waits. If something did, `send` would be refused
                 // for ever: it is replaced after all, so that release builds end the loop too.
                 Err(refused) => match self.control.replace_pending(refused) {
-                    Ok(waiting) => {
-                        store.free(*waiting);
-                        debug_assert!(false, "a sent instance waits where none may");
-                        break;
-                    }
+                    Ok(waiting) => break Some(waiting),
                     Err(refused) => instance = refused,
                 },
             }
             std::thread::yield_now();
-        }
+        };
         self.state_before_last_send = Some(StateBeforeSend {
             wires: std::mem::replace(&mut self.wires, pending.into_history()),
             lines: lines_before_send,
         });
         self.last_sent = sent_plan;
-        Ok(())
+        Ok(waiting)
     }
 }
