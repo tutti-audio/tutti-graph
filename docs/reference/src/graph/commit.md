@@ -68,6 +68,13 @@ when a commit without the node replaces them; any other removed node's work ends
 `the_work_of_a_node_outlives_a_commit_that_the_renderer_overtakes`;
 `a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step`.
 
+<a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks after
+`Metrics::frames_rendered` as read when `commit` returns. A block for final calls, of this commit or of the one the
+renderer is taking when `commit` returns, is one of the three each: with one of them the bound is two, with neither one.
+
+*Test* (`tutti-graph`): `a_commit_begins_at_most_three_blocks_after_it_returns`;
+`what_is_published_three_blocks_on_is_read_by_no_older_graph`.
+
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
 ([D73](../model/delay-lines.md#d73)), so the slot's `keep` hook is empty.

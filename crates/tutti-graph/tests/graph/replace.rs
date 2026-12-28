@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_graph::{
@@ -286,9 +287,9 @@ impl Processor<f64> for NumberedProcessor {
     }
 }
 
-/// What is published after a commit returns, for a frame `margin` blocks on, is never read by a
-/// block of an older graph. With `releasing`, every commit also removes a node with a final call,
-/// so the renderer takes it in two blocks.
+/// Publishes a number after each of many commits, for a frame `margin` blocks on, and returns how
+/// many blocks of an older graph read it, and how many blocks looked. With `releasing`, every other
+/// commit also removes a node with a final call, so the renderer takes it in two blocks.
 fn publish_after_commit(releasing: bool, margin: u64) -> (u64, u64) {
     let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
     let heard = Arc::new(Heard::default());
@@ -340,9 +341,10 @@ fn what_is_published_after_a_commit_is_read_by_no_older_graph() {
     assert_eq!(late, 0, "of {checked}");
 }
 
+/// Three blocks is the bound of `commit`, with nodes that end in some of them.
 #[test]
-fn what_is_published_is_read_by_no_older_graph_while_commits_take_two_blocks() {
-    let (late, checked) = publish_after_commit(true, 2);
+fn what_is_published_three_blocks_on_is_read_by_no_older_graph() {
+    let (late, checked) = publish_after_commit(true, 3);
     assert!(checked > 0);
     assert_eq!(late, 0, "of {checked}");
 }
@@ -578,4 +580,107 @@ fn a_panic_in_the_drop_of_a_replaced_processor_leaves_the_graph_in_step() {
     let next = graph.commit().unwrap();
     assert_eq!(next.replaced, None);
     assert!(!graph.is_running(next.generation), "not taken yet");
+}
+
+/// Where the audio thread is in the block that [`Gate`] stops.
+const GATE_SHUT: usize = 1;
+const GATE_REACHED: usize = 2;
+const GATE_OPEN: usize = 0;
+
+/// The most a thread below waits for the other: it only guards a hang.
+const HANG: Duration = Duration::from_secs(20);
+
+fn wait_until(state: &AtomicUsize, wanted: usize) {
+    let start = Instant::now();
+    while state.load(Ordering::SeqCst) != wanted {
+        assert!(start.elapsed() < HANG, "the other thread never came");
+        std::thread::yield_now();
+    }
+}
+
+/// A node that, once shut, stops the block that processes it until it is opened.
+struct Gate(Arc<AtomicUsize>);
+struct GateProcessor(Arc<AtomicUsize>);
+
+impl Node<f64> for Gate {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
+        Ok((
+            Declaration::new(),
+            Box::new(GateProcessor(Arc::clone(&self.0))),
+        ))
+    }
+}
+
+impl Processor<f64> for GateProcessor {
+    fn process(&mut self, _: &mut Io<'_, '_, f64>) {
+        if self
+            .0
+            .compare_exchange(GATE_SHUT, GATE_REACHED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            wait_until(&self.0, GATE_OPEN);
+        }
+    }
+}
+
+/// Commits a change that the renderer takes with a block for final calls, then a second one, which
+/// needs such a block itself if `ends_a_node`: during the first one's block for final calls if
+/// `during`, else after it. Returns how many blocks after `frames_rendered`, as read when the second
+/// commit returned, its first block began.
+fn blocks_until_it_starts(during: bool, ends_a_node: bool) -> u64 {
+    let (mut graph, mut renderer, _log) = graph_f64(0, BLOCK);
+    let gate = Arc::new(AtomicUsize::new(GATE_OPEN));
+    graph.add(key(1), Gate(Arc::clone(&gate))).unwrap();
+    graph.add(key(2), Releasing(1)).unwrap();
+    graph.commit().unwrap();
+    render_bits(&mut renderer, BLOCK);
+    graph.remove(key(2)).unwrap();
+    graph.add(key(3), Releasing(1)).unwrap();
+    graph.commit().unwrap();
+    let metrics = graph.metrics().clone();
+    let second = |graph: &mut Graph<f64>| {
+        if ends_a_node {
+            graph.remove(key(3)).unwrap();
+        } else {
+            graph.add_output(key(100), ChannelMap::MONO).unwrap();
+        }
+        let commit = graph.commit().unwrap();
+        assert_eq!(commit.replaced, None);
+        (commit.generation, metrics.frames_rendered())
+    };
+    let (generation, returned_at) = if during {
+        gate.store(GATE_SHUT, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let control = scope.spawn(|| {
+                wait_until(&gate, GATE_REACHED);
+                let sent = second(&mut graph);
+                gate.store(GATE_OPEN, Ordering::SeqCst);
+                sent
+            });
+            render_bits(&mut renderer, BLOCK);
+            control.join().unwrap()
+        })
+    } else {
+        render_bits(&mut renderer, BLOCK);
+        second(&mut graph)
+    };
+    for _ in 0..6 {
+        render_bits(&mut renderer, BLOCK);
+    }
+    let running = graph.running();
+    assert_eq!(running.generation, generation);
+    (running.since.get() - returned_at) / BLOCK as u64
+}
+
+/// Three blocks is reached, and only when both commits have a block for final calls and the second
+/// is made while the first one's is rendered.
+#[test]
+fn a_commit_begins_at_most_three_blocks_after_it_returns() {
+    assert_eq!(blocks_until_it_starts(true, true), 3);
+    assert_eq!(blocks_until_it_starts(true, false), 2);
+    assert_eq!(blocks_until_it_starts(false, true), 2);
+    assert_eq!(blocks_until_it_starts(false, false), 1);
 }
