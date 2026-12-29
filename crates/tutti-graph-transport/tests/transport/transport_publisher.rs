@@ -417,6 +417,17 @@ fn a_command_does_not_overtake_one_given_through_update() {
     assert_eq!(*transport.transport().tempo_map(), tempo_of(150.0));
 }
 
+/// The machine itself keeps the order: `update` hands out a frame before that of the first seek.
+#[test]
+fn a_command_given_through_update_does_not_overtake_an_earlier_one() {
+    let mut transport = TransportPublisher::new(stopped());
+    let _ = transport.command(seek(8.0), Frame::new(10_000)).unwrap();
+    transport.update(Frame::new(1_000), |machine, from| {
+        let _ = machine.command(seek(4.0), from).unwrap();
+    });
+    assert_eq!(in_the_end(&mut transport).1, Beat::new(4.0));
+}
+
 /// A commit that panicked may have sent the graph, at the latency there was.
 #[test]
 fn a_play_after_a_panicked_commit_waits_for_the_new_graph() {

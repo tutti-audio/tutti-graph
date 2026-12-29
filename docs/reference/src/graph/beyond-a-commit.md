@@ -12,16 +12,16 @@ outlive an edit that replaces it.
 `PrepareContext::into_notifier` gives the graph what `prepare` asked for, and `PrepareContext::scope` hands a node
 prepared inside another the same notifier.
 
-<a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph. The
-app serves it: `run(report)` on each of its threads, or `run_for(budget, report)` from a loop. The library starts no
-thread. `WorkQueue::add(work)` takes work of no node and returns a `WorkHandle`, which has its notifier and can cancel
-it.
+<a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph, and
+`WorkQueue::new` makes one with no graph. The app serves it: `run(report)` on each of its threads, or
+`run_for(budget, report)` from a loop. The library starts no thread. `WorkQueue::add(work)` takes work of no node and
+returns a `WorkHandle`, which has its notifier and can cancel it.
 
 <a id="r153"></a>**R153. When work runs.** The queue shall get the work of a node at the commit that sends the node,
 and, once the renderer has taken a commit without the node, a thread that serves it shall drop the work with no further
-call of the app. So it shall once a commit that returns `Disconnected` has left the node out. Dropping the graph,
-`close` or dropping the last `WorkQueue` drops all of it and ends every `run`. A node that panics in `take_work` or
-`readiness` shall be refused.
+call of the app. So it shall once a commit that returns `Disconnected` has left the node out. `close`, or for the queue
+of a graph dropping the graph, drops all of it and ends every `run`. Dropping the last `WorkQueue` drops all of it. A
+node that panics in `take_work` or `readiness` shall be refused.
 
 *Test* (`tutti-graph`): `work_arrives_at_the_commit_that_sends_its_node`;
 `the_work_of_a_removed_node_goes_once_the_renderer_runs_without_it`;
@@ -31,7 +31,9 @@ call of the app. So it shall once a commit that returns `Disconnected` has left 
 `a_panic_as_a_removed_node_is_dropped_leaves_the_removal_to_be_sent`;
 `a_work_added_by_hand_can_be_notified_and_cancelled`;
 `a_dropped_renderer_lets_the_work_of_removed_nodes_go`;
-`a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread`.
+`a_commit_that_finds_the_renderer_gone_wakes_an_idle_thread`;
+`a_queue_with_no_graph_serves_added_work_until_closed`;
+`the_last_clone_of_a_queue_with_no_graph_takes_the_work_with_it`.
 
 <a id="r154"></a>**R154. A notifier for each work.** `WorkContext::notifier` shall be of that work alone: a
 notification has the queue ask that work and no other. A notification made within 10 ms after the work's last step
