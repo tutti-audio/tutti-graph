@@ -1176,8 +1176,9 @@ fn a_commit_that_panics_gives_the_waiting_commands_back() {
 /// the longer one: the Play they computed stays on its frame.
 #[test]
 fn a_latency_lowered_and_raised_with_no_block_between_takes_nothing_back() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 9_600, 0);
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 9_600, 0);
+    run(&mut renderer, long);
     let at = At::NextBlock;
     transport.command(play(at), Frame::ZERO).unwrap();
     transport.advance(Frame::new(4_096));
@@ -1232,9 +1233,10 @@ fn a_frame_counter_that_panics_leaves_no_move_counted() {
 /// next: commands given later are late enough, also when a lower latency was still to be taken.
 #[test]
 fn a_latency_that_was_committed_counts_when_the_frame_counter_panics() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 9_600, 0);
-    change_latency(&mut transport, 512, 0);
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 9_600, 0);
+    run(&mut renderer, long);
+    let short = change_latency(&mut transport, 512, 0);
     let committed = Cell::new(false);
     let commit = || {
         committed.set(true);
@@ -1249,8 +1251,8 @@ fn a_latency_that_was_committed_counts_when_the_frame_counter_panics() {
     }));
     assert!(caught.is_err());
     assert_eq!(transport.latency(), Samples::new(12_000));
-    // A block is rendered: the lower latency from before is not taken any more.
-    transport.advance(Frame::new(BLOCK));
+    // The graph of the lower latency runs: the one committed after it still counts.
+    run(&mut renderer, short);
     assert_eq!(transport.latency(), Samples::new(12_000));
 }
 
@@ -1258,8 +1260,9 @@ fn a_latency_that_was_committed_counts_when_the_frame_counter_panics() {
 /// frame 9600 was computed and stays there.
 #[test]
 fn a_latency_that_ran_counts_for_more_than_a_lower_one_that_did_not() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 9_600, 0);
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 9_600, 0);
+    run(&mut renderer, long);
     transport.command(play(At::NextBlock), Frame::ZERO).unwrap();
     let rendered = Cell::new(8_000);
     let commit = || {
@@ -1267,9 +1270,10 @@ fn a_latency_that_ran_counts_for_more_than_a_lower_one_that_did_not() {
         Ok::<_, Infallible>(next_commit())
     };
     let reachable = || Frame::new(rendered.get());
-    transport
+    let ran = transport
         .change_latency(Samples::new(4_800), reachable, commit)
         .unwrap();
+    run(&mut renderer, ran.generation);
     change_latency(&mut transport, 512, 8_512);
     change_latency(&mut transport, 9_600, 8_512);
     assert!(!plays_on(&transport, 9_599));
@@ -1630,4 +1634,5 @@ fn a_frame_counter_that_panics_leaves_the_nodes_every_command() {
     }));
     assert!(caught.is_err());
     assert!(source.current().next_change().is_some(), "given back");
+    assert_eq!(transport.latency(), Samples::new(600), "the commit counts");
 }
