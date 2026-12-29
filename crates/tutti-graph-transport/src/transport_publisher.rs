@@ -569,9 +569,11 @@ impl TransportPublisher {
         mut reachable: impl FnMut() -> Frame,
         commit: impl FnOnce() -> Result<Commit, E>,
     ) -> Result<Commit, E> {
-        // The ticket that runs is read first, so that the frames are counted after it.
+        // The ticket that runs is read before the frame. A graph taken between the two can only have
+        // computed less far ahead than those that count here.
         self.graphs = self.graphs();
-        let computed = reachable() + self.latency();
+        let latency_before = self.latency();
+        let computed = reachable() + latency_before;
         let is_longer = latency > self.graphs.newest_latency();
         let whole = WholeOnDrop(self);
         if is_longer {
