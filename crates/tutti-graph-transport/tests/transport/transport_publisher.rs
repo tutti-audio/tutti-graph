@@ -5,13 +5,17 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::task::{Context, Waker};
 
 use arc_lend::{Collector, Publisher};
 use assert_no_alloc::assert_no_alloc;
 use tutti_graph_node::tutti_rt_notify::{Listener, Notifiers, Tick};
-use tutti_graph_node::{MAX_BLOCKS_BEFORE_COMMIT_STARTS, PrepareContext, RenderConfig};
+use tutti_graph_node::tutti_rt_seqlock::Generation;
+use tutti_graph_node::{
+    Commit, MAX_BLOCKS_BEFORE_COMMIT_STARTS, PrepareContext, RenderConfig, RunningWriter,
+    running_gauge,
+};
 use tutti_graph_transport::{
     HostTransportWriter, SyncedTransport, TransportPublisher, TransportSource,
 };
@@ -25,14 +29,57 @@ use tutti_units::{Beat, Bpm, Frame, Losses, SampleRate, Samples};
 
 const BLOCK: u64 = 512;
 
+/// What a commit returns that replaces nothing, with a ticket later than all before it.
+fn next_commit() -> Commit {
+    static TICKETS: AtomicU32 = AtomicU32::new(1);
+    let ticket = TICKETS.fetch_add(1, Ordering::Relaxed);
+    Commit::new(Generation::new(ticket), None)
+}
+
 /// Commits a graph of `latency` frames that takes nothing, with `reachable` the first frame not
 /// rendered.
-fn change_latency(transport: &mut TransportPublisher, latency: usize, reachable: u64) {
+fn change_latency(
+    transport: &mut TransportPublisher,
+    latency: usize,
+    reachable: u64,
+) -> Generation {
     let reachable = || Frame::new(reachable);
-    let commit = || Ok::<(), Infallible>(());
+    let commit = || Ok::<_, Infallible>(next_commit());
     transport
         .change_latency(Samples::new(latency), reachable, commit)
-        .unwrap();
+        .unwrap()
+        .generation
+}
+
+/// As `change_latency`, with a commit that takes the place of `replaced`, which the renderer has
+/// not taken.
+fn replace_latency(
+    transport: &mut TransportPublisher,
+    latency: usize,
+    reachable: u64,
+    replaced: Generation,
+) -> Generation {
+    let reachable = || Frame::new(reachable);
+    let commit = || {
+        let generation = next_commit().generation;
+        Ok::<_, Infallible>(Commit::new(generation, Some(replaced)))
+    };
+    transport
+        .change_latency(Samples::new(latency), reachable, commit)
+        .unwrap()
+        .generation
+}
+
+/// A publisher that follows a graph, and the writer with which a test says, as the renderer
+/// would, which of its commits runs.
+fn with_graph() -> (RunningWriter, TransportPublisher) {
+    let (writer, reader) = running_gauge();
+    (writer, TransportPublisher::with_graph(stopped(), reader))
+}
+
+/// The renderer runs the graph of `ticket`.
+fn run(renderer: &mut RunningWriter, ticket: Generation) {
+    renderer.set(ticket, Frame::ZERO);
 }
 
 fn stopped() -> Transport {
@@ -375,14 +422,15 @@ fn a_command_held_by_a_commit_does_not_beat_a_newer_one() {
 /// The Seek given before the latency dropped was given a later frame than the latency now asks for.
 #[test]
 fn a_newer_seek_wins_after_the_latency_has_dropped() {
-    let mut transport = TransportPublisher::new(stopped());
+    let (mut renderer, mut transport) = with_graph();
     change_latency(&mut transport, 600, 0);
     transport.command(play(At::NextBlock), Frame::ZERO).unwrap();
     let now = 48_000;
     transport.advance(Frame::new(now));
-    change_latency(&mut transport, 0, now);
+    let lower = change_latency(&mut transport, 0, now);
     transport.command(seek(8.0), Frame::new(now)).unwrap();
     let later = now + FRAMES_UNTIL_NEW_GRAPH + 1;
+    run(&mut renderer, lower);
     transport.advance(Frame::new(later));
     assert_eq!(transport.latency(), Samples::ZERO);
     transport.command(seek(32.0), Frame::new(later)).unwrap();
@@ -437,7 +485,7 @@ fn a_play_after_a_panicked_commit_waits_for_the_new_graph() {
         transport.change_latency(
             Samples::ZERO,
             || now,
-            || -> Result<(), ()> { panic!("after the send") },
+            || -> Result<Commit, ()> { panic!("after the send") },
         )
     }));
     assert!(panicked.is_err());
@@ -471,36 +519,37 @@ fn a_bar_or_a_beat_before_the_new_graph_is_passed_over() {
 }
 
 /// A publisher whose latency has been lowered from 640 to 80 and then to 0, a frame apart, with
-/// no frame rendered during either commit: `now` is where the first of the two was made.
-fn lowered_twice(now: u64, play_at: Option<u64>) -> TransportPublisher {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 640, 0);
+/// no frame rendered during either commit: `now` is where the first of the two was made. The
+/// renderer runs the graph of 640, has taken that of 80 and has yet to take that of 0. Returns
+/// the tickets of the last two.
+fn lowered_twice(
+    now: u64,
+    play_at: Option<u64>,
+) -> (RunningWriter, TransportPublisher, [Generation; 2]) {
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 640, 0);
+    run(&mut renderer, long);
     if let Some(at) = play_at {
         let at = At::Frame(Frame::new(at));
         transport.command(play(at), Frame::new(now)).unwrap();
     }
-    change_latency(&mut transport, 80, now);
-    change_latency(&mut transport, 0, now + 1);
-    transport
+    let middle = change_latency(&mut transport, 80, now);
+    let none = change_latency(&mut transport, 0, now + 1);
+    (renderer, transport, [middle, none])
 }
 
-/// The graph of the middle latency may run once the frame of the first is rendered, so its latency
-/// counts until the frame of the last is.
+/// The graph of the middle latency counts while it may run, and no longer.
 #[test]
-fn a_latency_in_between_counts_until_the_last_graph_is_sure_to_compute() {
+fn a_latency_in_between_counts_until_the_renderer_runs_the_last_graph() {
     let now = 10 * BLOCK;
-    let mut transport = lowered_twice(now, None);
-    for (rendered, latency) in [
-        (now + FRAMES_UNTIL_NEW_GRAPH, 640),
-        (now + FRAMES_UNTIL_NEW_GRAPH + 1, 80),
-        (now + FRAMES_UNTIL_NEW_GRAPH + 1, 80),
-        (now + FRAMES_UNTIL_NEW_GRAPH + 2, 0),
-    ] {
-        transport.advance(Frame::new(rendered));
-        assert_eq!(transport.latency(), Samples::new(latency), "at {rendered}");
-    }
-    let mut transport = lowered_twice(now, None);
-    transport.advance(Frame::new(now + FRAMES_UNTIL_NEW_GRAPH + 2));
+    let (mut renderer, transport, [middle, none]) = lowered_twice(now, None);
+    assert_eq!(transport.latency(), Samples::new(640));
+    run(&mut renderer, middle);
+    assert_eq!(transport.latency(), Samples::new(80));
+    run(&mut renderer, none);
+    assert_eq!(transport.latency(), Samples::ZERO);
+    let (mut renderer, transport, [_, none]) = lowered_twice(now, None);
+    run(&mut renderer, none);
     assert_eq!(transport.latency(), Samples::ZERO);
 }
 
@@ -509,108 +558,116 @@ fn a_latency_in_between_counts_until_the_last_graph_is_sure_to_compute() {
 #[test]
 fn a_latency_longer_than_the_last_graph_s_moves_the_commands_that_wait() {
     let now = 10 * BLOCK;
-    let mut transport = lowered_twice(now, Some(now + 700));
-    change_latency(&mut transport, 40, now + 2);
+    let (_renderer, mut transport, [_, none]) = lowered_twice(now, Some(now + 700));
+    // The renderer has yet to take the graph of no latency, which this one replaces.
+    replace_latency(&mut transport, 40, now + 2, none);
     let start = now + 2 + FRAMES_UNTIL_NEW_GRAPH + 640;
     assert_eq!(transport.deadline(), Some(Frame::new(start)));
 }
 
-/// Once the first of two lower latencies counts, no node that runs has computed further ahead than
-/// it, so a command further off than that is still moved by a longer latency.
+/// Once the first of two lower latencies runs, no node has computed further ahead than it, so a
+/// command further off than that is still moved by a longer latency.
 #[test]
 fn a_latency_that_no_longer_counts_keeps_nothing_in_place() {
     let now = 10 * BLOCK;
     let later = now + FRAMES_UNTIL_NEW_GRAPH + 1;
-    let mut transport = lowered_twice(now, Some(later + 300));
-    transport.advance(Frame::new(later));
+    let (mut renderer, mut transport, [middle, _]) = lowered_twice(now, Some(later + 300));
+    run(&mut renderer, middle);
     change_latency(&mut transport, 200, later);
     let start = later + FRAMES_UNTIL_NEW_GRAPH + 200;
     assert_eq!(transport.deadline(), Some(Frame::new(start)));
 }
 
-/// The publisher cannot tell which graph the renderer runs, and takes a frame rendered after a
-/// commit to be of its graph.
+/// Frames rendered after a lower latency was committed do not say that its graph runs: until the
+/// renderer says so, a node may have computed as far ahead as before, and a longer latency leaves
+/// what it computed in place.
 #[test]
-fn a_frame_rendered_after_a_lower_latency_is_taken_to_be_of_its_graph() {
+fn a_command_a_node_may_have_computed_stays_when_the_latency_is_raised_again() {
     let now = 10 * BLOCK;
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 640, 0);
-    let at = At::Frame(Frame::new(now + 300));
-    transport.command(play(at), Frame::new(now)).unwrap();
-    change_latency(&mut transport, 0, now);
-    change_latency(&mut transport, 200, now + 1);
-    // Moved behind the graph of the last commit, at the latency that still counts.
-    let start = now + 1 + FRAMES_UNTIL_NEW_GRAPH + 640;
-    assert_eq!(transport.deadline(), Some(Frame::new(start)));
+    for is_taken in [false, true] {
+        let (mut renderer, mut transport) = with_graph();
+        let long = change_latency(&mut transport, 640, 0);
+        run(&mut renderer, long);
+        let at = At::Frame(Frame::new(now + 300));
+        transport.command(play(at), Frame::new(now)).unwrap();
+        let none = change_latency(&mut transport, 0, now);
+        if is_taken {
+            run(&mut renderer, none);
+        }
+        change_latency(&mut transport, 200, now + 1);
+        let start = if is_taken {
+            now + 1 + FRAMES_UNTIL_NEW_GRAPH + 200
+        } else {
+            now + 640
+        };
+        assert_eq!(
+            transport.deadline(),
+            Some(Frame::new(start)),
+            "taken: {is_taken}"
+        );
+    }
 }
 
-/// Each commit sets a frame that its graph is sure to compute, but none moves the frame of a lower
-/// latency that waits, so commits that follow each other closer than that do not keep it from
-/// counting.
+/// Commits that follow each other do not keep a lower latency from counting.
 #[test]
-fn a_lower_latency_counts_while_commits_keep_it() {
+fn a_lower_latency_counts_while_commits_go_on() {
     for gap in [1, BLOCK, FRAMES_UNTIL_NEW_GRAPH] {
-        let mut transport = TransportPublisher::new(stopped());
-        change_latency(&mut transport, 48_000, 0);
+        let (mut renderer, mut transport) = with_graph();
+        let mut sent = change_latency(&mut transport, 48_000, 0);
         let mut now = 0;
         while now < 4 * FRAMES_UNTIL_NEW_GRAPH {
             now += gap;
-            change_latency(&mut transport, 0, now);
+            // The renderer takes the graph sent before as the next one is committed.
+            run(&mut renderer, sent);
+            sent = change_latency(&mut transport, 0, now);
         }
         assert_eq!(transport.latency(), Samples::ZERO, "a commit every {gap}");
     }
 }
 
-/// Until a block of the new graph is sure to have been rendered, the old one may be as far ahead as
-/// it was.
+/// Until the renderer runs the new graph, the old one may be as far ahead as it was.
 #[test]
-fn a_shorter_latency_counts_once_a_block_of_the_new_graph_is_rendered() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 600, 0);
-    transport.advance(Frame::new(BLOCK));
-    change_latency(&mut transport, 0, BLOCK);
+fn a_shorter_latency_counts_once_the_renderer_runs_its_graph() {
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 600, 0);
+    run(&mut renderer, long);
+    let short = change_latency(&mut transport, 0, BLOCK);
+    // However many frames are rendered.
+    transport.advance(Frame::new(100 * BLOCK));
     assert_eq!(transport.latency(), Samples::new(600));
-    transport.advance(Frame::new(BLOCK));
-    assert_eq!(
-        transport.latency(),
-        Samples::new(600),
-        "nothing was rendered"
-    );
-    transport
-        .command(play(At::NextBlock), Frame::new(BLOCK))
-        .unwrap();
-    let start = BLOCK + FRAMES_UNTIL_NEW_GRAPH + 600;
-    assert_eq!(transport.deadline(), Some(Frame::new(start)));
-    transport.advance(Frame::new(BLOCK + FRAMES_UNTIL_NEW_GRAPH));
-    assert_eq!(
-        transport.latency(),
-        Samples::new(600),
-        "the blocks rendered may all be the old graph's"
-    );
-    transport.advance(Frame::new(2 * BLOCK + FRAMES_UNTIL_NEW_GRAPH));
+    run(&mut renderer, short);
     assert_eq!(transport.latency(), Samples::ZERO);
 }
 
-/// Each way of saying that a later frame is reached ends the old latency.
+/// Each call that takes a frame adds the latency of the graph that runs.
 #[test]
-fn any_call_with_a_later_frame_ends_the_old_latency() {
-    let later = Frame::new(2 * BLOCK + FRAMES_UNTIL_NEW_GRAPH);
-    let calls: [fn(&mut TransportPublisher, Frame); 4] = [
-        |transport, frame| transport.advance(frame),
-        |transport, frame| {
-            transport.command(play(At::NextBar), frame).unwrap();
-        },
-        |transport, frame| {
-            let _ = transport.cancel_if(frame, |_, _| false);
-        },
-        |transport, frame| transport.update(frame, |_, _| {}),
-    ];
-    for call in calls {
-        let mut transport = TransportPublisher::new(stopped());
-        change_latency(&mut transport, 600, 0);
-        change_latency(&mut transport, 0, BLOCK);
-        call(&mut transport, later);
-        assert_eq!(transport.latency(), Samples::ZERO);
+fn every_call_counts_the_latency_of_the_graph_that_runs() {
+    let later = Frame::new(100 * BLOCK);
+    for is_taken in [false, true] {
+        let latency = if is_taken { 0 } else { 600 };
+        // A graph of 600 frames runs, and one of none is committed.
+        let lowered = || {
+            let (mut renderer, mut transport) = with_graph();
+            let long = change_latency(&mut transport, 600, 0);
+            run(&mut renderer, long);
+            let short = change_latency(&mut transport, 0, BLOCK);
+            if is_taken {
+                run(&mut renderer, short);
+            }
+            (renderer, transport)
+        };
+        let (_renderer, mut transport) = lowered();
+        let first = later + Samples::new(latency);
+        assert_eq!(transport.earliest_command_frame(later), first);
+        assert_eq!(transport.update(later, |_, from| from), first);
+        let id = transport.command(play(At::NextBlock), later).unwrap();
+        assert_eq!(transport.command_frame(id), Some(first));
+        // A command 300 frames on is past cancelling at the longer latency.
+        let (_renderer, mut transport) = lowered();
+        let at = At::Frame(later + Samples::new(300));
+        transport.command(play(at), Frame::ZERO).unwrap();
+        let cancelled = transport.cancel_if(later, |_, _| true);
+        assert_eq!(cancelled.len(), usize::from(is_taken), "taken: {is_taken}");
     }
 }
 
@@ -621,7 +678,7 @@ fn a_commit_that_fails_leaves_the_latency_as_it_was() {
     let refused = transport.change_latency(
         Samples::new(600),
         || Frame::new(BLOCK),
-        || Err::<(), _>("in flight"),
+        || Err::<Commit, _>("in flight"),
     );
     assert_eq!(refused, Err("in flight"));
     assert_eq!(transport.latency(), Samples::new(100));
@@ -630,12 +687,13 @@ fn a_commit_that_fails_leaves_the_latency_as_it_was() {
 /// Two changes before a block is rendered: the longest counts until the last one runs.
 #[test]
 fn of_two_changes_the_last_one_counts_in_the_end() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 600, 0);
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 600, 0);
+    run(&mut renderer, long);
     change_latency(&mut transport, 100, BLOCK);
-    change_latency(&mut transport, 300, BLOCK);
+    let last = change_latency(&mut transport, 300, BLOCK);
     assert_eq!(transport.latency(), Samples::new(600));
-    transport.advance(Frame::new(2 * BLOCK + FRAMES_UNTIL_NEW_GRAPH));
+    run(&mut renderer, last);
     assert_eq!(transport.latency(), Samples::new(300));
 }
 
@@ -779,7 +837,7 @@ fn blocks_rendered_during_a_commit_do_not_cut_the_start_of_a_song() {
     let rendered = Cell::new(0);
     let commit = || {
         rendered.set(3 * BLOCK);
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     let reachable = || Frame::new(rendered.get());
     let committed = transport.change_latency(Samples::new(4_800), reachable, commit);
@@ -798,7 +856,7 @@ fn a_command_that_waits_is_kept_from_the_nodes_while_a_longer_latency_is_committ
     let source = transport.source();
     let commit = || {
         assert!(source.current().next_change().is_none());
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     transport
         .change_latency(Samples::new(600), || Frame::ZERO, commit)
@@ -817,7 +875,7 @@ fn a_commit_that_fails_gives_the_waiting_commands_back() {
         let rendered = Cell::new(0);
         let commit = || {
             rendered.set(during);
-            Err::<(), _>("in flight")
+            Err::<Commit, _>("in flight")
         };
         let reachable = || Frame::new(rendered.get());
         let refused = transport.change_latency(Samples::new(4_800), reachable, commit);
@@ -832,12 +890,13 @@ fn a_commit_that_fails_gives_the_waiting_commands_back() {
 /// graph's.
 #[test]
 fn a_latency_raised_after_a_lower_one_moves_the_commands_that_wait() {
-    let mut transport = TransportPublisher::new(stopped());
+    let (mut renderer, mut transport) = with_graph();
     change_latency(&mut transport, 9_600, 0);
-    change_latency(&mut transport, 512, 0);
+    let short = change_latency(&mut transport, 512, 0);
     let at = At::Frame(Frame::new(9_600));
     transport.command(play(at), Frame::ZERO).unwrap();
     // 8000 frames are rendered with no call, and the leading node has computed to 8512.
+    run(&mut renderer, short);
     change_latency(&mut transport, 4_800, 8_000);
     let start = 12_800 + FRAMES_UNTIL_NEW_GRAPH;
     assert!(!plays_on(&transport, start - 1));
@@ -1080,7 +1139,7 @@ fn a_move_kept_back_during_a_commit_is_still_counted() {
     let commit = || {
         assert!(source.current().next_change().is_none(), "kept back");
         assert_eq!(source.locate_id(), moved);
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     transport
         .change_latency(Samples::new(600), || Frame::ZERO, commit)
@@ -1099,7 +1158,7 @@ fn a_commit_that_panics_gives_the_waiting_commands_back() {
     let source = transport.source();
     let at = At::Frame(Frame::new(BLOCK));
     transport.command(play(at), Frame::ZERO).unwrap();
-    let commit = || -> Result<(), Infallible> {
+    let commit = || -> Result<Commit, Infallible> {
         assert!(source.current().next_change().is_none(), "kept back");
         panic!("in the commit");
     };
@@ -1153,7 +1212,7 @@ fn a_frame_counter_that_panics_leaves_no_move_counted() {
     let committed = Cell::new(false);
     let commit = || {
         committed.set(true);
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     let reachable = || {
         assert!(!committed.get(), "after the commit");
@@ -1179,7 +1238,7 @@ fn a_latency_that_was_committed_counts_when_the_frame_counter_panics() {
     let committed = Cell::new(false);
     let commit = || {
         committed.set(true);
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     let reachable = || {
         assert!(!committed.get(), "after the commit");
@@ -1205,7 +1264,7 @@ fn a_latency_that_ran_counts_for_more_than_a_lower_one_that_did_not() {
     let rendered = Cell::new(8_000);
     let commit = || {
         rendered.set(8_512);
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     let reachable = || Frame::new(rendered.get());
     transport
@@ -1246,7 +1305,7 @@ fn each_change_of_the_transport_is_notified() {
     transport.advance(Frame::new(3 * BLOCK));
     assert!(!ear.was_notified(), "nothing is left to apply");
 
-    let commit = || Ok::<(), Infallible>(());
+    let commit = || Ok::<_, Infallible>(next_commit());
     let reachable = || Frame::new(3 * BLOCK);
     transport
         .change_latency(Samples::new(600), reachable, commit)
@@ -1260,7 +1319,7 @@ fn each_change_of_the_transport_is_notified() {
     let commit = || {
         assert!(ear.was_notified(), "kept back");
         assert!(!ear.was_notified(), "once");
-        Ok::<(), Infallible>(())
+        Ok::<_, Infallible>(next_commit())
     };
     transport
         .change_latency(Samples::new(1_200), reachable, commit)
@@ -1345,13 +1404,15 @@ fn the_earliest_command_frame_is_not_before_a_transport_that_plays() {
 /// since its frame was rendered.
 #[test]
 fn the_earliest_command_frame_counts_a_latency_that_has_gone() {
-    let mut transport = TransportPublisher::new(stopped());
-    change_latency(&mut transport, 600, 0);
-    change_latency(&mut transport, 0, 1_000);
+    let (mut renderer, mut transport) = with_graph();
+    let long = change_latency(&mut transport, 600, 0);
+    run(&mut renderer, long);
+    let short = change_latency(&mut transport, 0, 1_000);
     // The new graph is sure to compute from here on, three blocks after the commit.
     let new_graph_from = 1_000 + FRAMES_UNTIL_NEW_GRAPH;
     let before_drop = transport.earliest_command_frame(Frame::new(new_graph_from));
     assert_eq!(before_drop, Frame::new(new_graph_from + 600));
+    run(&mut renderer, short);
     let later = transport.earliest_command_frame(Frame::new(10_000));
     assert_eq!(later, Frame::new(10_000));
     assert_eq!(
@@ -1367,4 +1428,206 @@ fn the_earliest_command_frame_is_not_behind_what_has_ended() {
     transport.advance(Frame::new(5_000));
     let frame = play_takes_effect_on_the_earliest_frame(&mut transport, 0);
     assert_eq!(frame, 4_999);
+}
+
+// The rows of the table of the graphs that may run, and what a commit does with the floor.
+
+/// A publisher whose graph of `latency` frames runs, with the ticket of that graph.
+fn running(latency: usize) -> (RunningWriter, TransportPublisher, Generation) {
+    let (mut renderer, mut transport) = with_graph();
+    let ticket = change_latency(&mut transport, latency, 0);
+    run(&mut renderer, ticket);
+    (renderer, transport, ticket)
+}
+
+/// Commits a graph of `latency` frames, with `commit` as what the commit returns.
+fn commit_as(transport: &mut TransportPublisher, latency: usize, commit: Commit) {
+    let commit = || Ok::<_, Infallible>(commit);
+    transport
+        .change_latency(Samples::new(latency), || Frame::ZERO, commit)
+        .unwrap();
+}
+
+/// Commits a graph of `latency` frames with a commit that panics.
+fn commit_that_panics(transport: &mut TransportPublisher, latency: usize) {
+    let commit = || -> Result<Commit, Infallible> { panic!("in the commit") };
+    let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+        transport.change_latency(Samples::new(latency), || Frame::ZERO, commit)
+    }));
+    assert!(caught.is_err());
+}
+
+#[test]
+fn a_graph_that_is_replaced_before_it_is_taken_counts_no_more() {
+    let (_renderer, mut transport, _) = running(100);
+    let waiting = change_latency(&mut transport, 600, 0);
+    assert_eq!(transport.latency(), Samples::new(600));
+    replace_latency(&mut transport, 200, 0, waiting);
+    assert_eq!(transport.latency(), Samples::new(200));
+}
+
+/// The renderer takes a graph only once the one before runs, also if the publisher has not read
+/// that it does.
+#[test]
+fn a_taken_graph_runs_once_the_one_after_it_is_taken() {
+    let (_renderer, mut transport, _) = running(100);
+    change_latency(&mut transport, 800, 0);
+    change_latency(&mut transport, 50, 0);
+    // Replaces nothing: the graph of 50 frames is taken, so that of 800 runs.
+    change_latency(&mut transport, 20, 0);
+    assert_eq!(transport.latency(), Samples::new(800));
+}
+
+#[test]
+fn a_commit_that_had_nothing_to_send_changes_nothing() {
+    let (_renderer, mut transport, _) = running(100);
+    let waiting = change_latency(&mut transport, 200, 0);
+    commit_as(&mut transport, 900, Commit::new(waiting, None));
+    assert_eq!(transport.latency(), Samples::new(200));
+}
+
+/// What replaces a ticket that the publisher does not know may follow the waiting graph or take
+/// its place further on, so the waiting one counts until the new one runs.
+#[test]
+fn a_graph_that_replaces_an_unknown_one_leaves_the_waiting_one_counting() {
+    let (mut renderer, mut transport, _) = running(100);
+    change_latency(&mut transport, 900, 0);
+    let unknown = next_commit().generation;
+    let last = next_commit().generation;
+    commit_as(&mut transport, 50, Commit::new(last, Some(unknown)));
+    assert_eq!(transport.latency(), Samples::new(900));
+    run(&mut renderer, last);
+    assert_eq!(transport.latency(), Samples::new(50));
+}
+
+#[test]
+fn a_waiting_graph_that_runs_is_the_only_one() {
+    let (mut renderer, mut transport, _) = running(600);
+    change_latency(&mut transport, 300, 0);
+    let last = change_latency(&mut transport, 50, 0);
+    run(&mut renderer, last);
+    assert_eq!(transport.latency(), Samples::new(50));
+}
+
+#[test]
+fn a_taken_graph_that_runs_leaves_the_waiting_one() {
+    let (mut renderer, mut transport, _) = running(600);
+    let taken = change_latency(&mut transport, 300, 0);
+    let waiting = change_latency(&mut transport, 50, 0);
+    run(&mut renderer, taken);
+    assert_eq!(transport.latency(), Samples::new(300));
+    replace_latency(&mut transport, 400, 0, waiting);
+    assert_eq!(transport.latency(), Samples::new(400));
+}
+
+#[test]
+fn a_commit_that_panics_counts_until_a_graph_sent_after_it_runs() {
+    let (mut renderer, mut transport, first) = running(100);
+    commit_that_panics(&mut transport, 600);
+    commit_that_panics(&mut transport, 300);
+    assert_eq!(transport.latency(), Samples::new(600));
+    let next = change_latency(&mut transport, 50, 0);
+    run(&mut renderer, first);
+    assert_eq!(transport.latency(), Samples::new(600));
+    run(&mut renderer, next);
+    assert_eq!(transport.latency(), Samples::new(50));
+}
+
+#[test]
+fn the_tickets_are_followed_where_their_numbers_wrap() {
+    let (mut renderer, mut transport) = with_graph();
+    let ticket = Generation::new;
+    run(&mut renderer, ticket(u32::MAX - 2));
+    let commits = [(600, u32::MAX - 1), (300, u32::MAX), (50, 1)];
+    let [long, middle, short] = commits.map(|(latency, number)| {
+        commit_as(&mut transport, latency, Commit::new(ticket(number), None));
+        ticket(number)
+    });
+    assert_eq!(transport.latency(), Samples::new(600));
+    run(&mut renderer, long);
+    run(&mut renderer, middle);
+    assert_eq!(transport.latency(), Samples::new(300));
+    run(&mut renderer, short);
+    assert_eq!(transport.latency(), Samples::new(50));
+}
+
+#[test]
+fn without_a_running_reader_the_longest_latency_counts() {
+    let mut transport = TransportPublisher::new(stopped());
+    change_latency(&mut transport, 600, 0);
+    change_latency(&mut transport, 0, 10 * BLOCK);
+    change_latency(&mut transport, 0, 20 * BLOCK);
+    change_latency(&mut transport, 0, 30 * BLOCK);
+    assert_eq!(transport.latency(), Samples::new(600));
+}
+
+/// A commit taken ten blocks late: the answer goes back when its graph of lower latency runs, but
+/// not behind a command already given.
+#[test]
+fn a_late_switch_to_a_lower_latency_keeps_commands_in_order() {
+    for is_given in [false, true] {
+        let (mut renderer, mut transport, _) = running(1_000);
+        let short = change_latency(&mut transport, 0, 10 * BLOCK);
+        let now = Frame::new(20 * BLOCK);
+        let long = now + Samples::new(1_000);
+        assert_eq!(transport.earliest_command_frame(now), long);
+        if is_given {
+            transport.command(play(At::NextBlock), now).unwrap();
+        }
+        run(&mut renderer, short);
+        let after = if is_given { long } else { now };
+        assert_eq!(transport.earliest_command_frame(now), after, "{is_given}");
+        let id = transport.command(tempo(90.0), now).unwrap();
+        assert_eq!(transport.command_frame(id), Some(after));
+    }
+}
+
+/// `frames_rendered()` is still 0 while the first block is rendered, but the graph of that block
+/// is seen to run.
+#[test]
+fn a_commit_during_the_first_block_waits_for_the_blocks_before_its_graph() {
+    let (_renderer, mut transport, _) = running(0);
+    change_latency(&mut transport, 600, 0);
+    let first = Frame::new(FRAMES_UNTIL_NEW_GRAPH + 600);
+    assert_eq!(transport.earliest_command_frame(Frame::ZERO), first);
+}
+
+/// Nothing is kept from the nodes then, so they may compute a waiting command during the commit.
+#[test]
+fn a_commit_that_does_not_raise_the_latency_moves_no_command() {
+    let mut transport = TransportPublisher::new(stopped());
+    change_latency(&mut transport, 100, 0);
+    let at = At::Frame(Frame::new(BLOCK));
+    transport.command(play(at), Frame::ZERO).unwrap();
+    let rendered = Cell::new(0);
+    let commit = || {
+        rendered.set(4 * BLOCK);
+        Ok::<_, Infallible>(next_commit())
+    };
+    let reachable = || Frame::new(rendered.get());
+    transport
+        .change_latency(Samples::new(100), reachable, commit)
+        .unwrap();
+    assert_eq!(transport.deadline(), Some(Frame::new(BLOCK)));
+}
+
+#[test]
+fn a_frame_counter_that_panics_leaves_the_nodes_every_command() {
+    let mut transport = TransportPublisher::new(stopped());
+    let source = transport.source();
+    transport.command(play(At::NextBlock), Frame::ZERO).unwrap();
+    let committed = Cell::new(false);
+    let commit = || {
+        committed.set(true);
+        Ok::<_, Infallible>(next_commit())
+    };
+    let reachable = || {
+        assert!(!committed.get(), "after the commit");
+        Frame::ZERO
+    };
+    let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+        transport.change_latency(Samples::new(600), reachable, commit)
+    }));
+    assert!(caught.is_err());
+    assert!(source.current().next_change().is_some(), "given back");
 }

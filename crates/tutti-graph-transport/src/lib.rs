@@ -31,6 +31,7 @@ compile_error!(
      of a graph crosses threads."
 );
 
+mod graphs;
 mod song_lock;
 mod synced_transport;
 pub mod tempo_sync;

@@ -112,6 +112,15 @@ cancelled, before the frame the caller can still reach plus the latency it was g
 `what_a_node_reads_follows_each_change_the_machine_returns`;
 `a_cancelled_change_is_taken_from_what_a_node_reads`.
 
+With a graph (`TransportPublisher::with_graph`), that latency shall be the longest of the graphs that may run, as told by
+the tickets of the commits and the one the renderer publishes: a longer one counts from its commit, and a lower one once
+its graph runs or nothing longer can.
+
+*Test* (`tutti-graph-transport`): `a_shorter_latency_counts_once_the_renderer_runs_its_graph`;
+`a_commit_while_a_graph_is_being_taken_counts_each_graph_that_may_run`;
+`no_node_misses_a_start_or_sees_a_computed_frame_change`;
+`a_kept_node_is_asked_again_for_the_frames_it_computed_ahead_of_a_lower_latency`.
+
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing
 ([D73](../model/delay-lines.md#d73)), so the slot's `keep` hook is empty.

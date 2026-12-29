@@ -1,8 +1,10 @@
 //! A publisher with a real graph: where a command that waits lands when a commit changes the
 //! latency, also while the renderer spends a block on the last calls of a removed node.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use arc_lend::Publisher;
 
 use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventOutput, Graph, Io, Latency, Node,
@@ -12,7 +14,7 @@ use tutti_graph_transport::{SyncedTransport, TransportPublisher};
 use tutti_music::MeterMap;
 use tutti_rt_metrics::shared_counter;
 use tutti_tempo::TempoMap;
-use tutti_timeline::{At, Command, PlayState, Transport};
+use tutti_timeline::{At, Command, Machine, PlayState, Transport};
 use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 
 const BLOCK: usize = 512;
@@ -308,4 +310,142 @@ fn a_play_after_a_patch_at_a_constant_latency_starts_whole() {
         println!("after a last call: {after}, with one: {with}");
         a_play_after_a_patch_starts_whole(600, after, with);
     }
+}
+
+/// The graph of 300 frames of latency is being taken, in a block that is still the old one's, when
+/// one of none is committed: all three latencies may run, and each counts until it cannot.
+#[test]
+fn a_commit_while_a_graph_is_being_taken_counts_each_graph_that_may_run() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    let mut parts = Graph::<f32>::builder()
+        .workers(0)
+        .sample_rate(SampleRate::HZ_48000)
+        .max_block(tutti_graph::MaxBlock::new(block).unwrap())
+        .build()
+        .unwrap();
+    let graph = &mut parts.graph;
+    let renderer = &mut parts.renderer;
+    let mut publisher = TransportPublisher::with_graph(start, graph.running_reader());
+    let metrics = graph.metrics().clone();
+    let reachable = || Frame::new(metrics.frames_rendered());
+    let (speaker, last_call) = (NodeKey::new(9), NodeKey::new(1));
+    let (long, middle) = (NodeKey::new(2), NodeKey::new(3));
+    graph.add_output(speaker, ChannelMap::MONO).unwrap();
+    graph.add(last_call, NodeWithLastCall).unwrap();
+    graph.add(long, NodeWithLatency(600)).unwrap();
+    graph.connect_audio(long, speaker).unwrap();
+    let mut commit = |graph: &mut Graph<f32>| {
+        let latency = graph.topology().timing().alignment().get();
+        publisher
+            .change_latency(latency, reachable, || graph.commit())
+            .unwrap()
+    };
+    let first = commit(graph);
+    render(renderer);
+
+    graph.remove(long).unwrap();
+    graph.remove(last_call).unwrap();
+    graph.add(middle, NodeWithLatency(300)).unwrap();
+    graph.connect_audio(middle, speaker).unwrap();
+    commit(graph);
+    // The last block of the first graph: the second is taken and not yet seen to run.
+    render(renderer);
+    assert_eq!(graph.running().generation, first.generation);
+    graph.remove(middle).unwrap();
+    let third = commit(graph);
+    assert_eq!(third.replaced, None);
+
+    assert_eq!(publisher.latency(), Samples::new(600));
+    render(renderer);
+    assert_eq!(publisher.latency(), Samples::new(300));
+    render(renderer);
+    assert_eq!(publisher.latency(), Samples::ZERO);
+}
+
+/// The output frame of each call of a node, and the first frame of it on which the song played.
+type Calls = Arc<Mutex<Vec<(u64, Option<u64>)>>>;
+
+/// Notes its calls.
+struct NotingFollower(Option<SyncedTransport>, Calls);
+struct NotingFollowerProcessor(SyncedTransport, Calls, AudioOutput);
+
+impl Node<f32> for NotingFollower {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut declaration = Declaration::new();
+        let output = declaration.audio_output(ChannelMap::MONO);
+        let transport = self.0.take().expect("prepared once");
+        let processor = NotingFollowerProcessor(transport, Arc::clone(&self.1), output);
+        Ok((declaration, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for NotingFollowerProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let first = io.output_frame();
+        let end = first + io.block_frames();
+        let playing = self.0.read(first..end, |transport| {
+            let transport = transport.expect("the graph's rate");
+            (first.get()..end.get()).find(|&frame| {
+                let frame = Frame::new(frame);
+                let state = transport.at(frame).position_at(frame).state;
+                matches!(state, PlayState::Playing)
+            })
+        });
+        self.1.lock().unwrap().push((first.get(), playing));
+        io.audio_output(self.2).plane_mut(0).fill(0.0);
+    }
+}
+
+/// A node that stays when the latency is lowered is asked again for the frames that it computed
+/// ahead, and reads there what was given since.
+#[test]
+fn a_kept_node_is_asked_again_for_the_frames_it_computed_ahead_of_a_lower_latency() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    let mut machine = Machine::new(start);
+    let publisher = Publisher::new(machine.transport().clone());
+    let mut parts = Graph::<f32>::builder()
+        .workers(0)
+        .sample_rate(SampleRate::HZ_48000)
+        .max_block(tutti_graph::MaxBlock::new(block).unwrap())
+        .build()
+        .unwrap();
+    let graph = &mut parts.graph;
+    let renderer = &mut parts.renderer;
+    let mut collector = arc_lend::Collector::new();
+    let config = tutti_graph::RenderConfig::default();
+    let mut cx = tutti_graph_node::PrepareContext::new(&config, &mut collector);
+    let (counter, _losses) = shared_counter();
+    let transport = SyncedTransport::new(&publisher, counter, &mut cx).unwrap();
+    let calls = Calls::default();
+    let (speaker, follower, delay) = (NodeKey::new(9), NodeKey::new(1), NodeKey::new(2));
+    graph.add_output(speaker, ChannelMap::MONO).unwrap();
+    let node = NotingFollower(Some(transport), Arc::clone(&calls));
+    graph.add(follower, node).unwrap();
+    graph.add(delay, NodeWithLatency(1_000)).unwrap();
+    graph.connect_audio(follower, delay).unwrap();
+    graph.connect_audio(delay, speaker).unwrap();
+    graph.commit().unwrap();
+    for _ in 0..4 {
+        render(renderer);
+    }
+    graph.remove(delay).unwrap();
+    graph.connect_audio(follower, speaker).unwrap();
+    graph.commit().unwrap();
+    render(renderer);
+    // Frame 2 900 was computed, stopped, ahead of a delay that is now gone.
+    let at = At::Frame(Frame::new(2_900));
+    machine.command(Command::Play { at }, Frame::ZERO).unwrap();
+    publisher.publish(machine.transport().clone());
+    render(renderer);
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls[3], (2_536, None), "computed to 3 048");
+    assert_eq!(calls[4..], [(2_048, None), (2_560, Some(2_900))]);
 }

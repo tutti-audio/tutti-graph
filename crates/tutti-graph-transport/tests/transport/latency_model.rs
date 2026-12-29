@@ -9,6 +9,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use tutti_graph_node::tutti_rt_seqlock::Generation;
+use tutti_graph_node::{Commit, RunningWriter, running_gauge};
 use tutti_graph_transport::{TransportPublisher, TransportSource};
 use tutti_music::MeterMap;
 use tutti_tempo::TempoMap;
@@ -43,17 +45,31 @@ struct Node {
     last: Option<(bool, Beat)>,
 }
 
+/// The plan of a commit, as the renderer is sent it.
+#[derive(Clone, Copy)]
+struct Plan {
+    latency: u64,
+    /// Whether it removes a node with a last call.
+    removes_a_last_call: bool,
+    ticket: Generation,
+}
+
 struct Graph {
+    /// What says which plan the renderer runs, as it does.
+    running: RunningWriter,
+    /// The ticket of the plan committed last.
+    ticket: u32,
     /// The frames rendered.
     rendered: u64,
     nodes: [Node; 3],
     /// The latency of the plan the renderer has.
     latency: u64,
-    /// The latency of a plan committed and not yet taken, and whether it removes a node with a
-    /// last call.
-    sent: Option<(u64, bool)>,
-    /// The latency of a plan taken whose first block was the old plan's last.
-    adopted: Option<u64>,
+    /// Whether the renderer has a plan.
+    has_a_plan: bool,
+    /// A plan committed and not yet taken.
+    sent: Option<Plan>,
+    /// A plan taken whose first block was the old plan's last.
+    adopted: Option<Plan>,
     /// Whether a block has begun, and so has taken its plan, but its frames are not counted yet.
     inside_a_block: bool,
     /// What was computed for each frame.
@@ -64,16 +80,19 @@ struct Graph {
 }
 
 impl Graph {
-    fn new() -> Self {
+    fn new(running: RunningWriter) -> Self {
         let node = |halves| Node {
             halves,
             lead: 0,
             last: None,
         };
         Self {
+            running,
+            ticket: 0,
             rendered: 0,
             nodes: [node(0), node(1), node(2)],
             latency: 0,
+            has_a_plan: false,
             sent: None,
             adopted: None,
             inside_a_block: false,
@@ -83,22 +102,38 @@ impl Graph {
         }
     }
 
+    /// As the renderer's commit, which returns its ticket and that of the plan it takes the
+    /// place of.
+    fn send(&mut self, latency: u64, removes_a_last_call: bool) -> Commit {
+        self.ticket += 1;
+        let ticket = Generation::new(self.ticket);
+        let replaced = self.sent.replace(Plan {
+            latency,
+            removes_a_last_call,
+            ticket,
+        });
+        Commit::new(ticket, replaced.map(|plan| plan.ticket))
+    }
+
     /// As the renderer, which takes the plan committed last as it begins a block. A plan that
     /// removes a node with a last call is taken in a block that the old one renders, and renders
     /// the next block before another is taken.
     fn take(&mut self) {
-        let latency = if let Some(latency) = self.adopted.take() {
-            latency
+        let plan = if let Some(plan) = self.adopted.take() {
+            plan
         } else {
             match self.sent.take() {
-                Some((latency, false)) => latency,
-                Some((latency, true)) => {
-                    self.adopted = Some(latency);
+                Some(plan) if !plan.removes_a_last_call => plan,
+                Some(plan) => {
+                    self.adopted = Some(plan);
                     return;
                 }
                 None => return,
             }
         };
+        let latency = plan.latency;
+        self.has_a_plan = true;
+        self.running.set(plan.ticket, Frame::new(self.rendered));
         if latency > self.latency {
             self.forgive_computed_starts();
         }
@@ -139,6 +174,10 @@ impl Graph {
     fn render(&mut self, source: &TransportSource, seed: u64) {
         self.begin_block();
         self.inside_a_block = false;
+        // As the renderer, which renders nothing and counts no frame before its first plan.
+        if !self.has_a_plan {
+            return;
+        }
         let read = source.current();
         for node in &mut self.nodes {
             for frame in self.rendered + node.lead..self.rendered + node.lead + BLOCK {
@@ -182,14 +221,10 @@ fn stopped() -> Transport {
 
 fn run(seed: u64) {
     let mut random = Random((seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let mut transport = TransportPublisher::new(stopped());
+    let (running, reader) = running_gauge();
+    let mut transport = TransportPublisher::with_graph(stopped(), reader);
     let source = transport.source();
-    let graph = RefCell::new(Graph::new());
-    // The last commit that was made: its latency, and the frames rendered as it began.
-    let mut last_commit: Option<(u64, u64)> = None;
-    // The latency that the publisher takes the renderer to compute ahead by: that of the last
-    // commit that blocks have been rendered during or since.
-    let mut taken_to_run = None;
+    let graph = RefCell::new(Graph::new(running));
     // Half the runs render no more than a block between their steps, so that commits follow each
     // other faster than a graph is sure to compute.
     let blocks_at_once = if seed.is_multiple_of(2) { 12 } else { 2 };
@@ -230,19 +265,6 @@ fn run(seed: u64) {
             }
             _ => {
                 let latency = LATENCIES[random.below(LATENCIES.len() as u64) as usize];
-                if let Some((latency, at)) = last_commit
-                    && rendered > at
-                {
-                    taken_to_run = Some(latency);
-                }
-                // What `change_latency` says it cannot tell: that the renderer has yet to take
-                // the graph it is taken to run, and still computes further ahead. A commit that
-                // then raises the latency of the last graph is left out.
-                let running = graph.borrow().latency;
-                let raises = last_commit.is_some_and(|(last, _)| latency > last);
-                if raises && taken_to_run.is_some_and(|taken| running > taken) {
-                    continue;
-                }
                 let (before, after) = (random.below(4), random.below(4));
                 let fails = random.below(8) == 0;
                 let removes_a_last_call = random.below(3) == 0;
@@ -260,27 +282,22 @@ fn run(seed: u64) {
                     if fails {
                         return Err(());
                     }
-                    // Not inside the very first block, where the frames rendered read 0 as
-                    // before it: `change_latency` says that it adds no block there.
-                    if is_inside_a_block && graph.borrow().rendered > 0 {
+                    if is_inside_a_block {
                         graph.borrow_mut().begin_block();
                     }
                     // Before the first block the renderer has no graph to remove a node from.
                     let has_a_graph = graph.borrow().rendered > 0;
                     let removes_a_last_call = removes_a_last_call && has_a_graph;
-                    graph.borrow_mut().sent = Some((latency, removes_a_last_call));
+                    let commit = graph.borrow_mut().send(latency, removes_a_last_call);
                     for _ in 0..after {
                         graph.borrow_mut().render(&source, seed);
                     }
-                    Ok(())
+                    Ok(commit)
                 };
                 let reachable = || Frame::new(graph.borrow().rendered);
                 let committed =
                     transport.change_latency(Samples::new(latency as usize), reachable, commit);
                 assert_eq!(committed.is_err(), fails);
-                if !fails {
-                    last_commit = Some((latency, rendered));
-                }
             }
         }
     }
@@ -293,7 +310,7 @@ fn run(seed: u64) {
 }
 
 /// No node sees the song start other than at its first frame, and no frame a node computed
-/// changes, but for the one case that `change_latency` leaves.
+/// changes.
 #[test]
 fn no_node_misses_a_start_or_sees_a_computed_frame_change() {
     for seed in 0..RUNS {
@@ -373,6 +390,7 @@ fn run_commands_in_order(seed: u64) {
     let mut earliest = Frame::ZERO;
     let mut unmoved = BTreeMap::new();
     let mut last_latency = 0;
+    let mut ticket = 0;
     let mut told = Told::new();
     for _ in 0..STEPS {
         note_told(&transport, &waiting, &mut told);
@@ -406,9 +424,11 @@ fn run_commands_in_order(seed: u64) {
                 let during = BLOCK * random.below(4);
                 let fails = random.below(8) == 0;
                 let frames = std::cell::Cell::new(rendered);
+                ticket += 1;
                 let commit = || {
                     frames.set(frames.get() + during);
-                    if fails { Err(()) } else { Ok(()) }
+                    let commit = Commit::new(Generation::new(ticket), None);
+                    if fails { Err(()) } else { Ok(commit) }
                 };
                 let reachable = || Frame::new(frames.get());
                 let committed =
@@ -455,42 +475,39 @@ fn commands_take_effect_in_the_order_given() {
     }
 }
 
-/// With a commit every block, latencies up and down, the latency that counts is never longer than
-/// the longest of the graphs committed lately, so a lower one counts in the end.
+/// With a commit every block, latencies up and down, and a renderer that takes some of them, the
+/// latency that counts is that of the graph that runs or of the one that waits, whichever is
+/// longer, so a lower one counts in the end.
 #[test]
 fn a_lower_latency_counts_while_commits_go_on() {
-    // Two windows of the three blocks a graph may take to compute, and a block for each to be
-    // seen in.
-    const LATELY: u64 = 8 * BLOCK;
     for seed in 0..RUNS {
         let mut random = Random((seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut transport = TransportPublisher::new(stopped());
-        let mut committed: Vec<(u64, usize)> = Vec::new();
-        for step in 1..STEPS {
-            let now = step * BLOCK;
+        let (mut running, reader) = running_gauge();
+        let mut transport = TransportPublisher::with_graph(stopped(), reader);
+        let mut runs = 0;
+        let mut waiting: Option<(Generation, usize)> = None;
+        for step in 1..STEPS as u32 {
+            let now = u64::from(step) * BLOCK;
+            if random.below(2) == 0
+                && let Some((ticket, latency)) = waiting.take()
+            {
+                running.set(ticket, Frame::new(now));
+                runs = latency;
+            }
             let latency = LATENCIES[random.below(LATENCIES.len() as u64) as usize] as usize;
+            let ticket = Generation::new(step);
+            let replaced = waiting.replace((ticket, latency)).map(|(ticket, _)| ticket);
             transport
                 .change_latency(
                     Samples::new(latency),
                     || Frame::new(now),
-                    || Ok::<(), ()>(()),
+                    || Ok::<_, ()>(Commit::new(ticket, replaced)),
                 )
                 .unwrap();
-            committed.push((now, latency));
-            // Those of late, and the one that ran before them.
-            let old = committed
-                .iter()
-                .filter(|(at, _)| *at + LATELY < now)
-                .count();
-            let longest = committed[old.saturating_sub(1)..]
-                .iter()
-                .map(|(_, latency)| *latency)
-                .max()
-                .unwrap();
-            assert!(
-                transport.latency().get() <= longest,
-                "seed {seed}: at {now}, {:?} counts: {committed:?}",
-                transport.latency()
+            assert_eq!(
+                transport.latency(),
+                Samples::new(runs.max(latency)),
+                "seed {seed}: at {now}"
             );
         }
     }

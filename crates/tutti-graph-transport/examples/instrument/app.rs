@@ -136,7 +136,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tempo = TempoMap::constant(Bpm::new(120.0).ok_or("not a tempo")?);
     let block = Samples::new(64);
     let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
-    let mut transport = TransportPublisher::new(start);
+    let mut transport = TransportPublisher::with_graph(start, graph.running_reader());
     // The latency of the graph as edited: `output_latency` still says that of the last commit.
     let latency = graph.topology().timing().alignment().get();
     transport.change_latency(latency, || Frame::ZERO, || graph.commit())?;
