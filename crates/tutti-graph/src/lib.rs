@@ -396,7 +396,7 @@ mod work;
 mod workers;
 
 pub use builder::{GraphBuildError, GraphBuilder, GraphParts};
-pub use graph::{AddError, Commit, CommitError, Graph, PreparedCommit, SendError};
+pub use graph::{AddError, CommitError, Graph, PreparedCommit, SendError};
 pub use work::{WorkFailure, WorkHandle, WorkQueue};
 
 pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
@@ -411,8 +411,8 @@ pub use tutti_graph_node::{
     RenderConfig, RenderMode, RingTooLarge,
 };
 pub use tutti_graph_node::{
-    BackgroundWork, Continuity, Due, ErrorReceiver, ErrorReporter, Readiness, Running, WorkContext,
-    WorkError,
+    BackgroundWork, Commit, Continuity, Due, ErrorReceiver, ErrorReporter, Readiness, Running,
+    WorkContext, WorkError,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

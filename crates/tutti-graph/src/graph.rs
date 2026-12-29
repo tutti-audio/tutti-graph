@@ -17,7 +17,7 @@ use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PortKind, PrepareContext, PrepareError, RenderConfig,
 };
-use tutti_graph_node::{BackgroundWork, Readiness, Running};
+use tutti_graph_node::{BackgroundWork, Commit, Readiness, Running};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Instance, LineSnapshot, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
@@ -1086,10 +1086,7 @@ impl<F: Float> Graph<F> {
     /// nothing that is code of the app.
     fn send_prepared(&mut self, new_works: &[NodeKey]) -> Result<Commit, SendError> {
         let Some(built) = self.prepared.take() else {
-            return Ok(Commit {
-                generation: self.renderer_link.sent_generation(),
-                replaced: None,
-            });
+            return Ok(Commit::new(self.renderer_link.sent_generation(), None));
         };
         let BuiltCommit {
             instance,
@@ -1145,10 +1142,7 @@ impl<F: Float> Graph<F> {
             }
         };
         self.mark_edits_sent(new_works);
-        Ok(Commit {
-            generation,
-            replaced,
-        })
+        Ok(Commit::new(generation, replaced))
     }
 
     /// Has the works of the removed nodes end now, as no renderer is left to take a commit.
@@ -1775,19 +1769,6 @@ pub enum SendError {
     /// The renderer is dropped, so nothing can play the graph.
     #[error("the renderer is dropped")]
     Disconnected,
-}
-
-/// What one [`Graph::commit`] sent.
-///
-/// See [`Graph::commit`] for an example.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct Commit {
-    /// The ticket of the graph as this commit left it, to ask [`Graph::is_running`] with.
-    pub generation: Generation,
-    /// The ticket of an earlier commit that this one took the place of, which the renderer never
-    /// runs. [`Graph::is_running`] says `true` for it once it runs this one or a later one.
-    pub replaced: Option<Generation>,
 }
 
 /// The error of [`Graph::commit`]: nothing was sent, and your edits wait.

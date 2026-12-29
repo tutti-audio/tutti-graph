@@ -445,6 +445,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod commit;
 mod context;
 mod continuity;
 mod declaration;
@@ -462,6 +463,7 @@ mod work;
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 
+pub use commit::Commit;
 pub use context::PrepareContext;
 pub use continuity::Continuity;
 pub use declaration::{
