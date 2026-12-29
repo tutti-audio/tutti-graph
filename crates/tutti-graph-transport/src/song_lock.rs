@@ -20,7 +20,7 @@ const DRIFT: f64 = 1.0e-9;
 /// A wave that moves a quarter of a cycle per frame:
 ///
 /// ```
-/// use tutti_nodes_control::SongLock;
+/// use tutti_graph_transport::SongLock;
 /// use tutti_units::Samples;
 ///
 /// let mut lock = SongLock::new();
@@ -80,7 +80,7 @@ impl SongLock {
     /// The wave runs on at its last step. Returns `None` before the first [`follow`](Self::follow).
     ///
     /// ```
-    /// use tutti_nodes_control::SongLock;
+    /// use tutti_graph_transport::SongLock;
     ///
     /// let mut lock = SongLock::new();
     /// assert_eq!(lock.coast(), None);
@@ -116,7 +116,7 @@ impl SongLock {
 ///
 /// ```
 /// use tutti_music::MeterMap;
-/// use tutti_nodes_control::transport_runs_evenly;
+/// use tutti_graph_transport::transport_runs_evenly;
 /// use tutti_tempo::TempoMap;
 /// use tutti_timeline::Transport;
 /// use tutti_units::{Bpm, SampleRate, Samples};

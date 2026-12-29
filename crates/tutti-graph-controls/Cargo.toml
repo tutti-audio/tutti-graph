@@ -1,5 +1,5 @@
 [package]
-name = "tutti-nodes-control"
+name = "tutti-graph-controls"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,12 +29,9 @@ tutti-graph-node.workspace = true
 tutti-units = { workspace = true, features = ["metrics"] }
 # `Param`, the cell of a control.
 tutti-param.workspace = true
-# `Transport` and `GridPosition`, which `transport_grid_position` has in its public API.
-tutti-timeline.workspace = true
 # The reader `PublishedValueReader` wraps, which is in its public API.
 arc-lend.workspace = true
-# `Gauge`: the table a processor has read and the voices that sound at each place. `SharedCounter`:
-# the count of what of a transport a synced node did not follow.
+# `Gauge`: the table a processor has read and the voices that sound at each place. 
 tutti-rt-metrics.workspace = true
 # `Generation`: the number of a table of places.
 tutti-rt-seqlock.workspace = true
@@ -47,13 +44,10 @@ tutti-buffers.workspace = true
 
 [dev-dependencies]
 tutti-graph-node = { workspace = true, features = ["testing"] }
-# The tempo and meter maps the transports of the tests are built from.
-tutti-tempo.workspace = true
-tutti-music.workspace = true
 # The allocation gate: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 
-# The examples run a node in a graph. `tutti-graph` does not build under `--cfg loom`.
+# The doc examples run a node in a graph. `tutti-graph` does not build under `--cfg loom`.
 [target.'cfg(not(loom))'.dev-dependencies]
 tutti-graph.workspace = true
 

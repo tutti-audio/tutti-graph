@@ -5,7 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use arc_lend::Publisher;
-use tutti_graph_node::tutti_rt_notify::Notifier;
+use tutti_graph_node::tutti_rt_notify::{Notifier, NotifierList};
 use tutti_rt_lock::Mutex;
 use tutti_timeline::{
     Command, CommandError, CommandId, FinishedCommand, Machine, Playback, Position, Transport,
@@ -14,7 +14,6 @@ use tutti_timeline::{
 use tutti_units::{Frame, Samples};
 
 use crate::TransportSource;
-use crate::notifier_list::NotifierList;
 use crate::transport_source::{TransportOrigin, count_locates};
 
 /// How long the past is kept unless [`Machine::set_history_length`] says otherwise, in seconds:
@@ -71,7 +70,7 @@ struct PendingLatencyDrop {
 /// use arc_lend::Collector;
 /// use tutti_graph_node::{PrepareContext, RenderConfig};
 /// use tutti_music::MeterMap;
-/// use tutti_nodes_control::{SyncedTransport, TransportPublisher};
+/// use tutti_graph_transport::{SyncedTransport, TransportPublisher};
 /// use tutti_rt_metrics::shared_counter;
 /// use tutti_tempo::TempoMap;
 /// use tutti_timeline::{At, Command, Transport};
@@ -188,7 +187,7 @@ impl TransportPublisher {
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
     /// use tutti_graph_node::tutti_rt_notify::Notifiers;
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::Transport;
     ///
     /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -239,7 +238,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, CommandError, Transport};
     /// use tutti_units::{Beat, Frame};
     ///
@@ -291,7 +290,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     /// use tutti_units::Frame;
     ///
@@ -330,7 +329,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     ///
     /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -360,7 +359,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     /// use tutti_units::Frame;
     ///
@@ -477,7 +476,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     /// use tutti_units::{Frame, Samples};
     ///
@@ -641,7 +640,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, CommandResult, Transport};
     /// use tutti_units::Frame;
     ///
@@ -715,7 +714,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     /// use tutti_units::{Beat, Frame};
     ///
@@ -745,7 +744,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::Transport;
     ///
     /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
@@ -782,7 +781,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, StopMode, Transport};
     /// use tutti_units::Frame;
     ///
@@ -827,7 +826,7 @@ impl TransportPublisher {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::Transport;
     ///
     /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());

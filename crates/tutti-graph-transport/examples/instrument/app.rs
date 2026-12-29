@@ -9,8 +9,9 @@ use tutti_graph::{
     AudioOutput, BackgroundWork, ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext,
     PrepareError, Processor, Samples,
 };
+use tutti_graph_controls::{PlaceReader, PlaceSource};
+use tutti_graph_transport::TransportPublisher;
 use tutti_music::MeterMap;
-use tutti_nodes_control::{PlaceReader, PlaceSource, TransportPublisher};
 use tutti_tempo::TempoMap;
 use tutti_timeline::Transport;
 use tutti_units::{Bpm, Frame, SampleRate};

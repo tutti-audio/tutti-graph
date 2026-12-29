@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! LOOM_MAX_PREEMPTIONS=3 cargo --config 'build.rustflags=["--cfg=loom"]' \
-//!     test -p tutti-nodes-control --release --lib
+//!     test -p tutti-graph-controls --release --lib
 //! ```
 //!
 //! The control thread sets two values while the audio thread renders two blocks, the first

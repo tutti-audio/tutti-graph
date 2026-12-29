@@ -1,5 +1,5 @@
 use core::cell::Cell;
-use tutti_nodes_idle::Idle;
+use tutti_graph_idle::Idle;
 use tutti_units::{Frame, Samples, Tail};
 
 const BLOCK: Samples = Samples::new(64);

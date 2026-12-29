@@ -5,10 +5,11 @@
 //! processor reads a [`Song`] to get the [`Place`] of its wave on each frame.
 
 use crate::{
-    GridCell, SongLock, SyncedTransport, TransportRateError, TransportSource,
-    transport_grid_cycles, transport_grid_position, transport_runs_evenly,
+    SongLock, SyncedTransport, TransportRateError, TransportSource, transport_grid_cycles,
+    transport_grid_position, transport_runs_evenly,
 };
 use core::ops::Range;
+use tutti_graph_controls::GridCell;
 use tutti_graph_node::PrepareContext;
 use tutti_param::Param;
 use tutti_rt_metrics::SharedCounterWriter;
@@ -39,7 +40,8 @@ pub enum Rate {
 /// use arc_lend::{Collector, Publisher};
 /// use tutti_graph_node::{PrepareContext, RenderConfig};
 /// use tutti_music::MeterMap;
-/// use tutti_nodes_control::{GridCell, sync::Song};
+/// use tutti_graph_controls::GridCell;
+/// use tutti_graph_transport::tempo_sync::Song;
 /// use tutti_param::Param;
 /// use tutti_rt_metrics::shared_counter;
 /// use tutti_tempo::TempoMap;
@@ -65,7 +67,7 @@ pub enum Rate {
 /// let mut places = Vec::new();
 /// song.play(Frame::new(24_000), &cell, |_, place| places.push(place.cycles));
 /// assert_eq!(places[0], 1.0);
-/// # Ok::<(), tutti_nodes_control::TransportRateError>(())
+/// # Ok::<(), tutti_graph_transport::TransportRateError>(())
 /// ```
 #[derive(Debug)]
 pub struct Song {
@@ -161,7 +163,7 @@ impl Song {
     /// It must when the transport changed or the knob of the beats was written.
     ///
     /// ```
-    /// use tutti_nodes_control::sync::Song;
+    /// use tutti_graph_transport::tempo_sync::Song;
     /// use tutti_units::{Frame, Samples};
     ///
     /// fn wakes(song: &mut Song, first: Frame, frames: Samples) -> bool {
@@ -182,7 +184,7 @@ impl Song {
     /// In a debug build, panics if `frames` is 0.
     ///
     /// ```
-    /// use tutti_nodes_control::sync::Song;
+    /// use tutti_graph_transport::tempo_sync::Song;
     /// use tutti_units::{Frame, Samples};
     ///
     /// fn may_sleep(song: &mut Song, first: Frame, frames: Samples) -> bool {
@@ -213,7 +215,7 @@ impl Song {
     /// Moves the song position on by `frames` frames the wave ran while the node was not called.
     ///
     /// ```
-    /// use tutti_nodes_control::sync::Song;
+    /// use tutti_graph_transport::tempo_sync::Song;
     /// use tutti_units::Samples;
     ///
     /// fn skipped(song: &mut Song, frames: Samples) {

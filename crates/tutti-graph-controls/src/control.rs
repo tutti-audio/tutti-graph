@@ -23,7 +23,7 @@ use crate::ports::Read;
 ///
 /// ```
 /// use tutti_dsp_interpolation::Offset;
-/// use tutti_nodes_control::{Control, Ports};
+/// use tutti_graph_controls::{Control, Ports};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///
@@ -104,7 +104,7 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
     ///
     /// ```
     /// use tutti_graph_node::AudioInputs;
-    /// use tutti_nodes_control::Control;
+    /// use tutti_graph_controls::Control;
     /// use tutti_units::Hz;
     ///
     /// fn steady(cutoff: &Control<Hz>, inputs: &AudioInputs<'_, '_, f32>) -> Option<f64> {
@@ -150,7 +150,7 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
     ///
     /// ```
     /// use tutti_graph_node::AudioInputs;
-    /// use tutti_nodes_control::Control;
+    /// use tutti_graph_controls::Control;
     /// use tutti_units::Hz;
     ///
     /// fn cutoff_at(
@@ -197,7 +197,7 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
     /// ```
     /// use tutti_dsp_interpolation::Modulation;
     /// use tutti_graph_node::AudioInputs;
-    /// use tutti_nodes_control::Control;
+    /// use tutti_graph_controls::Control;
     /// use tutti_units::Hz;
     ///
     /// fn first_frames<'a>(cutoff: &Control<Hz>, inputs: &AudioInputs<'_, 'a, f32>) -> Modulation<'a, f32> {
@@ -234,7 +234,7 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
 ///
 /// ```
 /// use tutti_dsp_interpolation::Offset;
-/// use tutti_nodes_control::{Control, Ports, control_label};
+/// use tutti_graph_controls::{Control, Ports, control_label};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///

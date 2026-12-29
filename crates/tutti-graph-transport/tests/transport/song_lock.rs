@@ -1,7 +1,7 @@
 //! When a wave run at a song's speed is put on the song's position.
 
+use tutti_graph_transport::{SongLock, transport_runs_evenly};
 use tutti_music::MeterMap;
-use tutti_nodes_control::{SongLock, transport_runs_evenly};
 use tutti_tempo::TempoMap;
 use tutti_timeline::{LoopRegion, Playback, Transport};
 use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};

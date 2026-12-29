@@ -5,13 +5,13 @@ use core::fmt;
 use std::sync::Arc;
 
 use arc_lend::Publisher;
+use tutti_graph_node::tutti_rt_notify::NotifierList;
 use tutti_graph_node::{PrepareContext, Running, RunningReader, running_gauge};
 use tutti_rt_lock::Mutex;
 use tutti_rt_seqlock::Generation;
 
 use crate::PublishedValueReader;
-use crate::notifier_list::NotifierList;
-use crate::published::generation_of_seq;
+use crate::published_value::generation_of_seq;
 use crate::running::{NOTHING_RUN_YET, later_running};
 
 /// A value your program can change while a node plays, and ask from when the node has used it.
@@ -26,7 +26,7 @@ use crate::running::{NOTHING_RUN_YET, later_running};
 /// ```
 /// use arc_lend::Collector;
 /// use tutti_graph_node::{PrepareContext, RenderConfig};
-/// use tutti_nodes_control::Setting;
+/// use tutti_graph_controls::Setting;
 /// use tutti_units::Frame;
 ///
 /// let table = Setting::new(vec![1.0f32, 0.5]);
@@ -118,7 +118,7 @@ impl<T: Send + Sync + 'static> Setting<T> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::Setting;
+    /// use tutti_graph_controls::Setting;
     /// use tutti_rt_seqlock::Generation;
     ///
     /// let setting = Setting::new("up");
@@ -144,7 +144,7 @@ impl<T: Send + Sync + 'static> Setting<T> {
     /// Each call has a later number:
     ///
     /// ```
-    /// use tutti_nodes_control::Setting;
+    /// use tutti_graph_controls::Setting;
     ///
     /// let setting = Setting::new(1);
     /// let first = setting.set(2);
@@ -190,7 +190,7 @@ impl<T: Send + Sync + 'static, E> Setting<T, E> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::{SetError, Setting};
+    /// use tutti_graph_controls::{SetError, Setting};
     ///
     /// let table = Setting::with_check(vec![0.0f32; 4], |new, old| {
     ///     if new.len() == old.len() { Ok(()) } else { Err("another length") }
@@ -234,7 +234,7 @@ impl<T: Send + Sync + 'static, E> Setting<T, E> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::{SetError, Setting};
+    /// use tutti_graph_controls::{SetError, Setting};
     ///
     /// let setting = Setting::new(1);
     /// let seen = setting.generation();
@@ -297,7 +297,7 @@ impl<T: Send + Sync + 'static, E> Setting<T, E> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::Setting;
+    /// use tutti_graph_controls::Setting;
     ///
     /// let setting = Setting::new(vec![1, 2]);
     /// setting.set(vec![3]); // no processor exists, so this is pending
@@ -323,7 +323,7 @@ impl<T: Send + Sync + 'static, E> Setting<T, E> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::Setting;
+    /// use tutti_graph_controls::Setting;
     ///
     /// let setting = Setting::new(1);
     /// let number = setting.set(2);

@@ -1,6 +1,6 @@
 //! The record of the values a design was made for.
 
-use tutti_nodes_control::DesignedValues;
+use tutti_graph_controls::DesignedValues;
 
 #[test]
 fn the_values_a_record_was_made_with_have_not_moved() {

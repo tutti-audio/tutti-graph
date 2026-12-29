@@ -4,7 +4,7 @@
 //! its last note has ended. The program only calls `set`.
 //!
 //! ```text
-//! cargo run -p tutti-nodes-control --example instrument
+//! cargo run -p tutti-graph-transport --example instrument
 //! ```
 
 // A graph does not build under `--cfg loom`, so there is nothing to run there.

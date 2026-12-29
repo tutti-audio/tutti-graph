@@ -1,5 +1,5 @@
 [package]
-name = "tutti-nodes-idle"
+name = "tutti-graph-idle"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

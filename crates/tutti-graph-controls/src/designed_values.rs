@@ -10,7 +10,7 @@
 /// A cutoff and a resonance:
 ///
 /// ```
-/// use tutti_nodes_control::DesignedValues;
+/// use tutti_graph_controls::DesignedValues;
 ///
 /// let mut designed = DesignedValues::new([1_000.0, 0.7]);
 /// assert!(!designed.update([1_000.0, 0.7])); // nothing moved

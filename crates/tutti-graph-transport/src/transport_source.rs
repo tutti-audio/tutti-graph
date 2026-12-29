@@ -3,13 +3,11 @@
 use std::sync::Arc;
 
 use arc_lend::{Publisher, Reader};
-use tutti_graph_node::tutti_rt_notify::Notifier;
+use tutti_graph_node::tutti_rt_notify::{Notifier, NotifierList};
 use tutti_rt_lock::Mutex;
 use tutti_rt_seqlock::{SeqLockReader, SeqLockWriter};
 use tutti_timeline::{HostPosition, HostSnapshot, HostTransport, Locates, Transport};
 use tutti_units::{Frame, SampleRate, Samples};
-
-use crate::notifier_list::NotifierList;
 
 /// The transport a node follows: your program's, or a plugin host's.
 ///
@@ -35,7 +33,7 @@ use crate::notifier_list::NotifierList;
 ///
 /// ```
 /// use arc_lend::Publisher;
-/// use tutti_nodes_control::{HostTransportWriter, TransportSource};
+/// use tutti_graph_transport::{HostTransportWriter, TransportSource};
 /// use tutti_timeline::Transport;
 /// use tutti_units::{SampleRate, Samples};
 ///
@@ -65,7 +63,7 @@ impl PartialEq for TransportSource {
                 TransportOrigin::Published {
                     notifiers: other, ..
                 },
-            ) => notifiers.is_same_list(other),
+            ) => notifiers.ptr_eq(other),
             (TransportOrigin::Host(host), TransportOrigin::Host(other)) => {
                 Arc::ptr_eq(&host.writer_identity, &other.writer_identity)
             }
@@ -84,7 +82,7 @@ impl TransportSource {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_control::HostTransportWriter;
+    /// use tutti_graph_transport::HostTransportWriter;
     /// use tutti_units::{SampleRate, Samples};
     ///
     /// let host = HostTransportWriter::new(SampleRate::HZ_48000, Samples::new(512));
@@ -120,7 +118,7 @@ impl TransportSource {
     /// # use tutti_music::MeterMap;
     /// # use tutti_tempo::TempoMap;
     /// # use tutti_units::{Bpm, SampleRate, Samples};
-    /// use tutti_nodes_control::TransportPublisher;
+    /// use tutti_graph_transport::TransportPublisher;
     /// use tutti_timeline::{At, Command, Transport};
     /// use tutti_units::{Beat, Frame};
     ///
@@ -165,7 +163,7 @@ impl TransportSource {
     ///
     /// ```
     /// use tutti_graph_node::tutti_rt_notify::Notifiers;
-    /// use tutti_nodes_control::HostTransportWriter;
+    /// use tutti_graph_transport::HostTransportWriter;
     /// use tutti_units::{SampleRate, Samples};
     ///
     /// let host = HostTransportWriter::new(SampleRate::HZ_48000, Samples::new(512));
@@ -264,7 +262,7 @@ impl From<&Self> for TransportSource {
 /// # Examples
 ///
 /// ```
-/// use tutti_nodes_control::HostTransportWriter;
+/// use tutti_graph_transport::HostTransportWriter;
 /// use tutti_timeline::HostPosition;
 /// use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 ///

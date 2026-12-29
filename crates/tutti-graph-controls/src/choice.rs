@@ -18,7 +18,7 @@ use crate::ports::Read;
 /// # Examples
 ///
 /// ```
-/// use tutti_nodes_control::Ports;
+/// use tutti_graph_controls::Ports;
 /// use tutti_param::Param;
 ///
 /// let bypass = Param::new(false);

@@ -4,8 +4,8 @@
 use arc_lend::Collector;
 use assert_no_alloc::assert_no_alloc;
 use tutti_graph_node::{PrepareContext, RenderConfig};
+use tutti_graph_transport::{HostTransportWriter, SyncedTransport};
 use tutti_music::TimeSignature;
-use tutti_nodes_control::{HostTransportWriter, SyncedTransport};
 use tutti_rt_metrics::{SharedCounter, shared_counter};
 use tutti_timeline::{HostPosition, LoopRegion, Transport};
 use tutti_units::{Beat, Bpm, Frame, Losses, SampleRate, Samples};

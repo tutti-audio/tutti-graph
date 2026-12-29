@@ -1,7 +1,7 @@
-# tutti-nodes-idle
+# tutti-graph-idle
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-nodes/blob/main/Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
 
 Lets an audio node rest while it has nothing to play, to save processor time.
 
@@ -15,14 +15,14 @@ It is for writers of nodes for [tutti-graph](https://github.com/tutti-audio/tutt
 
 ```toml
 [dependencies]
-tutti-nodes-idle = { git = "https://github.com/tutti-audio/tutti-nodes" }
+tutti-graph-idle = { git = "https://github.com/tutti-audio/tutti-graph" }
 ```
 
 A node that keeps sounding for 100 frames (samples of each channel) after its input stops:
 
 ```rust
-use tutti_nodes_idle::Idle;
-use tutti_nodes_idle::tutti_units::{Samples, Tail};
+use tutti_graph_idle::Idle;
+use tutti_graph_idle::tutti_units::{Samples, Tail};
 
 fn main() {
     let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
@@ -36,12 +36,12 @@ fn main() {
 }
 ```
 
-The [documentation of the crate](https://github.com/tutti-audio/tutti-nodes/blob/main/crates/tutti-nodes-idle/src/lib.rs) has a whole node that uses it. Build it with `cargo doc --open -p tutti-nodes-idle`.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-graph/blob/main/crates/tutti-graph-idle/src/lib.rs) has a whole node that uses it. Build it with `cargo doc --open -p tutti-graph-idle`.
 
 The crate is `no_std`, needs no atomics and needs Rust 1.100 or later.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-nodes/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-nodes/blob/main/LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

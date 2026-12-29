@@ -2,9 +2,9 @@
 
 use arc_lend::{Collector, Publisher};
 use tutti_graph_node::{PrepareContext, RenderConfig};
+use tutti_graph_transport::SyncedTransport;
+use tutti_graph_transport::{transport_grid_cycles, transport_grid_position};
 use tutti_music::MeterMap;
-use tutti_nodes_control::SyncedTransport;
-use tutti_nodes_control::{transport_grid_cycles, transport_grid_position};
 use tutti_rt_metrics::{SharedCounter, shared_counter};
 use tutti_tempo::TempoMap;
 use tutti_timeline::{At, Command, GridPosition, Machine, Playback, Transport};

@@ -1,6 +1,6 @@
 //! A choice reads its cell as the value and as the step the design is recorded with.
 
-use tutti_nodes_control::{DesignedValues, Ports};
+use tutti_graph_controls::{DesignedValues, Ports};
 use tutti_param::{Param, Stepped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Stepped)]

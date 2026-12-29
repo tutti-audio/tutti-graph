@@ -22,7 +22,7 @@ pub struct ProcessorAlive;
 /// Two lives of a processor:
 ///
 /// ```
-/// use tutti_nodes_control::Handoff;
+/// use tutti_graph_controls::Handoff;
 ///
 /// let mut handoff = Handoff::new(vec![1, 2, 3]);
 ///
@@ -35,7 +35,7 @@ pub struct ProcessorAlive;
 /// // The value is back. This time it is emptied first.
 /// let mut second = handoff.lend(|values| values.clear())?;
 /// assert_eq!(second.receive(|_| {}, |_, _| {}).map(|values| values.len()), Some(0));
-/// # Ok::<(), tutti_nodes_control::ProcessorAlive>(())
+/// # Ok::<(), tutti_graph_controls::ProcessorAlive>(())
 /// ```
 pub struct Handoff<T: Send> {
     /// The value, while no processor has it.

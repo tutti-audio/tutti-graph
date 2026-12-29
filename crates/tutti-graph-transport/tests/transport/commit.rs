@@ -8,8 +8,8 @@ use tutti_graph::{
     AudioInput, AudioOutput, ChannelMap, Declaration, EventOutput, Graph, Io, Latency, Node,
     NodeKey, PrepareContext, PrepareError, Processor, Renderer,
 };
+use tutti_graph_transport::{SyncedTransport, TransportPublisher};
 use tutti_music::MeterMap;
-use tutti_nodes_control::{SyncedTransport, TransportPublisher};
 use tutti_rt_metrics::shared_counter;
 use tutti_tempo::TempoMap;
 use tutti_timeline::{At, Command, PlayState, Transport};

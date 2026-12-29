@@ -1,7 +1,7 @@
 //! A range a processor refuses is silent, and the frames around it are left alone.
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
-use tutti_nodes_control::run_range;
+use tutti_graph_controls::run_range;
 
 #[test]
 fn a_processor_that_refuses_leaves_silence_in_the_range_and_nothing_outside_it() {

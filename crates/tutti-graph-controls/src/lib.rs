@@ -15,14 +15,14 @@
 //! input of the first, so their values add:
 //!
 //! ```
-//! use tutti_nodes_control::Offset;
+//! use tutti_graph_controls::Offset;
 //! use tutti_graph::{
 //!     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
 //!     PrepareError, Processor, Samples, Wire,
 //! };
-//! use tutti_nodes_control::tutti_param::Param;
-//! use tutti_nodes_control::tutti_units::Gain;
-//! use tutti_nodes_control::{Control, Ports};
+//! use tutti_graph_controls::tutti_param::Param;
+//! use tutti_graph_controls::tutti_units::Gain;
+//! use tutti_graph_controls::{Control, Ports};
 //!
 //! /// Puts out the level of its knob, moved by its control input.
 //! struct Level(Param<Gain>);
@@ -99,13 +99,6 @@
 //! - [`Grid`]: read the controls every few frames, when using a new value is costly.
 //! - [`DesignedValues`]: redo that costly work only when a value moved.
 //!
-//! For a node that follows a song's tempo and position (a *transport*):
-//!
-//! - [`TransportPublisher`]: play, stop and move through the song from your program.
-//! - [`TransportSource`]: where the transport comes from, your program or a plugin host.
-//! - [`SyncedTransport`]: the transport as a node reads it.
-//! - [`sync`]: the position of a wave or sweep that is either free or locked to the song.
-//!
 //! For what a node shares with your program:
 //!
 //! - [`Setting`]: a value that is more than a number, such as a table, which your program sets and
@@ -138,8 +131,10 @@
 //! # Sleeping nodes
 //!
 //! A node may tell the graph it has nothing to do ("idle"), and is then not called. A node built
-//! with [`Ports::finish`] is woken when one of its knobs changes. The crate `tutti-nodes-idle`
+//! with [`Ports::finish`] is woken when one of its knobs changes. The crate `tutti-graph-idle`
 //! decides when a node may sleep.
+//!
+//! For a node that follows a song's tempo and position, see the crate `tutti-graph-transport`.
 //!
 //! The crate needs the standard library and 64-bit atomics.
 //!
@@ -152,7 +147,7 @@
 
 #[cfg(not(target_has_atomic = "64"))]
 compile_error!(
-    "tutti-nodes-control needs native 64-bit atomics: it is a graph node, whose controls \
+    "tutti-graph-controls needs native 64-bit atomics: it is a graph node, whose controls \
      and readings cross threads. There is no pure form of a node: the signal processing \
      without the graph is in the tutti-dsp crates."
 );
@@ -162,16 +157,11 @@ mod control;
 mod designed_values;
 mod grid;
 mod handoff;
-mod notifier_list;
 mod places;
 mod ports;
-mod published;
+mod published_value;
 mod running;
 mod setting;
-mod song_lock;
-pub mod sync;
-mod transport_publisher;
-mod transport_source;
 
 pub use choice::Choice;
 pub use control::{Control, control_label};
@@ -180,14 +170,8 @@ pub use grid::{ControlInputs, Grid, GridCell, run_range};
 pub use handoff::{Handoff, ProcessorAlive};
 pub use places::{PlaceReader, PlaceSource, PlaceTable, ReaderInUse, Replacer, ReplacerWork};
 pub use ports::Ports;
-pub use published::{
-    PublishedValueReader, SyncedTransport, TransportRateError, TransportReadings,
-    transport_grid_cycles, transport_grid_position,
-};
+pub use published_value::PublishedValueReader;
 pub use setting::{SetError, Setting};
-pub use song_lock::{SongLock, transport_runs_evenly};
-pub use transport_publisher::TransportPublisher;
-pub use transport_source::{HostTransportWriter, TransportSource};
 /// The channel layouts, sample types and blocks of audio this crate's API names, re-exported.
 pub use tutti_buffers;
 /// How a control input changes a knob's value, re-exported.
@@ -205,8 +189,6 @@ pub use tutti_rt_metrics;
 pub use tutti_rt_seqlock;
 /// The `SlotReceiver` through which a [`Handoff`] lends a value, re-exported.
 pub use tutti_rt_slot;
-/// The crate that describes a song's transport: tempo, meter and play position.
-pub use tutti_timeline;
 /// The units, such as hertz or samples, of the values this crate takes and gives, re-exported.
 pub use tutti_units;
 

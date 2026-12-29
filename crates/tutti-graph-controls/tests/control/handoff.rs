@@ -1,7 +1,7 @@
 //! A value lent to one processor at a time, and had back when it drops.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_nodes_control::{Handoff, ProcessorAlive};
+use tutti_graph_controls::{Handoff, ProcessorAlive};
 
 #[test]
 fn one_processor_has_the_value_at_a_time() {

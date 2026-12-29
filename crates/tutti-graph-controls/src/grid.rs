@@ -15,7 +15,7 @@ use tutti_units::{Frame, Samples};
 /// A block of 30 frames that starts on frame 10, read every 16 frames:
 ///
 /// ```
-/// use tutti_nodes_control::Grid;
+/// use tutti_graph_controls::Grid;
 /// use tutti_units::{Frame, Samples};
 ///
 /// let cells: Vec<_> = Grid::new(16).cells(Frame::new(10), Samples::new(30)).collect();
@@ -54,7 +54,7 @@ impl Grid {
     /// Creates a grid with a point every `step` frames. A `step` of 0 is taken as 1.
     ///
     /// ```
-    /// use tutti_nodes_control::Grid;
+    /// use tutti_graph_controls::Grid;
     ///
     /// assert_eq!(Grid::new(0), Grid::new(1));
     /// ```
@@ -102,7 +102,7 @@ impl Grid {
     /// The same 40 frames with silent and with driven inputs:
     ///
     /// ```
-    /// use tutti_nodes_control::{ControlInputs, Grid};
+    /// use tutti_graph_controls::{ControlInputs, Grid};
     /// use tutti_units::{Frame, Samples};
     ///
     /// let read = |inputs| {
@@ -147,7 +147,7 @@ impl Grid {
 ///
 /// ```
 /// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
-/// use tutti_nodes_control::run_range;
+/// use tutti_graph_controls::run_range;
 ///
 /// let input = [1.0f32; 4];
 /// let mut samples = [9.0f32; 4];

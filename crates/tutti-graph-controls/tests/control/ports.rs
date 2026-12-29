@@ -3,12 +3,12 @@
 
 use tutti_buffers::ChannelMap;
 use tutti_dsp_interpolation::Offset;
+use tutti_graph_controls::{Control, Ports};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioOutput, Declaration, Io, Node, OutputFrame, PrepareContext,
     PrepareError, Processor, RenderConfig,
 };
-use tutti_nodes_control::{Control, Ports};
 use tutti_param::Param;
 use tutti_units::{Frame, Hz, Samples};
 

@@ -1,38 +1,35 @@
-# tutti-nodes-control
+# tutti-graph-controls
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-nodes/blob/main/Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
 
 Helpers for writing an audio node with knobs that your program and other signals can turn.
 
 - Give a node a knob and a *control input*: a signal wired there is added to the knob's value.
 - Wake a sleeping node when a knob changes.
-- Follow the tempo and position of a song.
 - Replace what an instrument plays while notes are sounding.
 
-The graph that runs the nodes is [tutti-graph](https://github.com/tutti-audio/tutti-graph).
+The graph that runs the nodes is [tutti-graph](https://github.com/tutti-audio/tutti-graph). To follow the tempo and position of a song, see [`tutti-graph-transport`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph-transport).
 
 ## Example
 
 ```toml
 [dependencies]
-tutti-nodes-control = { git = "https://github.com/tutti-audio/tutti-nodes" }
-tutti-graph = { git = "https://github.com/tutti-audio/tutti-graph", rev = "637743e549dc4fef0b486fde1ad837518cdba1d7" }
+tutti-graph-controls = { git = "https://github.com/tutti-audio/tutti-graph" }
+tutti-graph = { git = "https://github.com/tutti-audio/tutti-graph" }
 ```
-
-Each `rev` must be the one in tutti-nodes' [`Cargo.toml`](https://github.com/tutti-audio/tutti-nodes/blob/main/Cargo.toml), or Cargo builds two copies of a crate whose types do not match.
 
 A node with one control, run in a graph:
 
 ```rust
-use tutti_graph::{Graph, NodeKey, Samples};
-use tutti_nodes_control::Offset;
 use tutti_graph::{
-    AudioOutput, ChannelMap, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext, PrepareError,
+    Processor, Samples,
 };
-use tutti_nodes_control::tutti_param::Param;
-use tutti_nodes_control::tutti_units::Gain;
-use tutti_nodes_control::{Control, Ports};
+use tutti_graph_controls::Offset;
+use tutti_graph_controls::tutti_param::Param;
+use tutti_graph_controls::tutti_units::Gain;
+use tutti_graph_controls::{Control, Ports};
 
 /// Puts out the level of its knob, moved by its control input.
 struct Level(Param<Gain>);
@@ -87,12 +84,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The [documentation of the crate](https://github.com/tutti-audio/tutti-nodes/blob/main/crates/tutti-nodes-control/src/lib.rs) wires a signal into the control input, and says which type to use for what. Build it with `cargo doc --open -p tutti-nodes-control`.
+The [documentation of the crate](https://github.com/tutti-audio/tutti-graph/blob/main/crates/tutti-graph-controls/src/lib.rs) wires a signal into the control input, and says which type to use for what. Build it with `cargo doc --open -p tutti-graph-controls`.
 
 The crate needs the standard library, 64-bit atomics and Rust 1.100 or later.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-nodes/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-nodes/blob/main/LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

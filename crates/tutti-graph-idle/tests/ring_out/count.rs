@@ -1,4 +1,4 @@
-use tutti_nodes_idle::RingOut;
+use tutti_graph_idle::RingOut;
 use tutti_units::{Samples, Tail};
 
 const BLOCK: Samples = Samples::new(64);

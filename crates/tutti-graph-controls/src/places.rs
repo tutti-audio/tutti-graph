@@ -287,7 +287,7 @@ impl<T: Send + Sync + 'static> ReplacerShared<T> {
 /// use arc_lend::Collector;
 /// use tutti_graph_node::tutti_rt_notify::Notifiers;
 /// use tutti_graph_node::{BackgroundWork, PrepareContext, RenderConfig, WorkContext};
-/// use tutti_nodes_control::PlaceSource;
+/// use tutti_graph_controls::PlaceSource;
 /// use tutti_units::Frame;
 ///
 /// let piano = Arc::new("piano");
@@ -511,7 +511,7 @@ impl<T: Send + Sync + 'static> Replacer<T> {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use tutti_nodes_control::PlaceSource;
+    /// use tutti_graph_controls::PlaceSource;
     ///
     /// let (_source, replacer) = PlaceSource::new(Arc::new(1));
     /// let number = replacer.set(Arc::new(2));
@@ -550,7 +550,7 @@ impl<T: Send + Sync + 'static> ReplacerWork<T> {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use tutti_nodes_control::PlaceSource;
+    /// use tutti_graph_controls::PlaceSource;
     ///
     /// let (source, replacer) = PlaceSource::new(Arc::new("piano"));
     /// let work = source.work();
@@ -575,7 +575,7 @@ impl<T: Send + Sync + 'static> ReplacerWork<T> {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use tutti_nodes_control::PlaceSource;
+    /// use tutti_graph_controls::PlaceSource;
     ///
     /// let (source, replacer) = PlaceSource::new(Arc::new("piano"));
     /// let work = source.work();
@@ -713,7 +713,7 @@ impl<T: Send + Sync + 'static> PlaceReader<T> {
     /// use std::sync::Arc;
     /// # use arc_lend::Collector;
     /// # use tutti_graph_node::{PrepareContext, RenderConfig};
-    /// use tutti_nodes_control::PlaceSource;
+    /// use tutti_graph_controls::PlaceSource;
     ///
     /// let (source, replacer) = PlaceSource::new(Arc::new("piano"));
     /// let number = replacer.set(Arc::new("organ"));

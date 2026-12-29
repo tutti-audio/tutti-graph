@@ -14,8 +14,8 @@
 //! use tutti_graph_node::{
 //!     AudioInput, AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
 //! };
-//! use tutti_nodes_idle::Idle;
-//! use tutti_nodes_idle::tutti_units::{Samples, Tail};
+//! use tutti_graph_idle::Idle;
+//! use tutti_graph_idle::tutti_units::{Samples, Tail};
 //!
 //! /// Plays its input four frames late.
 //! struct Late;
@@ -66,7 +66,7 @@
 //! }
 //! # use tutti_graph_node::testing::NodeRig;
 //! # use tutti_graph_node::{Alignment, Arrival, OutputFrame, RenderConfig};
-//! # use tutti_nodes_idle::tutti_units::Frame;
+//! # use tutti_graph_idle::tutti_units::Frame;
 //!
 //! let mut rig = NodeRig::prepare(&mut Late, RenderConfig::default())?;
 //! let [input] = rig.declaration().audio_inputs().indices()?;
@@ -140,7 +140,7 @@ use tutti_units::{Db, Frame, Samples, Tail};
 /// A tail of 100 frames, in blocks of 64:
 ///
 /// ```
-/// use tutti_nodes_idle::RingOut;
+/// use tutti_graph_idle::RingOut;
 /// use tutti_units::{Samples, Tail};
 ///
 /// let mut ring = RingOut::new(Tail::Finite(Samples::new(100)));
@@ -185,7 +185,7 @@ impl RingOut {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_idle::RingOut;
+    /// use tutti_graph_idle::RingOut;
     /// use tutti_units::{Samples, Tail};
     ///
     /// let tail = |frames| Tail::Finite(Samples::new(frames));
@@ -262,7 +262,7 @@ impl RingOut {
 /// A node with no tail:
 ///
 /// ```
-/// use tutti_nodes_idle::Idle;
+/// use tutti_graph_idle::Idle;
 /// use tutti_units::{Samples, Tail};
 ///
 /// let mut idle = Idle::new(Tail::None);
@@ -322,7 +322,7 @@ impl Idle {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_idle::Idle;
+    /// use tutti_graph_idle::Idle;
     /// use tutti_units::{Samples, Tail};
     ///
     /// let block = Samples::new(64);
@@ -376,7 +376,7 @@ impl Idle {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_idle::Idle;
+    /// use tutti_graph_idle::Idle;
     /// use tutti_units::{Samples, Tail};
     ///
     /// let block = Samples::new(64);
@@ -410,7 +410,7 @@ impl Idle {
     /// It lasts for one call:
     ///
     /// ```
-    /// use tutti_nodes_idle::Idle;
+    /// use tutti_graph_idle::Idle;
     /// use tutti_units::{Samples, Tail};
     ///
     /// let block = Samples::new(64);
@@ -436,7 +436,7 @@ impl Idle {
     /// # Examples
     ///
     /// ```
-    /// use tutti_nodes_idle::Idle;
+    /// use tutti_graph_idle::Idle;
     /// use tutti_units::{Frame, Samples, Tail};
     ///
     /// let block = Samples::new(64);
@@ -503,7 +503,7 @@ impl Idle {
     /// A tail of 100 frames, and a state that never rests by itself:
     ///
     /// ```
-    /// use tutti_nodes_idle::Idle;
+    /// use tutti_graph_idle::Idle;
     /// use tutti_units::{Samples, Tail};
     ///
     /// let block = Samples::new(64);

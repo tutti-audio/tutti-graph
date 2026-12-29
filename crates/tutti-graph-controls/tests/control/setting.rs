@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use arc_lend::Collector;
 use assert_no_alloc::assert_no_alloc;
+use tutti_graph_controls::{PublishedValueReader, SetError, Setting};
 use tutti_graph_node::tutti_rt_notify::{Listener, Notifiers, Tick};
 use tutti_graph_node::{PrepareContext, RenderConfig};
-use tutti_nodes_control::{PublishedValueReader, SetError, Setting};
 use tutti_rt_seqlock::Generation;
 use tutti_units::Frame;
 

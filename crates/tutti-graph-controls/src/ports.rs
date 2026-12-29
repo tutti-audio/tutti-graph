@@ -22,7 +22,7 @@ use crate::Choice;
 ///
 /// ```
 /// use tutti_dsp_interpolation::Offset;
-/// use tutti_nodes_control::{Control, Ports};
+/// use tutti_graph_controls::{Control, Ports};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///

@@ -1,6 +1,6 @@
 //! The grid at analytic points: its points are multiples of the step, whatever the block.
 
-use tutti_nodes_control::{ControlInputs, Grid};
+use tutti_graph_controls::{ControlInputs, Grid};
 use tutti_units::{Frame, Samples};
 
 fn starts(first: u64, frames: usize) -> Vec<u64> {
