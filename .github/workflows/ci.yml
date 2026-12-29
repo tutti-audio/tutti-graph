@@ -81,6 +81,11 @@ jobs:
           for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select(.metadata.tutti["std-only"] != true) | .name'); do
             cargo build -p "$crate" --target x86_64-unknown-none --locked
           done
+      # A target with no 64-bit atomics and no std: the same crates build for it, each alone.
+      - run: |
+          for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select(.metadata.tutti["std-only"] != true) | .name'); do
+            cargo build -p "$crate" --target thumbv7em-none-eabihf --locked
+          done
 
   # The loom models run the shipped code of the crates that carry them, with `--cfg loom`, which
   # changes what the lints see and which no other job compiles. A crate has loom tests when its
@@ -200,7 +205,8 @@ jobs:
           tool: cargo-deny@0.20.2
       - run: cargo deny check
 
-  # The two books build with no warning, and every test the reference names exists. Needs no
+  # The two books build with no warning, every test the reference names exists, and the crates nodes
+  # are written with build no reader of a published cell the graph does not know of. Needs no
   # Rust build, so it runs whether or not `crates/` holds a crate.
   docs:
     runs-on: ubuntu-latest
@@ -212,6 +218,7 @@ jobs:
       - run: mdbook build docs/reference
       - run: mdbook build docs/dev-guide
       - run: bash docs/check-tests.sh
+      - run: bash docs/check-readers.sh
 
   # The one job a branch rule requires: it fails when any job above did not succeed.
   result:

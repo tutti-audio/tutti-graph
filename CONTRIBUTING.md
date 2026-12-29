@@ -50,6 +50,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --lock
 cargo deny check
 ci/check-revisions.sh Cargo.lock
 bash docs/check-tests.sh
+bash docs/check-readers.sh
 ```
 
 CI also runs the loom models of the pool, the memory and the controls, a build at the minimum versions, builds
@@ -60,7 +61,8 @@ for targets without `std` and for the web, and a check of what each package hold
 
 How to test, with the allocation check, the loom models and the benches, is in
 [How to test](docs/dev-guide/src/testing.md). `docs/check-tests.sh` checks that every test the
-reference names exists. The README examples of the crates are compiled by `cargo test`; their
+reference names exists, and `docs/check-readers.sh` that the crates nodes are written with build no
+reader the graph does not know of. The README examples of the crates are compiled by `cargo test`; their
 `[dependencies]` blocks are not checked, and nor is the example of the repository's README, which
 is the one of `tutti-graph`.
 

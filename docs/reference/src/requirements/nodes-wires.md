@@ -128,8 +128,10 @@ Scalars are the `Param<U>` cells the node owns. The graph lends nothing and read
 loop and resync are such state: a node reads them at `io.output_frame()`.
 
 A node shall build every reader in `Node::prepare` through `PrepareContext::reader` (`cx.reader(&publisher)`), which
-names the reader's cell, and `Graph::reclaim` frees the cell's old values. A bare `Publisher::reader` in a node names no
-cell; the types do not refuse it, and a source gate downstream does.
+names the reader's cell, and `Graph::reclaim` frees the cell's old values. `PublishedValueReader::new` and
+`Setting::reader` of `tutti-graph-controls` build theirs that way. A bare `Publisher::reader` in a node names no cell;
+the types do not refuse it. `docs/check-readers.sh` refuses the call in the crates of this repository that nodes are
+written with; a crate of nodes elsewhere needs a check of its own.
 
 *Test*
 - (`node`): `a_node_that_reads_a_published_transport_at_its_frame_sees_the_frame_it_comes_out_at`;
@@ -138,7 +140,8 @@ cell; the types do not refuse it, and a source gate downstream does.
 - `reclaim_drops_the_readers_of_a_returned_instance_before_it_reclaims_the_cells`;
 - `a_node_added_again_names_its_cell_once_and_a_dropped_cell_is_forgotten`;
 - `a_node_refused_and_added_again_names_its_cell_once`;
-- `a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchanged`.
+- `a_node_that_panics_as_it_names_its_cells_is_refused_and_the_graph_is_unchanged`;
+- (`tutti-graph-controls`): `a_published_value_names_its_cell`; `the_reader_of_a_setting_names_its_cell`.
 
 That a loan cannot be kept is by construction (it borrows `io`).
 
