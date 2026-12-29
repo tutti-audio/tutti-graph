@@ -40,7 +40,6 @@ tutti-graph-memory = { path = "crates/tutti-graph-memory", version = "0.1.0" }
 tutti-graph-pool = { path = "crates/tutti-graph-pool", version = "0.1.0" }
 tutti-graph-plan = { path = "crates/tutti-graph-plan", version = "0.1.0" }
 tutti-graph-render = { path = "crates/tutti-graph-render", version = "0.1.0" }
-tutti-graph = { path = "crates/tutti-graph", version = "0.1.0" }
 tutti-graph-controls = { path = "crates/tutti-graph-controls", version = "0.1.0" }
 #
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of

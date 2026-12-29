@@ -1302,7 +1302,7 @@ fn the_earliest_command_frame_is_that_of_a_command_given_then() {
     let mut transport = new();
     change_latency(&mut transport, 600, 1_000);
     let frame = play_takes_effect_on_the_earliest_frame(&mut transport, 1_000);
-    assert_eq!(frame, 1_000 + 3 * BLOCK + 600);
+    assert_eq!(frame, 1_000 + FRAMES_UNTIL_NEW_GRAPH + 600);
 }
 
 /// A transport that plays from a frame on takes no command before it, and the answer knows.
@@ -1333,7 +1333,7 @@ fn the_earliest_command_frame_counts_a_latency_that_has_gone() {
     change_latency(&mut transport, 600, 0);
     change_latency(&mut transport, 0, 1_000);
     // The new graph is sure to compute from here on, three blocks after the commit.
-    let new_graph_from = 1_000 + 3 * BLOCK;
+    let new_graph_from = 1_000 + FRAMES_UNTIL_NEW_GRAPH;
     let before_drop = transport.earliest_command_frame(Frame::new(new_graph_from));
     assert_eq!(before_drop, Frame::new(new_graph_from + 600));
     let later = transport.earliest_command_frame(Frame::new(10_000));

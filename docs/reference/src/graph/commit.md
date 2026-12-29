@@ -95,9 +95,10 @@ next commit, as after an error of `commit`.
 `a_send_keeps_the_work_that_a_closed_queue_refuses`; `a_replacing_send_says_that_the_renderer_is_dropped`.
 
 <a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks
-(`MAX_BLOCKS_BEFORE_COMMIT_STARTS`) after `Metrics::frames_rendered` as read when `commit` returns. A last block of the graph before, for final calls or
-released wires, is one of the three each time: the one this commit needs, counting what the commits it replaced removed,
-and the one the renderer is rendering when `commit` returns. With one of them the bound is two; with neither it is one.
+(`MAX_BLOCKS_BEFORE_COMMIT_STARTS`) after `Metrics::frames_rendered` as read when `commit` returns. A last block of the
+graph before, for final calls or released wires, is one of the three each time: the one this commit needs, counting what
+the commits it replaced removed, and the one the renderer is rendering when `commit` returns. With one of them the bound
+is two; with neither it is one.
 
 *Test* (`tutti-graph`): `a_commit_begins_at_most_three_blocks_after_it_returns`;
 `what_is_published_three_blocks_on_is_read_by_no_older_graph`.

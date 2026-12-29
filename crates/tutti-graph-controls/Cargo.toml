@@ -31,7 +31,7 @@ tutti-units = { workspace = true, features = ["metrics"] }
 tutti-param.workspace = true
 # The reader `PublishedValueReader` wraps, which is in its public API.
 arc-lend.workspace = true
-# `Gauge`: the table a processor has read and the voices that sound at each place. 
+# `Gauge`: the table a processor has read and the voices that sound at each place.
 tutti-rt-metrics.workspace = true
 # `Generation`: the number of a table of places.
 tutti-rt-seqlock.workspace = true
@@ -48,8 +48,10 @@ tutti-graph-node = { workspace = true, features = ["testing"] }
 assert_no_alloc.workspace = true
 
 # The doc examples run a node in a graph. `tutti-graph` does not build under `--cfg loom`.
+# By path alone: it is published after this crate, and `cargo package` drops a dev-dependency without
+# a version.
 [target.'cfg(not(loom))'.dev-dependencies]
-tutti-graph.workspace = true
+tutti-graph = { path = "../tutti-graph" }
 
 # The model of the replacement of a value under sounding voices, under `--cfg loom`.
 [target.'cfg(loom)'.dev-dependencies]
