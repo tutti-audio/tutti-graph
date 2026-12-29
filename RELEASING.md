@@ -1,11 +1,12 @@
 # Releasing
 
-The crates of this repository depend on crates of `tutti-units` (with `tutti-test-support`), `tutti-buffers`
-(`tutti-buffers`, `tutti-events`) and `tutti-rt` (`tutti-rt-panic`, `-scope`, `-slot`, `-lock`), which are git
-dependencies pinned by revision until they are published, and crates.io refuses a crate with a git
-dependency. The order is fixed: `tutti-rt` and `tutti-units` are published first, then `tutti-buffers`, then the
-crates here, lowest first (`tutti-graph-pool` and `tutti-graph-node`, then `-spec`, then `-plan` and `-render`, then
-`tutti-graph`).
+The crates of this repository depend on crates of `tutti-units` (with `tutti-test-support`, `tutti-param`,
+`tutti-tempo` and `tutti-music`), `tutti-buffers` (`tutti-buffers`, `tutti-events`), `tutti-midi-spec`
+(`tutti-ump`), `tutti-timeline`, `tutti-dsp` (`tutti-dsp-interpolation`), `flush-denormals` and `tutti-rt`,
+which are git dependencies pinned by revision until they are published, and crates.io refuses a crate with a
+git dependency. The upstream crates are published first, then the crates here, lowest first
+(`tutti-graph-pool`, `tutti-graph-memory`, `tutti-graph-node` and `tutti-graph-idle`, then `-spec` and
+`-controls`, then `-plan`, `-render` and `-transport`, then `tutti-graph`).
 
 The crates here have independent versions. Each crate's `version` is in its own manifest, and a
 crate is bumped only when it, or a crate of this repository it depends on, changed; the
@@ -34,8 +35,8 @@ yet, in dependency order, once that PR has merged.
 
 Make these changes in one pull request, before the first release:
 
-1. In the root `Cargo.toml`, replace each `git` + `rev` entry (`tutti-units`, `tutti-test-support`,
-   `tutti-buffers`, `tutti-events`, `tutti-rt-panic`, `tutti-rt-scope`, `tutti-rt-slot`, `tutti-rt-lock`) by the
+1. In the root `Cargo.toml`, replace each `git` + `rev` entry (the crates named
+   above) by the
    published version. `tutti-test-support` is `publish = false` upstream and stays a git dev-dependency
    without a `version`, so cargo strips it from a published manifest.
 2. In `deny.toml`, remove the `allow-git` list.

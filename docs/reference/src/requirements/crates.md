@@ -13,21 +13,29 @@ tutti-graph-pool, tutti-graph-memory                                  (the graph
       ▲
 tutti-graph-node ──▶ tutti-graph-spec ──▶ tutti-graph-plan ──▶ tutti-graph
                               └──────────▶ tutti-graph-render ──▶ (and pool)
+
+tutti-graph-node ──▶ tutti-graph-controls ──▶ tutti-graph-transport
+tutti-graph-idle                                                      (of no graph crate)
 ```
 
 `node`, `pool` and `memory` depend on no graph crate; `spec` depends on `node` alone and owns its task graph
 (`TaskGraph`) and its task index (`TaskId`); `plan` and `render` depend on `spec` and not on each other, and `render`
-also on `pool`; `render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of them.
+also on `pool`; `render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of those.
+
+`controls`, `transport` and `idle` are for writers of nodes, and `tutti-graph` depends on none of them. `controls`
+depends on `node`; `transport` on `controls` and `node`; `idle` on no graph crate.
 
 Every graph crate but `pool` and `memory` carries `#![forbid(unsafe_code)]`.
 
 <a id="r19"></a>**R19.** A crate shall be on exactly one side, or be plain shared data, or an interface crate whose items each belong to one
 side: `tutti-graph-node` (`Node`, `RenderConfig` and `Declaration` belong to control, `Processor` and `Io` to audio, the
 port indices are shared) and `tutti-graph-spec` (the edits of `Topology` and the checks of `Plan::verify` belong to
-control; `Draft`, `Plan` and `TaskGraph` are shared data).
+control; `Draft`, `Plan` and `TaskGraph` are shared data). `tutti-graph-controls` and `tutti-graph-transport` are
+interface crates too: what your program holds belongs to control, what a processor reads with to audio.
 
-The link ([6.1](../renderer/link.md#s6-1)) is the only path between the sides; no shared mutable state and no call from
-one side into the other.
+The link ([6.1](../renderer/link.md#s6-1)) is the only path between the sides of the graph; no shared mutable state and
+no call from one side into the other. What a node shares with your program, as `controls` and `transport` do, is the
+node's and not the graph's.
 
 *Test:* none; by construction (the manifests of the crates; a graph of dependencies is not behaviour).
 
