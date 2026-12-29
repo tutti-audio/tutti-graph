@@ -807,10 +807,10 @@ impl TransportPublisher {
     ///
     /// The frame is that sum alone: it is not moved for a graph that the renderer has yet to take,
     /// nor for the commands given earlier. The machine does the latter itself: a command given here
-    /// takes effect no earlier than one given before it, as [`Machine::command`] says. It may still
-    /// take effect before a node new in that graph computes: give commands through
-    /// [`command`](Self::command). One given through it afterwards takes effect no earlier than the
-    /// frame handed out here.
+    /// takes effect no earlier than the earliest frame that a command given before it could, as
+    /// [`Machine::command`] says. It may still take effect before a node new in that graph
+    /// computes: give commands through [`command`](Self::command). One given through it afterwards
+    /// takes effect no earlier than the frame handed out here.
     ///
     /// The nodes are given the transport, and their background work is notified, only if
     /// `change` left the machine with another transport than before.

@@ -1165,11 +1165,13 @@ impl Drop for WorkSender {
 impl WorkQueue {
     /// Creates a queue that belongs to no graph, for work you [add](Self::add).
     ///
-    /// Use it for work that lives longer than a graph, or before there is one, or that must be done
-    /// while nothing is rendered. A graph has a queue of its own, which closes with the graph.
+    /// Use it for work that lives longer than a graph, or where there is none. A graph has a queue
+    /// of its own, which closes with the graph.
     ///
     /// As no renderer counts frames for it, [`WorkContext::first_unrendered_frame`] is zero in its
-    /// work. It drops all work on [`close`](Self::close) or when its last clone is dropped.
+    /// work. It drops all work on [`close`](Self::close) or when its last clone is dropped. A thread
+    /// in [`run`](Self::run) has a clone, and so may a work that adds others: then only `close` ends
+    /// it.
     ///
     /// # Examples
     ///
@@ -1245,7 +1247,7 @@ impl WorkQueue {
     }
 
     /// Serves the queue on this thread, and returns when the queue is closed: by
-    /// [`close`](Self::close), or because the graph is dropped.
+    /// [`close`](Self::close), or because the graph that it belongs to is dropped.
     ///
     /// Call it on as many threads as should work. A thread looks for notifications before each
     /// step it takes, and one of those with nothing to do waits for them. So they are seen while
