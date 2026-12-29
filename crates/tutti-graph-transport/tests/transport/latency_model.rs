@@ -193,7 +193,10 @@ fn run(seed: u64) {
     // Half the runs render no more than a block between their steps, so that commits follow each
     // other faster than a graph is sure to compute.
     let blocks_at_once = if seed.is_multiple_of(2) { 12 } else { 2 };
+    let mut given = Vec::new();
+    let mut told = Told::new();
     for _ in 0..STEPS {
+        note_told(&transport, &given, &mut told);
         let rendered = graph.borrow().rendered;
         let now = Frame::new(rendered);
         match random.below(8) {
@@ -202,7 +205,10 @@ fn run(seed: u64) {
                     graph.borrow_mut().render(&source, seed);
                 }
             }
-            3 => transport.advance(now),
+            3 => {
+                transport.advance(now);
+                check_told(&transport, &told, seed);
+            }
             4 | 5 => {
                 let at = match random.below(3) {
                     0 => At::NextBlock,
@@ -220,7 +226,7 @@ fn run(seed: u64) {
                     .log
                     .push(format!("{rendered}: {command:?}"));
                 // A full queue is refused.
-                let _ = transport.command(command, now);
+                given.extend(transport.command(command, now));
             }
             _ => {
                 let latency = LATENCIES[random.below(LATENCIES.len() as u64) as usize];
@@ -281,6 +287,9 @@ fn run(seed: u64) {
     for _ in 0..80 {
         graph.borrow_mut().render(&source, seed);
     }
+    note_told(&transport, &given, &mut told);
+    transport.advance(Frame::new(10_000_000));
+    check_told(&transport, &told, seed);
 }
 
 /// No node sees the song start other than at its first frame, and no frame a node computed
@@ -318,6 +327,31 @@ fn any_command(random: &mut Random) -> Command {
     }
 }
 
+/// The frame `command_frame` last returned of each command.
+type Told = BTreeMap<CommandId, Option<Frame>>;
+
+/// Asks for the frame of each command of `ids` that waits, and checks that none is told of one
+/// that does not.
+fn note_told(transport: &TransportPublisher, ids: &[CommandId], told: &mut Told) {
+    for &id in ids {
+        if transport.machine().is_waiting(id) {
+            told.insert(id, transport.command_frame(id));
+        } else {
+            assert_eq!(transport.command_frame(id), None, "{id:?} is done");
+        }
+    }
+}
+
+/// Checks that what the last `advance` applied took effect on the frame told of it.
+fn check_told(transport: &TransportPublisher, told: &Told, seed: u64) {
+    for finished in transport.finished() {
+        if let CommandResult::Applied { frame } = finished.result {
+            let id = finished.id;
+            assert_eq!(told.get(&id), Some(&Some(frame)), "seed {seed}: {id:?}");
+        }
+    }
+}
+
 /// Keeps the frame each command that ended in the last `advance` took effect on.
 fn note_applied(transport: &TransportPublisher, applied: &mut BTreeMap<CommandId, Frame>) {
     for finished in transport.finished() {
@@ -339,7 +373,9 @@ fn run_commands_in_order(seed: u64) {
     let mut earliest = Frame::ZERO;
     let mut unmoved = BTreeMap::new();
     let mut last_latency = 0;
+    let mut told = Told::new();
     for _ in 0..STEPS {
+        note_told(&transport, &waiting, &mut told);
         let next = transport.earliest_command_frame(Frame::new(rendered));
         assert!(next >= earliest, "seed {seed}: {next:?} after {earliest:?}");
         earliest = next;
@@ -347,6 +383,7 @@ fn run_commands_in_order(seed: u64) {
             0 => rendered += BLOCK * random.below(60),
             1 => {
                 transport.advance(Frame::new(rendered));
+                check_told(&transport, &told, seed);
                 note_applied(&transport, &mut applied);
             }
             2 if !waiting.is_empty() => {
@@ -387,7 +424,9 @@ fn run_commands_in_order(seed: u64) {
             }
         }
     }
+    note_told(&transport, &waiting, &mut told);
     transport.advance(Frame::new(1_000_000));
+    check_told(&transport, &told, seed);
     note_applied(&transport, &mut applied);
     for (id, frame) in &unmoved {
         if let Some(applied) = applied.get(id) {

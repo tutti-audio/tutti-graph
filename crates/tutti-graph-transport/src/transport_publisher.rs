@@ -309,6 +309,50 @@ impl TransportPublisher {
         (reachable + latency).max(self.no_command_before)
     }
 
+    /// Returns the frame the waiting command with the number `id` takes effect on as things are.
+    ///
+    /// It is the frame that [`finished`](Self::finished) will report, if nothing more is given or
+    /// cancelled. [`change_latency`](Self::change_latency) with a longer latency can move it, and
+    /// so can the commands given later, so ask again after them. A command timed at a beat, bar or
+    /// grid line also moves with the tempo, the meter, the loop and the position of the song.
+    ///
+    /// Returns `None` if the command was applied or cancelled, if `id` is the number of no waiting
+    /// command, if a waiting stop is going to cancel it, or if nothing that waits brings it to a
+    /// frame, as for one at a beat in a stopped song. It is [`Machine::command_frame`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tutti_music::MeterMap;
+    /// # use tutti_tempo::TempoMap;
+    /// # use tutti_units::{Bpm, SampleRate};
+    /// use tutti_graph_transport::TransportPublisher;
+    /// use tutti_timeline::{At, Command, Transport};
+    /// use tutti_units::{Frame, Samples};
+    ///
+    /// # let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    /// # let block = Samples::new(512);
+    /// # let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    /// let mut transport = TransportPublisher::new(start);
+    /// let id = transport.command(Command::Play { at: At::NextBlock }, Frame::new(1_024))?;
+    /// assert_eq!(transport.command_frame(id), Some(Frame::new(1_024)));
+    ///
+    /// // A commit of a graph with 256 frames of latency moves the command: three blocks may
+    /// // pass before the graph is taken, and it then computes 256 frames ahead.
+    /// let rendered = || Frame::new(1_024);
+    /// transport.change_latency(Samples::new(256), rendered, || Ok::<(), ()>(())).unwrap();
+    /// assert_eq!(transport.command_frame(id), Some(Frame::new(2_816)));
+    ///
+    /// // Frame 2 816 has been rendered.
+    /// transport.advance(Frame::new(2_817));
+    /// assert_eq!(transport.command_frame(id), None);
+    /// # Ok::<(), tutti_timeline::CommandError>(())
+    /// ```
+    #[must_use]
+    pub fn command_frame(&self, id: CommandId) -> Option<Frame> {
+        self.machine.command_frame(id)
+    }
+
     /// Returns whether [`command`](Self::command) would accept `command` now, if the queue has
     /// room for it.
     ///
