@@ -64,7 +64,8 @@ impl<T: Send> Handoff<T> {
 
     /// Returns the receiver a new processor gets the value from.
     ///
-    /// `begin` is first called on the value, to get it ready. Call this from `prepare`.
+    /// `begin` is first called on the value, to get it ready. Call this from `prepare`. If `begin`
+    /// panics, the value is kept as `begin` left it, and a later call gets it.
     ///
     /// # Errors
     ///
@@ -80,8 +81,9 @@ impl<T: Send> Handoff<T> {
                 .and_then(SlotSender::take_back)
                 .map(Returned::into_inner);
         }
-        let mut value = self.at_rest.take().ok_or(ProcessorAlive)?;
-        begin(&mut value);
+        // In place, so that a panic leaves the value here.
+        begin(self.at_rest.as_mut().ok_or(ProcessorAlive)?);
+        let value = self.at_rest.take().ok_or(ProcessorAlive)?;
         let (mut sender, receiver) = slot();
         // A new slot is empty, so it refuses nothing; were it to, the value is kept.
         if let Err(value) = sender.send(value) {
