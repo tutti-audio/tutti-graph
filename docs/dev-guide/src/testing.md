@@ -29,6 +29,7 @@ cargo nextest run --workspace                 # nextest isolates each test
 cargo test --workspace --doc                  # nextest does not run doctests
 cargo clippy --workspace --all-targets
 bash docs/check-tests.sh                      # every test the reference names exists
+bash docs/check-readers.sh                    # no reader of a published cell that names no cell
 ```
 
 ## The allocation gate

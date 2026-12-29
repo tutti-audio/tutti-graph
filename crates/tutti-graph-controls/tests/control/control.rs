@@ -4,7 +4,7 @@ use arc_lend::{Collector, Publisher};
 use std::f64::consts::SQRT_2;
 use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_dsp_interpolation::Offset;
-use tutti_graph_controls::{Control, Ports, PublishedValueReader};
+use tutti_graph_controls::{Control, Ports, PublishedValueReader, Setting};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioOutput, Io, OutputFrame, PrepareContext, Processor, RenderConfig,
@@ -120,5 +120,14 @@ fn a_published_value_names_its_cell() {
     let mut cx = PrepareContext::new(&config, &mut collector);
     let _first = PublishedValueReader::new(&publisher, &mut cx);
     let _second = PublishedValueReader::new(&publisher.clone(), &mut cx);
+    assert_eq!(collector.len(), 1);
+}
+
+#[test]
+fn the_reader_of_a_setting_names_its_cell() {
+    let setting = Setting::new(1_u32);
+    let (config, mut collector) = (RenderConfig::default(), Collector::new());
+    let mut cx = PrepareContext::new(&config, &mut collector);
+    let _reader = setting.reader(&mut cx);
     assert_eq!(collector.len(), 1);
 }
