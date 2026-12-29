@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_graph::{
-    ChannelMap, Declaration, EventOutput, EventWriter, FixedRate, Graph, Io, Node, PrepareContext,
-    PrepareError, Processor, Renderer, Samples, Timed, Ump,
+    ChannelMap, Declaration, EventOutput, EventWriter, FixedRate, Graph, Io,
+    MAX_BLOCKS_BEFORE_COMMIT_STARTS, Node, PrepareContext, PrepareError, Processor, Renderer,
+    Samples, Timed, Ump,
 };
 
 use crate::alloc_hook::call_at_allocation;
@@ -740,7 +741,10 @@ fn blocks_until_it_starts(during: bool, ends_a_node: bool) -> u64 {
 /// is made while the first one's is rendered.
 #[test]
 fn a_commit_begins_at_most_three_blocks_after_it_returns() {
-    assert_eq!(blocks_until_it_starts(true, true), 3);
+    assert_eq!(
+        blocks_until_it_starts(true, true),
+        MAX_BLOCKS_BEFORE_COMMIT_STARTS as u64
+    );
     assert_eq!(blocks_until_it_starts(true, false), 2);
     assert_eq!(blocks_until_it_starts(false, true), 2);
     assert_eq!(blocks_until_it_starts(false, false), 1);

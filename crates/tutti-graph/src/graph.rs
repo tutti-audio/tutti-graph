@@ -847,7 +847,8 @@ impl<F: Float> Graph<F> {
     ///
     /// # When it starts
     ///
-    /// The first block of a commit begins at most three of the largest blocks after
+    /// The first block of a commit begins at most three of the largest blocks
+    /// ([`MAX_BLOCKS_BEFORE_COMMIT_STARTS`](crate::MAX_BLOCKS_BEFORE_COMMIT_STARTS)) after
     /// [`Metrics::frames_rendered`](crate::Metrics::frames_rendered) as read when `commit`
     /// returns. A graph needs a last block of its own if the next one lacks a node of it that has
     /// a final call, or releases a wire. It is three blocks only if the renderer was then

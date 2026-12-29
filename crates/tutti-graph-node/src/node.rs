@@ -378,6 +378,25 @@ pub trait Processor<F: Float>: Send {
     }
 }
 
+/// The most blocks of the largest size by which the first block of a commit follows the frames
+/// rendered when the commit returns.
+///
+/// The graph promises it of `commit`, which says when fewer blocks are enough. Count with it where
+/// something outside the graph has to be in step with a new graph, such as a change of latency.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_node::MAX_BLOCKS_BEFORE_COMMIT_STARTS;
+/// use tutti_graph_node::tutti_units::Samples;
+///
+/// // `rendered` is what the renderer's metrics say when `commit` has returned.
+/// let (rendered, largest_block) = (Samples::new(4_800), Samples::new(512));
+/// let started_by = rendered.get() + MAX_BLOCKS_BEFORE_COMMIT_STARTS * largest_block.get();
+/// assert_eq!(started_by, 6_336);
+/// ```
+pub const MAX_BLOCKS_BEFORE_COMMIT_STARTS: usize = 3;
+
 /// The sample rate, the largest block and the render mode a graph runs with.
 ///
 /// Every node's [`prepare`](Node::prepare) is given the same one, so all of them agree. Read it

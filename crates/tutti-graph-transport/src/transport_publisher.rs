@@ -5,6 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use arc_lend::Publisher;
+use tutti_graph_node::MAX_BLOCKS_BEFORE_COMMIT_STARTS;
 use tutti_graph_node::tutti_rt_notify::{Notifier, NotifierList};
 use tutti_rt_lock::Mutex;
 use tutti_timeline::{
@@ -19,11 +20,6 @@ use crate::transport_source::{TransportOrigin, count_locates};
 /// How long the past is kept unless [`Machine::set_history_length`] says otherwise, in seconds:
 /// longer than any sound card is behind.
 const DEFAULT_HISTORY_SECONDS: usize = 60;
-
-/// The blocks that the renderer may render after a commit before the first of the new graph,
-/// counted from the frame `reachable` returns after the commit.
-/// [`change_latency`](TransportPublisher::change_latency) names them.
-const BLOCKS_UNTIL_NEW_GRAPH: usize = 3;
 
 /// The latency of a committed graph, and the first frame that it is sure to compute.
 #[derive(Clone, Copy, Debug)]
@@ -413,9 +409,9 @@ impl TransportPublisher {
     /// `graph.topology().timing().alignment()`. `Graph::output_latency` still says that of the
     /// last commit.
     ///
-    /// The renderer may render its first block of the new graph up to three blocks after the
-    /// frame `reachable` returns after `commit`. At worst it is then just taking the graph
-    /// committed before, and still has to render:
+    /// The renderer may render its first block of the new graph up to three blocks
+    /// ([`MAX_BLOCKS_BEFORE_COMMIT_STARTS`]) after the frame `reachable` returns after `commit`. At
+    /// worst it is then just taking the graph committed before, and still has to render:
     ///
     /// 1. a last block of the graph it had, if the one it is taking removes a node with a last
     ///    call, or a wire whose events have to be released;
@@ -549,7 +545,7 @@ impl TransportPublisher {
         let frames_until_taken = if reachable_after == Frame::ZERO {
             Samples::ZERO
         } else {
-            Samples::new(max_block.get() * BLOCKS_UNTIL_NEW_GRAPH)
+            Samples::new(max_block.get() * MAX_BLOCKS_BEFORE_COMMIT_STARTS)
         };
         let new_graph_from = reachable_after + frames_until_taken;
         if let Ok(Ok(_)) = &commit_result {

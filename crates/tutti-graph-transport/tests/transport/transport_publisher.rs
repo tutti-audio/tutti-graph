@@ -11,7 +11,7 @@ use std::task::{Context, Waker};
 use arc_lend::{Collector, Publisher};
 use assert_no_alloc::assert_no_alloc;
 use tutti_graph_node::tutti_rt_notify::{Listener, Notifiers, Tick};
-use tutti_graph_node::{PrepareContext, RenderConfig};
+use tutti_graph_node::{MAX_BLOCKS_BEFORE_COMMIT_STARTS, PrepareContext, RenderConfig};
 use tutti_graph_transport::{
     HostTransportWriter, SyncedTransport, TransportPublisher, TransportSource,
 };
@@ -194,7 +194,7 @@ fn play(at: At) -> Command {
 
 /// How long after the frames reachable at a commit its graph may render its first frame: the block
 /// it is taken in may be the old graph's, and so may the one before that.
-const FRAMES_UNTIL_NEW_GRAPH: u64 = 3 * BLOCK;
+const FRAMES_UNTIL_NEW_GRAPH: u64 = MAX_BLOCKS_BEFORE_COMMIT_STARTS as u64 * BLOCK;
 
 /// Play waits, then a change of the graph moves what every node computes further ahead: without
 /// the move, a node of the new graph has passed the play's frame and starts late.
