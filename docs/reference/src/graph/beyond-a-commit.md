@@ -12,15 +12,15 @@ outlive an edit that replaces it.
 `PrepareContext::into_notifier` gives the graph what `prepare` asked for, and `PrepareContext::scope` hands a node
 prepared inside another the same notifier.
 
-<a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph. The
-app serves it: `run(report)` on each of its threads, or `run_for(budget, report)` from a loop. The library starts no
-thread. `WorkQueue::add(work)` takes work of no node and returns a `WorkHandle`, which has its notifier and can cancel
+<a id="d82"></a>**D82 The `WorkQueue` serves it.** `GraphBuilder::build` returns a `WorkQueue` beside the graph, and
+`WorkQueue::new` makes one with no graph. The app serves it: `run(report)` on each of its threads, or
+`run_for(budget, report)` from a loop. The library starts no thread. `WorkQueue::add(work)` takes work of no node and returns a `WorkHandle`, which has its notifier and can cancel
 it.
 
 <a id="r153"></a>**R153. When work runs.** The queue shall get the work of a node at the commit that sends the node,
 and, once the renderer has taken a commit without the node, a thread that serves it shall drop the work with no further
-call of the app. So it shall once a commit that returns `Disconnected` has left the node out. Dropping the graph,
-`close` or dropping the last `WorkQueue` drops all of it and ends every `run`. A node that panics in `take_work` or
+call of the app. So it shall once a commit that returns `Disconnected` has left the node out. `close`,
+dropping the last `WorkQueue` or, for the queue of a graph, dropping the graph drops all of it and ends every `run`. A node that panics in `take_work` or
 `readiness` shall be refused.
 
 *Test* (`tutti-graph`): `work_arrives_at_the_commit_that_sends_its_node`;
