@@ -54,7 +54,7 @@ tutti-param = { git = "https://github.com/tutti-audio/tutti-units", rev = "f0a7c
 tutti-tempo = { git = "https://github.com/tutti-audio/tutti-units", rev = "f0a7c0fdd3444e0ad59b3afc95d71bbbfd9cc3ce", version = "0.1.0" }
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "f0a7c0fdd3444e0ad59b3afc95d71bbbfd9cc3ce", version = "0.1.0" }
 tutti-dsp-interpolation = { git = "https://github.com/tutti-audio/tutti-dsp", rev = "fab542eff742985a8953c2ebc37490fa46b9a261", version = "0.1.0" }
-tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "9e4af9e7f6aedaca9d010d30ecdd71525c2afa1b", version = "0.1.0" }
+tutti-timeline = { git = "https://github.com/tutti-audio/tutti-timeline", rev = "22bbcfae78cf78c1d24971e9efe1007452e2ab4b", version = "0.1.0" }
 # `Ump`, the payload of a node's events (`Timed<Ump>`).
 tutti-ump = { git = "https://github.com/tutti-audio/tutti-midi-spec", rev = "fa7a52254d836f8726f45ec2e46222993d77c5d0", version = "0.1.0", default-features = false }
 tutti-rt-panic = { git = "https://github.com/tutti-audio/tutti-rt", rev = "18736bd31ae2ab1968f876f7a338f944712b69c8", version = "0.1.0" }

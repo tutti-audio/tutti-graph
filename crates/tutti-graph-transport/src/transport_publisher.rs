@@ -9,13 +9,13 @@ use tutti_graph_node::MAX_BLOCKS_BEFORE_COMMIT_STARTS;
 use tutti_graph_node::tutti_rt_notify::{Notifier, NotifierList};
 use tutti_rt_lock::Mutex;
 use tutti_timeline::{
-    Command, CommandError, CommandId, FinishedCommand, Machine, Playback, Position, Transport,
+    Command, CommandError, CommandId, FinishedCommand, LocateId, Machine, Position, Transport,
     WaitingCommand,
 };
 use tutti_units::{Frame, Samples};
 
 use crate::TransportSource;
-use crate::transport_source::{TransportOrigin, count_locates};
+use crate::transport_source::{TransportOrigin, last_locate_id};
 
 /// How long the past is kept unless [`Machine::set_history_length`] says otherwise, in seconds:
 /// longer than any sound card is behind.
@@ -116,13 +116,12 @@ pub struct TransportPublisher {
     /// The latency added to commands now.
     latency: Samples,
     pending_latency_drop: Option<PendingLatencyDrop>,
-    /// No command is given an earlier frame than this, which never goes back: it is that of the
-    /// command given before, so that none overtakes it, after a commit the frame the new graph
-    /// is sure to compute, plus its latency, and the last frame given to the machine.
-    no_command_before: Frame,
+    /// After a commit, the frame the new graph is sure to compute, plus its latency. It never
+    /// goes back.
+    new_graph_from: Frame,
     notifiers: NotifierList,
     /// As in [`TransportOrigin::Published`].
-    held_back_locates: Arc<Mutex<u64>>,
+    last_locate_id: Arc<Mutex<LocateId>>,
 }
 
 impl TransportPublisher {
@@ -136,22 +135,18 @@ impl TransportPublisher {
     #[must_use]
     pub fn new(transport: Transport) -> Self {
         let history = transport.sample_rate().get() as usize * DEFAULT_HISTORY_SECONDS;
-        // The machine gives no command a frame before this one.
-        let no_command_before = match transport.playback() {
-            Playback::Stopped { .. } => Frame::ZERO,
-            Playback::Playing { since, .. } => since,
-        };
         let mut machine = Machine::new(transport);
         machine.set_history_length(Samples::new(history));
         let publisher = Publisher::new(machine.transport().clone());
+        let last_locate_id = Arc::new(Mutex::new(last_locate_id(machine.transport())));
         Self {
             machine,
             publisher,
             latency: Samples::ZERO,
             pending_latency_drop: None,
-            no_command_before,
+            new_graph_from: Frame::ZERO,
             notifiers: NotifierList::default(),
-            held_back_locates: Arc::default(),
+            last_locate_id,
         }
     }
 
@@ -163,7 +158,7 @@ impl TransportPublisher {
         TransportSource(TransportOrigin::Published {
             publisher: self.publisher.clone(),
             notifiers: self.notifiers.clone(),
-            held_back_locates: Arc::clone(&self.held_back_locates),
+            last_locate_id: Some(Arc::clone(&self.last_locate_id)),
         })
     }
 
@@ -254,7 +249,6 @@ impl TransportPublisher {
         let first_frame = self.earliest_command_frame(reachable);
         self.apply_latency_drop(reachable);
         let id = self.machine.command(command, first_frame)?.id;
-        self.no_command_before = first_frame;
         self.publish_if_changed();
         Ok(id)
     }
@@ -307,7 +301,8 @@ impl TransportPublisher {
     #[must_use]
     pub fn earliest_command_frame(&self, reachable: Frame) -> Frame {
         let (latency, _) = self.latency_once_rendered(reachable);
-        (reachable + latency).max(self.no_command_before)
+        self.machine
+            .earliest_frame((reachable + latency).max(self.new_graph_from))
     }
 
     /// Returns the frame the waiting command with the number `id` takes effect on as things are.
@@ -559,17 +554,14 @@ impl TransportPublisher {
                 pending.computed_ahead
             }
         });
-        let held_commands =
-            (latency > graph_latency).then(|| self.machine.hold(reachable_before + computed_ahead));
-        if let Some(held_commands) = &held_commands
-            && *self.publisher.current() != *held_commands.transport()
-        {
-            let mut held_back_locates = self.held_back_locates.lock();
-            *held_back_locates = count_locates(&self.publisher.current()).get();
-            self.publisher.publish(held_commands.transport().clone());
-            // Unlocked first: who is notified may ask at once.
-            drop(held_back_locates);
-            self.notifiers.notify();
+        // The frame the nodes' transport is cut at, the same one `postpone` is given below.
+        let cut = (latency > graph_latency).then(|| reachable_before + computed_ahead);
+        if let Some(cut) = cut {
+            let until_cut = self.machine.transport().until(cut);
+            if *self.publisher.current() != until_cut {
+                self.publisher.publish(until_cut);
+                self.notifiers.notify();
+            }
         }
         // Caught so that a panic too gives the nodes the commands back; it goes on below.
         let commit_result = panic::catch_unwind(AssertUnwindSafe(commit));
@@ -620,25 +612,24 @@ impl TransportPublisher {
         } else {
             new_graph_from
         };
-        self.no_command_before = (computes_from + self.latency).max(self.no_command_before);
-        let released_commands =
-            held_commands.map(|held_commands| held_commands.release(self.no_command_before));
-        if released_commands.is_some() {
+        self.new_graph_from = (computes_from + self.latency).max(self.new_graph_from);
+        if let Some(cut) = cut {
+            self.machine.postpone(cut, self.new_graph_from);
             self.publish_if_changed();
         }
         commit_result.unwrap_or_else(|panic| panic::resume_unwind(panic))
     }
 
-    /// Hands the machine's transport to the nodes, if it is not the one they have. None of the
-    /// commands kept from them is missing from it.
+    /// Hands the machine's whole transport to the nodes, if it is not the one they have.
     fn publish_if_changed(&mut self) {
+        let locate_id = last_locate_id(self.machine.transport());
+        let is_moved = std::mem::replace(&mut *self.last_locate_id.lock(), locate_id) != locate_id;
         let is_changed = *self.publisher.current() != *self.machine.transport();
         if is_changed {
             self.publisher.publish(self.machine.transport().clone());
         }
-        let held_back_locates = std::mem::take(&mut *self.held_back_locates.lock());
         // After both: who is notified may ask at once.
-        if is_changed || held_back_locates > 0 {
+        if is_changed || is_moved {
             self.notifiers.notify();
         }
     }
@@ -711,8 +702,6 @@ impl TransportPublisher {
             return;
         };
         self.machine.advance(Frame::new(last));
-        // The machine gives no command a frame before this one.
-        self.no_command_before = self.no_command_before.max(Frame::new(last));
         // Also if a panic in `change_latency` left the nodes without the commands it kept.
         self.publish_if_changed();
     }
@@ -850,8 +839,6 @@ impl TransportPublisher {
     ) -> R {
         self.apply_latency_drop(reachable);
         let from = reachable + self.latency;
-        // `change` may give a command: none given later through `command` is to overtake it.
-        self.no_command_before = self.no_command_before.max(from);
         let result = change(&mut self.machine, from);
         self.publish_if_changed();
         result

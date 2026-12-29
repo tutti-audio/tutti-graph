@@ -852,14 +852,16 @@ fn the_moves_that_wait_are_counted() {
         to: Beat::new(to),
         at: At::Frame(Frame::new(frame)),
     };
-    assert_eq!(source.locates().get(), 0);
+    let start = source.locate_id();
     let first = transport.command(seek(8.0, 4_800), Frame::ZERO).unwrap();
     transport.command(seek(4.0, 9_600), Frame::ZERO).unwrap();
-    assert_eq!(source.current().locates().get(), 0);
-    assert_eq!(source.locates().get(), 2);
+    assert_eq!(source.current().locate_id(), start);
+    let last = source.locate_id();
+    assert_ne!(last, start);
     transport.advance(Frame::new(4_801));
-    assert_eq!(source.current().locates().get(), 1);
-    assert_eq!(source.locates().get(), 2);
+    assert_ne!(source.current().locate_id(), start);
+    assert_ne!(source.current().locate_id(), last);
+    assert_eq!(source.locate_id(), last);
     assert!(
         transport
             .cancel_if(Frame::new(4_800), |id, _| id == first)
@@ -1071,19 +1073,22 @@ fn a_move_kept_back_during_a_commit_is_still_counted() {
         to: Beat::new(8.0),
         at: At::NextBlock,
     };
+    let start = source.locate_id();
     transport.command(seek, Frame::ZERO).unwrap();
+    let moved = source.locate_id();
+    assert_ne!(moved, start);
     let commit = || {
         assert!(source.current().next_change().is_none(), "kept back");
-        assert_eq!(source.locates().get(), 1);
+        assert_eq!(source.locate_id(), moved);
         Ok::<(), Infallible>(())
     };
     transport
         .change_latency(Samples::new(600), || Frame::ZERO, commit)
         .unwrap();
-    assert_eq!(source.locates().get(), 1);
+    assert_eq!(source.locate_id(), moved);
     // The count follows what is taken back afterwards.
     let _ = transport.cancel_if(Frame::ZERO, |_, _| true);
-    assert_eq!(source.locates().get(), 0);
+    assert_eq!(source.locate_id(), start);
 }
 
 /// A commit that panics leaves the nodes with the Play that was kept from them, behind the longer
@@ -1161,7 +1166,7 @@ fn a_frame_counter_that_panics_leaves_no_move_counted() {
     transport.advance(Frame::new(1));
     assert!(source.current().next_change().is_some(), "given back");
     let _ = transport.cancel_if(Frame::new(1), |_, _| true);
-    assert_eq!(source.locates().get(), 0);
+    assert_eq!(source.locate_id(), source.current().locate_id());
 }
 
 /// The graph has the new latency once `commit` has returned, whatever the frame counter does

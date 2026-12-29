@@ -6,7 +6,7 @@ use arc_lend::{Publisher, Reader};
 use tutti_graph_node::tutti_rt_notify::{Notifier, NotifierList};
 use tutti_rt_lock::Mutex;
 use tutti_rt_seqlock::{SeqLockReader, SeqLockWriter};
-use tutti_timeline::{HostPosition, HostSnapshot, HostTransport, Locates, Transport};
+use tutti_timeline::{HostPosition, HostSnapshot, HostTransport, LocateId, Transport};
 use tutti_units::{Frame, SampleRate, Samples};
 
 /// The transport a node follows: your program's, or a plugin host's.
@@ -102,17 +102,17 @@ impl TransportSource {
         }
     }
 
-    /// Returns how many times the song has been moved on purpose, counting the moves that wait.
+    /// Returns which move of the song was given last, those that wait included.
     ///
-    /// For a node's [`Readiness`](tutti_graph_node::Readiness): a node that has read for this
-    /// count is ready for every move that was given. A seek at a beat while the song is stopped
-    /// has no frame yet and is not counted.
+    /// For a node's [`Readiness`](tutti_graph_node::Readiness): a node that has read for this id
+    /// is ready for every move that was given. Ids are only equal or not; they have no order. A
+    /// seek at a beat while the song is stopped has no frame yet and does not change the answer.
     ///
     /// It allocates or takes a lock, so do not call it on the audio thread.
     ///
     /// # Examples
     ///
-    /// A seek that waits is counted:
+    /// A seek that waits shows here before it shows in the transport:
     ///
     /// ```
     /// # use tutti_music::MeterMap;
@@ -130,25 +130,18 @@ impl TransportSource {
     /// let later = At::Frame(Frame::new(48_000));
     /// transport.command(Command::Seek { to: Beat::new(8.0), at: later }, Frame::ZERO)?;
     ///
-    /// assert_eq!(source.current().locates().get(), 0);
-    /// assert_eq!(source.locates().get(), 1);
+    /// assert_ne!(source.locate_id(), source.current().locate_id());
     /// # Ok::<(), tutti_timeline::CommandError>(())
     /// ```
     #[must_use]
-    pub fn locates(&self) -> Locates {
-        // Held over the read, so that commands are not kept or given back during it.
-        let held_back = match &self.0 {
+    pub fn locate_id(&self) -> LocateId {
+        match &self.0 {
             TransportOrigin::Published {
-                held_back_locates, ..
-            } => Some(held_back_locates.lock()),
-            TransportOrigin::Host(_) => None,
-        };
-        let counted = count_locates(&self.current());
-        Locates::new(
-            held_back
-                .map_or(0, |held_back| *held_back)
-                .max(counted.get()),
-        )
+                last_locate_id: Some(last),
+                ..
+            } => *last.lock(),
+            _ => last_locate_id(&self.current()),
+        }
     }
 
     /// Has `notifier` notified after each change of the song.
@@ -190,10 +183,10 @@ pub(crate) enum TransportOrigin {
     Published {
         publisher: Publisher<Transport>,
         notifiers: NotifierList,
-        /// The moves of the commands kept from `publisher` while a graph is committed, or 0.
-        /// Locked over each publish that keeps or gives back commands, so that no reader sees
-        /// fewer moves than were given. No audio thread takes it.
-        held_back_locates: Arc<Mutex<u64>>,
+        /// The id of the last move of the whole transport, which is not the one `publisher` has
+        /// while commands are cut from it. `None` for a bare [`Publisher`], which has the whole
+        /// one always. No audio thread takes the lock.
+        last_locate_id: Option<Arc<Mutex<LocateId>>>,
     },
     Host(HostTransportReader),
 }
@@ -212,14 +205,9 @@ pub(crate) struct HostTransportReader {
     writer_identity: Arc<()>,
 }
 
-/// The count of moves that `transport` and the changes queued after it show.
-pub(crate) fn count_locates(transport: &Transport) -> Locates {
-    let mut last = transport;
-    while let Some((_, next)) = last.next_change() {
-        last = next;
-    }
-    // Counts only grow, so the last change has the highest.
-    last.locates()
+/// The id of the last move that `transport` and the changes queued after it show.
+pub(crate) fn last_locate_id(transport: &Transport) -> LocateId {
+    transport.at(Frame::new(u64::MAX)).locate_id()
 }
 
 /// Nothing is notified of what is published through a bare [`Publisher`]: it has no way to tell
@@ -231,7 +219,7 @@ impl From<Publisher<Transport>> for TransportSource {
         Self(TransportOrigin::Published {
             publisher,
             notifiers: NotifierList::default(),
-            held_back_locates: Arc::default(),
+            last_locate_id: None,
         })
     }
 }
