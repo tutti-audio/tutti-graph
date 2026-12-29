@@ -277,8 +277,9 @@ impl TransportPublisher {
     /// an earlier `reachable` than before. A command that waits can still be moved later, by a
     /// commit of a longer latency.
     ///
-    /// The answer does not know of an [`advance`](Machine::advance) of the machine itself, inside
-    /// [`update`](Self::update).
+    /// The answer does not know what was done to the machine itself inside
+    /// [`update`](Self::update): an [`advance`](Machine::advance), or a command given with a later
+    /// frame than the one handed out there.
     ///
     /// # Examples
     ///
@@ -805,10 +806,11 @@ impl TransportPublisher {
     /// Use it for what a [`Machine`] does and this type has no method for.
     ///
     /// The frame is that sum alone: it is not moved for a graph that the renderer has yet to take,
-    /// nor for the commands given earlier. So a command given here may take effect before a node
-    /// new in that graph computes, and before one given earlier through
-    /// [`command`](Self::command): give commands through that. One given through it afterwards
-    /// takes effect no earlier than the frame handed out here.
+    /// nor for the commands given earlier. The machine does the latter itself: a command given here
+    /// takes effect no earlier than one given before it, as [`Machine::command`] says. It may still
+    /// take effect before a node new in that graph computes: give commands through
+    /// [`command`](Self::command). One given through it afterwards takes effect no earlier than the
+    /// frame handed out here.
     ///
     /// The nodes are given the transport, and their background work is notified, only if
     /// `change` left the machine with another transport than before.
