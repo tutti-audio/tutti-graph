@@ -292,9 +292,11 @@ impl TransportPublisher {
     ///
     /// Before the first block, give [`Frame::ZERO`], as `command` does then. With a transport that
     /// starts stopped the answer is the [latency](Self::latency), unless a command or a commit
-    /// before has a later frame, and a commit made then adds no blocks. While nothing renders,
-    /// such as without a sound card, `reachable` stands still and so does the answer, until the
-    /// next [commit](Self::change_latency).
+    /// before has a later frame, and a commit made then adds no blocks. One exception: made
+    /// [`with_graph`](Self::with_graph), a first commit that has nothing to send counts as a graph
+    /// that runs, and adds three blocks. While nothing renders, such as without a sound card,
+    /// `reachable` stands still and so does the answer, until the next
+    /// [commit](Self::change_latency).
     ///
     /// A later call returns an earlier frame in one case, given a `reachable` that does not go
     /// back: the renderer has taken a graph of lower latency since, and nothing given or committed

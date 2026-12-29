@@ -364,6 +364,49 @@ fn a_commit_while_a_graph_is_being_taken_counts_each_graph_that_may_run() {
     assert_eq!(publisher.latency(), Samples::ZERO);
 }
 
+/// No latency runs, a graph of 600 frames is being taken and one of none waits: only the one in
+/// between says how far ahead a node may compute.
+#[test]
+fn a_graph_being_taken_counts_between_two_of_lower_latency() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    let mut parts = Graph::<f32>::builder()
+        .workers(0)
+        .sample_rate(SampleRate::HZ_48000)
+        .max_block(tutti_graph::MaxBlock::new(block).unwrap())
+        .build()
+        .unwrap();
+    let graph = &mut parts.graph;
+    let renderer = &mut parts.renderer;
+    let mut publisher = TransportPublisher::with_graph(start, graph.running_reader());
+    let metrics = graph.metrics().clone();
+    let reachable = || Frame::new(metrics.frames_rendered());
+    let (speaker, last_call, long) = (NodeKey::new(9), NodeKey::new(1), NodeKey::new(2));
+    let mut commit = |graph: &mut Graph<f32>| {
+        let latency = graph.topology().timing().alignment().get();
+        publisher
+            .change_latency(latency, reachable, || graph.commit())
+            .unwrap()
+    };
+    graph.add_output(speaker, ChannelMap::MONO).unwrap();
+    graph.add(last_call, NodeWithLastCall).unwrap();
+    let first = commit(graph);
+    render(renderer);
+
+    graph.remove(last_call).unwrap();
+    graph.add(long, NodeWithLatency(600)).unwrap();
+    graph.connect_audio(long, speaker).unwrap();
+    commit(graph);
+    // The last block of the first graph: the second is taken and not yet seen to run.
+    render(renderer);
+    assert_eq!(graph.running().generation, first.generation);
+    graph.remove(long).unwrap();
+    let third = commit(graph);
+    assert_eq!(third.replaced, None);
+    assert_eq!(publisher.latency(), Samples::new(600));
+}
+
 /// The output frame of each call of a node, and the first frame of it on which the song played.
 type Calls = Arc<Mutex<Vec<(u64, Option<u64>)>>>;
 
