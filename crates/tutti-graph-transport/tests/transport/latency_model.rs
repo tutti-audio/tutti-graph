@@ -7,7 +7,7 @@
 //! they take effect in.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tutti_graph_node::tutti_rt_seqlock::Generation;
 use tutti_graph_node::{Commit, RunningWriter, running_gauge};
@@ -73,9 +73,9 @@ struct Graph {
     /// Whether a block has begun, and so has taken its plan, but its frames are not counted yet.
     inside_a_block: bool,
     /// What was computed for each frame.
-    computed: BTreeMap<u64, (bool, Beat)>,
-    /// The frames some node ever computed as playing.
-    played: BTreeSet<u64>,
+    computed: Vec<Option<(bool, Beat)>>,
+    /// The last frame that a node computed as playing.
+    last_played: Option<u64>,
     log: Vec<String>,
 }
 
@@ -96,8 +96,8 @@ impl Graph {
             sent: None,
             adopted: None,
             inside_a_block: false,
-            computed: BTreeMap::new(),
-            played: BTreeSet::new(),
+            computed: Vec::new(),
+            last_played: None,
             log: Vec::new(),
         }
     }
@@ -139,7 +139,7 @@ impl Graph {
         }
         // With less latency, what was computed further ahead is not what will be heard.
         if latency < self.latency {
-            self.computed.split_off(&(self.rendered + latency));
+            self.computed.truncate((self.rendered + latency) as usize);
         }
         self.latency = latency;
         for node in &mut self.nodes {
@@ -157,7 +157,7 @@ impl Graph {
     fn forgive_computed_starts(&mut self) {
         for node in &mut self.nodes {
             let next = self.rendered + node.lead;
-            if self.played.range(next..).next().is_some() {
+            if self.last_played.is_some_and(|last| last >= next) {
                 node.last = None;
             }
         }
@@ -183,7 +183,11 @@ impl Graph {
             for frame in self.rendered + node.lead..self.rendered + node.lead + BLOCK {
                 let position = read.at(Frame::new(frame)).position_at(Frame::new(frame));
                 let now = (matches!(position.state, PlayState::Playing), position.beat);
-                let known = *self.computed.entry(frame).or_insert(now);
+                let index = frame as usize;
+                if index >= self.computed.len() {
+                    self.computed.resize(index + 1, None);
+                }
+                let known = *self.computed[index].get_or_insert(now);
                 assert_eq!(
                     known, now,
                     "seed {seed}: frame {frame} changed, lead {}, at {}: {:#?}",
@@ -199,7 +203,7 @@ impl Graph {
                     );
                 }
                 if now.0 {
-                    self.played.insert(frame);
+                    self.last_played = self.last_played.max(Some(frame));
                 }
                 node.last = Some(now);
             }
@@ -313,9 +317,13 @@ fn run(seed: u64) {
 /// changes.
 #[test]
 fn no_node_misses_a_start_or_sees_a_computed_frame_change() {
-    for seed in 0..RUNS {
-        run(seed);
-    }
+    // Every seed runs once, whichever thread takes it.
+    const THREADS: u64 = 6;
+    std::thread::scope(|scope| {
+        for first in 0..THREADS {
+            scope.spawn(move || (first..RUNS).step_by(THREADS as usize).for_each(run));
+        }
+    });
 }
 
 /// Returns a command for the next block, of any kind.
