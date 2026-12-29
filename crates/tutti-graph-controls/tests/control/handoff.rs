@@ -1,6 +1,9 @@
 //! A value lent to one processor at a time, and had back when it drops.
 
 use assert_no_alloc::assert_no_alloc;
+use tutti_graph::{
+    AddError, Declaration, Graph, Io, Node, NodeKey, PrepareContext, PrepareError, Processor,
+};
 use tutti_graph_controls::{Handoff, ProcessorAlive};
 
 #[test]
@@ -26,4 +29,47 @@ fn the_next_processor_gets_the_value_as_left_and_readied() {
     let mut second = handoff.lend(|values| values.push(3)).unwrap();
     let got = assert_no_alloc(|| second.receive(|_| {}, |_, _| {}));
     assert_eq!(got.map(|values| values.as_slice()), Some([1, 3].as_slice()));
+}
+
+/// A `begin` that panics leaves the value where it was: the node can be added again. The graph
+/// catches the panic and gives the node back, to be added again.
+#[test]
+fn a_node_whose_begin_panicked_can_be_added_again() {
+    struct HandoffNode {
+        value: Handoff<Vec<u32>>,
+        begin_fails: bool,
+    }
+    struct SilentProcessor;
+    impl Node<f32> for HandoffNode {
+        fn prepare(
+            &mut self,
+            _: &mut PrepareContext<'_>,
+        ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+            let fails = std::mem::take(&mut self.begin_fails);
+            self.value
+                .lend(|_| assert!(!fails, "begin fails, once"))
+                .map_err(PrepareError::failed)?;
+            Ok((Declaration::new(), Box::new(SilentProcessor)))
+        }
+    }
+    impl Processor<f32> for SilentProcessor {
+        fn process(&mut self, _: &mut Io<'_, '_, f32>) {}
+    }
+
+    let mut graph = Graph::<f32>::builder().workers(0).build().unwrap().graph;
+    let node = HandoffNode {
+        value: Handoff::new(vec![1, 2, 3]),
+        begin_fails: true,
+    };
+    let first = graph.add(NodeKey::new(1), node).unwrap_err();
+    assert!(matches!(
+        first,
+        AddError::Prepare(PrepareError::Panicked, _)
+    ));
+    if let Err(second) = graph.add(NodeKey::new(1), first.into_node()) {
+        let AddError::Prepare(error, _) = second else {
+            panic!("{second:?}");
+        };
+        panic!("the node can never be added again: {:?}", error);
+    }
 }
