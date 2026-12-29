@@ -1169,9 +1169,9 @@ impl WorkQueue {
     /// of its own, which closes with the graph.
     ///
     /// As no renderer counts frames for it, [`WorkContext::first_unrendered_frame`] is zero in its
-    /// work. It drops all work on [`close`](Self::close) or when its last clone is dropped. A thread
-    /// in [`run`](Self::run) has a clone, and so may a work that adds others: then only `close` ends
-    /// it.
+    /// work. It drops all work on [`close`](Self::close) or when its last clone is dropped. A
+    /// thread in [`run`](Self::run) has a clone, and so may a work that adds others: then only
+    /// `close` ends it.
     ///
     /// # Examples
     ///
