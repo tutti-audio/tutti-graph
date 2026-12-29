@@ -184,7 +184,8 @@
 //! start: call [`WorkQueue::run`] on two or more, or [`WorkQueue::run_for`] from a loop where no
 //! thread may block. [`Graph::is_ready`] says when every node can start, and
 //! [`Graph::add_change_notifier`] tells when to ask again. `examples/background_work.rs` is a whole
-//! program.
+//! program. [`WorkQueue::new`] makes a queue of the same kind with no graph, for work that lives
+//! longer than one.
 //!
 //! # Several edits as one
 //!

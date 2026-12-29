@@ -47,7 +47,8 @@ const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 
 /// The background work of the nodes of a graph, and whatever else you [add](Self::add).
 ///
-/// [`GraphBuilder::build`](crate::GraphBuilder::build) returns one beside the graph. A node's work
+/// [`GraphBuilder::build`](crate::GraphBuilder::build) returns one beside the graph, and
+/// [`new`](Self::new) makes one with no graph. A node's work
 /// arrives at the [`commit`](crate::Graph::commit) that sends the node. Once the renderer takes a
 /// commit without the node, a thread that serves the queue drops it.
 ///
@@ -59,8 +60,8 @@ const MAX_DELAY_PAST_DEADLINE: Duration = Duration::from_millis(100);
 /// thread, or with `run_for`, the other works wait that long: a file read more slowly than it plays
 /// then makes healthy ones lose sound too.
 ///
-/// Every clone serves the same work. Dropping the graph, [`close`](Self::close) or dropping the
-/// last clone drops all work.
+/// Every clone serves the same work. [`close`](Self::close), dropping the last clone, or for a
+/// graph's queue dropping the graph, drops all work.
 ///
 /// # Examples
 ///
@@ -199,7 +200,8 @@ struct Queue {
     /// Who is told that the renderer took a commit, or that what a graph is ready for may have
     /// changed.
     change_notifiers: NotifierList,
-    renderer_metrics: Metrics,
+    /// Of the graph's renderer, or `None` for a queue made without a graph.
+    renderer_metrics: Option<Metrics>,
     queue_clones: AtomicUsize,
 }
 
@@ -562,14 +564,56 @@ fn report_panic(
 }
 
 impl Queue {
+    /// Returns a queue with no work and one [`WorkQueue`] to serve it.
+    fn new(renderer_metrics: Option<Metrics>) -> Arc<Self> {
+        let (notifiers, tick) = Notifiers::new();
+        let (waiter_wake, listener) = notifiers.notifier();
+        let notifiers_handle = notifiers.handle();
+        Arc::new(Self {
+            work_table: Mutex::new(WorkTable {
+                entries: BTreeMap::new(),
+                next_id: 0,
+                steps_taken: 0,
+                notifiers: Some(notifiers),
+                waiter: Some(NotificationWaiter {
+                    tick,
+                    wake_listener: listener,
+                }),
+                waiter_wakes_at: None,
+            }),
+            idle_threads: Condvar::new(),
+            waiter_wake,
+            notifiers_handle,
+            notified_works: Arc::new(NotifiedWorks {
+                work_ids: Mutex::new(Vec::new()),
+            }),
+            error_receivers: Mutex::new(Vec::new()),
+            report_order_lock: Mutex::new(()),
+            change_notifiers: NotifierList::new(),
+            renderer_metrics,
+            queue_clones: AtomicUsize::new(1),
+        })
+    }
+
     fn first_unrendered_frame(&self) -> Frame {
-        Frame::new(self.renderer_metrics.frames_rendered())
+        Frame::new(
+            self.renderer_metrics
+                .as_ref()
+                .map_or(0, Metrics::frames_rendered),
+        )
+    }
+
+    /// Returns the commit that the renderer is playing: with no graph, the one before the first.
+    fn running_generation(&self) -> Generation {
+        self.renderer_metrics
+            .as_ref()
+            .map_or(Generation::new(0), |metrics| metrics.running().generation)
     }
 
     /// Takes out the works that are to be asked, and those that are to be dropped.
     fn take_works_to_ask(&self, work_table: &mut WorkTable) -> AskBatch {
         let taken_at = Instant::now();
-        let running = self.renderer_metrics.running().generation;
+        let running = self.running_generation();
         let notified_ids = std::mem::take(&mut *self.notified_works.work_ids.lock());
         for id in notified_ids {
             if let Some(entry) = work_table.entries.get_mut(&id) {
@@ -604,7 +648,7 @@ impl Queue {
     /// Takes the due step that runs out first, of equals the one served longest ago.
     fn select_step(&self, work_table: &mut WorkTable) -> StepSelection {
         let now = Instant::now();
-        let running = self.renderer_metrics.running().generation;
+        let running = self.running_generation();
         let longest_from_now = now + LONGEST_WAIT;
         let mut due = 0_usize;
         let mut most_urgent: Option<(Instant, u64, u64)> = None;
@@ -693,7 +737,7 @@ impl Queue {
         {
             let mut work_table = self.work_table.lock();
             let wake_at = work_table.waiter_wakes_at;
-            let running = self.renderer_metrics.running().generation;
+            let running = self.running_generation();
             for (asked, due) in answers {
                 let id = asked.id;
                 let Some(entry) = work_table.entries.get_mut(&id) else {
@@ -766,7 +810,7 @@ impl Queue {
             work_table.steps_taken += 1;
             let steps_taken = work_table.steps_taken;
             let wake_at = work_table.waiter_wakes_at;
-            let running = self.renderer_metrics.running().generation;
+            let running = self.running_generation();
             let should_drop = panicked.is_some()
                 || work_table
                     .entries
@@ -1013,33 +1057,7 @@ impl Queue {
 impl WorkSender {
     /// Returns both ends of the queue of a graph whose renderer writes `renderer_metrics`.
     pub(crate) fn new_queue_ends(renderer_metrics: Metrics) -> (Self, WorkQueue) {
-        let (notifiers, tick) = Notifiers::new();
-        let (waiter_wake, listener) = notifiers.notifier();
-        let notifiers_handle = notifiers.handle();
-        let queue = Arc::new(Queue {
-            work_table: Mutex::new(WorkTable {
-                entries: BTreeMap::new(),
-                next_id: 0,
-                steps_taken: 0,
-                notifiers: Some(notifiers),
-                waiter: Some(NotificationWaiter {
-                    tick,
-                    wake_listener: listener,
-                }),
-                waiter_wakes_at: None,
-            }),
-            idle_threads: Condvar::new(),
-            waiter_wake,
-            notifiers_handle,
-            notified_works: Arc::new(NotifiedWorks {
-                work_ids: Mutex::new(Vec::new()),
-            }),
-            error_receivers: Mutex::new(Vec::new()),
-            report_order_lock: Mutex::new(()),
-            change_notifiers: NotifierList::new(),
-            renderer_metrics,
-            queue_clones: AtomicUsize::new(1),
-        });
+        let queue = Queue::new(Some(renderer_metrics));
         let work_queue = WorkQueue {
             queue: Arc::clone(&queue),
         };
@@ -1145,6 +1163,61 @@ impl Drop for WorkSender {
 }
 
 impl WorkQueue {
+    /// Creates a queue that belongs to no graph, for work you [add](Self::add).
+    ///
+    /// Use it for work that lives longer than a graph, or before there is one, or that must be done
+    /// while nothing is rendered. A graph has a queue of its own, which closes with the graph.
+    ///
+    /// As no renderer counts frames for it, [`WorkContext::first_unrendered_frame`] is zero in its
+    /// work. It drops all work on [`close`](Self::close) or when its last clone is dropped.
+    ///
+    /// # Examples
+    ///
+    /// Serving it on a thread of your own until you close it:
+    ///
+    /// ```
+    /// use std::sync::mpsc;
+    /// use std::thread;
+    /// use tutti_graph::{BackgroundWork, Due, Seconds, WorkContext, WorkError, WorkQueue};
+    ///
+    /// /// Says one thing and is done.
+    /// struct SendOnce(Option<mpsc::Sender<&'static str>>);
+    ///
+    /// impl BackgroundWork for SendOnce {
+    ///     fn due(&mut self, _: &mut WorkContext<'_>) -> Due {
+    ///         match self.0 {
+    ///             Some(_) => Due::Now { time_left: Seconds::ZERO },
+    ///             None => Due::Done,
+    ///         }
+    ///     }
+    ///
+    ///     fn step(&mut self, _: &mut WorkContext<'_>) -> Result<(), WorkError> {
+    ///         if let Some(sender) = self.0.take() {
+    ///             let _ = sender.send("done");
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// let queue = WorkQueue::new();
+    /// let worker = queue.clone();
+    /// let thread = thread::spawn(move || worker.run(|failure| eprintln!("{}", failure.error())));
+    ///
+    /// let (sender, receiver) = mpsc::channel();
+    /// let _ = queue.add(Box::new(SendOnce(Some(sender))));
+    /// assert_eq!(receiver.recv()?, "done");
+    ///
+    /// queue.close(); // `run` returns
+    /// thread.join().expect("it ends");
+    /// # Ok::<(), mpsc::RecvError>(())
+    /// ```
+    #[must_use = "no work is done unless the queue is served, and the last clone to drop drops it all"]
+    pub fn new() -> Self {
+        Self {
+            queue: Queue::new(None),
+        }
+    }
+
     /// Adds work that belongs to no node, such as loading an instrument. It is dropped once it
     /// says [`Due::Done`], or once the returned handle [cancels](WorkHandle::cancel) it.
     ///
@@ -1263,6 +1336,13 @@ impl WorkQueue {
     /// on its own thread, so its work may be dropped a little after this returns.
     pub fn close(&self) {
         self.queue.close();
+    }
+}
+
+impl Default for WorkQueue {
+    /// As [`new`](Self::new).
+    fn default() -> Self {
+        Self::new()
     }
 }
 

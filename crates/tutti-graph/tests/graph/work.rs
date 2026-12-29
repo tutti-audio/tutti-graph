@@ -1733,3 +1733,32 @@ fn a_panic_as_a_readiness_drops_with_the_graph_is_caught() {
     render(&mut renderer);
     drop(graph);
 }
+
+/// A queue with no graph serves what is added to it until it is closed.
+#[test]
+fn a_queue_with_no_graph_serves_added_work_until_closed() {
+    let queue = WorkQueue::new();
+    let probe = Probe::pending();
+    let worker = queue.clone();
+    let thread = thread::spawn(move || worker.run(|failure| panic!("{}", failure.error())));
+    let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
+    wait_until("the step", || probe.step_count() == 1);
+    assert_eq!(probe.drop_count(), 0);
+    queue.close();
+    thread.join().unwrap();
+    assert_eq!(probe.drop_count(), 1);
+}
+
+/// With no graph, only the clones keep the work of a queue.
+#[test]
+fn the_last_clone_of_a_queue_with_no_graph_takes_the_work_with_it() {
+    let queue = WorkQueue::default();
+    let other = queue.clone();
+    let probe = Probe::pending();
+    let _ = queue.add(Box::new(Work(Arc::clone(&probe))));
+    drop(queue);
+    other.run_for(HANG, |failure| panic!("{}", failure.error()));
+    assert_eq!((probe.step_count(), probe.drop_count()), (1, 0));
+    drop(other);
+    assert_eq!(probe.drop_count(), 1);
+}
