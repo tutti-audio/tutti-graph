@@ -1,0 +1,63 @@
+[package]
+name = "tutti-graph-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Play, stop and move through a song, and let the nodes of an audio graph follow it"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "music", "transport", "tempo", "node"]
+categories = ["multimedia::audio"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# `tutti-graph-node` needs std (`PrepareError::Failed` boxes a `std::error::Error`).
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `PublishedValueReader`, which the synced transport reads through, and `GridCell`.
+tutti-graph-controls.workspace = true
+# `PrepareContext`, what a node is prepared with, and the notifiers it re-exports.
+tutti-graph-node.workspace = true
+# `Frame`, `Samples`, `Losses` and the beat units.
+tutti-units = { workspace = true, features = ["metrics"] }
+# `Param`, the cell of a rate that can be changed.
+tutti-param.workspace = true
+# `Transport`, `Machine` and `Command`, which are in the public API.
+tutti-timeline.workspace = true
+# The lock of what the publisher and the nodes share.
+tutti-rt-lock.workspace = true
+# `SharedCounter`: the count of what of a transport a synced node did not follow.
+tutti-rt-metrics.workspace = true
+# `Generation`: the number of a published transport.
+tutti-rt-seqlock.workspace = true
+# The cell the transport is published through.
+arc-lend.workspace = true
+# The `Error` derive of the refusal of another sample rate.
+thiserror.workspace = true
+
+[dev-dependencies]
+tutti-graph-node = { workspace = true, features = ["testing"] }
+# The tempo and meter maps the transports of the tests are built from.
+tutti-tempo.workspace = true
+tutti-music.workspace = true
+# The allocation gate: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+
+# The tests and the example run a node in a graph. `tutti-graph` does not build under `--cfg loom`.
+# By path alone: it is published after this crate, and `cargo package` drops a dev-dependency without
+# a version.
+[target.'cfg(not(loom))'.dev-dependencies]
+tutti-graph = { path = "../tutti-graph" }
+
+[[test]]
+name = "transport"
+path = "tests/transport/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

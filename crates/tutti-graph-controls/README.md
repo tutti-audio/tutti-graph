@@ -1,0 +1,95 @@
+# tutti-graph-controls
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-graph/blob/main/Cargo.toml)
+
+Helpers for writing an audio node with knobs that your program and other signals can turn.
+
+- Give a node a knob and a *control input*: a signal wired there is added to the knob's value.
+- Wake a sleeping node when a knob changes.
+- Replace what an instrument plays while notes are sounding.
+
+The graph that runs the nodes is [tutti-graph](https://github.com/tutti-audio/tutti-graph). To follow the tempo and position of a song, see [`tutti-graph-transport`](https://github.com/tutti-audio/tutti-graph/tree/main/crates/tutti-graph-transport).
+
+## Example
+
+```toml
+[dependencies]
+tutti-graph-controls = { git = "https://github.com/tutti-audio/tutti-graph" }
+tutti-graph = { git = "https://github.com/tutti-audio/tutti-graph" }
+```
+
+A node with one control, run in a graph:
+
+```rust
+use tutti_graph::{
+    AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext, PrepareError,
+    Processor, Samples,
+};
+use tutti_graph_controls::Offset;
+use tutti_graph_controls::tutti_param::Param;
+use tutti_graph_controls::tutti_units::Gain;
+use tutti_graph_controls::{Control, Ports};
+
+/// Puts out the level of its knob, moved by its control input.
+struct Level(Param<Gain>);
+
+struct LevelProcessor {
+    level: Control<Gain>,
+    output: AudioOutput,
+}
+
+impl Node<f32> for Level {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        // `Ports` is a `Declaration` that also notes which knobs the node reads.
+        let mut ports = Ports::new();
+        // Adds the control input. The level stays from 0 to 1, whatever comes in.
+        let range = Gain::new(0.0)..=Gain::new(1.0);
+        let level = Control::declare(&mut ports, self.0.clone(), Offset::Linear, range);
+        let output = ports.audio_output(ChannelMap::MONO);
+        // Boxes the processor, and has a change of the knob wake it.
+        Ok(ports.finish(LevelProcessor { level, output }))
+    }
+}
+
+impl Processor<f32> for LevelProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let (inputs, mut outputs) = io.audio();
+        let mut output = outputs.get_mut(self.output);
+        for (frame, sample) in output.plane_mut(0).iter_mut().enumerate() {
+            // The knob, plus what the control input carries on this frame.
+            *sample = self.level.value_at(&inputs, frame) as f32;
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let parts = Graph::<f32>::builder().build()?;
+    let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+    let knob = Param::new(Gain::new(0.25));
+    let key = NodeKey::new(1);
+    graph.add(key, Level(knob.clone()))?;
+    let speaker = NodeKey::new(2);
+    graph.add_output(speaker, ChannelMap::MONO)?;
+    graph.connect_audio(key, speaker)?;
+    graph.commit()?;
+
+    // From any thread: turn the knob.
+    knob.store(Gain::new(0.5));
+    renderer.render(Samples::new(64), |_, _, planes| assert_eq!(planes.plane(0)[63], 0.5));
+    Ok(())
+}
+```
+
+The [documentation of the crate](https://github.com/tutti-audio/tutti-graph/blob/main/crates/tutti-graph-controls/src/lib.rs) wires a signal into the control input, and says which type to use for what. Build it with `cargo doc --open -p tutti-graph-controls`.
+
+The crate needs the standard library, 64-bit atomics and Rust 1.100 or later.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-graph/blob/main/LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

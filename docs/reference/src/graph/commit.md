@@ -94,13 +94,23 @@ next commit, as after an error of `commit`.
 `the_work_of_a_commit_dropped_unsent_waits_for_the_next_commit`;
 `a_send_keeps_the_work_that_a_closed_queue_refuses`; `a_replacing_send_says_that_the_renderer_is_dropped`.
 
-<a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks after
-`Metrics::frames_rendered` as read when `commit` returns. A last block of the graph before, for final calls or
-released wires, is one of the three each time: the one this commit needs, counting what the commits it replaced removed,
-and the one the renderer is rendering when `commit` returns. With one of them the bound is two; with neither it is one.
+<a id="r163"></a>**R163. When a commit starts.** The first block of a commit shall begin at most three of the largest blocks
+(`MAX_BLOCKS_BEFORE_COMMIT_STARTS`) after `Metrics::frames_rendered` as read when `commit` returns. A last block of the
+graph before, for final calls or released wires, is one of the three each time: the one this commit needs, counting what
+the commits it replaced removed, and the one the renderer is rendering when `commit` returns. With one of them the bound
+is two; with neither it is one.
 
 *Test* (`tutti-graph`): `a_commit_begins_at_most_three_blocks_after_it_returns`;
 `what_is_published_three_blocks_on_is_read_by_no_older_graph`.
+
+<a id="r165"></a>**R165. A transport and its latency.** `TransportPublisher` (`tutti-graph-transport`) shall publish every
+transport its `Machine` returns, from a command, a cancel and `advance`, and shall let no command take effect, or be
+cancelled, before the frame the caller can still reach plus the latency it was given.
+
+*Test* (`tutti-graph-transport`): `a_command_reaches_a_synced_node_without_another_call`;
+`latency_moves_the_first_frame_a_command_can_reach`; `a_queued_command_is_ended_and_published_by_advance`;
+`what_a_node_reads_follows_each_change_the_machine_returns`;
+`a_cancelled_change_is_taken_from_what_a_node_reads`.
 
 <a id="r93"></a>**R93.** The swap is `tutti_rt_slot`: `SlotSender::send` on the control side and `SlotReceiver::receive`
 on the audio side, which makes the sent instance current and gives the old one back. Adoption moves nothing

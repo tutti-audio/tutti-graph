@@ -402,6 +402,7 @@ pub use tutti_buffers::{Block, ChannelMap, Float, MaxBlock, Planes, PlanesMut};
 pub use tutti_events::{Events, PushError, Timed};
 pub use tutti_graph_memory::{AllocError, Memory};
 // What a node's work is made of.
+pub use tutti_graph_node::MAX_BLOCKS_BEFORE_COMMIT_STARTS;
 pub use tutti_graph_node::{
     Alignment, Arrival, AudioInPlace, AudioInput, AudioInputs, AudioOutput, AudioOutputs,
     Declaration, DeclarationError, EventInPlace, EventInput, EventOutput, EventWriter, FixedRate,

@@ -1,0 +1,18 @@
+//! A control's reading of its cell and input and the signal it gives a runner, the reading of a
+//! choice at analytic points, a setting from its two sides, the handing of a value to each
+//! processor, the grid and the record of the values a design was made for.
+#![cfg(not(loom))]
+
+mod choice;
+mod control;
+mod designed_values;
+mod grid;
+mod handoff;
+mod modulation;
+mod places;
+mod ports;
+mod run;
+mod setting;
+
+#[global_allocator]
+static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;

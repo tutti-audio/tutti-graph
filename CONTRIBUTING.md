@@ -21,6 +21,8 @@ on each other, except that the renderer's tests compile the plans they render.
 tutti-graph-pool, tutti-graph-memory                   (the crates with unsafe; they know no graph)
       ▲
 tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti-graph-render } ──▶ tutti-graph
+tutti-graph-node ──▶ tutti-graph-controls ──▶ tutti-graph-transport
+tutti-graph-idle                                       (depends on no graph crate)
 ```
 
 | Level | Crate | What it is |
@@ -28,7 +30,10 @@ tutti-graph-node ──▶ tutti-graph-spec ──▶ { tutti-graph-plan , tutti
 | 0 | `tutti-graph-pool` | The worker pool: runs a schedule's tasks on the calling thread and on every worker that joins. It knows no graph, has `unsafe` and carries loom models. |
 | 0 | `tutti-graph-memory` | Zeroed memory for real-time use: a fixed `Arena`, refusing by name when full, and a `Memory` of arenas that grows as a `Vec` does under an optional limit, with typed buffers that threads borrow by range. It knows no graph, has `unsafe` and carries loom models. |
 | 0 | `tutti-graph-node` | The node interface: `Node`, `Declaration`, ports, `RenderConfig` and the processor an audio thread runs. |
+| 0 | `tutti-graph-idle` | For writers of nodes: when a node has nothing left to play. `no_std`. |
+| 1 | `tutti-graph-controls` | For writers of nodes: knobs with control inputs, settings and other values a node shares with the program. Carries a loom model. |
 | 1 | `tutti-graph-spec` | The IR (`Topology`: the nodes and wires, and its edits), the `Plan` and the verifier. |
+| 2 | `tutti-graph-transport` | The song's transport, as the program moves it or a host dictates it and as a node reads it. |
 | 2 | `tutti-graph-plan` | The compiler from a `Topology` to a verified plan: pure functions, no I/O, no thread, no `unsafe`. |
 | 2 | `tutti-graph-render` | The renderer: runs a verified plan block by block over the pool, with no allocation, lock or wait on the audio thread. |
 | 3 | `tutti-graph` | The library's front: `Graph<F>`, which an application adds, connects, removes and commits through, and `Graph::builder()`, which makes it with its `Renderer` and the `LogDrain` of what nodes log. |
@@ -47,7 +52,7 @@ ci/check-revisions.sh Cargo.lock
 bash docs/check-tests.sh
 ```
 
-CI also runs the loom models of the pool and the memory, a build at the minimum versions, builds
+CI also runs the loom models of the pool, the memory and the controls, a build at the minimum versions, builds
 for targets without `std` and for the web, and a check of what each package holds; see
 `.github/workflows/ci.yml`.
 

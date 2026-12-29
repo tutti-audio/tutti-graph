@@ -88,6 +88,9 @@ Most programs need only the first.
 |---|---|
 | Building a graph, changing it while it plays, rendering it | [`tutti-graph`](crates/tutti-graph) |
 | Writing a node: an effect, an instrument or any audio processor | [`tutti-graph-node`](crates/tutti-graph-node) |
+| Giving a node knobs that your program and other signals can turn | [`tutti-graph-controls`](crates/tutti-graph-controls) |
+| Playing, stopping and moving through a song that the nodes follow | [`tutti-graph-transport`](crates/tutti-graph-transport) |
+| Letting a node rest while it has nothing to play | [`tutti-graph-idle`](crates/tutti-graph-idle) |
 
 ### Parts under it
 
@@ -103,7 +106,7 @@ Most programs need only the first.
 
 Audio buffers come from [tutti-buffers](https://github.com/tutti-audio/tutti-buffers) and units such as sample rates from [tutti-units](https://github.com/tutti-audio/tutti-units). There is no device, file, MIDI port or plugin code here.
 
-The exact rules of the graph are in [the reference](docs/reference/src/README.md). The crates are not on crates.io yet. They need the standard library, and `tutti-graph` needs native 64-bit atomics.
+The exact rules of the graph are in [the reference](docs/reference/src/README.md). The crates are not on crates.io yet. All but `tutti-graph-idle` need the standard library, and `tutti-graph`, `tutti-graph-controls` and `tutti-graph-transport` need native 64-bit atomics.
 
 Rust 1.100 or later; that minimum is raised only in a minor release. To work on this repository, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

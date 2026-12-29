@@ -49,11 +49,13 @@ block and allocate.
 ## Loom
 
 A lock-free or `unsafe` structure has a loom model that runs the shipped code: the pool's counter protocol, ready queue and
-exclusive cell, and the memory's claim table. The models run under `--cfg loom`, which changes what the lints see:
+exclusive cell, the memory's claim table, and the replacement of a sound under ringing notes in
+`tutti-graph-controls`. The models run under `--cfg loom`, which changes what the lints see:
 
 ```text
 cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-pool --release --tests
 cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-memory --release --tests
+cargo --config 'build.rustflags=["--cfg=loom"]' test -p tutti-graph-controls --release --tests
 ```
 
 Use `cargo test`, not nextest, which does not take the cfg from a `--config` before its subcommand. A model must fail when the

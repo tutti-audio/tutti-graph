@@ -2,7 +2,7 @@
 
 <a id="s3"></a>
 
-This page answers where a piece of code lives. The graph is seven crates, and a change usually starts in the one that owns
+This page answers where a piece of code lives. The workspace is ten crates, and a change usually starts in the one that owns
 the thing changed.
 
 A change to what a node can declare, for example, starts in `tutti-graph-node`. It may then need the compiler and the
@@ -13,11 +13,17 @@ tutti-graph-pool, tutti-graph-memory                                  (the graph
       ▲
 tutti-graph-node ──▶ tutti-graph-spec ──▶ tutti-graph-plan ──▶ tutti-graph
                               └──────────▶ tutti-graph-render ──▶ (and pool)
+
+tutti-graph-node ──▶ tutti-graph-controls ──▶ tutti-graph-transport
+tutti-graph-idle                                                      (of no graph crate)
 ```
 
 `node`, `pool` and `memory` depend on no graph crate; `spec` depends on `node` alone and owns its task graph
 (`TaskGraph`) and its task id (`TaskId`); `plan` and `render` depend on `spec` and not on each other, and `render` also
-on `pool`; `render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of them.
+on `pool`; `render` and `tutti-graph` also depend on `memory`; `tutti-graph` depends on all of those.
+
+`controls`, `transport` and `idle` are for writers of nodes, and `tutti-graph` depends on none of them. `controls`
+depends on `node`; `transport` on `controls` and `node`; `idle` on no graph crate.
 
 Every graph crate but `pool` and `memory` carries `#![forbid(unsafe_code)]`.
 
@@ -27,6 +33,9 @@ The requirements that bind the layering are [R19](../../../reference/src/require
 | Crate | Side | One job | Main public types |
 |---|---|---|---|
 | `tutti-graph-node` | interface | States what a node is | `Node`, `Processor`, `BackgroundWork`, `Due`, `WorkContext`, `WorkError`, `ErrorReporter`, `ErrorReceiver`, `Readiness`, `Continuity`, `Running`, `PrepareContext`, `RenderConfig`, `RenderMode`, `Declaration`, `DeclarationError`, `Ports`, `PortKind`, `PortIndex`, `PortLabel`, `MAX_PORTS_PER_KIND`, `FixedRate`, `RelativeRate`, `OutputRate`, `Rate`, `RateLimiter`, `EventPortState`, `EventWriter`, `AudioInput`, `AudioOutput`, `AudioInPlace`, `EventInput`, `EventOutput`, `EventInPlace`, `AudioSource`, `AudioSink`, `EventSource`, `EventSink`, `Io`, `IoError`, `OutputFrame`, `Alignment`, `Arrival`, `PortViews`, `AudioInputs`, `AudioOutputs`, `PrepareError`, `RingTooLarge`, `TooManyPorts`, `WrongPortCount`, `RestSlotsError`; `testing` (`NodeRig`, `RunError`) |
+| `tutti-graph-controls` | interface | Knobs with control inputs, and the other values a node shares with the program | `Ports`, `Control`, `Choice`, `Grid`, `GridCell`, `DesignedValues`, `Setting`, `PublishedValueReader`, `PlaceSource`, `PlaceReader`, `PlaceTable`, `Replacer`, `ReplacerWork`, `Handoff`, `ProcessorAlive` |
+| `tutti-graph-transport` | interface | The song's transport, from the program or a host to the nodes | `TransportPublisher`, `HostTransportWriter`, `TransportSource`, `SyncedTransport`, `TransportReadings`, `SongLock`; `tempo_sync` |
+| `tutti-graph-idle` | audio | When a node has nothing left to play; `no_std` | `Idle`, `RingOut` |
 | `tutti-graph-spec` | interface | The model as data, and the checks of `Plan::verify` | `Topology`, `EditError`, `EventRates`, `Signal`, `AudioSignal`, `EventSignal`, `AudioLineSource`, `BitMatrix`, `BitRow`, `DisjointSets`, `AnyLineSource`, `AnyValueId`, `Reading`, `Lifetimes`, `DrainingWire`, `GenerationRange`, `NodeKey`, `Port`, `Wire`, `SignalKind`, `Timing`, `Site`, `Program`, `ValueSizes`, `ValueId`, `DelayLine`, `DelayLines`, `GraphOutput`, `Input`, `InPlace`, `Operation`, `NodeCall`, `PortValues`, `Sum`, `Delay`, `ValueCopy`, `TaskGraph`, `TaskGraphBuilder`, `TaskHandle`, `Task`, `TaskId`, `Priority`, `OperationId`, `Draft`, `Storage`, `ValueLayout`, `Plan`, `VerifyError` |
 | `tutti-graph-pool` | audio | Runs a `Schedule`'s tasks on the caller and its workers; knows no graph | `ThreadPoolBuilder`, `ThreadPool`, `ThreadBuilder`, `ThreadPoolBuildError`, `PerThread`, `Schedule`, `ScheduleError`, `ScheduledTask`, `TaskIndex`, `SpinBudget`, `Clock`, `MonotonicClock`, `ExclusiveCell`, `ExclusiveGuard`; `testing` |
 | `tutti-graph-memory` | control and audio | Arenas of zeroed memory, fixed (`Arena`) or growable (`Memory`); knows no graph | `Arena`, `Memory`, `Allocation`, `Buffer`, `SharedBuffer`, `Region`, `UNIT`, `MAX_ALLOCATIONS`, `Ref`, `RefMut`, `AllocError`, `CapacityError`, `ForeignAllocation`, `BufferTooLong`, `BorrowError`, `BorrowMutError` |

@@ -473,7 +473,9 @@ pub use io::{
     RestSlotsError,
 };
 pub use key::NodeKey;
-pub use node::{Node, PrepareError, Processor, RenderConfig, RenderMode};
+pub use node::{
+    MAX_BLOCKS_BEFORE_COMMIT_STARTS, Node, PrepareError, Processor, RenderConfig, RenderMode,
+};
 pub use port::{
     AudioInPlace, AudioInput, AudioOutput, AudioSink, AudioSource, EventInPlace, EventInput,
     EventOutput, EventSink, EventSource, PortIndex,
