@@ -137,6 +137,31 @@ impl Metrics {
         self.running.get()
     }
 
+    /// Returns the reader of [`running`](Self::running), for code that keeps it apart from these
+    /// metrics.
+    ///
+    /// It says that nothing more will come once the renderer is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_node::RenderConfig;
+    /// use tutti_graph_pool::ThreadPoolBuilder;
+    /// use tutti_graph_render::Renderer;
+    ///
+    /// let pool = ThreadPoolBuilder::new().build()?;
+    /// let (renderer, control, _log) = Renderer::<f32>::new(pool, RenderConfig::default(), 16);
+    /// let running = control.metrics().running_reader();
+    /// assert_eq!(running.get(), control.metrics().running());
+    /// drop(renderer);
+    /// assert!(running.is_closed());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn running_reader(&self) -> RunningReader {
+        self.running.clone()
+    }
+
     /// Returns how many calls of idle nodes were skipped.
     ///
     /// A node is skipped when it said it was idle and its inputs are silent. The count only grows.

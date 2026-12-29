@@ -412,7 +412,7 @@ pub use tutti_graph_node::{
 };
 pub use tutti_graph_node::{
     BackgroundWork, Commit, Continuity, Due, ErrorReceiver, ErrorReporter, Readiness, Running,
-    WorkContext, WorkError,
+    RunningReader, WorkContext, WorkError,
 };
 pub use tutti_graph_plan::CompileError;
 pub use tutti_graph_render::{BuildError, LogDrain, Metrics, NodeMetrics, Renderer};

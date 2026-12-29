@@ -17,7 +17,7 @@ use tutti_graph_memory::Memory;
 use tutti_graph_node::{
     Alignment, AudioInput, Declaration, Node, PortKind, PrepareContext, PrepareError, RenderConfig,
 };
-use tutti_graph_node::{BackgroundWork, Commit, Readiness, Running};
+use tutti_graph_node::{BackgroundWork, Commit, Readiness, Running, RunningReader};
 use tutti_graph_plan::{CompileError, compile};
 use tutti_graph_render::{BuildError, Control, Instance, LineSnapshot, Metrics, NodeMetrics};
 use tutti_graph_spec::{EditError, NodeKey, Port, Topology, Wire};
@@ -1511,6 +1511,33 @@ impl<F: Float> Graph<F> {
     #[must_use]
     pub fn running(&self) -> Running {
         self.renderer_link.metrics().running()
+    }
+
+    /// Returns a reader of [`running`](Self::running) that does not borrow the graph.
+    ///
+    /// Give it to what follows the graph's commits while the graph is borrowed, such as
+    /// `TransportPublisher::with_graph` of `tutti-graph-transport`, whose commit closure
+    /// borrows the graph.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph::{ChannelMap, Graph, NodeKey, Samples};
+    ///
+    /// let parts = Graph::<f32>::builder().workers(0).build()?;
+    /// let (mut graph, mut renderer) = (parts.graph, parts.renderer);
+    /// let running = graph.running_reader();
+    /// graph.add_output(NodeKey::new(1), ChannelMap::MONO)?;
+    /// let ticket = graph.commit()?.generation;
+    /// assert!(!running.get().generation.has_reached(ticket));
+    ///
+    /// renderer.render(Samples::new(64), |_, _, _| {});
+    /// assert_eq!(running.get().generation, ticket);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn running_reader(&self) -> RunningReader {
+        self.renderer_link.metrics().running_reader()
     }
 
     /// Has `notifier` notified when the renderer takes a commit, and when what
