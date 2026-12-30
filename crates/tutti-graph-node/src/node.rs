@@ -163,6 +163,18 @@ pub trait Processor<F: Float>: Send {
     /// filled it with silence in a release build and with NaN in a debug build. So a sample you
     /// skip is found while you develop, and is silence, not another node's sound, for your users.
     ///
+    /// Give the same sound however the frames are cut into blocks: how long a block is belongs
+    /// to the device, not to the sound. So move ramps and count time by frames, not by calls.
+    ///
+    /// A node that joins a playing graph begins settled, as if it had heard silence until then,
+    /// unless it begins something of its own, such as a phase.
+    ///
+    /// A node built for both `f32` and `f64` sounds the same at both, as closely as its author
+    /// says.
+    ///
+    /// The `tutti-graph-contract` crate, in this repository, tests a node against these rules
+    /// with one call, `check_node`.
+    ///
     /// # What it must not do
     ///
     /// It must not allocate, lock, wait, log or print, or keep a reference from `io` after it

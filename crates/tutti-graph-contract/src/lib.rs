@@ -1,27 +1,115 @@
-//! Checks that a node of a tutti audio graph keeps the graph's rules.
-#![forbid(unsafe_code)]
+//! Checks that your sound generator or effect keeps the rules of a tutti audio graph.
+//!
+//! A *node* makes or changes sound in the graph. The graph relies on rules the compiler cannot
+//! check, such as that every output sample is written and that nothing is allocated while sound
+//! plays. A node that breaks one is heard: clicks, another sound leaking in, a note that hangs.
+//! This crate runs your node the way a graph does, in a test, and says which rule it broke and
+//! where.
+//!
+//! # Examples
+//!
+//! The test of a gain. [`check_node`] runs every check that applies to what the node declares:
+//!
+//! ```
+//! # mod nodes {
+//! #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+//! # }
+//! # use nodes::*;
+//! use tutti_graph_contract::{Counting, Instance, LatencyBy, Shape, check_node};
+//!
+//! #[global_allocator]
+//! static ALLOCATOR: Counting = Counting;
+//!
+//! # fn main() -> Result<(), tutti_graph_contract::Failure> {
+//! let shape = Shape { signals: 1, controls: 0 };
+//! check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5))).run()?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What do I have to tell it?
+//!
+//! - How to build the node, with what a check should feed it: an [`Instance`].
+//! - Which audio inputs carry sound and which are control inputs: a [`Shape`].
+//! - How its delay can be read: a [`LatencyBy`].
+//! - What must wake it: [`NodeCheck::changes`], one [`Change`] for each knob and setting.
+//! - What it sends when removed: [`NodeCheck::releases`].
+//! - Its `f64` form, if it has one: [`NodeCheck::agrees_with_f64`].
+//!
+//! # What if my node has event inputs?
+//!
+//! An event input you give nothing gets a note in every stretch of sound a check plays: a MIDI
+//! 2.0 Note On of note 60 and its Note Off. A synthesizer passes without further work, and
+//! [`Report::with_crate_events`] says in which checks the notes were the crate's. A node that
+//! needs other events takes them with [`Instance::with_events`], at frames from the start of a
+//! check. A failure lists the events given near where it happened.
+//!
+//! # What if my node breaks a rule by design?
+//!
+//! Leave that check out and say why, with [`NodeCheck::leave_out`].
+//!
+//! # The rules
+//!
+//! [`check_node`] runs each with a function you can also call on its own, to work on one
+//! failure:
+//!
+//! | Rule | Function |
+//! |---|---|
+//! | every output sample is written | [`writes_every_output_sample`] |
+//! | `process` allocates and frees nothing | [`process_does_not_allocate`] |
+//! | a NaN or an infinity in the input does not stay | [`non_finite_input_does_not_latch`] |
+//! | the declared latency is the real one | [`latency_is_as_declared`] |
+//! | a silent control input moves nothing | [`silent_control_equals_knob`] |
+//! | the output does not depend on how blocks are cut | [`output_does_not_depend_on_the_cut`] |
+//! | a node that joins later begins settled | [`first_call_equals_silence_before`] |
+//! | skipping an idle node changes nothing | [`idle_is_honest`], [`event_while_skipped_is_heard`] |
+//! | a change wakes a skipped node | [`every_change_wakes`], [`change_while_skipped_is_heard`] |
+//! | the `f32` and the `f64` node agree | [`f32_agrees_with_f64`] |
+//! | no event output exceeds its declared rate | [`events_stay_within_the_declared_rate`] |
+//! | a removed node ends what it started | [`removal_ends_what_it_started`] |
+//!
+//! # What does it not check?
+//!
+//! - Locks, waits, logging and printing in `process`.
+//! - What the app and the audio thread do to one value at the same time.
+//! - Anything no check plays. A check can only find what happens with the sound and the events
+//!   it gives.
+//!
+//! # Words used here
+//!
+//! - A *block* is the stretch of frames one call of a node computes.
+//! - A node is *skipped* when it reported that it has nothing to do, and the graph does not call
+//!   it.
+//! - A *sink* is a node with no output, such as a meter: see [`Instance::with_readings`].
+#![deny(unsafe_code)]
 
+#[macro_use]
+mod failure;
+mod alloc;
 mod check;
+mod latency;
+mod one_call;
 mod release;
+mod render;
+mod rules;
 mod script;
 mod sink;
 
-pub use check::{
-    Change, Gap, IdleSummary, Rendered, change_while_skipped_is_heard, declaration_of,
-    event_arrives_at_latency, event_while_skipped_is_heard, events_are_centred_on_latency,
+pub use alloc::Counting;
+pub use check::IdleSummary;
+pub use failure::{Check, Failure};
+pub use latency::LatencyBy;
+pub use one_call::{NodeCheck, Report, check_node};
+pub use release::{Release, Released};
+pub use render::{Calls, Rendered, render};
+pub use rules::{
+    Change, Gap, change_while_skipped_is_heard, event_while_skipped_is_heard,
     events_stay_within_the_declared_rate, every_change_wakes, f32_agrees_with_f64,
-    f32_agrees_with_f64_over, first_call_equals_silence_before, fundamental_group_delay_is_latency,
-    idle_is_honest, impulse_arrives_at_latency, impulse_is_centred_on_latency,
-    impulse_on_output_is_centred_on_latency, non_finite_input_does_not_latch,
-    output_does_not_depend_on_the_cut, process_does_not_allocate, render, render_honouring_idle,
-    silent_control_equals_knob, write_while_skipped_gives, writes_every_output_sample,
+    first_call_equals_silence_before, idle_is_honest, latency_is_as_declared,
+    non_finite_input_does_not_latch, output_does_not_depend_on_the_cut, process_does_not_allocate,
+    removal_ends_what_it_started, silent_control_equals_knob, writes_every_output_sample,
 };
-pub use release::{RELEASE_BLOCK, Released, releases_what_it_sounds, stops_what_it_started};
 pub use script::{
     InputBlock, Instance, MAX_CONTROLS, MAX_SIGNALS, Shape, Source, sound_between_silences,
-    standard_blocks,
 };
-pub use sink::{
-    Combine, Sink, SinkReading, f32_readings_agree_with_f64, idle_reports_keep_the_readings,
-    non_finite_input_leaves_readings_finite, readings_do_not_depend_on_the_cut,
-};
+pub use sink::{Combine, SinkReading};

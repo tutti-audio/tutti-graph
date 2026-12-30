@@ -2,21 +2,22 @@
 //! buffers they came in passes them, and one that declares another latency than it has is caught.
 
 use crate::packets::{first_address, midi2_ump, note_off, note_on, timed};
+use crate::pass;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    Gap, Instance, Shape, event_arrives_at_latency, event_while_skipped_is_heard,
-    events_are_centred_on_latency, events_stay_within_the_declared_rate, f32_agrees_with_f64,
-    first_call_equals_silence_before, idle_is_honest, impulse_arrives_at_latency,
-    impulse_is_centred_on_latency, non_finite_input_does_not_latch,
-    output_does_not_depend_on_the_cut, process_does_not_allocate, render_honouring_idle,
-    sound_between_silences, writes_every_output_sample,
+    Calls, Gap, Instance, LatencyBy, Shape, event_while_skipped_is_heard,
+    events_stay_within_the_declared_rate, f32_agrees_with_f64, first_call_equals_silence_before,
+    idle_is_honest, latency_is_as_declared, non_finite_input_does_not_latch,
+    output_does_not_depend_on_the_cut, process_does_not_allocate, render, sound_between_silences,
+    writes_every_output_sample,
 };
 use tutti_graph_node::{
     AudioInPlace, Declaration, EventInPlace, FixedRate, Io, Node, PrepareContext, PrepareError,
     Processor, RenderConfig,
 };
 use tutti_ump::Ump;
+use tutti_units::Frame;
 use tutti_units::{Latency, Samples};
 
 /// One signal, in place.
@@ -117,16 +118,29 @@ fn delay<F: Float>(declared: usize, events: Vec<Timed<Ump>>) -> Instance<F> {
 fn passes<F: Float>() {
     let make = || delay::<F>(DELAY, notes());
     let config = RenderConfig::default();
-    writes_every_output_sample(make, SHAPE, config);
-    non_finite_input_does_not_latch(make, SHAPE, config);
-    impulse_arrives_at_latency(|| delay::<F>(DELAY, Vec::new()), SHAPE, config);
-    impulse_is_centred_on_latency(|| delay::<F>(DELAY, Vec::new()), SHAPE, config);
-    event_arrives_at_latency(|| delay::<F>(DELAY, Vec::new()), SHAPE, config, note());
-    events_are_centred_on_latency(|| delay::<F>(DELAY, Vec::new()), SHAPE, config, note());
-    output_does_not_depend_on_the_cut(make, SHAPE, config);
-    first_call_equals_silence_before(make, SHAPE, config, 1_003);
-    events_stay_within_the_declared_rate(make, SHAPE, config);
-    process_does_not_allocate(make, SHAPE, config);
+    pass(writes_every_output_sample(make, SHAPE, config));
+    pass(non_finite_input_does_not_latch(make, SHAPE, config));
+    pass(latency_is_as_declared(
+        || delay::<F>(DELAY, Vec::new()),
+        SHAPE,
+        config,
+        LatencyBy::Onset,
+    ));
+    pass(latency_is_as_declared(
+        || delay::<F>(DELAY, Vec::new()),
+        SHAPE,
+        config,
+        LatencyBy::Centre,
+    ));
+    pass(output_does_not_depend_on_the_cut(make, SHAPE, config));
+    pass(first_call_equals_silence_before(
+        make,
+        SHAPE,
+        config,
+        Frame::new(1_003),
+    ));
+    pass(events_stay_within_the_declared_rate(make, SHAPE, config));
+    pass(process_does_not_allocate(make, SHAPE, config));
 }
 
 #[test]
@@ -137,13 +151,14 @@ fn an_in_place_delay_passes_the_checks_at_f32() {
 #[test]
 fn an_in_place_delay_passes_the_checks_at_f64() {
     passes::<f64>();
-    f32_agrees_with_f64(
+    pass(f32_agrees_with_f64(
         || delay(DELAY, notes()),
         || delay(DELAY, notes()),
         SHAPE,
         RenderConfig::default(),
+        None,
         1e-7,
-    );
+    ));
 }
 
 // In place, the sound and the events are what a skip leaves: the node is skipped through a silence
@@ -153,9 +168,9 @@ fn an_idle_in_place_delay_is_skipped_and_an_event_wakes_it() {
     let config = RenderConfig::default();
     let quiet = || delay::<f64>(DELAY, vec![timed(10, note())]);
     let script = sound_between_silences(64, 20);
-    let summary = idle_is_honest(quiet, SHAPE, config, &script);
+    let summary = pass(idle_is_honest(quiet, SHAPE, config, &script));
     assert!(summary.skipped > 0, "{summary:?}");
-    let rendered = render_honouring_idle(quiet(), SHAPE, config, &script);
+    let rendered = pass(render(quiet(), SHAPE, config, &script, Calls::AsAGraph));
     assert!(rendered.skipped > 0, "no block was skipped");
 
     let script = Gap::new(200);
@@ -163,26 +178,25 @@ fn an_idle_in_place_delay_is_skipped_and_an_event_wakes_it() {
         let events = [timed(3, note()), timed(script.resume_frame(), note())];
         delay::<f64>(DELAY, events.to_vec())
     };
-    event_while_skipped_is_heard(around, 0, note(), SHAPE, config, script, 0.0);
+    pass(event_while_skipped_is_heard(
+        around,
+        0,
+        note(),
+        SHAPE,
+        config,
+        script,
+        0.0,
+    ));
 }
 
 #[test]
 #[should_panic(expected = "the declared latency 6")]
 fn a_wrong_latency_of_sound_in_place_is_caught() {
     let make = || delay::<f64>(DELAY + 1, Vec::new());
-    impulse_arrives_at_latency(make, SHAPE, RenderConfig::default());
-}
-
-#[test]
-#[should_panic(expected = "the first event is at frame 42")]
-fn an_event_that_comes_before_the_declared_latency_is_caught() {
-    let make = || delay::<f64>(DELAY + 1, Vec::new());
-    event_arrives_at_latency(make, SHAPE, RenderConfig::default(), note());
-}
-
-#[test]
-#[should_panic(expected = "the events are centred on frame 42")]
-fn events_centred_off_the_declared_latency_are_caught() {
-    let make = || delay::<f64>(DELAY + 1, Vec::new());
-    events_are_centred_on_latency(make, SHAPE, RenderConfig::default(), note());
+    pass(latency_is_as_declared(
+        make,
+        SHAPE,
+        RenderConfig::default(),
+        LatencyBy::Onset,
+    ));
 }

@@ -5,6 +5,7 @@
 //! to the low bits of the packet's first word.
 
 use crate::packets::{EVENTS_ONLY, timed};
+use crate::pass;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,8 +15,7 @@ use tutti_graph_contract::{
     Change, Gap, InputBlock, Instance, Shape, Source, change_while_skipped_is_heard,
     event_while_skipped_is_heard, events_stay_within_the_declared_rate, every_change_wakes,
     f32_agrees_with_f64, first_call_equals_silence_before, idle_is_honest,
-    output_does_not_depend_on_the_cut, silent_control_equals_knob, write_while_skipped_gives,
-    writes_every_output_sample,
+    output_does_not_depend_on_the_cut, silent_control_equals_knob, writes_every_output_sample,
 };
 use tutti_graph_node::{
     AudioInput, Declaration, EventInput, EventOutput, FixedRate, Io, Node, PrepareContext,
@@ -230,7 +230,7 @@ fn around_the_silence(script: Gap) -> [Timed<Ump>; 3] {
 }
 
 fn idle(fault: Fault) -> tutti_graph_contract::IdleSummary {
-    idle_is_honest(
+    pass(idle_is_honest(
         || {
             echo::<f64>(
                 fault,
@@ -246,20 +246,20 @@ fn idle(fault: Fault) -> tutti_graph_contract::IdleSummary {
         EVENTS_ONLY,
         RenderConfig::default(),
         &vec![InputBlock::new(64, Source::Silence, Source::Silence); 14],
-    )
+    ))
 }
 
 fn cut(fault: Fault) {
-    output_does_not_depend_on_the_cut(
+    pass(output_does_not_depend_on_the_cut(
         || playing::<f64>(fault),
         EVENTS_ONLY,
         RenderConfig::default(),
-    );
+    ));
 }
 
 fn woken_by_an_event(fault: Fault) {
     let script = Gap::new(200);
-    event_while_skipped_is_heard(
+    pass(event_while_skipped_is_heard(
         || echo::<f64>(fault, around_the_silence(script)).0,
         0,
         note_on(),
@@ -267,7 +267,7 @@ fn woken_by_an_event(fault: Fault) {
         RenderConfig::default(),
         script,
         0.0,
-    );
+    ));
 }
 
 fn value_written(fault: Fault, script: Gap) -> (Instance<f64>, impl FnOnce() + 'static) {
@@ -277,18 +277,18 @@ fn value_written(fault: Fault, script: Gap) -> (Instance<f64>, impl FnOnce() + '
 
 fn written_while_skipped(fault: Fault) {
     let script = Gap::new(200);
-    change_while_skipped_is_heard(
+    pass(change_while_skipped_is_heard(
         || value_written(fault, script),
         EVENTS_ONLY,
         RenderConfig::default(),
         script,
         0.0,
-    );
+    ));
 }
 
 fn every_cell(fault: Fault) {
     let script = Gap::new(220);
-    every_change_wakes(
+    pass(every_change_wakes(
         || {
             let (instance, cell) = echo::<f64>(fault, around_the_silence(script));
             let write = Change::new("value", move || cell.store(1, Ordering::Relaxed));
@@ -299,35 +299,53 @@ fn every_cell(fault: Fault) {
         RenderConfig::default(),
         script,
         0.0,
-    );
+    ));
 }
 
 fn within_the_rate(fault: Fault) {
-    events_stay_within_the_declared_rate(
+    pass(events_stay_within_the_declared_rate(
         || playing::<f64>(fault),
         EVENTS_ONLY,
         RenderConfig::default(),
-    );
+    ));
 }
 
 #[test]
 fn an_honest_echo_passes_every_check_of_its_events() {
     fn at<F: Float>() {
         let config = RenderConfig::default();
-        writes_every_output_sample(|| playing::<F>(Fault::None), EVENTS_ONLY, config);
-        output_does_not_depend_on_the_cut(|| playing::<F>(Fault::None), EVENTS_ONLY, config);
-        first_call_equals_silence_before(|| playing::<F>(Fault::None), EVENTS_ONLY, config, 1003);
-        events_stay_within_the_declared_rate(|| playing::<F>(Fault::None), EVENTS_ONLY, config);
+        pass(writes_every_output_sample(
+            || playing::<F>(Fault::None),
+            EVENTS_ONLY,
+            config,
+        ));
+        pass(output_does_not_depend_on_the_cut(
+            || playing::<F>(Fault::None),
+            EVENTS_ONLY,
+            config,
+        ));
+        pass(first_call_equals_silence_before(
+            || playing::<F>(Fault::None),
+            EVENTS_ONLY,
+            config,
+            Frame::new(1003),
+        ));
+        pass(events_stay_within_the_declared_rate(
+            || playing::<F>(Fault::None),
+            EVENTS_ONLY,
+            config,
+        ));
     }
     at::<f32>();
     at::<f64>();
-    f32_agrees_with_f64(
+    pass(f32_agrees_with_f64(
         || playing::<f32>(Fault::None),
         || playing::<f64>(Fault::None),
         EVENTS_ONLY,
         RenderConfig::default(),
+        None,
         0.0,
-    );
+    ));
     assert!(idle(Fault::None).skipped > 0);
     woken_by_an_event(Fault::None);
     written_while_skipped(Fault::None);
@@ -391,55 +409,42 @@ fn an_event_refused_past_a_fixed_rate_is_caught() {
 #[test]
 #[should_panic(expected = "f32 against f64")]
 fn events_that_differ_across_the_widths_are_caught() {
-    f32_agrees_with_f64(
+    pass(f32_agrees_with_f64(
         || playing::<f32>(Fault::DiffersAtF32),
         || playing::<f64>(Fault::DiffersAtF32),
         EVENTS_ONLY,
         RenderConfig::default(),
+        None,
         0.0,
-    );
+    ));
 }
 
 #[test]
 #[should_panic(expected = "against driven from frame 0")]
 fn events_that_depend_on_when_the_node_was_added_are_caught() {
-    first_call_equals_silence_before(
+    pass(first_call_equals_silence_before(
         || playing::<f64>(Fault::CountsItsCalls),
         EVENTS_ONLY,
         RenderConfig::default(),
-        1003,
-    );
+        Frame::new(1003),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "a silent control input against the same zeros not marked silent")]
 fn an_event_that_depends_on_the_silence_flag_is_caught() {
-    silent_control_equals_knob(
+    pass(silent_control_equals_knob(
         || playing::<f64>(Fault::ReadsTheSilenceFlag),
         Shape {
             signals: 0,
             controls: 1,
         },
         RenderConfig::default(),
-    );
+    ));
 }
 
 #[test]
 #[should_panic(expected = "event output 0 gives no event")]
 fn an_event_output_that_gives_nothing_is_refused() {
     cut(Fault::SaysNothing);
-}
-
-#[test]
-#[should_panic(expected = "the figure states audio only")]
-fn a_figure_of_samples_is_refused_for_a_node_with_an_event_output() {
-    let script = Gap::new(200);
-    write_while_skipped_gives(
-        || value_written(Fault::None, script),
-        EVENTS_ONLY,
-        RenderConfig::default(),
-        script,
-        |_, _, _| 0.0,
-        0.0,
-    );
 }

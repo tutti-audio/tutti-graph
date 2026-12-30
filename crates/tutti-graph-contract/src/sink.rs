@@ -1,81 +1,141 @@
 //! The checks of a sink: a node with no audio and no event output, whose result an app reads.
 //!
-//! A sink is measured by its readings. A case gives a [`Sink`]: the node and a closure that reads
-//! what the node has published, called after every call of the node.
+//! A sink is measured by its readings ([`Instance::with_readings`]).
 
 use crate::check::{BOTH, IdleSummary, Pass, assert_events_reach, max_block, through_rig};
-use crate::script::{InputBlock, Instance, Shape, Source};
+use crate::script::{InputBlock, Instance, Shape, Source, standard_blocks};
 use std::collections::BTreeMap;
-use std::fmt;
 use tutti_buffers::Float;
 use tutti_graph_node::RenderConfig;
+use tutti_units::Samples;
 
-/// What a reading means across the blocks of a stream, which says how two cuts of one stream are
-/// compared.
+/// How the readings of one slot are compared between two cuts of a stream.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::{Combine, SinkReading};
+///
+/// // The level a meter holds at frame 512.
+/// let level = SinkReading { slot: 0, frame: 512, value: Some(0.5), combine: Combine::Latest };
+/// assert_eq!(level.value, Some(0.5));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combine {
-    /// The value at the frame the reading is stamped with: the last reading of a slot at a frame
-    /// both cuts end a block on is the same, stamp and value.
+    /// The value at the frame the reading is stamped with: at a frame both cuts end a block on,
+    /// the last reading of the slot is the same, stamp and value.
     Latest,
-    /// The largest value within the call that wrote it (a peak of a block): the largest of the
-    /// readings of a slot between two frames both cuts end a block on is the same.
+    /// The largest value within the call that wrote it, such as the peak of a block: between two
+    /// frames both cuts end a block on, the largest reading of the slot is the same.
     Largest,
-    /// An item of a stream (a frame of a tap, a copied event): every item is the same, at the same
-    /// frame, in the same order.
+    /// An item of a stream, such as a frame of a tap: every item is the same, at the same frame,
+    /// in the same order.
     Each,
 }
 
-/// One reading a sink published.
+/// One value a sink showed the app.
+///
+/// See [`Combine`] for an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SinkReading {
-    /// Which reading: a channel, a quantity. Readings of one slot are compared with each other.
+    /// Which reading this is, such as a channel: readings of one slot are compared with each
+    /// other.
     pub slot: usize,
     /// The graph frame the reading is stamped with.
     pub frame: u64,
     /// The value, or `None` for a reading of nothing yet.
     pub value: Option<f64>,
-    /// How the slot is compared across cuts.
+    /// How the slot is compared between two cuts.
     pub combine: Combine,
 }
 
 /// What reads the readings of a sink.
 type Read = Box<dyn FnMut(usize, &mut Vec<SinkReading>)>;
 
-/// A sink under test and what reads it.
-pub struct Sink<F: Float> {
-    instance: Instance<F>,
-    read: Read,
+/// How a sink's case is read: [`Instance::with_readings`].
+pub(crate) struct Readings {
+    /// The frames the readings are compared over across cuts, and played before and after a
+    /// block of non-finite input.
+    pub(crate) over: usize,
+    /// The frames between those every cut ends a block on.
+    pub(crate) cut_every: usize,
+    pub(crate) read: Read,
 }
 
-impl<F: Float> fmt::Debug for Sink<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sink").finish_non_exhaustive()
-    }
-}
-
-impl<F: Float> Sink<F> {
-    /// The sink of `instance`, whose readings `read` appends to the list it is given: the current
-    /// reading of every gauge, or every item of a stream that arrived since the last call.
+impl<F: Float> Instance<F> {
+    /// Makes the node a sink: a check compares what `read` gives where it would compare outputs.
+    ///
+    /// A sink, such as a meter or a tap, has no output. `read` is called after every call of the
+    /// node with the frames of that call, and appends to the list the current value of every
+    /// gauge, or every item of a stream that arrived since the last call.
+    ///
+    /// The check of the cut plays `over` frames, cut in every way it cuts a stream, with every
+    /// cut ending a block on each multiple of `cut_every`, and compares there.
+    ///
+    /// # Examples
+    ///
+    /// A meter that holds the highest sample it has seen:
+    ///
+    /// ```
+    /// # use std::sync::{Arc, atomic::{AtomicU32, Ordering}};
+    /// # use tutti_buffers::ChannelMap;
+    /// # use tutti_graph_node::{AudioInput, Declaration, Io, Node, PrepareContext, PrepareError,
+    /// #     Processor, RenderConfig};
+    /// use tutti_graph_contract::{
+    ///     Combine, Instance, Shape, SinkReading, output_does_not_depend_on_the_cut,
+    /// };
+    /// use tutti_units::Samples;
+    ///
+    /// # struct Peak(Arc<AtomicU32>);
+    /// # struct Meter { input: AudioInput, peak: Arc<AtomicU32>, frame: u64 }
+    /// # impl Node<f32> for Peak {
+    /// #     fn prepare(&mut self, _: &mut PrepareContext<'_>)
+    /// #         -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+    /// #         let mut ports = Declaration::new();
+    /// #         let input = ports.audio_input(ChannelMap::MONO);
+    /// #         let meter = Meter { input, peak: self.0.clone(), frame: 0 };
+    /// #         Ok((ports, Box::new(meter)))
+    /// #     }
+    /// # }
+    /// # impl Processor<f32> for Meter {
+    /// #     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+    /// #         let (inputs, _) = io.audio();
+    /// #         let loudest = inputs.get(self.input).plane(0).iter().fold(0.0_f32, |a, x| a.max(x.abs()));
+    /// #         let held = f32::from_bits(self.peak.load(Ordering::Relaxed));
+    /// #         self.peak.store(held.max(loudest).to_bits(), Ordering::Relaxed);
+    /// #     }
+    /// # }
+    /// let make = || {
+    ///     let peak = Arc::new(AtomicU32::new(0));
+    ///     let mut frame = 0;
+    ///     let reading = peak.clone();
+    ///     Instance::new(Peak(peak)).with_readings(
+    ///         Samples::new(4_800),
+    ///         Samples::new(768),
+    ///         move |frames, out| {
+    ///             frame += frames as u64;
+    ///             let value = Some(f64::from(f32::from_bits(reading.load(Ordering::Relaxed))));
+    ///             out.push(SinkReading { slot: 0, frame, value, combine: Combine::Latest });
+    ///         },
+    ///     )
+    /// };
+    /// let shape = Shape { signals: 1, controls: 0 };
+    /// output_does_not_depend_on_the_cut(make, shape, RenderConfig::default())?;
+    /// # Ok::<(), tutti_graph_contract::Failure>(())
+    /// ```
     #[must_use]
-    pub fn new(
-        instance: Instance<F>,
-        mut read: impl FnMut(&mut Vec<SinkReading>) + 'static,
-    ) -> Self {
-        Self::by_call(instance, move |_, out| read(out))
-    }
-
-    /// [`new`](Self::new) for a `read` that is given the frames of the call just made: the sink is
-    /// half of a pair, and `read` calls the other half for as many frames and reads what that
-    /// gives.
-    #[must_use]
-    pub fn by_call(
-        instance: Instance<F>,
+    pub fn with_readings(
+        mut self,
+        over: Samples,
+        cut_every: Samples,
         read: impl FnMut(usize, &mut Vec<SinkReading>) + 'static,
     ) -> Self {
-        Self {
-            instance,
+        self.readings = Some(Readings {
+            over: over.get(),
+            cut_every: cut_every.get().max(1),
             read: Box::new(read),
-        }
+        });
+        self
     }
 }
 
@@ -87,7 +147,7 @@ struct Taken {
 
 /// Plays `script` into the sink and reads it after every call.
 fn taken<F: Float>(
-    mut sink: Sink<F>,
+    mut instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
     script: &[InputBlock],
@@ -95,24 +155,27 @@ fn taken<F: Float>(
 ) -> Taken {
     let mut steps = vec![Vec::new(); script.len()];
     let mut skipped = 0;
+    let Some(mut readings) = instance.readings.take() else {
+        broke!("the instance has no readings: it was not given them with `with_readings`");
+    };
     let driven = through_rig(
-        sink.instance,
+        instance,
         config,
         shape,
         script,
         pass,
         0,
         |block, _, rig, wiring| {
-            assert!(
+            require!(
                 wiring.outputs.is_empty() && wiring.event_outputs.is_empty(),
                 "a node with outputs is no sink: the checks of the output compare it",
             );
             skipped += usize::from(rig.is_skipped());
-            (sink.read)(script[block].frames, &mut steps[block]);
+            (readings.read)(script[block].frames, &mut steps[block]);
         },
     );
     assert_events_reach(&driven.delivered);
-    assert!(
+    require_that!(
         steps
             .iter()
             .flatten()
@@ -143,7 +206,7 @@ fn assert_same_readings(a: &[SinkReading], b: &[SinkReading], what: &str) {
     let differs =
         |at: &usize| !matches!((a.get(*at), b.get(*at)), (Some(a), Some(b)) if same(a, b));
     if let Some(at) = (0..a.len().max(b.len())).find(differs) {
-        panic!("{what}: {} against {}", say(a.get(at)), say(b.get(at)));
+        broke!("{what}: {} against {}", say(a.get(at)), say(b.get(at)));
     }
 }
 
@@ -202,8 +265,8 @@ fn combined(steps: &[Vec<SinkReading>], meet: &[bool]) -> Vec<SinkReading> {
 /// # Panics
 ///
 /// When a reading differs, the sink gives none, or the node has an output or panics.
-pub fn readings_do_not_depend_on_the_cut<F: Float>(
-    mut make: impl FnMut() -> Sink<F>,
+pub(crate) fn readings_do_not_depend_on_the_cut<F: Float>(
+    mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
     frames: usize,
@@ -222,7 +285,7 @@ pub fn readings_do_not_depend_on_the_cut<F: Float>(
                 meets.push(at % meet == 0 || at == frames);
             }
             let mut sink = make();
-            sink.instance.tweak = Box::new(|_| {});
+            sink.tweak = Box::new(|_| {});
             combined(&taken(sink, config, shape, &script, pass).steps, &meets)
         };
         let whole = stream(longest, Pass::UNFLAGGED);
@@ -253,8 +316,8 @@ pub fn readings_do_not_depend_on_the_cut<F: Float>(
 ///
 /// When a reading differs, the sink gives none, or the node has an output or panics.
 #[must_use]
-pub fn idle_reports_keep_the_readings<F: Float>(
-    mut make: impl FnMut() -> Sink<F>,
+pub(crate) fn idle_reports_keep_the_readings<F: Float>(
+    mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
     script: &[InputBlock],
@@ -274,6 +337,13 @@ pub fn idle_reports_keep_the_readings<F: Float>(
     }
 }
 
+/// The blocks two sinks are compared over: the standard ones, twelve times.
+pub(crate) fn blocks_of_a_comparison(config: RenderConfig) -> Vec<InputBlock> {
+    std::iter::repeat_n(standard_blocks(max_block(config), Source::Silence), 12)
+        .flatten()
+        .collect()
+}
+
 /// The `f32` and the `f64` sink publish the same readings after every block, at the same stamps and
 /// with values within `bound`.
 ///
@@ -281,9 +351,9 @@ pub fn idle_reports_keep_the_readings<F: Float>(
 ///
 /// When a stamp differs or a value is further than `bound` from the other's, the sink gives no
 /// reading, or a node has an output or panics.
-pub fn f32_readings_agree_with_f64(
-    mut narrow: impl FnMut() -> Sink<f32>,
-    mut wide: impl FnMut() -> Sink<f64>,
+pub(crate) fn f32_readings_agree_with_f64(
+    mut narrow: impl FnMut() -> Instance<f32>,
+    mut wide: impl FnMut() -> Instance<f64>,
     shape: Shape,
     config: RenderConfig,
     script: &[InputBlock],
@@ -305,7 +375,7 @@ pub fn f32_readings_agree_with_f64(
                 }
                 _ => false,
             };
-            assert!(
+            require!(
                 agree,
                 "block {block}: f32 gives {}, f64 gives {}, further apart than {bound:e}",
                 say(a.get(at)),
@@ -325,8 +395,8 @@ pub fn f32_readings_agree_with_f64(
 /// # Panics
 ///
 /// When such a reading is NaN or `+inf`, the sink gives none, or the node has an output or panics.
-pub fn non_finite_input_leaves_readings_finite<F: Float>(
-    mut make: impl FnMut() -> Sink<F>,
+pub(crate) fn non_finite_input_leaves_readings_finite<F: Float>(
+    mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
     after: usize,
@@ -355,7 +425,7 @@ pub fn non_finite_input_leaves_readings_finite<F: Float>(
                         && reading
                             .value
                             .is_some_and(|v| v.is_nan() || v == f64::INFINITY);
-                    assert!(
+                    require!(
                         !latched,
                         "a {bad} on the {} inputs is still in the readings: {}",
                         if on_controls { "control" } else { "signal" },
@@ -365,4 +435,9 @@ pub fn non_finite_input_leaves_readings_finite<F: Float>(
             }
         }
     }
+}
+
+/// The largest block of `config`, in frames.
+pub(crate) fn largest_block(config: RenderConfig) -> usize {
+    max_block(config)
 }

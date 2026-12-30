@@ -8,17 +8,62 @@ use tutti_graph_node::{
     Declaration, EventInput, EventOutput, FixedRate, Io, Node, PrepareContext, PrepareError,
     Processor,
 };
-use tutti_ump::midi1::system::{Message as System, RealTime};
-use tutti_ump::{Address, Group, Message, Ump};
+use tutti_ump::{Address, Message, Ump};
 use tutti_units::Samples;
 
 /// The frames of a block of the graph.
-pub const RELEASE_BLOCK: usize = 512;
+pub(crate) const RELEASE_BLOCK: usize = 512;
 
 /// The events a port of the graph keeps in a test.
 const EVENTS: usize = 4_096;
 
-/// What a node released.
+/// What a removed node, and a removed wire of its event output, are to get at last.
+///
+/// It is what [`removal_ends_what_it_started`](crate::removal_ends_what_it_started) holds the
+/// node to. A node's declaration says whether it asks for a final call, not what it is to send
+/// in it, so the caller says.
+///
+/// # Examples
+///
+/// A MIDI clock tells its receivers to stop:
+///
+/// ```
+/// use tutti_graph_contract::Release;
+/// use tutti_ump::midi1::system::{Message as System, RealTime};
+/// use tutti_ump::{Group, Message, Ump};
+///
+/// let stop: Ump = Message::System(Group::MIN, System::RealTime(RealTime::Stop)).into();
+/// let release = Release::Last(stop);
+/// assert!(matches!(release, Release::Last(packet) if packet == stop));
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// A Note Off for each note sounding, and no Note On. For a node that passes on or makes
+    /// notes, such as an arpeggiator. `input` is what the node is fed, each event at its graph
+    /// frame, so that a note is sounding when the wire and the node are removed.
+    NotesOff {
+        /// The events of the node's event input, each with its graph frame.
+        input: Vec<(u64, Ump)>,
+    },
+    /// This one message, once. For a node that started its receivers, such as a clock, whose
+    /// last message is Stop.
+    Last(Ump),
+    /// Nothing: the node sends no note and starts no receiver, for the reason given, so it asks
+    /// for no final call.
+    Nothing(&'static str),
+}
+
+/// The notes a removed node had sounding, each of which got its Note Off.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::Released;
+///
+/// assert_eq!(Released::default().at_the_end, 0);
+/// ```
+#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Released {
     /// The notes sounding on the removed wire, each of which got one Note Off.
@@ -43,8 +88,7 @@ pub struct Released {
 ///
 /// When one of those is not so, when no note sounds at either removal, or when the node has not one
 /// event output and at most one event input.
-#[must_use]
-pub fn releases_what_it_sounds(
+pub(crate) fn releases_what_it_sounds(
     make: impl Fn() -> Box<dyn Node<f32>>,
     input: &[(u64, Ump)],
     blocks: usize,
@@ -54,7 +98,7 @@ pub fn releases_what_it_sounds(
     let mut heard = [Vec::new(), Vec::new()];
     for _ in 0..blocks {
         let [a, b] = edited.render();
-        assert_eq!([&a, &b], reference.render().each_ref(), "before the edits");
+        require_eq!([&a, &b], reference.render().each_ref(), "before the edits");
         heard[0].extend(a);
         heard[1].extend(b);
     }
@@ -62,33 +106,34 @@ pub fn releases_what_it_sounds(
     edited.disconnect_first();
     let [a, b] = edited.render();
     let [_, kept] = reference.render();
-    assert_eq!(
-        b, kept,
+    require_eq!(
+        b,
+        kept,
         "the kept wire in the block the other one was removed"
     );
-    assert!(
+    require!(
         a.len() >= kept.len() && a[..kept.len()] == kept[..],
         "the removed wire lost the block's own events: {a:?} against {kept:?}"
     );
     heard[1].extend(b);
     let over_the_wire = sounding(&heard[1]);
     let (offs, others_of_the_wire) = split(&a[kept.len()..]);
-    assert!(!over_the_wire.is_empty(), "no note sounds over the wire");
-    assert_eq!(offs, over_the_wire, "the Note Offs over the removed wire");
+    require_that!(!over_the_wire.is_empty(), "no note sounds over the wire");
+    require_eq!(offs, over_the_wire, "the Note Offs over the removed wire");
 
     let [a, b] = edited.render();
     let [_, kept] = reference.render();
-    assert_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
+    require_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
     heard[1].extend(b);
 
     let at_the_end = sounding(&heard[1]);
     edited.remove_the_node();
     let [a, b] = edited.render();
     let (offs, others_of_the_end) = split(&b);
-    assert_eq!(a, Vec::new(), "the removed wire at the end");
-    assert!(!at_the_end.is_empty(), "no note sounds at the end");
-    assert_eq!(offs, at_the_end, "the Note Offs of the final call");
-    assert_eq!(
+    require_eq!(a, Vec::new(), "the removed wire at the end");
+    require_that!(!at_the_end.is_empty(), "no note sounds at the end");
+    require_eq!(offs, at_the_end, "the Note Offs of the final call");
+    require_eq!(
         edited.render(),
         [Vec::new(), Vec::new()],
         "after the node went"
@@ -101,92 +146,88 @@ pub fn releases_what_it_sounds(
     }
 }
 
-/// Runs the clock node `make` builds, with its event output wired to two readers, and after
-/// `blocks` blocks removes one wire and then, two blocks on, the node. Asserts that each removal
-/// gives, after the block's own messages, one Stop on the wire that goes, and nothing from then
-/// on, and that the wire that is kept gets what it gets when no wire is removed.
-///
-/// # Panics
-///
-/// When one of those is not so, when the node has not told its receivers to play before either
-/// removal, or when it has not one event output.
-pub fn stops_what_it_started(make: impl Fn() -> Box<dyn Node<f32>>, blocks: usize) {
-    gives_one_last_message(make, blocks, stop(), rolling);
+/// Runs the check `release` asks for.
+pub(crate) fn ends(
+    make: impl Fn() -> Box<dyn Node<f32>>,
+    release: &Release,
+    blocks: usize,
+) -> Released {
+    match release {
+        Release::NotesOff { input } => releases_what_it_sounds(make, input, blocks),
+        Release::Last(last) => {
+            gives_one_last_message(make, blocks, *last);
+            Released::default()
+        }
+        Release::Nothing(reason) => {
+            let declared = crate::check::declaration_of(
+                crate::Instance::<f32>::new(make()),
+                tutti_graph_node::RenderConfig::default(),
+            );
+            require!(
+                declared.final_call().is_none(),
+                "the node asks for a final call, and is said to have nothing to end: {reason}"
+            );
+            Released::default()
+        }
+    }
 }
 
-/// The check of [`stops_what_it_started`]: the last message of a
-/// wire that goes is `last`, and `told` says the receivers are due one.
-fn gives_one_last_message(
+/// Removes one wire, then the node, and reads that each gets `last` once and nothing after.
+pub(crate) fn gives_one_last_message(
     make: impl Fn() -> Box<dyn Node<f32>>,
     blocks: usize,
     last: Ump,
-    told: fn(&[(u64, Ump)]) -> bool,
 ) {
     let mut edited = Rig::new(make(), &[]);
     let mut reference = Rig::new(make(), &[]);
     let mut heard = Vec::new();
     for _ in 0..blocks {
         let [a, b] = edited.render();
-        assert_eq!([&a, &b], reference.render().each_ref(), "before the edits");
+        require_eq!([&a, &b], reference.render().each_ref(), "before the edits");
         heard.extend(b);
     }
 
     edited.disconnect_first();
     let [a, b] = edited.render();
     let [_, kept] = reference.render();
-    assert_eq!(
-        b, kept,
+    require_eq!(
+        b,
+        kept,
         "the kept wire in the block the other one was removed"
     );
     heard.extend(b);
-    assert!(told(&heard), "the receivers were told nothing to end");
-    assert!(
+    require_that!(
+        !heard.is_empty(),
+        "the node sends nothing before the removal"
+    );
+    require!(
         a.len() == kept.len() + 1 && a[..kept.len()] == kept[..],
         "the removed wire gets the block's own messages and one more: {a:?} against {kept:?}"
     );
-    assert_eq!(a[kept.len()].1, last, "the last message of the wire");
+    require_eq!(a[kept.len()].1, last, "the last message of the wire");
 
     let [a, b] = edited.render();
     let [_, kept] = reference.render();
-    assert_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
+    require_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
     heard.extend(b);
 
-    assert!(
-        told(&heard),
-        "the receivers were told nothing to end at the end"
+    require_that!(
+        !heard.is_empty(),
+        "the node sends nothing before it is removed"
     );
     edited.remove_the_node();
     let [a, b] = edited.render();
-    assert_eq!(a, Vec::new(), "the removed wire at the end");
-    assert_eq!(
+    require_eq!(a, Vec::new(), "the removed wire at the end");
+    require_eq!(
         b.iter().map(|&(_, packet)| packet).collect::<Vec<_>>(),
         [last],
         "the final call"
     );
-    assert_eq!(
+    require_eq!(
         edited.render(),
         [Vec::new(), Vec::new()],
         "after the node went"
     );
-}
-
-fn stop() -> Ump {
-    Message::System(Group::MIN, System::RealTime(RealTime::Stop)).into()
-}
-
-/// Whether the last of the Start, Continue and Stop messages of `events` started the receiver.
-fn rolling(events: &[(u64, Ump)]) -> bool {
-    events
-        .iter()
-        .rev()
-        .find_map(|(_, packet)| match packet.decode() {
-            Ok(Message::System(_, System::RealTime(RealTime::Start | RealTime::Continue))) => {
-                Some(true)
-            }
-            Ok(Message::System(_, System::RealTime(RealTime::Stop))) => Some(false),
-            _ => None,
-        })
-        .unwrap_or(false)
 }
 
 /// A note as a Note Off names it: where it is, its number and the protocol its message is of.
@@ -243,7 +284,7 @@ fn split(released: &[(u64, Ump)]) -> (Vec<Note>, Vec<Ump>) {
             offs.push((address, note.get(), protocol(message)));
             continue;
         }
-        assert!(
+        require!(
             message.as_ref().and_then(Message::started_note).is_none(),
             "a release starts a note: {packet:?}"
         );
@@ -310,7 +351,10 @@ impl Rig {
     }
 
     fn disconnect_first(&mut self) {
-        assert!(self.graph.disconnect(self.wires[0]).expect("the wire"));
+        require!(
+            self.graph.disconnect(self.wires[0]).expect("the wire"),
+            "the wire was not there"
+        );
         self.graph.commit().expect("a plan");
     }
 

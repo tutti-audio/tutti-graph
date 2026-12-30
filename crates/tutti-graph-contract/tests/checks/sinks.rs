@@ -1,17 +1,18 @@
 //! The checks of a sink, against sinks that break one rule each and against one that breaks none.
 
+use crate::pass;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_contract::{
-    Combine, InputBlock, Instance, Shape, Sink, SinkReading, Source, f32_readings_agree_with_f64,
-    idle_reports_keep_the_readings, non_finite_input_leaves_readings_finite,
-    readings_do_not_depend_on_the_cut, sound_between_silences, standard_blocks,
+    Combine, Instance, Shape, SinkReading, f32_agrees_with_f64, idle_is_honest,
+    non_finite_input_does_not_latch, output_does_not_depend_on_the_cut, sound_between_silences,
 };
 use tutti_graph_node::{
     AudioInput, Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig,
 };
 use tutti_rt_lock::Mutex;
+use tutti_units::Samples;
 
 const SHAPE: Shape = Shape {
     signals: 1,
@@ -133,7 +134,7 @@ impl<F: Float> Processor<F> for ProbeProcessor<F> {
     }
 }
 
-fn sink<F: Float>(fault: Fault) -> Sink<F> {
+fn sink<F: Float>(fault: Fault) -> Instance<F> {
     let cells = Arc::new(Cells {
         stream: Mutex::new(Vec::with_capacity(1 << 16)),
         ..Cells::default()
@@ -142,7 +143,7 @@ fn sink<F: Float>(fault: Fault) -> Sink<F> {
         fault,
         cells: cells.clone(),
     };
-    Sink::new(Instance::new(node), move |readings| {
+    read(Instance::new(node), move |_, readings| {
         let frame = cells.frame.load(Ordering::Relaxed);
         for (slot, cell, combine) in [
             (0, &cells.level, Combine::Latest),
@@ -179,7 +180,7 @@ fn a_sink_read_by_the_call_is_given_the_frames_of_each_call() {
             cells: cells.clone(),
         };
         let mut at = 0;
-        Sink::<f64>::by_call(Instance::new(node), move |frames, readings| {
+        read(Instance::<f64>::new(node), move |frames, readings| {
             at += frames as u64;
             assert_eq!(
                 at,
@@ -194,40 +195,58 @@ fn a_sink_read_by_the_call_is_given_the_frames_of_each_call() {
             });
         })
     };
-    readings_do_not_depend_on_the_cut(make, SHAPE, RenderConfig::default(), FRAMES, MEET);
+    pass(output_does_not_depend_on_the_cut(
+        make,
+        SHAPE,
+        RenderConfig::default(),
+    ));
 }
 
 fn cut(fault: Fault) {
     let config = RenderConfig::default();
-    readings_do_not_depend_on_the_cut(|| sink::<f64>(fault), SHAPE, config, FRAMES, MEET);
+    pass(output_does_not_depend_on_the_cut(
+        || sink::<f64>(fault),
+        SHAPE,
+        config,
+    ));
 }
 
 fn idle(fault: Fault) -> usize {
-    idle_reports_keep_the_readings(
+    pass(idle_is_honest(
         || sink::<f64>(fault),
         SHAPE,
         RenderConfig::default(),
         &sound_between_silences(64, 8),
-    )
+    ))
     .skipped
 }
 
 fn widths(fault: Fault) {
-    let config = RenderConfig::default();
-    let script: Vec<InputBlock> = standard_blocks(config.max_block().get(), Source::Silence);
-    f32_readings_agree_with_f64(
+    pass(f32_agrees_with_f64(
         || sink::<f32>(fault),
         || sink::<f64>(fault),
         SHAPE,
-        config,
-        &script,
+        RenderConfig::default(),
+        None,
         1e-4,
-    );
+    ));
 }
 
 fn finite(fault: Fault) {
     let config = RenderConfig::default();
-    non_finite_input_leaves_readings_finite(|| sink::<f64>(fault), SHAPE, config, 512);
+    pass(non_finite_input_does_not_latch(
+        || sink::<f64>(fault),
+        SHAPE,
+        config,
+    ));
+}
+
+/// `instance` as a sink that is read by `read`.
+fn read<F: Float>(
+    instance: Instance<F>,
+    read: impl FnMut(usize, &mut Vec<SinkReading>) + 'static,
+) -> Instance<F> {
+    instance.with_readings(Samples::new(FRAMES), Samples::new(MEET), read)
 }
 
 #[test]
@@ -281,32 +300,9 @@ fn a_sink_that_latches_a_nan_is_caught() {
 }
 
 #[test]
-#[should_panic(expected = "a node with outputs is no sink")]
-fn a_node_with_an_output_is_refused() {
-    let _ = idle_reports_keep_the_readings(
-        || {
-            Sink::<f64>::new(
-                crate::probe::instance(crate::probe::Fault::None),
-                |readings| {
-                    readings.push(SinkReading {
-                        slot: 0,
-                        frame: 0,
-                        value: Some(0.0),
-                        combine: Combine::Latest,
-                    });
-                },
-            )
-        },
-        crate::probe::SHAPE,
-        RenderConfig::default(),
-        &sound_between_silences(64, 2),
-    );
-}
-
-#[test]
 #[should_panic(expected = "gives no reading")]
 fn a_sink_that_is_never_read_is_refused() {
-    let _ = idle_reports_keep_the_readings(
+    pass(idle_is_honest(
         || {
             let node = Probe {
                 fault: Fault::None,
@@ -315,10 +311,10 @@ fn a_sink_that_is_never_read_is_refused() {
                     ..Cells::default()
                 }),
             };
-            Sink::<f64>::new(Instance::new(node), |_| {})
+            read(Instance::<f64>::new(node), |_, _| {})
         },
         SHAPE,
         RenderConfig::default(),
         &sound_between_silences(64, 2),
-    );
+    ));
 }

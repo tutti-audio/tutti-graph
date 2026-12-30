@@ -1,5 +1,6 @@
 //! What a check feeds a node: the node, the shape of its inputs and the blocks of a script.
 
+use crate::sink::Readings;
 use std::fmt;
 use tutti_buffers::{Float, PlanesMut};
 use tutti_events::Timed;
@@ -29,6 +30,11 @@ pub struct Instance<F: Float> {
     pub(crate) sounds: Vec<Option<Source>>,
     /// Whether the event outputs give nothing.
     pub(crate) quiet_events: bool,
+    /// Whether an event input given nothing stays empty: a note would be taken for part of the
+    /// response where a delay is read.
+    pub(crate) is_without_crate_notes: bool,
+    /// What reads the node where it has no output.
+    pub(crate) readings: Option<Readings>,
 }
 
 impl<F: Float> fmt::Debug for Instance<F> {
@@ -38,7 +44,20 @@ impl<F: Float> fmt::Debug for Instance<F> {
 }
 
 impl<F: Float> Instance<F> {
-    /// A node whose controls stay where its constructor put them.
+    /// Returns a case that feeds `node` what each check plays and nothing of its own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.5));
+    /// # let _ = case;
+    /// ```
     pub fn new(node: impl Node<F> + 'static) -> Self {
         Self {
             node: Box::new(node),
@@ -47,14 +66,33 @@ impl<F: Float> Instance<F> {
             events: Vec::new(),
             sounds: Vec::new(),
             quiet_events: false,
+            is_without_crate_notes: false,
+            readings: None,
         }
     }
 
-    /// Gives the signal input at `port` (the position among the signal inputs, from 0) `source`
-    /// wherever a script gives it noise; silence and every other source stay as the script says.
+    /// Has the signal input at `port` read `source` wherever a check would play noise.
     ///
-    /// The checks that write their own scripts play noise, which some inputs cannot read as sound:
-    /// noise of amplitude 0.5 never opens a gate that opens at 0.5.
+    /// `port` counts the signal inputs from 0. Use it for an input that cannot take noise as sound,
+    /// such as a gate that opens at 0.5, which noise of amplitude 0.5 never does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::{Calls, InputBlock, Instance, Shape, Source, render};
+    /// use tutti_graph_node::RenderConfig;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.5)).with_sound(0, Source::Constant(1.0));
+    /// let blocks = [InputBlock::new(4, Source::Noise(0.5), Source::Silence)];
+    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let heard = render(case, shape, RenderConfig::default(), &blocks, Calls::EveryBlock)?;
+    /// assert_eq!(heard.blocks, [vec![0.5; 4]]);
+    /// # Ok::<(), tutti_graph_contract::Failure>(())
+    /// ```
     #[must_use]
     pub fn with_sound(mut self, port: usize, source: Source) -> Self {
         if self.sounds.len() <= port {
@@ -72,15 +110,37 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// Gives the event input at `port` (the position among the node's event inputs, in the order it
-    /// declares them) these events. The offset of each counts frames from the first block of the
-    /// script, not from the start of a block: a check cuts the stream into blocks of its own, and
-    /// every call gets the events that fall inside it, each at its offset within the call, as the
-    /// renderer gives them. Events at one frame keep the order they are given in, those of an
-    /// earlier call of this method first.
+    /// Gives these events to the event input at `port`, in place of the crate's notes.
     ///
-    /// The rig has room for one event per frame of the largest block in each call, and a check
-    /// panics past it.
+    /// `port` counts the node's event inputs from 0, in the order it declares them. The offset of each
+    /// event counts frames from the start of what a check plays, not from the start of a block. Every
+    /// call gets the events that fall in it, as a graph gives them.
+    ///
+    /// A call has room for one event for each frame of the largest block.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// # use tutti_ump::Ump;
+    /// # use tutti_units::Samples;
+    /// use tutti_events::Timed;
+    /// use tutti_graph_contract::{Calls, InputBlock, Instance, Shape, Source, render};
+    /// use tutti_graph_node::RenderConfig;
+    ///
+    /// // A Note On at the third frame.
+    /// let note_on = Ump::masked([0x4090_3C00, 0xC000_0000, 0, 0]);
+    /// let case = Instance::<f32>::new(Gate::new().0)
+    ///     .with_events(0, [Timed::new(Samples::new(2), note_on)]);
+    /// let blocks = [InputBlock::new(4, Source::Constant(1.0), Source::Silence)];
+    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let heard = render(case, shape, RenderConfig::default(), &blocks, Calls::EveryBlock)?;
+    /// assert_eq!(heard.blocks, [vec![0.0, 0.0, 1.0, 1.0]]);
+    /// # Ok::<(), tutti_graph_contract::Failure>(())
+    /// ```
     #[must_use]
     pub fn with_events(
         mut self,
@@ -95,10 +155,24 @@ impl<F: Float> Instance<F> {
         self
     }
 
-    /// Says that the node's event outputs give nothing: a check panics when one gives an event, and
-    /// not, as for any other instance, when one gives none.
+    /// Says that the event outputs of the node send nothing in these checks.
     ///
-    /// For a node whose ports are another program's, such as a plugin's.
+    /// A check then fails when one sends an event. Without this, a check fails when one sends none,
+    /// since it would compare nothing. It is for a node whose outputs carry another program's events,
+    /// such as a plugin's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.5)).with_quiet_event_outputs();
+    /// # let _ = case;
+    /// ```
     #[must_use]
     pub const fn with_quiet_event_outputs(mut self) -> Self {
         self.quiet_events = true;
@@ -124,14 +198,6 @@ impl<F: Float> Instance<F> {
             })
     }
 
-    /// Whether any event input is given an event in the frames `start..end` of the script.
-    pub(crate) fn has_events_in(events: &[Vec<Timed<Ump>>], start: u64, end: u64) -> bool {
-        events
-            .iter()
-            .flatten()
-            .any(|event| (start..end).contains(&frame_of(event)))
-    }
-
     /// Drops the events before `frame` of the script.
     pub(crate) fn drop_events_before(&mut self, frame: u64) {
         for events in &mut self.events {
@@ -139,20 +205,61 @@ impl<F: Float> Instance<F> {
         }
     }
 
-    /// Calls `tweak` with the index of the block before each block of a script, so a check also
-    /// drives a node whose cells move: `tweak` writes the cells the node's controls handle holds.
-    /// Where the block ends is the script's, so a stream cut another way moves the cells at other
-    /// frames: a check of the cut does not call it.
+    /// Calls `tweak` with the number of the block before each block a check plays.
+    ///
+    /// It drives a node whose knobs move while it plays. The blocks are the check's own, so a knob
+    /// turned this way moves at other frames when the blocks are cut another way: the check of the cut
+    /// does not call it. [`with_tweak_at`](Self::with_tweak_at) moves a knob at a frame.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use std::sync::atomic::Ordering;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let (gate, level) = Gate::new();
+    /// let case = Instance::<f32>::new(gate).with_tweak(move |block| {
+    ///     let value = if block % 2 == 0 { 1.0_f32 } else { 0.5 };
+    ///     level.store(value.to_bits(), Ordering::Relaxed);
+    /// });
+    /// # let _ = case;
+    /// ```
     #[must_use]
     pub fn with_tweak(mut self, tweak: impl FnMut(usize) + 'static) -> Self {
         self.tweak = Box::new(tweak);
         self
     }
 
-    /// Calls `tweak` once, immediately before the call that starts at `frame` of the script
-    /// (counted from the first block): a block of the script that `frame` falls inside is split in
-    /// two calls there, so the cells move at that frame whatever the script's blocks are. A stream
-    /// cut another way gives the same bits, and a check of the cut calls it.
+    /// Calls `tweak` once, right before the frame `frame` is played.
+    ///
+    /// `frame` counts from the start of what a check plays. A block it falls in is played as two calls,
+    /// so the knob moves at that frame however the blocks are cut.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use std::sync::atomic::Ordering;
+    /// use tutti_graph_contract::{Instance, Shape, output_does_not_depend_on_the_cut};
+    /// use tutti_graph_node::RenderConfig;
+    ///
+    /// let make = || {
+    ///     let (gate, level) = Gate::new();
+    ///     Instance::<f32>::new(gate).with_tweak_at(100, move || {
+    ///         level.store(0.5_f32.to_bits(), Ordering::Relaxed);
+    ///     })
+    /// };
+    /// let shape = Shape { signals: 1, controls: 0 };
+    /// output_does_not_depend_on_the_cut(make, shape, RenderConfig::default())?;
+    /// # Ok::<(), tutti_graph_contract::Failure>(())
+    /// ```
     #[must_use]
     pub fn with_tweak_at(mut self, frame: u64, tweak: impl FnOnce() + 'static) -> Self {
         self.tweaks_at.push(TweakAt {
@@ -183,12 +290,68 @@ impl<F: Float> Instance<F> {
     }
 }
 
+/// The frames from the start of a stretch of sound to the crate's Note On.
+const NOTE_AFTER: u64 = 3;
+/// How long the crate's note is held, and how often it is played again in a long stretch.
+const NOTE_LENGTH: u64 = 1_024;
+const NOTE_EVERY: u64 = 2_048;
+/// Note On and Note Off of note 60 on the first channel, as MIDI 2.0 channel voice messages.
+const NOTE_ON: [u32; 4] = [0x4090_3C00, 0xC000_0000, 0, 0];
+const NOTE_OFF: [u32; 4] = [0x4080_3C00, 0x8000_0000, 0, 0];
+
+/// The events of an event input a case gives nothing: a note in every stretch of blocks whose
+/// signal inputs read sound, at its start and again every [`NOTE_EVERY`] frames, each ended
+/// inside the stretch. `first_frame` is the graph frame of the script's first block; the offsets
+/// of the events are graph frames. A block of silence has no event, so a node can still rest.
+pub(crate) fn default_events(script: &[InputBlock], first_frame: u64) -> Vec<Timed<Ump>> {
+    let mut events = Vec::new();
+    let mut stretch: Option<u64> = None;
+    let mut frame = first_frame;
+    let ends = script
+        .iter()
+        .map(|block| (block.frames as u64, block.signals[0] != Source::Silence))
+        .chain([(0, false)]);
+    for (frames, sounds) in ends {
+        if sounds {
+            stretch.get_or_insert(frame);
+        } else if let Some(start) = stretch.take() {
+            notes(start, frame, &mut events);
+        }
+        frame += frames;
+    }
+    events
+}
+
+fn notes(start: u64, end: u64, events: &mut Vec<Timed<Ump>>) {
+    let mut on = start + NOTE_AFTER;
+    while on + 1 < end {
+        let off = (on + NOTE_LENGTH).min(end - 1);
+        for (at, words) in [(on, NOTE_ON), (off, NOTE_OFF)] {
+            events.push(Timed::new(Samples::new(at as usize), Ump::masked(words)));
+        }
+        on += NOTE_EVERY;
+    }
+}
+
 /// The frame of the script an event given to an [`Instance`] is at.
 fn frame_of(event: &Timed<Ump>) -> u64 {
     event.offset.get() as u64
 }
 
-/// The audio inputs of a node: `signals` ports of any width, then `controls` mono control inputs.
+/// How many audio inputs of a node carry sound, and how many are control inputs.
+///
+/// The signal inputs come first, of any width; the control inputs follow them, each mono. A node's
+/// declaration does not say which is which, and a check plays them differently.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::Shape;
+///
+/// // A filter with one input and a cutoff control.
+/// let shape = Shape { signals: 1, controls: 1 };
+/// assert_eq!(shape.signals + shape.controls, 2);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     /// The audio input ports that carry sound.
@@ -197,7 +360,16 @@ pub struct Shape {
     pub controls: usize,
 }
 
-/// What an input reads over a block.
+/// What an audio input reads over a block.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::Source;
+///
+/// assert_eq!(Source::Constant(0.25).sample_at(0, 0, 7), 0.25);
+/// assert_eq!(Source::Impulse(7).sample_at(0, 0, 7), 1.0);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
     /// Exact zeros, marked silent on the rig where a check marks.
@@ -237,8 +409,21 @@ pub enum Source {
 }
 
 impl Source {
-    /// The sample of the input at position `port` (signals first, then controls), `channel` at
-    /// the `frame` of the script.
+    /// Returns the sample an input reads at `frame`, counted from the start of what a check plays.
+    ///
+    /// `port` counts the signal inputs and then the control inputs, from 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_contract::Source;
+    ///
+    /// let silent = Source::Silence.sample_at(0, 0, 3);
+    /// assert_eq!(silent, 0.0);
+    /// // Noise is the same for the same port, channel and frame.
+    /// let noise = Source::Noise(0.5);
+    /// assert_eq!(noise.sample_at(0, 0, 3), noise.sample_at(0, 0, 3));
+    /// ```
     #[must_use]
     pub fn sample_at(self, port: usize, channel: usize, frame: u64) -> f64 {
         match self {
@@ -267,7 +452,18 @@ impl Source {
     }
 }
 
-/// One block of a script.
+/// One block a check plays: its length, and what each audio input reads.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::{InputBlock, Source};
+///
+/// let block = InputBlock::new(64, Source::Noise(0.5), Source::Silence)
+///     .with_control(1, Source::Constant(0.25));
+/// assert_eq!(block.frames, 64);
+/// assert_eq!(block.controls[1], Source::Constant(0.25));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputBlock {
     /// The frames of the block.
@@ -280,16 +476,17 @@ pub struct InputBlock {
     pub controls: [Source; MAX_CONTROLS],
 }
 
-/// The most signal inputs a step names: the signal and the key of a side-chain compressor, and the
-/// four inputs of a mix.
+/// The most signal inputs an [`InputBlock`] names, such as the four inputs of a mixer.
 pub const MAX_SIGNALS: usize = 4;
 
-/// The most control inputs a step names: the thirty-five of a six-band multiband compressor.
+/// The most control inputs an [`InputBlock`] names, such as those of a six-band compressor.
 pub const MAX_CONTROLS: usize = 35;
 
 impl InputBlock {
-    /// A block of `frames` frames with `signal` on every signal input and `control` on every
+    /// Returns a block of `frames` frames, with `signal` on every signal input and `control` on every
     /// control input.
+    ///
+    /// See [`InputBlock`] for an example.
     #[must_use]
     pub const fn new(frames: usize, signal: Source, control: Source) -> Self {
         Self {
@@ -299,14 +496,18 @@ impl InputBlock {
         }
     }
 
-    /// The same block with the signal input `index` (from 0) reading `source`.
+    /// Returns this block with the signal input `index`, from 0, reading `source`.
+    ///
+    /// See [`InputBlock`] for an example of the like for a control input.
     #[must_use]
     pub const fn with_signal(mut self, index: usize, source: Source) -> Self {
         self.signals[index] = source;
         self
     }
 
-    /// The same block with the control input `index` (from 0) reading `source`.
+    /// Returns this block with the control input `index`, from 0, reading `source`.
+    ///
+    /// See [`InputBlock`] for an example.
     #[must_use]
     pub const fn with_control(mut self, index: usize, source: Source) -> Self {
         self.controls[index] = source;
@@ -317,7 +518,7 @@ impl InputBlock {
 /// A script of blocks of every length from one frame to the largest block, with noise on the signal
 /// inputs and the control inputs at `control`.
 #[must_use]
-pub fn standard_blocks(max_block: usize, control: Source) -> Vec<InputBlock> {
+pub(crate) fn standard_blocks(max_block: usize, control: Source) -> Vec<InputBlock> {
     let lengths = [
         max_block,
         1,
@@ -336,10 +537,20 @@ pub fn standard_blocks(max_block: usize, control: Source) -> Vec<InputBlock> {
         .collect()
 }
 
-/// Three blocks of noise on every signal input, `silent_blocks` blocks of silence, three of noise
-/// again and `silent_blocks` of silence, all of `block` frames, with the control inputs silent: a
-/// node that rings out is called, reports idle, is skipped through the silence and is called
-/// again with sound, twice.
+/// Returns blocks of sound and silence in turn, for [`idle_is_honest`](crate::idle_is_honest).
+///
+/// Three blocks of noise, `silent_blocks` blocks of silence, then both again, all of `block`
+/// frames, with the control inputs silent. A node that rings out is skipped in the silence and
+/// called again with sound.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::sound_between_silences;
+///
+/// let blocks = sound_between_silences(64, 10);
+/// assert_eq!(blocks.len(), 2 * (3 + 10));
+/// ```
 #[must_use]
 pub fn sound_between_silences(block: usize, silent_blocks: usize) -> Vec<InputBlock> {
     let step = |signal| InputBlock::new(block, signal, Source::Silence);
@@ -367,6 +578,8 @@ pub(crate) struct Wiring {
     pub(crate) event_outputs: Vec<Port<EventOutput, EventInPlace>>,
     /// The frames of the last call: what of an in-place port's buffer it left.
     pub(crate) frames: usize,
+    /// Whether the last call was given an event.
+    pub(crate) had_events: bool,
 }
 
 impl Wiring {
@@ -378,7 +591,7 @@ impl Wiring {
     pub(crate) fn from_declaration(declaration: &Declaration, shape: Shape) -> Self {
         let inputs: Vec<_> = declaration.audio_inputs().iter().collect();
         let in_place: Vec<_> = declaration.audio_in_places().iter().collect();
-        assert_eq!(
+        require_eq!(
             inputs.len() + in_place.len(),
             shape.signals + shape.controls,
             "the node declares {} audio inputs and in-place ports, the shape names {} signals and {} controls",
@@ -386,23 +599,23 @@ impl Wiring {
             shape.signals,
             shape.controls,
         );
-        assert!(
+        require!(
             in_place.len() <= shape.signals,
             "an in-place port carries sound, and the shape names {} signals for {} of them",
             shape.signals,
             in_place.len(),
         );
         let (apart, controls) = inputs.split_at(shape.signals - in_place.len());
-        assert!(
+        require!(
             shape.signals <= MAX_SIGNALS,
             "a step names at most {MAX_SIGNALS} signal inputs"
         );
-        assert!(
+        require!(
             shape.controls <= MAX_CONTROLS,
             "a step names at most {MAX_CONTROLS} control inputs"
         );
         for (port, map) in controls {
-            assert_eq!(
+            require_eq!(
                 map.channels().count(),
                 1,
                 "control input {port:?} is not mono",
@@ -435,6 +648,7 @@ impl Wiring {
                 .chain(event_in_place.map(Port::InPlace))
                 .collect(),
             frames: 0,
+            had_events: false,
         }
     }
 

@@ -33,8 +33,6 @@ tutti-graph-node = { workspace = true, features = ["testing"] }
 tutti-graph.workspace = true
 # The renderer runs every node under it, so a check does too.
 flush-denormals.workspace = true
-# The allocation gate: the test binary of a node installs `AllocDisabler`.
-assert_no_alloc.workspace = true
 
 [dev-dependencies]
 # The lock of what a test shares.
