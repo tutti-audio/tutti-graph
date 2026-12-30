@@ -93,13 +93,14 @@ impl<'a> PrepareContext<'a> {
         self
     }
 
-    /// Returns the notifier of the node's [background work](crate::Node::take_work). A
-    /// notification makes the queue ask that work again.
+    /// Returns the node's notifier. A notification makes the queue ask the node's
+    /// [background work](crate::Node::take_work) again, and it notifies who waits for the graph's
+    /// [readiness](crate::Readiness), of a node with work or without.
     ///
-    /// Give it to whatever changes what the work must do: the processor you are about to return,
-    /// or a place where the node's handle finds it. It is the one the work gets as
-    /// [`WorkContext::notifier`](crate::WorkContext::notifier). Notifying neither locks nor
-    /// allocates, so the audio thread may do it.
+    /// Give it to whatever changes what the work must do, or what the readiness answers: the
+    /// processor you are about to return, or a place where the node's handle finds it. It is the
+    /// one the work gets as [`WorkContext::notifier`](crate::WorkContext::notifier). Notifying
+    /// neither locks nor allocates, so the audio thread may do it.
     ///
     /// Each call returns the same notifier. It is made at the first call, so a node that does not
     /// ask costs nothing.
@@ -113,8 +114,8 @@ impl<'a> PrepareContext<'a> {
     /// handle that several nodes share keeps a list of notifiers, or refuses a second `prepare`
     /// while the first processor lives.
     ///
-    /// Notifying does nothing if the node hands over no work, and for a context that was not made
-    /// [with notifiers](Self::with_notifiers).
+    /// Notifying does nothing if the node hands over neither work nor a readiness, and for a
+    /// context that was not made [with notifiers](Self::with_notifiers).
     ///
     /// # Examples
     ///
