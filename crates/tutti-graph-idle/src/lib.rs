@@ -368,10 +368,15 @@ impl Idle {
     /// Withdraws the last report, because a setting read just now leaves something to do in
     /// silence.
     ///
-    /// Say a gain that should now come to rest somewhere else. The next
-    /// [`rest_runner`](Self::rest_runner) asks `at_rest` again, and reports once it says so,
-    /// without clearing. It does nothing if no report stands. A node need not call it for a value
-    /// that moving its state over the skipped frames covers.
+    /// Say a gain that should now come to rest somewhere else. The count of silent frames starts
+    /// again, so a finite tail ends the wait for `at_rest`, as at the first report. The next
+    /// [`rest_runner`](Self::rest_runner) asks `at_rest`, and reports once it says so, without
+    /// clearing. A tail that is [`Tail::Finite`] and runs out first clears and reports, as at the
+    /// first report; with [`Tail::None`], `at_rest` alone decides. The next [`rest`](Self::rest)
+    /// reports once the tail has run again.
+    ///
+    /// It does nothing if no report stands. A node need not call it for a value that moving its
+    /// state over the skipped frames covers.
     ///
     /// # Examples
     ///
@@ -396,6 +401,7 @@ impl Idle {
         if self.latched {
             self.latched = false;
             self.rechecking = true;
+            self.ring.silent = 0;
         }
     }
 
@@ -494,7 +500,10 @@ impl Idle {
     /// A node whose rest is not where `clear` puts it sets [`Tail::Unknown`], so that only
     /// `at_rest` decides.
     ///
-    /// `clear` is called once, in the call that first reports. Later silent calls report again
+    /// After [`end_report`](Self::end_report) these two are asked again, save that
+    /// [`Tail::None`] does not count: `at_rest` alone decides then.
+    ///
+    /// `clear` is not called for a report that stands. Later silent calls report again
     /// without calling `clear` or `at_rest`, so that the processor of a node called all along and
     /// that of a skipped one stay the same. A call with sound ends the report.
     ///
@@ -532,16 +541,14 @@ impl Idle {
             return true;
         }
         self.rechecking &= quiet;
-        if self.rechecking {
-            // The count has already run and a clear has already been made, or was never needed.
-            self.latched = !ramping && at_rest(runner);
-        } else {
-            let rung_out = self.ring.count_block(quiet, frames) && !ramping;
-            if rung_out {
-                clear(runner);
-            }
-            self.latched = rung_out || (quiet && !ramping && at_rest(runner));
+        // After `end_report` a tail of none does not say that the state is at rest: it was over
+        // before the value moved.
+        let counts = !(self.rechecking && matches!(self.ring.tail, Tail::None));
+        let rung_out = counts && self.ring.count_block(quiet, frames) && !ramping;
+        if rung_out {
+            clear(runner);
         }
+        self.latched = rung_out || (quiet && !ramping && at_rest(runner));
         self.reported |= self.latched;
         self.latched
     }

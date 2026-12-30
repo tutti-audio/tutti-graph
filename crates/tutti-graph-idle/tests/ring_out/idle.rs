@@ -410,3 +410,33 @@ fn a_ramp_awaited_after_a_value_moved_keeps_the_report_back() {
     assert!(!call(&mut idle));
     assert!(call(&mut idle));
 }
+
+/// A delay has a tail and no exact rest: `at_rest` never says so. A knob of it written while it
+/// sleeps must not keep it called until sound comes back.
+#[test]
+fn a_node_with_a_tail_and_no_exact_rest_sleeps_again_after_a_value_moved_in_silence() {
+    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut cleared = 0;
+    let mut call =
+        |idle: &mut Idle| idle.rest_runner(true, BLOCK, &mut cleared, |_| false, |n| *n += 1);
+    assert!(!call(&mut idle));
+    assert!(call(&mut idle), "128 frames cover the tail");
+    idle.end_report();
+    assert!(!call(&mut idle), "the tail is counted again, from 0");
+    assert!(call(&mut idle), "128 frames cover it again");
+    assert!(call(&mut idle), "and the report stands");
+    assert_eq!(cleared, 2, "cleared by each report that the tail made");
+}
+
+#[test]
+fn a_report_by_the_tail_is_counted_again_after_a_value_moved() {
+    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut cleared = 0;
+    let mut call = |idle: &mut Idle| idle.rest(true, BLOCK, || cleared += 1);
+    assert!(!call(&mut idle));
+    assert!(call(&mut idle));
+    idle.end_report();
+    assert!(!call(&mut idle));
+    assert!(call(&mut idle));
+    assert_eq!(cleared, 2);
+}
