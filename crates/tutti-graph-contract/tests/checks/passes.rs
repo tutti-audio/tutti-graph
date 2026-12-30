@@ -2,16 +2,17 @@
 
 use crate::probe::{Fault, SHAPE, instance, instance_with_cell, scaled};
 use tutti_graph_contract::{
-    CellWrite, Instance, Shape, SkipWrite, Source, Step, every_cell_wakes, f32_agrees_with_f64,
-    f32_agrees_with_f64_over, first_call_equals_silence_before, idle_is_honest,
-    impulse_arrives_at_latency, impulse_is_centred_on_latency, non_finite_input_does_not_latch,
-    output_does_not_depend_on_the_cut, render, render_honouring_idle, silent_control_equals_cell,
-    write_while_skipped_gives, write_while_skipped_is_heard, writes_every_output_sample,
+    Change, Gap, InputBlock, Instance, Shape, Source, change_while_skipped_is_heard,
+    every_change_wakes, f32_agrees_with_f64, f32_agrees_with_f64_over,
+    first_call_equals_silence_before, idle_is_honest, impulse_arrives_at_latency,
+    impulse_is_centred_on_latency, non_finite_input_does_not_latch,
+    output_does_not_depend_on_the_cut, render, render_honouring_idle, silent_control_equals_knob,
+    write_while_skipped_gives, writes_every_output_sample,
 };
 use tutti_graph_node::{PrepareContext, RenderConfig};
 
-fn loud_silent_loud(block: usize) -> Vec<Step> {
-    let step = |signal| Step::new(block, signal, Source::Silence);
+fn loud_silent_loud(block: usize) -> Vec<InputBlock> {
+    let step = |signal| InputBlock::new(block, signal, Source::Silence);
     let mut script = vec![step(Source::Noise(0.5)); 3];
     script.extend(vec![step(Source::Silence); 4]);
     script.extend(vec![step(Source::Noise(0.5)); 3]);
@@ -23,8 +24,8 @@ fn every_check<F: tutti_buffers::Float>() {
     writes_every_output_sample(|| instance::<F>(Fault::None), SHAPE, config);
     non_finite_input_does_not_latch(|| instance::<F>(Fault::None), SHAPE, config);
     impulse_arrives_at_latency(|| instance::<F>(Fault::None), SHAPE, config);
-    silent_control_equals_cell(|| instance::<F>(Fault::None), SHAPE, config);
-    silent_control_equals_cell(|| instance::<F>(Fault::AddsTheControl), SHAPE, config);
+    silent_control_equals_knob(|| instance::<F>(Fault::None), SHAPE, config);
+    silent_control_equals_knob(|| instance::<F>(Fault::AddsTheControl), SHAPE, config);
     output_does_not_depend_on_the_cut(|| instance::<F>(Fault::None), SHAPE, config);
     first_call_equals_silence_before(|| instance::<F>(Fault::None), SHAPE, config, 1_003);
 }
@@ -67,7 +68,7 @@ fn noise_between_the_steps_is_exact_at_both_widths() {
 
 #[test]
 fn an_output_marked_silent_and_not_written_reads_as_zeros_and_counts_as_written() {
-    let step = |signal| Step::new(64, signal, Source::Silence);
+    let step = |signal| InputBlock::new(64, signal, Source::Silence);
     let script = [
         step(Source::Noise(0.5)),
         step(Source::Silence),
@@ -149,7 +150,7 @@ fn a_response_half_a_frame_late_declared_as_one_frame_is_centred_to_within_half_
 fn a_node_that_reports_idle_once_its_ring_is_under_the_floor_is_honest_and_is_skipped() {
     // `y = 0.9 y + x` is under 1e-9 after 200 frames: 4 blocks of 64 rung out, then the node
     // reports and the remaining silent blocks are skipped.
-    let step = |signal| Step::new(64, signal, Source::Silence);
+    let step = |signal| InputBlock::new(64, signal, Source::Silence);
     let mut script = vec![step(Source::Noise(0.5)); 3];
     script.extend(vec![step(Source::Silence); 20]);
     script.extend(vec![step(Source::Noise(0.5)); 3]);
@@ -169,9 +170,9 @@ fn written_at_frame_100(blocks: &[usize]) -> Vec<f64> {
     let instance = instance.with_tweak_at(100, move || {
         cell.store(1.0f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
     });
-    let script: Vec<Step> = blocks
+    let script: Vec<InputBlock> = blocks
         .iter()
-        .map(|&frames| Step::new(frames, Source::Silence, Source::Silence))
+        .map(|&frames| InputBlock::new(frames, Source::Silence, Source::Silence))
         .collect();
     render(instance, SHAPE, RenderConfig::default(), &script)
         .into_iter()
@@ -251,7 +252,7 @@ fn a_stereo_pass_through_returns_each_channel_its_own_level() {
         signals: 1,
         controls: 0,
     };
-    let script = [Step::new(
+    let script = [InputBlock::new(
         4,
         Source::Levels([0.25, -0.5, 0.0, 0.0]),
         Source::Silence,
@@ -268,8 +269,8 @@ fn a_stereo_pass_through_returns_each_channel_its_own_level() {
 #[test]
 fn a_node_that_wakes_for_its_cell_passes_the_waking_checks() {
     let config = RenderConfig::default();
-    let script = SkipWrite::new(300);
-    write_while_skipped_is_heard(
+    let script = Gap::new(300);
+    change_while_skipped_is_heard(
         || scaled(Fault::ScalesByACellAndWakes),
         SHAPE,
         config,
@@ -284,10 +285,10 @@ fn a_node_that_wakes_for_its_cell_passes_the_waking_checks() {
         |_, _, frame| 0.5 * script.signal.sample_at(0, 0, frame),
         0.0,
     );
-    every_cell_wakes(
+    every_change_wakes(
         || {
             let (instance, write) = scaled(Fault::ScalesByACellAndWakes);
-            (instance, vec![CellWrite::new("gain", write)])
+            (instance, vec![Change::new("gain", write)])
         },
         SHAPE,
         0,

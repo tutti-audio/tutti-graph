@@ -6,11 +6,12 @@ use std::sync::atomic::Ordering;
 use tutti_buffers::Float;
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    CellWrite, Instance, SkipWrite, Source, Step, event_while_skipped_is_heard, every_cell_wakes,
-    f32_agrees_with_f64, first_call_equals_silence_before, idle_is_honest,
-    impulse_arrives_at_latency, impulse_is_centred_on_latency, non_finite_input_does_not_latch,
+    Change, Gap, InputBlock, Instance, Source, change_while_skipped_is_heard,
+    event_while_skipped_is_heard, every_change_wakes, f32_agrees_with_f64,
+    first_call_equals_silence_before, idle_is_honest, impulse_arrives_at_latency,
+    impulse_is_centred_on_latency, non_finite_input_does_not_latch,
     output_does_not_depend_on_the_cut, render_honouring_idle, write_while_skipped_gives,
-    write_while_skipped_is_heard, writes_every_output_sample,
+    writes_every_output_sample,
 };
 use tutti_graph_node::RenderConfig;
 use tutti_ump::Ump;
@@ -33,7 +34,7 @@ fn played<F: Float>(fault: Fault) -> Instance<F> {
 }
 
 /// A note that ends before the silence of `script` and one that starts with the sound after it.
-fn around_the_silence(script: SkipWrite) -> [Timed<Ump>; 3] {
+fn around_the_silence(script: Gap) -> [Timed<Ump>; 3] {
     [
         timed(3, note_on()),
         timed(100, note_off()),
@@ -42,15 +43,15 @@ fn around_the_silence(script: SkipWrite) -> [Timed<Ump>; 3] {
 }
 
 /// A gate asleep through the silence of `script`, and the write of its level.
-fn level_written(fault: Fault, script: SkipWrite) -> (Instance<f64>, impl FnOnce() + 'static) {
+fn level_written(fault: Fault, script: Gap) -> (Instance<f64>, impl FnOnce() + 'static) {
     let (instance, level) = gate(fault, around_the_silence(script));
     let write = move || level.store(0.5f64.to_bits(), Ordering::Relaxed);
     (instance, write)
 }
 
 /// Silent signal for 14 blocks, with a note in the first five and another from frame 700.
-fn silent_signal() -> Vec<Step> {
-    vec![Step::new(64, Source::Silence, Source::Silence); 14]
+fn silent_signal() -> Vec<InputBlock> {
+    vec![InputBlock::new(64, Source::Silence, Source::Silence); 14]
 }
 
 fn two_notes() -> [Timed<Ump>; 4] {
@@ -72,7 +73,7 @@ fn idle(fault: Fault) -> tutti_graph_contract::IdleSummary {
 }
 
 fn woken_by_a_note(fault: Fault) {
-    let script = SkipWrite::new(200);
+    let script = Gap::new(200);
     event_while_skipped_is_heard(
         || gate::<f64>(fault, around_the_silence(script)).0,
         0,
@@ -93,7 +94,7 @@ fn every_check<F: Float>() {
     impulse_is_centred_on_latency(|| gate::<F>(Fault::None, []).0, SHAPE, config);
     output_does_not_depend_on_the_cut(make, SHAPE, config);
     first_call_equals_silence_before(make, SHAPE, config, 1_003);
-    let script = SkipWrite::new(200);
+    let script = Gap::new(200);
     event_while_skipped_is_heard(
         || gate::<F>(Fault::None, around_the_silence(script)).0,
         0,
@@ -144,8 +145,8 @@ fn an_honest_gate_sleeps_between_its_notes_and_is_woken_by_the_next() {
 
 #[test]
 fn an_honest_gate_passes_the_skipped_writes() {
-    let script = SkipWrite::new(200);
-    write_while_skipped_is_heard(
+    let script = Gap::new(200);
+    change_while_skipped_is_heard(
         || level_written(Fault::None, script),
         SHAPE,
         RenderConfig::default(),
@@ -160,11 +161,11 @@ fn an_honest_gate_passes_the_skipped_writes() {
         |_, _, frame| script.signal.sample_at(0, 0, frame) + 0.5,
         0.0,
     );
-    let script = SkipWrite::new(300);
-    every_cell_wakes(
+    let script = Gap::new(300);
+    every_change_wakes(
         || {
             let (instance, write) = level_written(Fault::None, script);
-            (instance, vec![CellWrite::new("level", write)])
+            (instance, vec![Change::new("level", write)])
         },
         SHAPE,
         1,
@@ -177,8 +178,8 @@ fn an_honest_gate_passes_the_skipped_writes() {
 #[test]
 #[should_panic(expected = "the write does not wake the node")]
 fn a_gate_that_does_not_wake_for_its_level_is_caught() {
-    let script = SkipWrite::new(200);
-    write_while_skipped_is_heard(
+    let script = Gap::new(200);
+    change_while_skipped_is_heard(
         || level_written(Fault::DoesNotWake, script),
         SHAPE,
         RenderConfig::default(),

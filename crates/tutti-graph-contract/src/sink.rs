@@ -4,7 +4,7 @@
 //! what the node has published, called after every call of the node.
 
 use crate::check::{BOTH, IdleSummary, Pass, assert_events_reach, max_block, through_rig};
-use crate::script::{Instance, Shape, Source, Step};
+use crate::script::{InputBlock, Instance, Shape, Source};
 use std::collections::BTreeMap;
 use std::fmt;
 use tutti_buffers::Float;
@@ -90,7 +90,7 @@ fn taken<F: Float>(
     mut sink: Sink<F>,
     config: RenderConfig,
     shape: Shape,
-    script: &[Step],
+    script: &[InputBlock],
     pass: Pass,
 ) -> Taken {
     let mut steps = vec![Vec::new(); script.len()];
@@ -217,7 +217,7 @@ pub fn readings_do_not_depend_on_the_cut<F: Float>(
             let mut at = 0;
             while at < frames {
                 let block = cut.min(meet - at % meet).min(frames - at);
-                script.push(Step::new(block, Source::Noise(0.5), control));
+                script.push(InputBlock::new(block, Source::Noise(0.5), control));
                 at += block;
                 meets.push(at % meet == 0 || at == frames);
             }
@@ -257,7 +257,7 @@ pub fn idle_reports_keep_the_readings<F: Float>(
     mut make: impl FnMut() -> Sink<F>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
 ) -> IdleSummary {
     let honoured = taken(make(), config, shape, script, Pass::HONOURING);
     let ignored = taken(make(), config, shape, script, Pass::FLAGGED);
@@ -286,7 +286,7 @@ pub fn f32_readings_agree_with_f64(
     mut wide: impl FnMut() -> Sink<f64>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
     bound: f64,
 ) {
     let narrow = taken(narrow(), config, shape, script, Pass::FLAGGED);
@@ -332,17 +332,17 @@ pub fn non_finite_input_leaves_readings_finite<F: Float>(
     after: usize,
 ) {
     let block = max_block(config).min(64);
-    let sound = Step::new(block, Source::Noise(0.5), Source::Silence);
-    let silence = Step::new(block, Source::Silence, Source::Silence);
+    let sound = InputBlock::new(block, Source::Noise(0.5), Source::Silence);
+    let silence = InputBlock::new(block, Source::Silence, Source::Silence);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for on_controls in [false, true] {
             if on_controls && shape.controls == 0 {
                 continue;
             }
             let loud = if on_controls {
-                Step::new(block, Source::Noise(0.5), Source::Constant(bad))
+                InputBlock::new(block, Source::Noise(0.5), Source::Constant(bad))
             } else {
-                Step::new(block, Source::Constant(bad), Source::Silence)
+                InputBlock::new(block, Source::Constant(bad), Source::Silence)
             };
             let mut script = vec![sound, loud];
             script.extend(std::iter::repeat_n(sound, after.div_ceil(block)));

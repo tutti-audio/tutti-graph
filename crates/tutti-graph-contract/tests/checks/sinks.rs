@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_graph_contract::{
-    Combine, Instance, Shape, Sink, SinkReading, Source, Step, f32_readings_agree_with_f64,
+    Combine, InputBlock, Instance, Shape, Sink, SinkReading, Source, f32_readings_agree_with_f64,
     idle_reports_keep_the_readings, non_finite_input_leaves_readings_finite,
-    readings_do_not_depend_on_the_cut, sound_between_silences, standard_script,
+    readings_do_not_depend_on_the_cut, sound_between_silences, standard_blocks,
 };
 use tutti_graph_node::{
     AudioInput, Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig,
@@ -214,7 +214,7 @@ fn idle(fault: Fault) -> usize {
 
 fn widths(fault: Fault) {
     let config = RenderConfig::default();
-    let script: Vec<Step> = standard_script(config.max_block().get(), Source::Silence);
+    let script: Vec<InputBlock> = standard_blocks(config.max_block().get(), Source::Silence);
     f32_readings_agree_with_f64(
         || sink::<f32>(fault),
         || sink::<f64>(fault),

@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    CellWrite, Instance, Shape, SkipWrite, Source, Step, event_while_skipped_is_heard,
-    events_stay_within_the_declared_rate, every_cell_wakes, f32_agrees_with_f64,
-    first_call_equals_silence_before, idle_is_honest, output_does_not_depend_on_the_cut,
-    silent_control_equals_cell, write_while_skipped_gives, write_while_skipped_is_heard,
+    Change, Gap, InputBlock, Instance, Shape, Source, change_while_skipped_is_heard,
+    event_while_skipped_is_heard, events_stay_within_the_declared_rate, every_change_wakes,
+    f32_agrees_with_f64, first_call_equals_silence_before, idle_is_honest,
+    output_does_not_depend_on_the_cut, silent_control_equals_knob, write_while_skipped_gives,
     writes_every_output_sample,
 };
 use tutti_graph_node::{
@@ -221,7 +221,7 @@ fn playing<F: Float>(fault: Fault) -> Instance<F> {
 }
 
 /// A note that ends before the silence of `script` and one that starts with the sound after it.
-fn around_the_silence(script: SkipWrite) -> [Timed<Ump>; 3] {
+fn around_the_silence(script: Gap) -> [Timed<Ump>; 3] {
     [
         timed(3, note_on()),
         timed(100, note_off()),
@@ -245,7 +245,7 @@ fn idle(fault: Fault) -> tutti_graph_contract::IdleSummary {
         },
         EVENTS_ONLY,
         RenderConfig::default(),
-        &vec![Step::new(64, Source::Silence, Source::Silence); 14],
+        &vec![InputBlock::new(64, Source::Silence, Source::Silence); 14],
     )
 }
 
@@ -258,7 +258,7 @@ fn cut(fault: Fault) {
 }
 
 fn woken_by_an_event(fault: Fault) {
-    let script = SkipWrite::new(200);
+    let script = Gap::new(200);
     event_while_skipped_is_heard(
         || echo::<f64>(fault, around_the_silence(script)).0,
         0,
@@ -270,14 +270,14 @@ fn woken_by_an_event(fault: Fault) {
     );
 }
 
-fn value_written(fault: Fault, script: SkipWrite) -> (Instance<f64>, impl FnOnce() + 'static) {
+fn value_written(fault: Fault, script: Gap) -> (Instance<f64>, impl FnOnce() + 'static) {
     let (instance, cell) = echo(fault, around_the_silence(script));
     (instance, move || cell.store(1, Ordering::Relaxed))
 }
 
 fn written_while_skipped(fault: Fault) {
-    let script = SkipWrite::new(200);
-    write_while_skipped_is_heard(
+    let script = Gap::new(200);
+    change_while_skipped_is_heard(
         || value_written(fault, script),
         EVENTS_ONLY,
         RenderConfig::default(),
@@ -287,11 +287,11 @@ fn written_while_skipped(fault: Fault) {
 }
 
 fn every_cell(fault: Fault) {
-    let script = SkipWrite::new(220);
-    every_cell_wakes(
+    let script = Gap::new(220);
+    every_change_wakes(
         || {
             let (instance, cell) = echo::<f64>(fault, around_the_silence(script));
-            let write = CellWrite::new("value", move || cell.store(1, Ordering::Relaxed));
+            let write = Change::new("value", move || cell.store(1, Ordering::Relaxed));
             (instance, vec![write])
         },
         EVENTS_ONLY,
@@ -414,7 +414,7 @@ fn events_that_depend_on_when_the_node_was_added_are_caught() {
 #[test]
 #[should_panic(expected = "a silent control input against the same zeros not marked silent")]
 fn an_event_that_depends_on_the_silence_flag_is_caught() {
-    silent_control_equals_cell(
+    silent_control_equals_knob(
         || playing::<f64>(Fault::ReadsTheSilenceFlag),
         Shape {
             signals: 0,
@@ -433,7 +433,7 @@ fn an_event_output_that_gives_nothing_is_refused() {
 #[test]
 #[should_panic(expected = "the figure states audio only")]
 fn a_figure_of_samples_is_refused_for_a_node_with_an_event_output() {
-    let script = SkipWrite::new(200);
+    let script = Gap::new(200);
     write_while_skipped_gives(
         || value_written(Fault::None, script),
         EVENTS_ONLY,

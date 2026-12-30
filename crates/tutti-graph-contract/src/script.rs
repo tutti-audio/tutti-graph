@@ -269,7 +269,7 @@ impl Source {
 
 /// One block of a script.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Step {
+pub struct InputBlock {
     /// The frames of the block.
     pub frames: usize,
     /// What each signal input reads, in the order of the ports; a node has at most
@@ -287,7 +287,7 @@ pub const MAX_SIGNALS: usize = 4;
 /// The most control inputs a step names: the thirty-five of a six-band multiband compressor.
 pub const MAX_CONTROLS: usize = 35;
 
-impl Step {
+impl InputBlock {
     /// A block of `frames` frames with `signal` on every signal input and `control` on every
     /// control input.
     #[must_use]
@@ -317,7 +317,7 @@ impl Step {
 /// A script of blocks of every length from one frame to the largest block, with noise on the signal
 /// inputs and the control inputs at `control`.
 #[must_use]
-pub fn standard_script(max_block: usize, control: Source) -> Vec<Step> {
+pub fn standard_blocks(max_block: usize, control: Source) -> Vec<InputBlock> {
     let lengths = [
         max_block,
         1,
@@ -332,7 +332,7 @@ pub fn standard_script(max_block: usize, control: Source) -> Vec<Step> {
     ];
     lengths
         .into_iter()
-        .map(|frames| Step::new(frames, Source::Noise(0.5), control))
+        .map(|frames| InputBlock::new(frames, Source::Noise(0.5), control))
         .collect()
 }
 
@@ -341,8 +341,8 @@ pub fn standard_script(max_block: usize, control: Source) -> Vec<Step> {
 /// node that rings out is called, reports idle, is skipped through the silence and is called
 /// again with sound, twice.
 #[must_use]
-pub fn sound_between_silences(block: usize, silent_blocks: usize) -> Vec<Step> {
-    let step = |signal| Step::new(block, signal, Source::Silence);
+pub fn sound_between_silences(block: usize, silent_blocks: usize) -> Vec<InputBlock> {
+    let step = |signal| InputBlock::new(block, signal, Source::Silence);
     let mut script = Vec::new();
     for _ in 0..2 {
         script.extend(vec![step(Source::Noise(0.5)); 3]);

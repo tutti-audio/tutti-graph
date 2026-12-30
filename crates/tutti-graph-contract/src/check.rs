@@ -1,6 +1,6 @@
 //! The checks.
 
-use crate::script::{Instance, Port, Shape, Source, Step, Wiring, fill, standard_script};
+use crate::script::{InputBlock, Instance, Port, Shape, Source, Wiring, fill, standard_blocks};
 use assert_no_alloc::assert_no_alloc;
 use std::f64::consts::{PI, TAU};
 use std::fmt;
@@ -55,7 +55,7 @@ pub(crate) fn through_rig<F: Float>(
     mut instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
-    script: &[Step],
+    script: &[InputBlock],
     pass: Pass,
     first_frame: u64,
     mut after: impl FnMut(usize, u64, &mut NodeRig<F>, &Wiring),
@@ -267,7 +267,7 @@ fn bits_of<F: Float>(
     instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
-    script: &[Step],
+    script: &[InputBlock],
     pass: Pass,
 ) -> (Vec<Given>, usize, Driven) {
     let (mut blocks, mut skipped) = (Vec::new(), 0);
@@ -335,7 +335,7 @@ pub fn writes_every_output_sample<F: Float>(
     config: RenderConfig,
 ) {
     for control in [Source::Silence, Source::Noise(0.25)] {
-        let script = standard_script(max_block(config), control);
+        let script = standard_blocks(max_block(config), control);
         for pass in BOTH {
             let driven = through_rig(
                 make(),
@@ -381,17 +381,20 @@ pub fn non_finite_input_does_not_latch<F: Float>(
             }
             let (loud, quiet) = if on_controls {
                 (
-                    Step::new(block, Source::Noise(0.5), Source::Constant(bad)),
-                    Step::new(block, Source::Noise(0.5), Source::Silence),
+                    InputBlock::new(block, Source::Noise(0.5), Source::Constant(bad)),
+                    InputBlock::new(block, Source::Noise(0.5), Source::Silence),
                 )
             } else {
                 (
-                    Step::new(block, Source::Constant(bad), Source::Silence),
-                    Step::new(block, Source::Silence, Source::Silence),
+                    InputBlock::new(block, Source::Constant(bad), Source::Silence),
+                    InputBlock::new(block, Source::Silence, Source::Silence),
                 )
             };
             let latency = latency_of(&mut make, config);
-            let mut script = vec![Step::new(block, Source::Noise(0.5), Source::Silence), loud];
+            let mut script = vec![
+                InputBlock::new(block, Source::Noise(0.5), Source::Silence),
+                loud,
+            ];
             let clear_from = script.len();
             let blocks_for_latency = latency.div_ceil(block) + 2;
             script.extend(std::iter::repeat_n(quiet, blocks_for_latency + 2));
@@ -465,8 +468,8 @@ pub fn impulse_arrives_at_latency<F: Float>(
     let latency = latency_of(&mut make, config) as u64;
     let block = max_block(config).min(64);
     let blocks = ((AT + latency) as usize).div_ceil(block) + 3;
-    let script: Vec<Step> = (0..blocks)
-        .map(|_| Step::new(block, Source::Impulse(AT), Source::Silence))
+    let script: Vec<InputBlock> = (0..blocks)
+        .map(|_| InputBlock::new(block, Source::Impulse(AT), Source::Silence))
         .collect();
     for pass in BOTH {
         let mut first: Option<u64> = None;
@@ -559,7 +562,7 @@ pub fn fundamental_group_delay_is_latency<F: Float>(
                 amplitude: level,
                 cycles,
             };
-            let script = vec![Step::new(block, tone, Source::Silence); blocks];
+            let script = vec![InputBlock::new(block, tone, Source::Silence); blocks];
             // The fundamental of every plane, against the sine and the cosine of the tone.
             let mut sums: Vec<(f64, f64)> = Vec::new();
             through_rig(
@@ -686,8 +689,8 @@ fn centred<F: Float>(
     let latency = latency_of(&mut make, config) as u64;
     let block = max_block(config).min(64);
     let blocks = ((AT + 2 * latency) as usize).div_ceil(block) + 3;
-    let script: Vec<Step> = (0..blocks)
-        .map(|_| Step::new(block, Source::Impulse(AT), Source::Silence))
+    let script: Vec<InputBlock> = (0..blocks)
+        .map(|_| InputBlock::new(block, Source::Impulse(AT), Source::Silence))
         .collect();
     for pass in BOTH {
         // The energy and its first moment of every plane of every output.
@@ -749,7 +752,7 @@ fn frames_of_events<F: Float>(
 ) -> Vec<u64> {
     let block = max_block(config).min(64);
     let script = vec![
-        Step::new(block, Source::Silence, Source::Silence);
+        InputBlock::new(block, Source::Silence, Source::Silence);
         (frames as usize).div_ceil(block) + 3
     ];
     let instance = make().with_events(0, vec![Timed::new(Samples::new(EVENT_AT as usize), event)]);
@@ -836,7 +839,7 @@ pub fn events_are_centred_on_latency<F: Float>(
     }
 }
 
-/// The blocks between the write of [`write_while_skipped_is_heard`] and the sound that follows it,
+/// The blocks between the write of [`change_while_skipped_is_heard`] and the sound that follows it,
 /// for a node a write does not wake.
 const BLOCKS_FROM_WRITE_TO_SOUND: usize = 100;
 
@@ -844,18 +847,18 @@ const BLOCKS_FROM_WRITE_TO_SOUND: usize = 100;
 /// a few milliseconds to be unfinished when the sound comes, and long enough for it to be done.
 const WAKING_LEADS: [usize; 4] = [1, 2, 3, BLOCKS_FROM_WRITE_TO_SOUND];
 
-/// The blocks between the write and the sound of the second script of [`every_cell_wakes`]: long
+/// The blocks between the write and the sound of the second script of [`every_change_wakes`]: long
 /// enough for what the write moved to come to rest and the node to be skipped again.
 const BLOCKS_TO_REST_AGAIN: usize = 200;
 
-/// The blocks of sound before the silence of a [`SkipWrite`].
+/// The blocks of sound before the silence of a [`Gap`].
 const BLOCKS_BEFORE_THE_SILENCE: usize = 4;
 
 /// The script of a cell written while a node is skipped: four blocks of `signal`, `silent` blocks
 /// of silence on every input and `after` blocks of `signal`, the control inputs silent throughout.
 /// Each check says how many blocks before the sound it writes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkipWrite {
+pub struct Gap {
     /// What every signal input reads while there is sound.
     pub signal: Source,
     /// The frames of each block.
@@ -871,7 +874,7 @@ pub struct SkipWrite {
     pub marked_reference: bool,
 }
 
-impl SkipWrite {
+impl Gap {
     /// Noise of amplitude 0.5 in blocks of 64 frames, `silent` blocks of silence and 4 blocks of
     /// sound after it.
     #[must_use]
@@ -905,8 +908,8 @@ impl SkipWrite {
         BLOCKS_BEFORE_THE_SILENCE + self.silent
     }
 
-    fn steps(self) -> Vec<Step> {
-        let step = |signal| Step::new(self.block, signal, Source::Silence);
+    fn steps(self) -> Vec<InputBlock> {
+        let step = |signal| InputBlock::new(self.block, signal, Source::Silence);
         let mut steps = vec![step(self.signal); BLOCKS_BEFORE_THE_SILENCE];
         steps.extend(vec![step(Source::Silence); self.silent]);
         steps.extend(vec![step(self.signal); self.after]);
@@ -941,7 +944,7 @@ fn assert_heard(written: &[Given], unwritten: &[Given], bound: f64, cause: &str)
 }
 
 /// The node called in every block, with no report honoured.
-const fn reference_pass(script: SkipWrite) -> Pass {
+const fn reference_pass(script: Gap) -> Pass {
     if script.marked_reference {
         Pass::FLAGGED
     } else {
@@ -959,7 +962,7 @@ fn woken_from<F: Float>(
     instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
-    script: SkipWrite,
+    script: Gap,
     write: usize,
     what: &str,
 ) -> (Vec<Given>, Vec<bool>) {
@@ -998,7 +1001,7 @@ fn called_from<F: Float>(
     instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
-    script: SkipWrite,
+    script: Gap,
     from: usize,
 ) -> Vec<Given> {
     let mut blocks = bits_of(
@@ -1034,7 +1037,7 @@ fn assert_as_called(heard: &[Given], want: &[Given], bound: f64, what: &str, cau
 }
 
 /// The block `lead` blocks before the sound of `script`.
-fn block_of_lead(script: SkipWrite, lead: usize) -> usize {
+fn block_of_lead(script: Gap, lead: usize) -> usize {
     assert!(
         script.silent > lead + 1,
         "the silence is {} blocks, too short for a write {lead} before its end",
@@ -1046,7 +1049,7 @@ fn block_of_lead(script: SkipWrite, lead: usize) -> usize {
 /// The node of `make` with its write done at the start of block `write` of `script`.
 fn written_at<F: Float, W: FnOnce() + 'static>(
     make: &mut impl FnMut() -> (Instance<F>, W),
-    script: SkipWrite,
+    script: Gap,
     write: usize,
 ) -> Instance<F> {
     let (instance, store) = make();
@@ -1058,7 +1061,7 @@ fn written_at<F: Float, W: FnOnce() + 'static>(
 /// had the same write at the same graph frame.
 ///
 /// `make` gives a fresh node and the write of its cell. The node is rendered through `script`
-/// ([`SkipWrite`]) as the renderer calls it, until it reports idle and is skipped, the cell is
+/// ([`Gap`]) as the renderer calls it, until it reports idle and is skipped, the cell is
 /// written 1, 2, 3 and 100 blocks before the sound comes back, and it is called in the write's
 /// block. The reference is the same node called for every block, so it never reports and runs the
 /// whole silence. The node moves on by the frames it was skipped for before it reads the cell, so a
@@ -1070,11 +1073,11 @@ fn written_at<F: Float, W: FnOnce() + 'static>(
 /// When the node is not skipped up to the write, is not called in the write's block, when the write
 /// changes nothing a listener could hear, or when a sample is further than `bound` from the
 /// reference.
-pub fn write_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
+pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
     mut make: impl FnMut() -> (Instance<F>, W),
     shape: Shape,
     config: RenderConfig,
-    script: SkipWrite,
+    script: Gap,
     bound: f64,
 ) {
     for lead in WAKING_LEADS {
@@ -1105,22 +1108,22 @@ pub fn write_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
     }
 }
 
-/// The write of one cell of a node, for [`every_cell_wakes`].
-pub struct CellWrite {
+/// The write of one cell of a node, for [`every_change_wakes`].
+pub struct Change {
     name: &'static str,
     write: Box<dyn FnOnce()>,
     sounds: bool,
 }
 
-impl fmt::Debug for CellWrite {
+impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CellWrite")
+        f.debug_struct("Change")
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
 
-impl CellWrite {
+impl Change {
     /// The write of the cell `name`, which stores a value other than the one it holds.
     #[must_use]
     pub fn new(name: &'static str, write: impl FnOnce() + 'static) -> Self {
@@ -1151,7 +1154,7 @@ impl CellWrite {
 ///
 /// Each write is made 1 and 2 blocks before the sound of `script`, and again 200 blocks before it,
 /// after which the node has to be skipped once more before the sound, unless the write
-/// [`sounds`](CellWrite::with_sound): a node that keeps waking for a value it has read, or never
+/// [`sounds`](Change::with_sound): a node that keeps waking for a value it has read, or never
 /// reads it, is never skipped again.
 ///
 /// # Panics
@@ -1159,12 +1162,12 @@ impl CellWrite {
 /// When the list is not of `shape.controls + settings` writes, the node is not skipped up to a
 /// write, a write does not wake it, it is not skipped again where it has to be, or a sample is
 /// further than `bound` from the node called all along.
-pub fn every_cell_wakes<F: Float>(
-    mut make: impl FnMut() -> (Instance<F>, Vec<CellWrite>),
+pub fn every_change_wakes<F: Float>(
+    mut make: impl FnMut() -> (Instance<F>, Vec<Change>),
     shape: Shape,
     settings: usize,
     config: RenderConfig,
-    script: SkipWrite,
+    script: Gap,
     bound: f64,
 ) {
     let cells = make().1.len();
@@ -1181,7 +1184,7 @@ pub fn every_cell_wakes<F: Float>(
             let write = block_of_lead(script, lead);
             let mut written = || {
                 let (instance, mut writes) = make();
-                let CellWrite {
+                let Change {
                     name,
                     write: store,
                     sounds,
@@ -1205,7 +1208,7 @@ pub fn every_cell_wakes<F: Float>(
     }
 }
 
-/// As [`write_while_skipped_is_heard`], against a stated figure, for a write that a node called
+/// As [`change_while_skipped_is_heard`], against a stated figure, for a write that a node called
 /// through the silence would take differently (a rate, which moves a phase for as long as it is in
 /// force): `figure(write, plane, frame)` is what the output plane `plane` (the planes of the
 /// outputs counted one after the other) holds at graph frame `frame` after the silence, with the
@@ -1216,12 +1219,12 @@ pub fn every_cell_wakes<F: Float>(
 ///
 /// # Panics
 ///
-/// As [`write_while_skipped_is_heard`], with the figure as the reference.
+/// As [`change_while_skipped_is_heard`], with the figure as the reference.
 pub fn write_while_skipped_gives<F: Float, W: FnOnce() + 'static>(
     mut make: impl FnMut() -> (Instance<F>, W),
     shape: Shape,
     config: RenderConfig,
-    script: SkipWrite,
+    script: Gap,
     mut figure: impl FnMut(u64, usize, u64) -> f64,
     bound: f64,
 ) {
@@ -1233,7 +1236,7 @@ pub fn write_while_skipped_gives<F: Float, W: FnOnce() + 'static>(
     let outputs = declared.event_outputs().len() + declared.event_in_places().len();
     assert_eq!(
         outputs, 0,
-        "the figure states audio only: a node with event outputs is checked by write_while_skipped_is_heard",
+        "the figure states audio only: a node with event outputs is checked by change_while_skipped_is_heard",
     );
     let mut wanted = |heard: &[Given], write: usize| -> Vec<Given> {
         let at = (write * script.block) as u64;
@@ -1285,7 +1288,7 @@ pub fn write_while_skipped_gives<F: Float, W: FnOnce() + 'static>(
 /// got the same event at the same graph frame.
 ///
 /// `make` gives a fresh node with the events that put it to sleep and whatever it plays later (see
-/// [`Instance::with_events`] and [`SkipWrite::resume_frame`]); the check adds `event` to the event
+/// [`Instance::with_events`] and [`Gap::resume_frame`]); the check adds `event` to the event
 /// input `port`. It lands 1, 2, 3 and 100 blocks before the sound comes back, at the first, a
 /// middle and the last frame of its block. The reference is the same node called for every block.
 /// Before the event's frame the node with the event gives the bits of the node without it.
@@ -1301,7 +1304,7 @@ pub fn event_while_skipped_is_heard<F: Float>(
     event: Ump,
     shape: Shape,
     config: RenderConfig,
-    script: SkipWrite,
+    script: Gap,
     bound: f64,
 ) {
     for lead in WAKING_LEADS {
@@ -1393,7 +1396,7 @@ pub fn idle_is_honest<F: Float>(
     mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
 ) -> IdleSummary {
     let (honoured, skipped, driven) = bits_of(make(), config, shape, script, Pass::HONOURING);
     assert_events_reach(&driven.delivered);
@@ -1419,7 +1422,7 @@ pub fn idle_is_honest<F: Float>(
 const IDLE_FLOOR: f64 = 1e-5;
 
 /// Whether every input of `step` reads silence.
-fn is_silent_step(step: &Step, shape: Shape) -> bool {
+fn is_silent_step(step: &InputBlock, shape: Shape) -> bool {
     step.signals[..shape.signals]
         .iter()
         .chain(&step.controls[..shape.controls])
@@ -1432,7 +1435,7 @@ fn assert_reports_follow_the_ring_out<F: Float>(
     instance: Instance<F>,
     config: RenderConfig,
     shape: Shape,
-    script: &[Step],
+    script: &[InputBlock],
 ) {
     let mut loudest: f64 = 1.0;
     let mut reported = false;
@@ -1526,13 +1529,13 @@ fn assert_reports_follow_the_ring_out<F: Float>(
 /// # Panics
 ///
 /// When an output bit differs, or the node has no control input.
-pub fn silent_control_equals_cell<F: Float>(
+pub fn silent_control_equals_knob<F: Float>(
     mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
 ) {
     assert!(shape.controls > 0, "the node has no control input");
-    let script = standard_script(max_block(config), Source::Silence);
+    let script = standard_blocks(max_block(config), Source::Silence);
     let (marked, _, driven) = bits_of(make(), config, shape, &script, Pass::FLAGGED);
     let (unmarked, ..) = bits_of(make(), config, shape, &script, Pass::UNFLAGGED);
     assert_same_bits(
@@ -1574,9 +1577,10 @@ pub fn output_does_not_depend_on_the_cut<F: Float>(
     for control in [Source::Silence, Source::Noise(0.25)] {
         for pass in BOTH {
             let mut stream = |cut: usize| {
-                let mut script = vec![Step::new(cut, Source::Noise(0.5), control); FRAMES / cut];
+                let mut script =
+                    vec![InputBlock::new(cut, Source::Noise(0.5), control); FRAMES / cut];
                 if !FRAMES.is_multiple_of(cut) {
-                    script.push(Step::new(FRAMES % cut, Source::Noise(0.5), control));
+                    script.push(InputBlock::new(FRAMES % cut, Source::Noise(0.5), control));
                 }
                 let mut instance = make();
                 instance.tweak = Box::new(|_| {});
@@ -1660,14 +1664,14 @@ pub fn first_call_equals_silence_before<F: Float>(
 ) {
     let longest = max_block(config);
     for control in [Source::Silence, Source::Noise(0.25)] {
-        let step = |frames| Step::new(frames, Source::Noise(0.5), control);
+        let step = |frames| InputBlock::new(frames, Source::Noise(0.5), control);
         let mut read = vec![step(17.min(longest)), step(1)];
         let mut left = FRAMES_AFTER_FIRST_CALL;
         while left > 0 {
             read.push(step(longest.min(left)));
             left -= longest.min(left);
         }
-        let silence = |frames| Step::new(frames, Source::Silence, Source::Silence);
+        let silence = |frames| InputBlock::new(frames, Source::Silence, Source::Silence);
         let whole = usize::try_from(first).expect("the first frame fits a usize");
         let mut from_0 = vec![silence(longest); whole / longest];
         if !whole.is_multiple_of(longest) {
@@ -1675,7 +1679,7 @@ pub fn first_call_equals_silence_before<F: Float>(
         }
         let before = from_0.len();
         from_0.extend_from_slice(&read);
-        let mut bits = |script: &[Step], first_frame| {
+        let mut bits = |script: &[InputBlock], first_frame| {
             let mut instance = make();
             instance.tweak = Box::new(|_| {});
             instance.drop_events_before(first);
@@ -1732,7 +1736,7 @@ pub fn f32_agrees_with_f64(
     config: RenderConfig,
     bound: f64,
 ) {
-    let script = standard_script(max_block(config), Source::Silence);
+    let script = standard_blocks(max_block(config), Source::Silence);
     widths_agree(narrow, wide, shape, config, &script, bound);
 }
 
@@ -1758,7 +1762,7 @@ pub fn f32_agrees_with_f64_over(
         "a horizon of {frames} frames is not from 4 to the longest block"
     );
     let script = [frames / 4, frames / 4, frames - 2 * (frames / 4)]
-        .map(|frames| Step::new(frames, Source::Noise(0.5), Source::Silence));
+        .map(|frames| InputBlock::new(frames, Source::Noise(0.5), Source::Silence));
     widths_agree(narrow, wide, shape, config, &script, bound);
 }
 
@@ -1768,7 +1772,7 @@ fn widths_agree(
     mut wide: impl FnMut() -> Instance<f64>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
     bound: f64,
 ) {
     let (narrow, _, driven) = bits_of(narrow(), config, shape, script, Pass::FLAGGED);
@@ -1817,7 +1821,7 @@ pub fn process_does_not_allocate<F: Float>(
         ..pass
     };
     for control in [Source::Silence, Source::Noise(0.25)] {
-        let script = standard_script(max_block(config), control);
+        let script = standard_blocks(max_block(config), control);
         for pass in BOTH {
             let (blocks, _, driven) = bits_of(make(), config, shape, &script, guarded(pass));
             assert_events_reach(&driven.delivered);
@@ -1877,7 +1881,7 @@ pub fn events_stay_within_the_declared_rate<F: Float>(
     let window = longest as u64;
     for cut in [1, 16.min(longest), longest] {
         for control in [Source::Silence, Source::Noise(0.25)] {
-            let step = |frames| Step::new(frames, Source::Noise(0.5), control);
+            let step = |frames| InputBlock::new(frames, Source::Noise(0.5), control);
             let mut script = vec![step(cut); FRAMES_OF_THE_RATE_CHECK / cut];
             if !FRAMES_OF_THE_RATE_CHECK.is_multiple_of(cut) {
                 script.push(step(FRAMES_OF_THE_RATE_CHECK % cut));
@@ -1954,8 +1958,8 @@ pub fn events_stay_within_the_declared_rate<F: Float>(
 }
 
 /// Sound, a long silence (the control inputs silent too), sound again.
-fn quiet_between_sound(block: usize) -> Vec<Step> {
-    let step = |signal| Step::new(block, signal, Source::Silence);
+fn quiet_between_sound(block: usize) -> Vec<InputBlock> {
+    let step = |signal| InputBlock::new(block, signal, Source::Silence);
     let mut script = vec![step(Source::Noise(0.5)); 3];
     script.extend(vec![step(Source::Silence); 120]);
     script.extend(vec![step(Source::Noise(0.5)); 3]);
@@ -1972,7 +1976,7 @@ pub fn render<F: Float>(
     instance: Instance<F>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
 ) -> Vec<Vec<f64>> {
     let mut blocks = Vec::new();
     through_rig(
@@ -2020,7 +2024,7 @@ pub fn render_honouring_idle<F: Float>(
     instance: Instance<F>,
     shape: Shape,
     config: RenderConfig,
-    script: &[Step],
+    script: &[InputBlock],
 ) -> Rendered {
     let mut seen = Rendered {
         blocks: Vec::new(),

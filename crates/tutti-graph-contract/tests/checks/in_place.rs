@@ -5,7 +5,7 @@ use crate::packets::{first_address, midi2_ump, note_off, note_on, timed};
 use tutti_buffers::{ChannelMap, Float};
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    Instance, Shape, SkipWrite, event_arrives_at_latency, event_while_skipped_is_heard,
+    Gap, Instance, Shape, event_arrives_at_latency, event_while_skipped_is_heard,
     events_are_centred_on_latency, events_stay_within_the_declared_rate, f32_agrees_with_f64,
     first_call_equals_silence_before, idle_is_honest, impulse_arrives_at_latency,
     impulse_is_centred_on_latency, non_finite_input_does_not_latch,
@@ -158,7 +158,7 @@ fn an_idle_in_place_delay_is_skipped_and_an_event_wakes_it() {
     let rendered = render_honouring_idle(quiet(), SHAPE, config, &script);
     assert!(rendered.skipped > 0, "no block was skipped");
 
-    let script = SkipWrite::new(200);
+    let script = Gap::new(200);
     let around = || {
         let events = [timed(3, note()), timed(script.resume_frame(), note())];
         delay::<f64>(DELAY, events.to_vec())
