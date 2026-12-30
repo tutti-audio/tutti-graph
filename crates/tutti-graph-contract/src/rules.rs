@@ -106,7 +106,7 @@ pub fn process_does_not_allocate<F: Float>(
 /// way. Where such a node reports, its silence is played again in blocks of 1 and of 8 frames: a
 /// report is read at the end of a block, and a long one hides a report that comes while the node
 /// still has its latency or its tail left to play. A node with no signal input is played again in
-/// blocks of 1 frame, honoured and not: a sound that an idle report cuts is cut where the call
+/// blocks of 1 frame with its reports honoured: a sound that an idle report cuts is cut where the call
 /// ends, so it differs from the one in longer blocks.
 ///
 /// Where the case gives [`Instance::with_longest_delay`], each silence of the script is

@@ -1789,7 +1789,14 @@ pub(crate) fn every_change_wakes<F: Float>(
                 broke!("{what}: the node is not skipped again before the sound: {why}");
             }
             let called = called_from(written().0, config, shape, script, write);
-            assert_as_called(&heard, &called, bound, &what, "write");
+            // Where the sound stops and comes back, a node that rests in the stop may clear what
+            // it holds: what follows is not compared.
+            let end = skipped
+                .iter()
+                .enumerate()
+                .position(|(at, &skipped)| script.stops && at > lead && skipped)
+                .unwrap_or(heard.len());
+            assert_as_called(&heard[..end], &called[..end], bound, &what, "write");
         }
     }
 }
@@ -1996,18 +2003,12 @@ fn silence_before_the_report(honoured: &[Given]) -> usize {
     longest
 }
 
-/// `script` cut into blocks of at most `length` frames, each silent stretch `silence` frames long
-/// at most.
-fn cut_into(script: &[InputBlock], shape: Shape, length: usize, silence: usize) -> Vec<InputBlock> {
-    let (mut cut, mut quiet) = (Vec::new(), 0);
+/// The first `most` frames of `script`, cut into blocks of at most `length` frames.
+fn cut_into(script: &[InputBlock], length: usize, most: usize) -> Vec<InputBlock> {
+    let (mut cut, mut left) = (Vec::new(), most);
     for step in script {
-        let mut frames = step.frames;
-        if is_quiet_step(step, shape) {
-            frames = frames.min(silence.saturating_sub(quiet));
-            quiet += frames;
-        } else {
-            quiet = 0;
-        }
+        let mut frames = step.frames.min(left);
+        left -= frames;
         while frames > 0 {
             let block = frames.min(length);
             cut.push(InputBlock {
@@ -2065,46 +2066,40 @@ fn assert_no_block_length_hides_a_report<F: Float>(
 /// not ended looks the same there as in the run that honours it. The two are told apart by the
 /// block: a report is made at the end of a call, so a sound it cuts is cut where the call ends,
 /// and a sound that ends by itself ends on the same frame in any blocks. Plays `script` in blocks
-/// of its own and of 1 frame, with the reports honoured and not.
+/// of its own, called every block, and in blocks of 1 frame with the reports honoured.
 fn assert_no_report_cuts_a_sound<F: Float>(
     make: &mut impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
     script: &[InputBlock],
-    silence: usize,
 ) {
-    // As long as the node took to report, and a block more for one that takes longer in another.
-    let silence = (silence + USUAL_BLOCK).min(MOST_SILENCE_IN_SHORT_BLOCKS);
+    // Such a script is silence on the inputs all through, where its events sound: no stretch of
+    // it is shortened.
     let mut played = |length, pass| {
         let mut instance = make();
         instance.tweak = Box::new(|_| {});
-        let cut = cut_into(script, shape, length, silence);
+        let cut = cut_into(script, length, MOST_SILENCE_IN_SHORT_BLOCKS);
         stream_of(instance, config, shape, &cut, pass)
     };
-    // Blocks of 1 frame end a call at every frame, so a cut made where a call ends moves.
+    // Blocks of 1 frame end a call at every frame, so a cut made where a call ends moves. The
+    // reports are honoured in them: a node that only goes quiet where it is skipped shows too.
     let (whole, whole_events, _) = played(max_block(config), Pass::FLAGGED);
-    for (pass, how) in [
-        (Pass::FLAGGED, "calling every block"),
-        (Pass::HONOURING, "honouring the idle reports"),
-    ] {
-        let says = format!("{how} in blocks of 1 frame");
-        let (cut, cut_events, _) = played(1, pass);
-        assert_same_events(
-            &cut_events,
-            &whole_events,
-            &format!("{says} against the script's own blocks"),
+    let (cut, cut_events, _) = played(1, Pass::HONOURING);
+    assert_same_events(
+        &cut_events,
+        &whole_events,
+        "honouring the idle reports in blocks of 1 frame against the script's own blocks",
+    );
+    if let Some(at) = whole
+        .iter()
+        .zip(&cut)
+        .position(|(&a, &b)| !is_same_sample(a, b))
+    {
+        broke!(
+            "honouring the idle reports in blocks of 1 frame, output position {at}: the node gives {:e} where in the script's own blocks it gives {:e}: an idle report cuts a sound that has not ended, so the tail is too short",
+            f64::from_bits(cut[at]),
+            f64::from_bits(whole[at]),
         );
-        if let Some(at) = whole
-            .iter()
-            .zip(&cut)
-            .position(|(&a, &b)| !is_same_sample(a, b))
-        {
-            broke!(
-                "{says}, output position {at}: the node gives {:e} where in the script's own blocks it gives {:e}: an idle report cuts a sound that has not ended, so the tail is too short",
-                f64::from_bits(cut[at]),
-                f64::from_bits(whole[at]),
-            );
-        }
     }
 }
 
@@ -2180,7 +2175,7 @@ pub(crate) fn idle_is_honest<F: Float>(
         if shape.signals > 0 {
             assert_no_block_length_hides_a_report(&mut make, shape, config, script, silence);
         } else {
-            assert_no_report_cuts_a_sound(&mut make, shape, config, script, silence);
+            assert_no_report_cuts_a_sound(&mut make, shape, config, script);
         }
     }
     IdleSummary {

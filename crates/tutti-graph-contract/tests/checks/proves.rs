@@ -217,8 +217,12 @@ fn a_change_said_not_to_be_heard_is_listened_for_as_long_as_any_other() {
     assert!(failure.to_string().contains("and it is"), "{failure}");
 }
 
+/// The silent frames for which an [`AtTheEnd`] called all along still gives what it held.
+const HELD_FOR: usize = 100 * 64;
+
 /// A mono gain that rests with its input, and takes a new level where a sound ends: a release, of
-/// a kind.
+/// a kind. Called in silence, it gives a trace under the floor for a while: what a node that rests
+/// clears.
 struct AtTheEnd {
     level: Arc<AtomicU32>,
 }
@@ -228,6 +232,8 @@ struct AtTheEndProcessor {
     read: u32,
     applied: f32,
     sounding: bool,
+    silent_for: usize,
+    next: Frame,
     input: AudioInput,
     out: AudioOutput,
 }
@@ -245,6 +251,8 @@ impl Node<f32> for AtTheEnd {
             read: self.level.load(Ordering::Relaxed),
             applied: 1.0,
             sounding: false,
+            silent_for: HELD_FOR,
+            next: Frame::ZERO,
             input,
             out,
         };
@@ -255,6 +263,12 @@ impl Node<f32> for AtTheEnd {
 impl Processor<f32> for AtTheEndProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
         self.read = self.level.load(Ordering::Relaxed);
+        // Frames passed while it rested: it has cleared what it held.
+        let first = io.output_frame();
+        if first != self.next {
+            self.silent_for = HELD_FOR;
+        }
+        self.next = first + io.block_frames();
         let mut block = io.audio_block(self.input, self.out);
         let (input, mut out) = block.split();
         let silent = input.plane(0).iter().all(|&x| x == 0.0);
@@ -263,7 +277,15 @@ impl Processor<f32> for AtTheEndProcessor {
         }
         self.sounding = !silent;
         for (y, &x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
+            self.silent_for = if silent {
+                (self.silent_for + 1).min(HELD_FOR)
+            } else {
+                0
+            };
             *y = self.applied * x;
+            if silent && self.silent_for < HELD_FOR {
+                *y = 1e-7;
+            }
         }
         if silent {
             io.report_idle();
@@ -395,6 +417,8 @@ fn a_node_that_never_rests_again_is_named_as_one() {
 struct OneShot {
     frames: usize,
     fade: usize,
+    /// The frames of the sound still to come when it first reports.
+    early: usize,
 }
 
 struct OneShotProcessor {
@@ -442,7 +466,7 @@ impl Processor<f32> for OneShotProcessor {
             *y = 0.5 * (self.left.min(fade) as f32 / fade as f32);
             self.left = self.left.saturating_sub(1);
         }
-        if self.left == 0 {
+        if self.left <= self.shot.early {
             io.report_idle();
         }
     }
@@ -461,7 +485,13 @@ fn a_source_that_reports_idle_in_the_call_its_sound_ends_in_passes() {
         (4_097, 0),
     ];
     for (frames, fade) in shots {
-        let make = move || Instance::<f32>::new(OneShot { frames, fade });
+        let make = move || {
+            Instance::<f32>::new(OneShot {
+                frames,
+                fade,
+                early: 0,
+            })
+        };
         let blocks = sound_between_silences(64, 120);
         let shape = Shape::new(0, 0);
         let honest = idle_is_honest(make, shape, RenderConfig::default(), &blocks);
@@ -762,4 +792,25 @@ fn an_output_stuck_at_zero_is_refused_unless_it_is_named() {
     let failure = one_stuck(Some(0)).expect_err("the first output sounds");
     assert!(failure.to_string().contains("and it sounds"), "{failure}");
     pass(one_stuck(Some(1)));
+}
+
+/// It plays on if called, and its report is a few frames early: in blocks of 64 the sound ends
+/// before the report is read.
+#[test]
+fn a_source_that_reports_idle_before_its_sound_ends_is_caught() {
+    let make = || {
+        Instance::<f32>::new(OneShot {
+            frames: 3_000,
+            fade: 0,
+            early: 4,
+        })
+    };
+    let blocks = sound_between_silences(64, 120);
+    let shape = Shape::new(0, 0);
+    let failure = idle_is_honest(make, shape, RenderConfig::default(), &blocks)
+        .expect_err("its last frames are lost where it is skipped");
+    assert!(
+        failure.to_string().contains("the tail is too short"),
+        "{failure}"
+    );
 }
