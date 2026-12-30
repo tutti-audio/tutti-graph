@@ -286,6 +286,13 @@ impl Error for WorkError {
 pub trait Readiness: Send + Sync {
     /// Returns whether the node has nothing more to wait for.
     ///
+    /// `true` means that waiting longer changes nothing. It is an answer about blocks that are
+    /// rendered; a node cannot know that none will be.
+    ///
+    /// So a node that needs a block before it can tell, such as one that has not yet read where
+    /// the song went, returns `false` for as long as nothing renders. Whoever waits for it has to
+    /// learn from elsewhere that rendering has stopped, such as from a lost sound device.
+    ///
     /// A node that follows a transport answers for where that transport is going, with the commands
     /// that still wait to take effect, so that `false` comes as soon as it has been sent elsewhere.
     /// A snapshot of the transport shows a move only from the frame it takes effect on, so look at
