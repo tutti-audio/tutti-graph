@@ -54,6 +54,9 @@ tutti-test-support.workspace = true
 assert_no_alloc.workspace = true
 # The rig of the `testing` module, for the crate's own tests.
 tutti-graph-node = { path = ".", features = ["testing"] }
+# `Idle`, in the example of a node with latency. A path alone, so that the package does not name
+# it: that crate tests itself with this one.
+tutti-graph-idle = { path = "../tutti-graph-idle" }
 tutti-rt-panic.workspace = true
 
 [[test]]

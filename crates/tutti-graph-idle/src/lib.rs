@@ -1,8 +1,10 @@
 //! Tells a graph node when it may stop being called, because it has nothing left to play.
 //!
 //! An audio graph is made of *nodes* joined by wires. A node whose input has gone silent can often
-//! still be heard, as an echo can. How long it keeps sounding is its *tail*. After that the node
-//! may report that it is *idle*, and the graph skips it until there is sound again.
+//! still be heard, as an echo can. After its input stops, a node sounds for its *latency*, the
+//! frames by which its processing makes it late, and then for its *tail*, as an echo's repeats.
+//! After that the node may report that it is *idle*, and the graph skips it until there is sound
+//! again.
 //!
 //! # Examples
 //!
@@ -15,7 +17,7 @@
 //!     AudioInput, AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
 //! };
 //! use tutti_graph_idle::Idle;
-//! use tutti_graph_idle::tutti_units::{Samples, Tail};
+//! use tutti_graph_idle::tutti_units::{Latency, Samples, Tail};
 //!
 //! /// Plays its input four frames late.
 //! struct Late;
@@ -36,8 +38,10 @@
 //!         let mut declaration = Declaration::new();
 //!         let input = declaration.audio_input(ChannelMap::MONO);
 //!         let output = declaration.audio_output(ChannelMap::MONO);
-//!         // The node still plays for four frames after its input stops.
-//!         let idle = Idle::new(Tail::Finite(Samples::new(4)));
+//!         let latency = Latency::new(Samples::new(4)).unwrap();
+//!         declaration.set_latency(latency);
+//!         // Four frames are still inside when the input stops, and nothing rings after them.
+//!         let idle = Idle::new(latency, Tail::None);
 //!         let processor = LateProcessor { input, output, ring: [0.0; 4], next: 0, idle };
 //!         Ok((declaration, Box::new(processor)))
 //!     }
@@ -79,7 +83,7 @@
 //! rig.run(Samples::new(8), start)?;
 //! assert_eq!(rig.audio_output(output).plane(0), [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
 //!
-//! // Silence in: the tail is over within this block, and the node reports idle.
+//! // Silence in: the latency is over within this block, and the node reports idle.
 //! rig.silence_audio_input(input);
 //! rig.run(Samples::new(8), start)?;
 //! assert!(rig.has_reported_idle());
@@ -105,8 +109,9 @@
 //! - moves on whatever counts frames, such as a wave's position, by the frames it was skipped for
 //!   ([`Idle::start_block`]).
 //!
-//! The tail comes from the DSP type the node runs, such as `Filter::tail`, measured down to
-//! [`Idle::FLOOR`].
+//! The latency is the one the node declares. The tail comes from the DSP type the node runs, such
+//! as `Filter::tail`, measured down to [`Idle::FLOOR`]. A [`Tail`] does not
+//! count the latency; one that does only makes the node rest later than it could.
 //!
 //! This crate is `no_std`. It builds for targets without 64-bit atomics.
 //!
@@ -121,35 +126,38 @@
 /// The units, such as hertz or samples, of the values this crate takes and gives, re-exported.
 pub use tutti_units;
 
-use tutti_units::{Db, Frame, Samples, Tail};
+use tutti_units::{Db, Frame, Latency, Samples, Tail};
 
-/// Counts how long an input has been silent, and says when a node's tail is over.
+/// Counts how long an input has been silent, and says when a node's latency and tail are over.
 ///
-/// The *tail* is how long a node still sounds after its input stops. Call
+/// After its input stops, a node sounds for its *latency* and then for its *tail*. Call
 /// [`count_block`](Self::count_block) once per block. Most nodes use [`Idle`], which adds what to
 /// do when the count is reached.
 ///
 /// | Tail | `count_block` returns `true` |
 /// |---|---|
-/// | `Tail::None` | on the first silent block |
-/// | `Tail::Finite(n)` | once `n` frames of silence have been counted |
+/// | `Tail::None` | once the latency has been counted: without latency, on the first silent block |
+/// | `Tail::Finite(n)` | once the latency and `n` frames of silence have been counted |
 /// | `Tail::Unbounded`, `Tail::Unknown` | never |
 ///
 /// # Examples
 ///
-/// A tail of 100 frames, in blocks of 64:
+/// A latency of 100 frames and a tail of 50, in blocks of 64:
 ///
 /// ```
 /// use tutti_graph_idle::RingOut;
-/// use tutti_units::{Samples, Tail};
+/// use tutti_units::{Latency, Samples, Tail};
 ///
-/// let mut ring = RingOut::new(Tail::Finite(Samples::new(100)));
+/// let latency = Latency::new(Samples::new(100)).unwrap();
+/// let mut ring = RingOut::new(latency, Tail::Finite(Samples::new(50)));
 /// assert!(!ring.count_block(true, Samples::new(64))); // 64 frames of silence
-/// assert!(ring.count_block(true, Samples::new(64))); // 128
+/// assert!(!ring.count_block(true, Samples::new(64))); // 128: the latency, not yet the tail
+/// assert!(ring.count_block(true, Samples::new(64))); // 192
 /// assert!(!ring.count_block(false, Samples::new(64))); // sound: start again
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingOut {
+    latency: usize,
     tail: Tail,
     silent: usize,
     /// Whether [`set_tail`](Self::set_tail) has stated a figure.
@@ -159,12 +167,16 @@ pub struct RingOut {
 }
 
 impl RingOut {
-    /// Creates a count at no silent frames, against `tail`.
+    /// Creates a count at no silent frames, against `latency` and `tail`.
+    ///
+    /// `latency` is the one the node declares, or [`Latency::ZERO`]. It stays: the latency of a
+    /// prepared node does not change.
     ///
     /// See [`RingOut`] for an example.
     #[must_use]
-    pub const fn new(tail: Tail) -> Self {
+    pub const fn new(latency: Latency, tail: Tail) -> Self {
         Self {
+            latency: latency.get().get(),
             tail,
             silent: 0,
             stated: false,
@@ -186,11 +198,11 @@ impl RingOut {
     ///
     /// ```
     /// use tutti_graph_idle::RingOut;
-    /// use tutti_units::{Samples, Tail};
+    /// use tutti_units::{Latency, Samples, Tail};
     ///
     /// let tail = |frames| Tail::Finite(Samples::new(frames));
     /// let block = Samples::new(64);
-    /// let mut ring = RingOut::new(tail(100));
+    /// let mut ring = RingOut::new(Latency::ZERO, tail(100));
     /// assert!(!ring.count_block(true, block));
     ///
     /// // Longer: the 64 frames still count.
@@ -234,8 +246,8 @@ impl RingOut {
             self.silent = self.silent.saturating_add(frames.get());
         }
         match self.tail {
-            Tail::None => true,
-            Tail::Finite(tail) => self.silent >= tail.get(),
+            Tail::None => self.silent >= self.latency,
+            Tail::Finite(tail) => self.silent >= self.latency.saturating_add(tail.get()),
             Tail::Unbounded | Tail::Unknown => false,
         }
     }
@@ -263,9 +275,9 @@ impl RingOut {
 ///
 /// ```
 /// use tutti_graph_idle::Idle;
-/// use tutti_units::{Samples, Tail};
+/// use tutti_units::{Latency, Samples, Tail};
 ///
-/// let mut idle = Idle::new(Tail::None);
+/// let mut idle = Idle::new(Latency::ZERO, Tail::None);
 /// let mut cleared = false;
 /// assert!(!idle.take_resumed());
 ///
@@ -300,9 +312,9 @@ impl Idle {
     ///
     /// See [`Idle`] for an example.
     #[must_use]
-    pub const fn new(tail: Tail) -> Self {
+    pub const fn new(latency: Latency, tail: Tail) -> Self {
         Self {
-            ring: RingOut::new(tail),
+            ring: RingOut::new(latency, tail),
             reported: false,
             latched: false,
             next: None,
@@ -323,11 +335,11 @@ impl Idle {
     ///
     /// ```
     /// use tutti_graph_idle::Idle;
-    /// use tutti_units::{Samples, Tail};
+    /// use tutti_units::{Latency, Samples, Tail};
     ///
     /// let block = Samples::new(64);
     /// let long = Tail::Finite(Samples::new(1_000));
-    /// let mut idle = Idle::new(Tail::None);
+    /// let mut idle = Idle::new(Latency::ZERO, Tail::None);
     /// assert!(idle.rest(true, block, || {}));
     ///
     /// // Ignored: the node has reported.
@@ -382,10 +394,10 @@ impl Idle {
     ///
     /// ```
     /// use tutti_graph_idle::Idle;
-    /// use tutti_units::{Samples, Tail};
+    /// use tutti_units::{Latency, Samples, Tail};
     ///
     /// let block = Samples::new(64);
-    /// let mut idle = Idle::new(Tail::Unknown);
+    /// let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     /// let mut level = 0.0_f32; // the state: at rest at 0
     /// let at_rest = |level: &f32| *level == 0.0;
     /// assert!(idle.rest_runner(true, block, &mut level, at_rest, |l| *l = 0.0));
@@ -417,10 +429,10 @@ impl Idle {
     ///
     /// ```
     /// use tutti_graph_idle::Idle;
-    /// use tutti_units::{Samples, Tail};
+    /// use tutti_units::{Latency, Samples, Tail};
     ///
     /// let block = Samples::new(64);
-    /// let mut idle = Idle::new(Tail::None);
+    /// let mut idle = Idle::new(Latency::ZERO, Tail::None);
     /// idle.set_ramping(true);
     /// assert!(!idle.rest(true, block, || {}));
     /// assert!(idle.rest(true, block, || {}));
@@ -443,10 +455,10 @@ impl Idle {
     ///
     /// ```
     /// use tutti_graph_idle::Idle;
-    /// use tutti_units::{Frame, Samples, Tail};
+    /// use tutti_units::{Frame, Latency, Samples, Tail};
     ///
     /// let block = Samples::new(64);
-    /// let mut idle = Idle::new(Tail::None);
+    /// let mut idle = Idle::new(Latency::ZERO, Tail::None);
     /// // First called on frame 100.
     /// assert_eq!(idle.start_block(Frame::new(100), block), Samples::new(100));
     /// idle.rest(true, block, || {}); // reports: the call ended at frame 164
@@ -513,10 +525,10 @@ impl Idle {
     ///
     /// ```
     /// use tutti_graph_idle::Idle;
-    /// use tutti_units::{Samples, Tail};
+    /// use tutti_units::{Latency, Samples, Tail};
     ///
     /// let block = Samples::new(64);
-    /// let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    /// let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     /// let mut state = 0.5_f32;
     /// let never = |_: &f32| false;
     /// assert!(!idle.rest_runner(true, block, &mut state, never, |s| *s = 0.0));

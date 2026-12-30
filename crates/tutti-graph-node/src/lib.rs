@@ -304,19 +304,22 @@
 //! looks ahead has latency. An echo does not, since its delay is meant to be heard. The graph
 //! delays other paths to match.
 //!
-//! A node's *tail* is what it still plays after its input stops. No method declares it. A node
-//! keeps being called, and says when it has nothing left with [`Io::report_idle`].
+//! A node's *tail* is what it still plays of itself after its input stops, such as the repeats of
+//! an echo. It does not count the latency: after its input stops, a node sounds for its latency
+//! and its tail. No method declares the tail. A node keeps being called, and says when it has
+//! nothing left with [`Io::report_idle`]. The crate `tutti-graph-idle` counts the frames for it.
 //!
 //! This node plays its input four frames late, and declares that as latency:
 //!
 //! ```
 //! use tutti_buffers::ChannelMap;
+//! use tutti_graph_idle::Idle;
 //! use tutti_graph_node::testing::NodeRig;
 //! use tutti_graph_node::{
 //!     Alignment, Arrival, AudioInput, AudioOutput, Declaration, Io, Node, OutputFrame,
 //!     PrepareContext, PrepareError, Processor, RenderConfig,
 //! };
-//! use tutti_units::{Frame, Latency, Samples};
+//! use tutti_units::{Frame, Latency, Samples, Tail};
 //!
 //! struct Lookahead;
 //!
@@ -326,8 +329,8 @@
 //!     /// The last four input samples, oldest at `next`.
 //!     ring: [f32; 4],
 //!     next: usize,
-//!     /// How many frames of silence have gone in since the last sound.
-//!     quiet: usize,
+//!     /// Counts the silence, and says when the node may rest.
+//!     idle: Idle,
 //! }
 //!
 //! impl Node<f32> for Lookahead {
@@ -338,8 +341,10 @@
 //!         let mut declaration = Declaration::new();
 //!         let input = declaration.audio_input(ChannelMap::MONO);
 //!         let output = declaration.audio_output(ChannelMap::MONO);
-//!         declaration.set_latency(Latency::new(Samples::new(4)).unwrap());
-//!         let processor = LookaheadProcessor { input, output, ring: [0.0; 4], next: 0, quiet: 0 };
+//!         let latency = Latency::new(Samples::new(4)).unwrap();
+//!         declaration.set_latency(latency);
+//!         let idle = Idle::new(latency, Tail::None);
+//!         let processor = LookaheadProcessor { input, output, ring: [0.0; 4], next: 0, idle };
 //!         Ok((declaration, Box::new(processor)))
 //!     }
 //! }
@@ -347,7 +352,8 @@
 //! impl Processor<f32> for LookaheadProcessor {
 //!     fn process(&mut self, io: &mut Io<'_, '_, f32>) {
 //!         let silent = io.audio_input_is_silent(self.input);
-//!         let frames = io.block_frames().get();
+//!         let frames = io.block_frames();
+//!         self.idle.start_block(io.output_frame(), frames);
 //!         let (inputs, mut outputs) = io.audio();
 //!         let input = inputs.get(self.input);
 //!         let mut output = outputs.get_mut(self.output);
@@ -356,9 +362,8 @@
 //!             self.ring[self.next] = *x;
 //!             self.next = (self.next + 1) % self.ring.len();
 //!         }
-//!         // Once four silent frames are in, the ring holds only zeros.
-//!         self.quiet = if silent { self.quiet.saturating_add(frames) } else { 0 };
-//!         if self.quiet >= self.ring.len() {
+//!         // True once the four frames of latency have passed in silence.
+//!         if self.idle.rest(silent, frames, || self.ring = [0.0; 4]) {
 //!             io.report_idle();
 //!         }
 //!     }

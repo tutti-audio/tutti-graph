@@ -842,6 +842,7 @@ dependencies = [
  "thiserror",
  "tutti-buffers",
  "tutti-events",
+ "tutti-graph-idle",
  "tutti-graph-node",
  "tutti-rt-notify",
  "tutti-rt-panic",
