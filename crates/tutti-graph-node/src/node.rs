@@ -112,7 +112,8 @@ pub trait Node<F: Float>: Send {
 
     /// Returns what says whether the node can start where the song has moved to. The default is
     /// none, for a node that has nothing to wait for. A graph calls it as it calls
-    /// [`take_work`](Self::take_work).
+    /// [`take_work`](Self::take_work), and a node may have either without the other:
+    /// [`Readiness`] says who notifies whom.
     fn readiness(&self) -> Option<Box<dyn Readiness>> {
         None
     }

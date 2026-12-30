@@ -267,6 +267,12 @@ impl Error for WorkError {
 /// of them in `Graph::is_ready`. It is read on ordinary threads. A node whose work is gone, because
 /// it said [`Due::Done`], panicked or the queue was closed, counts as ready without being asked.
 ///
+/// Whatever makes a node ready, its processor, its handle or its work, notifies the node's
+/// [notifier](crate::PrepareContext::notifier), and a thread that serves the graph's queue then
+/// notifies who waits for readiness. With [background work](crate::Node::take_work) the
+/// notification asks the work first and each asking notifies the waiters, so what a step of the
+/// work does needs no notification of its own.
+///
 /// # Examples
 ///
 /// ```

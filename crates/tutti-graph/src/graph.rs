@@ -6,7 +6,7 @@ use crate::link::{RendererLink, SentPlan, WiresAndLines};
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
-use crate::work::{NodeErrors, RefusedWork, WorkSender, drop_catching_panic};
+use crate::work::{NodeErrors, NodeListenerGuard, RefusedWork, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,6 +178,9 @@ pub(crate) struct NodeWorkAndReadiness {
     /// Set once the node is removed for good, after which the queue reports nothing of it.
     pub(crate) is_node_removed: Arc<AtomicBool>,
     pub(crate) readiness: Option<Box<dyn Readiness>>,
+    /// For a node without work that has a readiness: the queue keeps its listener for as long as
+    /// this is here.
+    pub(crate) _listener_guard: Option<NodeListenerGuard>,
 }
 
 impl NodeWorkAndReadiness {
@@ -324,16 +327,26 @@ impl<F: Float> Graph<F> {
         }
         // Only now, since a node that is refused keeps its work for another try.
         let work_and_readiness = match Fuse::new().run(|| (node.readiness(), node.take_work())) {
-            Fused::Ran((readiness, work)) => NodeWorkAndReadiness {
-                // A node without work has nobody to notify: the listener is dropped, which
-                // closes the notifier.
-                notifier: notifier.filter(|_| work.is_some()),
-                uncommitted_work: work.map(Mutex::new),
-                queued_work_id: None,
-                is_work_finished: Arc::default(),
-                is_node_removed: Arc::default(),
-                readiness,
-            },
+            Fused::Ran((readiness, work)) => {
+                // A node's notification asks its work, or, with none, goes to who waits for its
+                // readiness. A node with neither has nobody to notify: the listener is dropped,
+                // which closes the notifier.
+                let (notifier, listener) = match (work.is_some(), readiness.is_some()) {
+                    (true, _) => (notifier, None),
+                    (false, true) => (None, notifier.map(|(_, listener)| listener)),
+                    (false, false) => (None, None),
+                };
+                NodeWorkAndReadiness {
+                    notifier,
+                    uncommitted_work: work.map(Mutex::new),
+                    queued_work_id: None,
+                    is_work_finished: Arc::default(),
+                    is_node_removed: Arc::default(),
+                    readiness,
+                    _listener_guard: listener
+                        .and_then(|listener| self.work_sender.add_node_listener(listener)),
+                }
+            }
             Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {
                 // It was added just now, and has no wires.
                 let _ = self.topology.remove(key);
@@ -1549,8 +1562,10 @@ impl<F: Float> Graph<F> {
     /// such as after each step of a node that streams, so look at what you wait for and wait again.
     ///
     /// The renderer tells of the commits made after this call. A thread that serves the
-    /// [`WorkQueue`](crate::WorkQueue) tells of what the work of a node did, or that it is gone.
-    /// Neither says which of the two it was, so look at [`running`](Self::running) or `is_ready`.
+    /// [`WorkQueue`](crate::WorkQueue) tells of what the work of a node did, or that it is gone,
+    /// and passes on what a node without work [notified](crate::Readiness). Serve it, also in a
+    /// graph where no node has work. No notification says what it is of, so look at
+    /// [`running`](Self::running) or `is_ready`.
     ///
     /// ```
     /// use tutti_graph::{ChannelMap, Graph, NodeKey, Notifiers, Samples};
@@ -1583,8 +1598,10 @@ impl<F: Float> Graph<F> {
     /// `true` means that waiting longer changes nothing, and `false` can last for as long as
     /// nothing renders: see [`Readiness::is_ready`].
     ///
-    /// A queue that is dropped or closed drops all work, so every node then reads ready, and one
-    /// that needed its work is silent. Keep the [`WorkQueue`](crate::WorkQueue) and serve it.
+    /// A queue that is dropped or closed drops all work, so every node that had work then reads
+    /// ready, and one that needed its work is silent. A node without work still answers for
+    /// itself, and nobody is notified any more. Keep the [`WorkQueue`](crate::WorkQueue) and
+    /// serve it.
     ///
     /// ```
     /// use tutti_graph::Graph;
