@@ -22,7 +22,7 @@ const JOINS_AT: Frame = Frame::new(48_611);
 /// The frames of the blocks of the checks of skipping, and the silences tried in blocks, each
 /// longer than the last, for a node with a longer tail.
 const BLOCK: usize = 64;
-const SILENCES: [usize; 3] = [320, 1_280, 5_120];
+const SILENCES: [usize; 4] = [320, 1_280, 5_120, 20_480];
 
 /// The wires and the node are removed after this many blocks of the check of a removed node.
 const BLOCKS_BEFORE_REMOVAL: usize = 2;
