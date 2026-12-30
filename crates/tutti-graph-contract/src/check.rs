@@ -1627,10 +1627,9 @@ impl Change {
 /// ones in which the change is heard, or `script` for a change said not to be heard.
 ///
 /// A change is heard where the node written and the node not written, both called in every block,
-/// differ. It is listened for until it is heard and no longer: after the silence the sound lasts as
-/// `script` has it, then four times as long each try, up to the node's `answer` (its latency and
-/// twice its longest delay) and a quarter of a second. A change not heard by then is listened for
-/// once in three stretches of the answer and a second each, the middle one silent.
+/// differ. It is listened for after the silence as long as `script` has the sound, and where that
+/// is not enough, once in three stretches of the node's `answer` (its latency and twice its longest
+/// delay) and a second each, the middle one silent.
 ///
 /// Panics when the change is heard in none and does not say so, or is heard in one and says that
 /// it cannot be.
