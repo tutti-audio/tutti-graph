@@ -779,6 +779,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-graph-contract"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "flush-denormals",
+ "tutti-buffers",
+ "tutti-events",
+ "tutti-graph",
+ "tutti-graph-node",
+ "tutti-rt-lock",
+ "tutti-ump",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-graph-controls"
 version = "0.1.0"
 dependencies = [
