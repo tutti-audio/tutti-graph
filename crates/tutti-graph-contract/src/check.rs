@@ -23,8 +23,9 @@ pub(crate) struct Pass {
     /// Whether an input whose block is exact zeros is marked silent, as the renderer marks an
     /// unwired one.
     pub(crate) flag_silent: bool,
-    /// Whether a signal input of exact zeros is given [`UNHEARD`] in their place, unmarked.
-    is_untold: bool,
+    /// The first block of the script from which a signal input of exact zeros is given
+    /// [`UNHEARD`] in their place, unmarked.
+    untold_from: usize,
     /// Whether the rig skips the node as the renderer does once it has reported idle.
     honour_idle: bool,
     /// Whether a call that allocates or frees ends the check.
@@ -35,7 +36,7 @@ impl Pass {
     /// Every block is called and no input is marked.
     pub(crate) const UNFLAGGED: Self = Self {
         flag_silent: false,
-        is_untold: false,
+        untold_from: usize::MAX,
         honour_idle: false,
         no_alloc: false,
     };
@@ -48,7 +49,7 @@ impl Pass {
     /// by its samples, so that it never takes its sound to be over. A control input of zeros is
     /// still marked: it reads the knob.
     const UNTOLD: Self = Self {
-        is_untold: true,
+        untold_from: 0,
         ..Self::FLAGGED
     };
     /// Marked inputs, and the node is skipped while it is idle.
@@ -150,7 +151,7 @@ pub(crate) fn through_rig<F: Float>(
                     .slice(..frames)
                     .iter()
                     .all(|plane| plane.iter().all(|&x| x == F::ZERO));
-                if pass.is_untold && !is_control && zeros {
+                if block >= pass.untold_from && !is_control && zeros {
                     fill(
                         &mut planes,
                         Source::Constant(UNHEARD),
@@ -483,12 +484,7 @@ fn bits_of<F: Float>(
         |block, start, rig, wiring| {
             skipped += usize::from(rig.is_skipped());
             let mut given = given(rig, wiring, start);
-            // A generator's notes are given where its first signal is not silent.
-            let step = &script[block];
-            given.is_quiet = step.signals[..shape.signals.max(1)]
-                .iter()
-                .chain(&step.controls[..shape.controls])
-                .all(|&source| source == Source::Silence);
+            given.is_quiet = is_quiet_step(&script[block], shape);
             given.has_reported = rig.is_skipped() || rig.has_reported_idle();
             blocks.push(given);
         },
@@ -1702,7 +1698,7 @@ fn assert_nothing_is_cut_off(whole: &[Given], honoured: &[Given], cut: &str) {
                 failure::stop(Stop::Broke(
                     Some(whole.start),
                     format!(
-                        "{cut}the block at frame {}, output sample {at}: honouring the idle reports gives {got:e} where a node never told that its signal is silent gives {want:e}: it reports idle with sound left to play, so the tail is too short",
+                        "{cut}the block at frame {}, output sample {at}: honouring the idle reports gives {got:e} where a node never told that its signal is silent gives {want:e}: it reports idle with sound left to play, so the tail is too short. The node never told of silence was given {UNHEARD:e} in place of zero: a node that is right to answer that otherwise, such as a comparator or a normaliser with no floor, has this check left out (`NodeCheck::leave_out`, or no call of `idle_is_honest`)",
                         whole.start,
                     ),
                 ));
@@ -1733,6 +1729,43 @@ fn assert_no_event_follows_a_report(ignored: &[Given]) {
             broke!("{event:?} comes after the node reported idle");
         }
     }
+}
+
+/// Whether a check's script gives nothing in `step`: no signal, and no control. A generator's
+/// notes are given where its first signal is not silent.
+fn is_quiet_step(step: &InputBlock, shape: Shape) -> bool {
+    step.signals[..shape.signals.max(1)]
+        .iter()
+        .chain(&step.controls[..shape.controls])
+        .all(|&source| source == Source::Silence)
+}
+
+/// `script` with `frames` more of silence at the end of each silent stretch.
+fn with_longer_silences(script: &[InputBlock], shape: Shape, frames: usize) -> Vec<InputBlock> {
+    let mut longer = Vec::with_capacity(script.len());
+    for (at, step) in script.iter().enumerate() {
+        longer.push(*step);
+        let is_last_of_a_silence = is_quiet_step(step, shape)
+            && script
+                .get(at + 1)
+                .is_none_or(|next| !is_quiet_step(next, shape));
+        if is_last_of_a_silence && frames > 0 {
+            longer.extend(std::iter::repeat_n(
+                *step,
+                frames.div_ceil(step.frames.max(1)),
+            ));
+        }
+    }
+    longer
+}
+
+/// The block at which the last silent stretch of `script` begins, where it has more than one.
+fn last_of_several_silences(script: &[InputBlock], shape: Shape) -> Option<usize> {
+    let mut starts = (0..script.len()).filter(|&at| {
+        is_quiet_step(&script[at], shape) && (at == 0 || !is_quiet_step(&script[at - 1], shape))
+    });
+    let first = starts.next();
+    starts.next_back().filter(|&last| Some(last) != first)
 }
 
 /// The frames of silence the node had before it first reported, the longest over the silent
@@ -1834,6 +1867,9 @@ pub(crate) fn idle_is_honest<F: Float>(
     config: RenderConfig,
     script: &[InputBlock],
 ) -> IdleSummary {
+    // A delay the caller named sounds on into the silence that long, and again for a repeat.
+    let longest_delay = make().longest_delay;
+    let script = &with_longer_silences(script, shape, 2 * longest_delay);
     let (honoured, skipped, driven) = bits_of(make(), config, shape, script, Pass::HONOURING);
     assert_events_reach(&driven.delivered);
     let (ignored, ..) = bits_of(make(), config, shape, script, Pass::FLAGGED);
@@ -1851,6 +1887,22 @@ pub(crate) fn idle_is_honest<F: Float>(
     if shape.signals > 0 {
         let (untold, ..) = bits_of(make(), config, shape, script, Pass::UNTOLD);
         assert_nothing_is_cut_off(&untold, &honoured, "");
+        // What comes back after a rest may leave the node unfit for the next one, so the last
+        // silence is judged too: both runs rest and clear alike until it.
+        if let Some(from) = last_of_several_silences(script, shape) {
+            let pass = Pass {
+                untold_from: from,
+                ..Pass::HONOURING
+            };
+            let (told_no_more, ..) = bits_of(make(), config, shape, script, pass);
+            let frame: usize = script[..from].iter().map(|step| step.frames).sum();
+            let after = |run: &[Given]| run.partition_point(|block| block.start < frame as u64);
+            assert_nothing_is_cut_off(
+                &told_no_more[after(&told_no_more)..],
+                &honoured[after(&honoured)..],
+                "",
+            );
+        }
     }
     let silence = silence_before_the_report(&honoured);
     if silence > 0 {

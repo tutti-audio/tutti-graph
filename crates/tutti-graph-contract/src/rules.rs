@@ -107,8 +107,8 @@ pub fn process_does_not_allocate<F: Float>(
 /// end of a block, and a long one hides a report that comes while the node still has its latency
 /// or its tail left to play.
 ///
-/// Not checked: a node with no signal input that clears what it holds as it reports, cutting its
-/// own sound. There is no run of it that is never told.
+/// Where the case gives [`Instance::with_longest_delay`], each silence of the script is
+/// lengthened by twice that. The crate's documentation lists what this does not check.
 ///
 /// # Examples
 ///

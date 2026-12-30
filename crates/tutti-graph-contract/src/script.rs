@@ -106,7 +106,8 @@ impl<F: Float> Instance<F> {
     }
 
     /// Says that the node may give something `frames` after what caused it, so that each check
-    /// plays at least that much sound before what it compares.
+    /// plays at least that much sound before what it compares. The check of idle lengthens each
+    /// silence of its script by twice that in place of it.
     ///
     /// A check plays until the node is heard. A node that passes its input beside a delayed one,
     /// such as an echo, a chorus or a reverb, is heard at once, and its delay needs this to be

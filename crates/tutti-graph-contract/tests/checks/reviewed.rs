@@ -842,3 +842,125 @@ fn a_tail_given_up_in_long_blocks_alone_is_caught() {
         "{failure}"
     );
 }
+
+/// Its input 100 frames later. It reports idle once it has had 100 frames of silence, and empties
+/// its line. What sound leaves behind decides how soon it does so again.
+struct ForgetsToStartOver {
+    line: [f32; 100],
+    at: usize,
+    quiet: usize,
+    has_rested: bool,
+    /// Whether sound sets the count of silence back to 0, and one quiet sample will do after a
+    /// rest: the other of the two faults.
+    is_hasty_after_a_rest: bool,
+}
+
+impl Effect for ForgetsToStartOver {
+    fn run(&mut self, input: &[f32], output: &mut [f32]) {
+        for (y, &x) in output.iter_mut().zip(input) {
+            *y = self.line[self.at];
+            self.line[self.at] = if x.is_finite() { x } else { 0.0 };
+            self.at = (self.at + 1) % 100;
+            if x == 0.0 {
+                self.quiet += 1;
+            } else if self.is_hasty_after_a_rest {
+                self.quiet = 0;
+            }
+        }
+    }
+
+    fn rests(&self) -> bool {
+        if self.is_hasty_after_a_rest && self.has_rested {
+            self.quiet > 0
+        } else {
+            self.quiet >= 100
+        }
+    }
+
+    fn clear(&mut self) {
+        self.line = [0.0; 100];
+        self.has_rested = true;
+    }
+}
+
+#[test]
+fn a_node_that_rests_too_soon_the_second_time_is_caught() {
+    for is_hasty_after_a_rest in [false, true] {
+        let failure = idle_is_honest(
+            || {
+                effect(ForgetsToStartOver {
+                    line: [0.0; 100],
+                    at: 0,
+                    quiet: 0,
+                    has_rested: false,
+                    is_hasty_after_a_rest,
+                })
+            },
+            EFFECT,
+            RenderConfig::default(),
+            &sound_between_silences(64, 20),
+        )
+        .expect_err("its second rest cuts off its sound");
+        assert!(
+            failure.to_string().contains("sound left to play"),
+            "{is_hasty_after_a_rest}: {failure}"
+        );
+    }
+}
+
+/// Its input, beside it a second later, coming round again at half the level. It reports idle once
+/// it has had one second of silence.
+struct EchoThatRestsAfterOneRepeat {
+    line: Box<[f32]>,
+    at: usize,
+    quiet: usize,
+}
+
+impl Effect for EchoThatRestsAfterOneRepeat {
+    fn run(&mut self, input: &[f32], output: &mut [f32]) {
+        for (y, &x) in output.iter_mut().zip(input) {
+            let back = self.line[self.at];
+            *y = x + back;
+            self.line[self.at] = if x.is_finite() { x + back * 0.5 } else { 0.0 };
+            self.at = (self.at + 1) % self.line.len();
+            self.quiet = if x == 0.0 { self.quiet + 1 } else { 0 };
+        }
+    }
+
+    fn rests(&self) -> bool {
+        self.quiet >= self.line.len()
+    }
+
+    fn clear(&mut self) {
+        self.line.fill(0.0);
+    }
+}
+
+#[test]
+fn the_length_of_a_delay_lengthens_the_silences_of_the_idle_check() {
+    let echo = || {
+        effect(EchoThatRestsAfterOneRepeat {
+            line: vec![0.0; 48_000].into(),
+            at: 0,
+            quiet: 0,
+        })
+    };
+    let script = sound_between_silences(64, 320);
+    let config = RenderConfig::default();
+    let summary = pass(idle_is_honest(echo, EFFECT, config, &script));
+    assert_eq!(
+        summary.skipped, 0,
+        "its silences are too short for it to rest"
+    );
+    let failure = idle_is_honest(
+        move || echo().with_longest_delay(Samples::new(48_000)),
+        EFFECT,
+        config,
+        &script,
+    )
+    .expect_err("its second repeat is cut off");
+    assert!(
+        failure.to_string().contains("sound left to play"),
+        "{failure}"
+    );
+}

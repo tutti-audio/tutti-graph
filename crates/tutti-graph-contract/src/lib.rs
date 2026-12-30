@@ -47,8 +47,9 @@
 //!
 //! A node that passes its input beside a delayed part, such as an echo, a chorus or a reverb, is
 //! heard at once, and its delayed part is not waited for. Say how long it is with
-//! [`Instance::with_longest_delay`], and each check plays at least that much sound before what it
+//! [`Instance::with_longest_delay`]: each check then plays at least that much sound before what it
 //! compares.
+//! The check of idle lengthens each silence of its script by twice that in place of it.
 //!
 //! # What if my node has event inputs?
 //!
@@ -89,6 +90,8 @@
 //! - Locks, waits, logging and printing in `process`.
 //! - A node with no signal input that cuts its own sound as it reports idle, clearing what it
 //!   holds: there is no run of it that is never told of silence.
+//! - A node that takes a sample of 1e-20 for silence, by a threshold of its own, and clears what
+//!   it holds as it reports: the node never told of silence is given that in place of zero.
 //! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
 //! - A delayed part beside a dry path, unless [`Instance::with_longest_delay`] gives its length:
 //!   an echo of half a second that allocates each time its line comes round passes.
