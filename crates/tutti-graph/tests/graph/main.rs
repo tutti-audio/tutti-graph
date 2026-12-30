@@ -20,6 +20,7 @@ mod figures;
 mod final_call;
 mod follows;
 mod in_place;
+mod interrupts;
 mod log;
 mod memory;
 mod nodes;

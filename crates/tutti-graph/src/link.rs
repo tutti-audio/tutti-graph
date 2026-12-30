@@ -40,9 +40,14 @@ pub(crate) struct WiresAndLines<F: Float> {
 pub(crate) struct SentPlan {
     generation: Generation,
     alignment: Alignment,
+    interrupts_sound: bool,
 }
 
 impl SentPlan {
+    pub(crate) const fn interrupts_sound(&self) -> bool {
+        self.interrupts_sound
+    }
+
     pub(crate) const fn alignment(&self) -> Alignment {
         self.alignment
     }
@@ -55,6 +60,7 @@ impl<F: Float> RendererLink<F> {
             last_sent: SentPlan {
                 generation: Generation::new(0),
                 alignment: Alignment::ZERO,
+                interrupts_sound: false,
             },
             wires: WireHistory::default(),
             state_before_last_send: None,
@@ -209,6 +215,7 @@ impl<F: Float> RendererLink<F> {
         Ok(SentPlan {
             generation: instance.generation(),
             alignment: instance.plan().alignment(),
+            interrupts_sound: pending.interrupts_sound(),
         })
     }
 

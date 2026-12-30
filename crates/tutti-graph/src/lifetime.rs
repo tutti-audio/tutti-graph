@@ -18,6 +18,56 @@ struct WireAddNumbers {
     sink: u64,
 }
 
+/// What of a plan says where the sound goes and how late: what the next plan is compared with, to
+/// tell whether it interrupts sound that is on its way.
+#[derive(Clone, Debug, Default)]
+struct SoundPaths {
+    /// The add number of each node. A node removed and added again under its key is another.
+    node_add_numbers: BTreeMap<NodeKey, u64>,
+    /// The delay of each wire.
+    wire_delays: BTreeMap<Wire, Samples>,
+    /// The delay before each output, after its wires are added up.
+    output_delays: BTreeMap<NodeKey, Samples>,
+}
+
+impl SoundPaths {
+    fn new(plan: &NextPlan) -> Self {
+        let node_add_numbers = plan.topology.node_keys();
+        let node_add_numbers = node_add_numbers
+            .filter_map(|node| Some((node, (plan.add_number_of)(node)?)))
+            .collect();
+        let wire_delays = plan.topology.wires();
+        let output_delays = plan.topology.outputs();
+        Self {
+            node_add_numbers,
+            wire_delays: wire_delays.map(|wire| (wire, plan.length(wire))).collect(),
+            output_delays: output_delays
+                .map(|(output, _)| (output, plan.output_delay(output)))
+                .collect(),
+        }
+    }
+
+    /// Whether sound that is on its way in the plan of these paths can come out later in `plan`, or
+    /// not at all, as [`Commit::interrupts_sound`](tutti_graph_node::Commit::interrupts_sound)
+    /// says.
+    fn is_interrupted_by(&self, plan: &NextPlan) -> bool {
+        let is_node_dropped = |(&node, &add_number)| (plan.add_number_of)(node) != Some(add_number);
+        let is_wire_interrupted = |(&wire, &delay): (&Wire, &Samples)| {
+            if plan.topology.contains_wire(wire) {
+                plan.length(wire) > delay
+            } else {
+                // What was sent over an event wire is delivered all the same.
+                matches!(wire, Wire::Audio { .. })
+            }
+        };
+        let is_output_later =
+            |(&output, &delay): (&NodeKey, &Samples)| plan.output_delay(output) > delay;
+        self.node_add_numbers.iter().any(is_node_dropped)
+            || self.wire_delays.iter().any(is_wire_interrupted)
+            || self.output_delays.iter().any(is_output_later)
+    }
+}
+
 /// A connected event wire of the plan last sent.
 #[derive(Clone, Copy, Debug)]
 struct ConnectedWire {
@@ -102,6 +152,8 @@ pub(crate) struct WireHistory {
     draining: Vec<DrainingWireEntry>,
     /// The longest path after each node in the plan last sent.
     downstream_frames: BTreeMap<NodeKey, usize>,
+    /// Where the sound goes in the plan last sent.
+    sound_paths: Box<SoundPaths>,
 }
 
 /// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is
@@ -112,6 +164,8 @@ pub(crate) struct PendingWires {
     next: WireHistory,
     /// The removed wires whose sources release, in the last block of the plan being replaced.
     released_wires: Vec<ReleasedWire>,
+    /// Whether the plan interrupts sound of the plan last sent.
+    interrupts_sound: bool,
 }
 
 /// An event wire the next plan removes while its source, which asked for a final call, stays.
@@ -129,6 +183,11 @@ impl PendingWires {
     /// The wires as they are once the plan is sent.
     pub(crate) fn into_history(self) -> WireHistory {
         self.next
+    }
+
+    /// Whether the plan to send interrupts sound that is on its way in the plan it follows.
+    pub(crate) const fn interrupts_sound(&self) -> bool {
+        self.interrupts_sound
     }
 
     /// What the plan is compiled with.
@@ -232,9 +291,11 @@ impl WireHistory {
         PendingWires {
             released_wires,
             lifetimes,
+            interrupts_sound: self.sound_paths.is_interrupted_by(&plan),
             next: WireHistory {
                 connected,
                 draining,
+                sound_paths: Box::new(SoundPaths::new(&plan)),
                 downstream_frames: plan.downstream_frames,
             },
         }
@@ -408,6 +469,12 @@ impl NextPlan<'_> {
     /// The length of `wire`: its slack, in frames.
     fn length(&self, wire: Wire) -> Samples {
         slack(&self.timing, wire)
+    }
+
+    /// The delay before `output`, in frames; 0 for an output the graph does not have.
+    fn output_delay(&self, output: NodeKey) -> Samples {
+        let delay = self.timing.slack(Site::Output(output));
+        delay.unwrap_or(Samples::ZERO)
     }
 
     /// The latency of `node`, in frames; 0 for a node the graph does not have.

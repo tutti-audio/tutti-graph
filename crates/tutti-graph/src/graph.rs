@@ -1155,7 +1155,8 @@ impl<F: Float> Graph<F> {
             }
         };
         self.mark_edits_sent(new_works);
-        Ok(Commit::new(generation, replaced))
+        let commit = Commit::new(generation, replaced);
+        Ok(commit.with_interrupts_sound(sent_plan.interrupts_sound()))
     }
 
     /// Has the works of the removed nodes end now, as no renderer is left to take a commit.
