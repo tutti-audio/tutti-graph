@@ -193,6 +193,17 @@ jobs:
       - run: cargo package --workspace --locked
         continue-on-error: true
 
+  # The one `unsafe impl` of the repository's test support, the counting allocator of
+  # tutti-graph-contract, under Miri.
+  miri:
+    needs: inventory
+    if: needs.inventory.outputs.has_crates == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --component miri
+      - run: cargo +nightly miri test -p tutti-graph-contract --lib --locked
+
   # Licences, advisories, bans and sources of the dependency tree, from deny.toml.
   deny:
     needs: inventory
@@ -226,12 +237,12 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [inventory, check, targets, loom, min-versions, msrv, package, deny, docs]
+    needs: [inventory, check, targets, loom, min-versions, msrv, package, miri, deny, docs]
     runs-on: ubuntu-latest
     steps:
       # A job skipped for want of a crate counts as passed; a failed or cancelled one does not.
       - run: |
           test "${{ needs.inventory.result }}" = success
-          for result in "${{ needs.check.result }}" "${{ needs.targets.result }}" "${{ needs.loom.result }}" "${{ needs.min-versions.result }}" "${{ needs.msrv.result }}" "${{ needs.package.result }}" "${{ needs.deny.result }}" "${{ needs.docs.result }}"; do
+          for result in "${{ needs.check.result }}" "${{ needs.targets.result }}" "${{ needs.loom.result }}" "${{ needs.min-versions.result }}" "${{ needs.msrv.result }}" "${{ needs.package.result }}" "${{ needs.miri.result }}" "${{ needs.deny.result }}" "${{ needs.docs.result }}"; do
             case "$result" in success|skipped) ;; *) echo "a job ended $result"; exit 1;; esac
           done

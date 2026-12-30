@@ -38,7 +38,9 @@ Past the limit it shall write silence, count the block as lost, and not wait for
 <a id="r43"></a>**R43.** A processor shall never latch a NaN or an infinity from its input: a block that wrote one is passed on and its
 recursive state is cleared after it.
 
-*Test:* none; a rule on node authors (a plugin or node contract suite feeds NaN to a node; the graph's own part is `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches`).
+*Test:* a rule on node authors (`tutti-graph-contract`): `a_latched_nan_is_caught` and
+`a_node_silent_for_good_after_a_nan_is_caught`.
+The graph's own part is `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches`.
 
 
 <a id="r45"></a>**R45.** The graph shall read a node's widths, event rates and latency only from its Declaration; no `Processor`
@@ -185,3 +187,20 @@ values' between two blocks. To every reader it is then sound, and a node downstr
 - `the_rig_reads_a_skipped_node_as_the_renderer_does`;
 - (`node`): `a_rest_value_for_a_channel_past_the_ports_width_is_refused_by_name`;
 - `a_table_takes_one_rest_slot_for_each_channel`.
+
+<a id="r166"></a>**R166. Blocks.** For the same inputs, events and published values at the same frames, a processor
+shall give the same samples and events however the frames are cut into blocks. A block's length belongs to the device,
+not to the sound.
+
+*Test* (`tutti-graph-contract`): `an_output_that_depends_on_where_the_stream_is_cut_is_caught`.
+
+<a id="r167"></a>**R167. Joining.** A node that joins a playing graph shall begin settled, as if it had heard silence
+until then, unless it begins something of its own at its first call, such as a phase or a random stream, or says where
+a running song is.
+
+*Test* (`tutti-graph-contract`): `a_node_that_counts_the_frames_it_was_called_for_is_caught`.
+
+<a id="r168"></a>**R168. Sample types.** A node built for both `f32` and `f64` shall give the same stream at both, to
+within a bound its author states.
+
+*Test* (`tutti-graph-contract`): `a_node_whose_f32_output_strays_from_its_f64_output_is_caught`.

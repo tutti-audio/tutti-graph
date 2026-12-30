@@ -1,0 +1,462 @@
+//! What a node with an event output gives when a wire out of it is removed and when the node is.
+
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+use tutti_buffers::MaxBlock;
+use tutti_graph::{Graph, NodeKey, Port, Renderer, Wire};
+use tutti_graph_node::{
+    Declaration, EventInput, EventOutput, FixedRate, Io, Node, PrepareContext, PrepareError,
+    Processor,
+};
+use tutti_ump::{Address, Message, Ump};
+use tutti_units::Samples;
+
+/// The frames of a block of the graph.
+pub(crate) const RELEASE_BLOCK: usize = 512;
+
+/// The events a port of the graph keeps in a test.
+const EVENTS: usize = 4_096;
+
+/// What a removed node, and a removed wire of its event output, are to get at last.
+///
+/// It is what [`removal_ends_what_it_started`](crate::removal_ends_what_it_started) holds the
+/// node to. A node's declaration says whether it asks for a final call, not what it is to send
+/// in it, so the caller says.
+///
+/// # Examples
+///
+/// A MIDI clock tells its receivers to stop:
+///
+/// ```
+/// use tutti_graph_contract::Release;
+/// use tutti_ump::midi1::system::{Message as System, RealTime};
+/// use tutti_ump::{Group, Message, Ump};
+///
+/// let stop: Ump = Message::System(Group::MIN, System::RealTime(RealTime::Stop)).into();
+/// let release = Release::Last(stop);
+/// assert!(matches!(release, Release::Last(packet) if packet == stop));
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// A Note Off for each note sounding, and no Note On. For a node that passes on or makes
+    /// notes, such as an arpeggiator. `input` is what the node is fed, each event at its graph
+    /// frame, so that a note is sounding when the wire and the node are removed.
+    /// The node has at most one event input: the check feeds no node of two.
+    NotesOff {
+        /// The events of the node's event input, each with its graph frame.
+        input: Vec<(u64, Ump)>,
+    },
+    /// This one message, once. For a node that started its receivers, such as a clock, whose
+    /// last message is Stop.
+    Last(Ump),
+    /// Nothing: the node sends no note and starts no receiver, for the reason given, so it asks
+    /// for no final call.
+    Nothing(&'static str),
+}
+
+/// The notes a removed node had sounding, each of which got its Note Off.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_graph_contract::Released;
+///
+/// assert_eq!(Released::default().at_the_end, 0);
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Released {
+    /// The notes sounding on the removed wire, each of which got one Note Off.
+    pub over_the_wire: usize,
+    /// The notes sounding when the node was removed, each of which got one Note Off.
+    pub at_the_end: usize,
+    /// What was released that is no Note Off, over the removed wire and then at the end.
+    pub others: [Vec<Ump>; 2],
+}
+
+/// The most blocks played before a removal while no note sounds: ten seconds at 48 kHz.
+const MOST_BLOCKS: usize = 480_000 / RELEASE_BLOCK;
+
+/// Runs the node `make` builds, fed `input` (each event at its frame of the graph's outputs), with
+/// its event output wired to two readers, and after `blocks` blocks removes one wire and then,
+/// two blocks on, the node. Asserts that:
+///
+/// - the removed wire gets, after the block's own events, one Note Off for each note sounding over
+///   it, and nothing from then on;
+/// - the wire that is kept gets what it gets when no wire is removed;
+/// - the removed node gives one Note Off for each note it has sounding, and no Note On, and
+///   nothing from then on.
+///
+/// # Panics
+///
+/// When one of those is not so, when no note sounds at either removal, or when the node has not one
+/// event output and at most one event input.
+pub(crate) fn releases_what_it_sounds(
+    make: impl Fn() -> Box<dyn Node<f32>>,
+    input: &[(u64, Ump)],
+    blocks: usize,
+) -> Released {
+    let inputs = crate::check::declaration_of(
+        crate::Instance::<f32>::new(make()),
+        tutti_graph_node::RenderConfig::default(),
+    )
+    .event_inputs()
+    .len();
+    require_setup!(
+        input.is_empty() || inputs <= 1,
+        "the removal check feeds a node of at most one event input, and this node has {inputs}: it wires neither",
+    );
+    let mut edited = Rig::new(make(), input);
+    let mut reference = Rig::new(make(), input);
+    let mut heard = [Vec::new(), Vec::new()];
+    // A node may delay its notes: it is played until one sounds.
+    let mut played = 0;
+    while played < blocks || played < MOST_BLOCKS && sounding(&heard[1]).is_empty() {
+        played += 1;
+        let [a, b] = edited.render();
+        require_eq!([&a, &b], reference.render().each_ref(), "before the edits");
+        heard[0].extend(a);
+        heard[1].extend(b);
+    }
+
+    edited.disconnect_first();
+    let [a, b] = edited.render();
+    let [_, kept] = reference.render();
+    require_eq!(
+        b,
+        kept,
+        "the kept wire in the block the other one was removed"
+    );
+    require!(
+        a.len() >= kept.len() && a[..kept.len()] == kept[..],
+        "the removed wire lost the block's own events: {a:?} against {kept:?}"
+    );
+    heard[1].extend(b);
+    let over_the_wire = sounding(&heard[1]);
+    let (offs, others_of_the_wire) = split(&a[kept.len()..]);
+    require_that!(!over_the_wire.is_empty(), "no note sounds over the wire");
+    require_eq!(offs, over_the_wire, "the Note Offs over the removed wire");
+
+    let [a, b] = edited.render();
+    let [_, kept] = reference.render();
+    require_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
+    heard[1].extend(b);
+
+    let at_the_end = sounding(&heard[1]);
+    edited.remove_the_node();
+    let [a, b] = edited.render();
+    let (offs, others_of_the_end) = split(&b);
+    require_eq!(a, Vec::new(), "the removed wire at the end");
+    require_that!(!at_the_end.is_empty(), "no note sounds at the end");
+    require_eq!(offs, at_the_end, "the Note Offs of the final call");
+    require_eq!(
+        edited.render(),
+        [Vec::new(), Vec::new()],
+        "after the node went"
+    );
+
+    Released {
+        over_the_wire: over_the_wire.len(),
+        at_the_end: at_the_end.len(),
+        others: [others_of_the_wire, others_of_the_end],
+    }
+}
+
+/// Runs the check `release` asks for.
+pub(crate) fn ends(
+    make: impl Fn() -> Box<dyn Node<f32>>,
+    release: &Release,
+    blocks: usize,
+) -> Released {
+    match release {
+        Release::NotesOff { input } => releases_what_it_sounds(make, input, blocks),
+        Release::Last(last) => {
+            gives_one_last_message(make, blocks, *last);
+            Released::default()
+        }
+        Release::Nothing(reason) => {
+            let declared = crate::check::declaration_of(
+                crate::Instance::<f32>::new(make()),
+                tutti_graph_node::RenderConfig::default(),
+            );
+            require!(
+                declared.final_call().is_none(),
+                "the node asks for a final call, and is said to have nothing to end: {reason}"
+            );
+            Released::default()
+        }
+    }
+}
+
+/// Removes one wire, then the node, and reads that each gets `last` once and nothing after.
+pub(crate) fn gives_one_last_message(
+    make: impl Fn() -> Box<dyn Node<f32>>,
+    blocks: usize,
+    last: Ump,
+) {
+    let mut edited = Rig::new(make(), &[]);
+    let mut reference = Rig::new(make(), &[]);
+    let mut heard = Vec::new();
+    for _ in 0..blocks {
+        let [a, b] = edited.render();
+        require_eq!([&a, &b], reference.render().each_ref(), "before the edits");
+        heard.extend(b);
+    }
+
+    edited.disconnect_first();
+    let [a, b] = edited.render();
+    let [_, kept] = reference.render();
+    require_eq!(
+        b,
+        kept,
+        "the kept wire in the block the other one was removed"
+    );
+    heard.extend(b);
+    require_that!(
+        !heard.is_empty(),
+        "the node sends nothing before the removal"
+    );
+    require!(
+        a.len() == kept.len() + 1 && a[..kept.len()] == kept[..],
+        "the removed wire gets the block's own messages and one more: {a:?} against {kept:?}"
+    );
+    require_eq!(a[kept.len()].1, last, "the last message of the wire");
+
+    let [a, b] = edited.render();
+    let [_, kept] = reference.render();
+    require_eq!((a, &b), (Vec::new(), &kept), "a block after the wire went");
+    heard.extend(b);
+
+    require_that!(
+        !heard.is_empty(),
+        "the node sends nothing before it is removed"
+    );
+    edited.remove_the_node();
+    let [a, b] = edited.render();
+    require_eq!(a, Vec::new(), "the removed wire at the end");
+    require_eq!(
+        b.iter().map(|&(_, packet)| packet).collect::<Vec<_>>(),
+        [last],
+        "the final call"
+    );
+    require_eq!(
+        edited.render(),
+        [Vec::new(), Vec::new()],
+        "after the node went"
+    );
+}
+
+/// A note as a Note Off names it: where it is, its number and the protocol its message is of.
+type Note = (Address, u8, Protocol);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Protocol {
+    Midi1,
+    Midi2,
+}
+
+fn protocol(message: &Message) -> Protocol {
+    match message {
+        Message::Midi1ChannelVoice(..) => Protocol::Midi1,
+        _ => Protocol::Midi2,
+    }
+}
+
+/// The notes sounding after `events`, one for each Note On with no Note Off, in order.
+fn sounding(events: &[(u64, Ump)]) -> Vec<Note> {
+    let mut notes: Vec<Note> = Vec::new();
+    for (_, packet) in events {
+        let Ok(message) = packet.decode() else {
+            continue;
+        };
+        if let Some((address, note)) = message.ended_note() {
+            if let Some(index) = notes
+                .iter()
+                .position(|&(at, on, _)| (at, on) == (address, note.get()))
+            {
+                notes.remove(index);
+            }
+        } else if let Some((address, note)) = message.started_note() {
+            notes.push((address, note.get(), protocol(&message)));
+        }
+    }
+    notes.sort_unstable_by_key(|&(address, note, sent)| (order(address), note, sent));
+    notes
+}
+
+fn order(address: Address) -> (u8, usize) {
+    (address.group.get(), address.channel.index())
+}
+
+/// The notes `released` ends, sorted, and what else it holds. A Note On is a failure.
+fn split(released: &[(u64, Ump)]) -> (Vec<Note>, Vec<Ump>) {
+    let mut offs = Vec::new();
+    let mut others = Vec::new();
+    for &(_, packet) in released {
+        let message: Option<Message> = packet.decode().ok();
+        if let Some(message) = message.as_ref()
+            && let Some((address, note)) = message.ended_note()
+        {
+            offs.push((address, note.get(), protocol(message)));
+            continue;
+        }
+        require!(
+            message.as_ref().and_then(Message::started_note).is_none(),
+            "a release starts a note: {packet:?}"
+        );
+        others.push(packet);
+    }
+    offs.sort_unstable_by_key(|&(address, note, sent)| (order(address), note, sent));
+    (offs, others)
+}
+
+/// A source of the input, the node and two readers of its event output.
+struct Rig {
+    graph: Graph<f32>,
+    renderer: Renderer<f32>,
+    node: NodeKey,
+    wires: [Wire; 2],
+    heard: [Receiver<(u64, Ump)>; 2],
+}
+
+const SOURCE: NodeKey = NodeKey::new(1);
+const NODE: NodeKey = NodeKey::new(2);
+const READERS: [NodeKey; 2] = [NodeKey::new(3), NodeKey::new(4)];
+
+impl Rig {
+    fn new(node: Box<dyn Node<f32>>, input: &[(u64, Ump)]) -> Self {
+        let parts = Graph::<f32>::builder()
+            .max_block(MaxBlock::new(Samples::new(RELEASE_BLOCK)).expect("a block"))
+            .workers(0)
+            .build()
+            .expect("a graph");
+        let (mut graph, renderer) = (parts.graph, parts.renderer);
+        let source = graph
+            .add(SOURCE, Box::new(Source(input.to_vec())))
+            .expect("the source");
+        let declaration = graph.add(NODE, node).expect("the node");
+        let [output] = declaration
+            .event_outputs()
+            .indices()
+            .expect("one event output");
+        if declaration.event_inputs().len() == 1 {
+            let [from] = source.event_outputs().indices().expect("one output");
+            let [to] = declaration.event_inputs().indices().expect("one input");
+            graph
+                .connect(Wire::event(Port::new(SOURCE, from), Port::new(NODE, to)))
+                .expect("a wire into the node");
+        }
+        let mut heard = Vec::new();
+        let wires = READERS.map(|key| {
+            let (sender, receiver) = sync_channel(EVENTS);
+            heard.push(receiver);
+            let declaration = graph.add(key, Box::new(Reader(sender))).expect("a reader");
+            let [to] = declaration.event_inputs().indices().expect("one input");
+            let wire = Wire::event(Port::new(NODE, output), Port::new(key, to));
+            graph.connect(wire).expect("a wire out of the node");
+            wire
+        });
+        graph.commit().expect("a plan");
+        Self {
+            graph,
+            renderer,
+            node: NODE,
+            wires,
+            heard: heard.try_into().expect("two readers"),
+        }
+    }
+
+    fn disconnect_first(&mut self) {
+        require!(
+            self.graph.disconnect(self.wires[0]).expect("the wire"),
+            "the wire was not there"
+        );
+        self.graph.commit().expect("a plan");
+    }
+
+    fn remove_the_node(&mut self) {
+        self.graph.remove(self.node).expect("the node");
+        self.graph.commit().expect("a plan");
+    }
+
+    /// Renders a block and returns what reached each reader in it.
+    fn render(&mut self) -> [Vec<(u64, Ump)>; 2] {
+        self.renderer
+            .render(Samples::new(RELEASE_BLOCK), |_, _, _| {});
+        self.graph.reclaim();
+        self.heard
+            .each_ref()
+            .map(|heard| heard.try_iter().collect())
+    }
+}
+
+/// Gives each of its events in the block its frame is in.
+struct Source(Vec<(u64, Ump)>);
+
+struct SourceProcessor {
+    events: Vec<(u64, Ump)>,
+    out: EventOutput,
+}
+
+impl Node<f32> for Source {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let rate = u32::try_from(self.0.len().max(1))
+            .ok()
+            .and_then(FixedRate::new)
+            .ok_or_else(|| PrepareError::failed("no rate"))?;
+        let out = ports.event_output(rate);
+        let events = self.0.clone();
+        Ok((ports, Box::new(SourceProcessor { events, out })))
+    }
+}
+
+impl Processor<f32> for SourceProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let start = io.output_frame().get();
+        let end = start + io.block_frames().get() as u64;
+        let mut out = io.event_output(self.out);
+        for &(at, event) in &self.events {
+            if (start..end).contains(&at) {
+                let offset = Samples::new((at - start) as usize);
+                out.push_at(offset, event).expect("it fits the port");
+            }
+        }
+    }
+}
+
+/// Sends on what reaches it, with the frame it reached it at.
+struct Reader(SyncSender<(u64, Ump)>);
+
+struct ReaderProcessor {
+    heard: SyncSender<(u64, Ump)>,
+    input: EventInput,
+}
+
+impl Node<f32> for Reader {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.event_input();
+        let heard = self.0.clone();
+        Ok((ports, Box::new(ReaderProcessor { heard, input })))
+    }
+}
+
+impl Processor<f32> for ReaderProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let start = io.output_frame().get();
+        for event in io.event_input(self.input).iter() {
+            let at = start + event.offset.get() as u64;
+            self.heard
+                .try_send((at, *event.value))
+                .expect("the reader has room");
+        }
+    }
+}

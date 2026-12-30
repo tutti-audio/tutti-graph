@@ -1,0 +1,47 @@
+[package]
+name = "tutti-graph-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Checks that your sound generator or effect keeps the rules of a tutti audio graph."
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "graph", "node", "testing", "realtime"]
+categories = ["multimedia::audio", "development-tools::testing"]
+exclude.workspace = true
+
+[package.metadata.tutti]
+# The counting allocator and the check of a removed node need std.
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Samples` and `Frame`.
+tutti-units.workspace = true
+# `ChannelMap`, `Float` and the planes of a port.
+tutti-buffers.workspace = true
+# `Timed`, the events a check gives to a node's event inputs.
+tutti-events.workspace = true
+# `Ump`, the payload of every event of a node.
+tutti-ump.workspace = true
+# `NodeRig`, which runs a node the way the renderer does.
+tutti-graph-node = { workspace = true, features = ["testing"] }
+# The graph the check of a removed node edits.
+tutti-graph.workspace = true
+# The renderer runs every node under it, so a check does too.
+flush-denormals.workspace = true
+
+[dev-dependencies]
+# The lock of what a test shares.
+tutti-rt-lock.workspace = true
+
+[[test]]
+name = "checks"
+path = "tests/checks/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
