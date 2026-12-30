@@ -5,7 +5,6 @@ use std::sync::Arc;
 use tutti_buffers::{ChannelMap, Float};
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_graph_node::{AudioInput, AudioInputs, PortLabel};
-use tutti_param::atomic_float::AtomicF64;
 use tutti_param::{Param, ParamCell, ParamValue};
 use tutti_units::Quantity;
 
@@ -228,7 +227,8 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
 /// `Declaration::find_audio_input`.
 ///
 /// Every clone of a knob has the same label, and no other knob has it while a clone exists. Do not
-/// save a label: a node that is built again, or another launch of the program, has others.
+/// save a label: a node that is built again, or another launch of the program, has others. A knob
+/// that [shares its value](ParamCell::share_with) with another keeps a label of its own.
 ///
 /// # Examples
 ///
@@ -248,6 +248,5 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
 /// ```
 #[must_use]
 pub fn control_label(cell: &ParamCell) -> PortLabel {
-    let shared: Arc<AtomicF64> = cell.clone().into();
-    PortLabel::new(Arc::as_ptr(&shared).addr() as u64)
+    PortLabel::new(cell.as_ptr().addr() as u64)
 }
