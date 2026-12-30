@@ -59,8 +59,8 @@ The renderer never borrows a device buffer. All outputs have one latency ([R75](
   Otherwise it locks the node's `ExclusiveCell` and claims its port ranges in the arenas, reading a silent value through
   the silence buffer.
 
-  It fills each audio output with NaN in a debug build ([R116](nan-fill.md#r116)), sets each event output's count to 0,
-  and fills a tied audio input with zeros if it is silent.
+  It fills the block's frames of each audio output, with silence or in a debug build NaN ([R116](nan-fill.md#r116)),
+  sets each event output's count to 0, and fills a tied audio input with zeros if it is silent.
 
   It then builds `Io`, with the node's rate rings ([R139](../requirements/event-rates.md#r139)) and its participant's
   log slots ([R128](panics-logs.md#r128)), and calls `process` under the node's fuse between two reads of the clock.

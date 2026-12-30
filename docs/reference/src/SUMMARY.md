@@ -56,7 +56,7 @@
 - [6.3 One block](renderer/block.md)
 - [6.4 Delay lines](renderer/delay-lines.md)
 - [6.5 Exclusion of a processor](renderer/exclusion.md)
-- [6.6 NaN fill, and nodes that write every frame](renderer/nan-fill.md)
+- [6.6 Filled outputs, and nodes that write every frame](renderer/nan-fill.md)
 - [6.7 Failure, losses and readings](renderer/failure.md)
 - [6.8 Determinism](renderer/determinism.md)
 - [6.9 Panics and logs on the audio thread](renderer/panics-logs.md)

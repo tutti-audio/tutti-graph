@@ -1,11 +1,9 @@
 //! Silence and idling: a marked output reads as zeros, a silent addend sums as `+0.0`, a node idle is skipped only when
 //! its inputs are silent, and delays read the right frames across sound and silence.
 
-#[cfg(debug_assertions)]
-use crate::nodes::Sloppy;
 use crate::nodes::{
     AlwaysSilent, Calls, CountedSource, Gain, Gated, IdleDelayEffect, IdleGain, IdlePole,
-    IdleSynth, LatencyDelay, NegativeZero, PatternedEventSource, RAMP,
+    IdleSynth, LatencyDelay, NegativeZero, PatternedEventSource, RAMP, Sloppy,
 };
 use crate::rig::{
     Bits, Rng, audio_wire, declaration_of, event_wire, graph_f64, key, max_block, render_bits,
@@ -320,46 +318,33 @@ fn a_commit_that_lengthens_a_delay_keeps_reading_the_older_samples_and_calls_non
     }
 }
 
-#[cfg(debug_assertions)]
 #[test]
-fn a_node_that_skips_frames_shows_the_nan_pattern_and_one_that_writes_them_all_does_not() {
-    // The renderer fills each audio output with NaN before a node runs in a debug build only, so this test checks a debug
-    // build only.
-    let render_one = |node: Box<dyn Node<f64>>| {
-        let mut h = Harness::new(0, 128);
-        h.add(1, BoxedNode(node));
-        h.add_output(2);
-        h.wire(1, 2);
-        h.commit();
-        let mut seen = Vec::new();
-        h.renderer.render(Samples::new(8), |_, _, planes| {
-            seen.extend_from_slice(planes.plane(0))
+fn a_frame_a_node_skips_reads_as_nan_in_a_debug_build_and_as_silence_in_a_release_build() {
+    // The first call writes both planes, so the buffer holds sound that a later call could leave
+    // there: the node's own here, another node's where the graph reuses a buffer.
+    let (mut graph, mut renderer, _log) = graph_f64(0, 128);
+    graph.add(key(1), Sloppy).unwrap();
+    graph.add_output(key(2), ChannelMap::STEREO).unwrap();
+    graph.connect(audio_wire(&graph, 1, 2)).unwrap();
+    graph.commit().unwrap();
+    let mut render = || {
+        let mut seen = [Vec::new(), Vec::new()];
+        renderer.render(Samples::new(8), |_, _, planes| {
+            for (channel, seen) in seen.iter_mut().enumerate() {
+                seen.extend_from_slice(planes.plane(channel));
+            }
         });
         seen
     };
-    let sloppy = render_one(Box::new(Sloppy));
-    assert_eq!(&sloppy[..4], &[1.0; 4]);
-    assert!(sloppy[4..].iter().all(|x| x.is_nan()), "{sloppy:?}");
-    let good = render_one(Box::new(crate::nodes::Counter(1.0)));
-    assert_eq!(good, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
-}
-
-#[cfg(debug_assertions)]
-struct BoxedNode(Box<dyn Node<f64>>);
-
-#[cfg(debug_assertions)]
-impl Node<f64> for BoxedNode {
-    fn prepare(
-        &mut self,
-        cx: &mut PrepareContext<'_>,
-    ) -> Result<
-        (
-            tutti_graph::Declaration,
-            Box<dyn tutti_graph::Processor<f64>>,
-        ),
-        tutti_graph::PrepareError,
-    > {
-        self.0.prepare(cx)
+    assert_eq!(render(), [vec![2.0; 8], vec![2.0; 8]]);
+    let [left, right] = render();
+    assert_eq!(&left[..4], &[1.0; 4]);
+    for skipped in [&left[4..], &right[..]] {
+        if cfg!(debug_assertions) {
+            assert!(skipped.iter().all(|x| x.is_nan()), "{skipped:?}");
+        } else {
+            assert!(skipped.iter().all(|x| x.to_bits() == ZERO), "{skipped:?}");
+        }
     }
 }
 

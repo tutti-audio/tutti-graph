@@ -358,33 +358,38 @@ impl Processor<f64> for MeetingProcessor {
     }
 }
 
-/// A sloppy source: it writes `1.0` into the first half of the block and leaves the rest as it found it. The rule is that a
+/// A sloppy stereo source. Its first call writes `2.0` into every frame; a later one writes `1.0`
+/// into the first half of the left plane and leaves the rest as it found it. The rule is that a
 /// node writes every frame of every output.
-#[cfg(debug_assertions)]
 pub(crate) struct Sloppy;
-#[cfg(debug_assertions)]
 struct SloppyProcessor {
     out: AudioOutput,
+    called: bool,
 }
-#[cfg(debug_assertions)]
 impl Node<f64> for Sloppy {
     fn prepare(
         &mut self,
         _: &mut PrepareContext<'_>,
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut declaration = Declaration::new();
-        let out = declaration.audio_output(ChannelMap::MONO);
-        Ok((declaration, Box::new(SloppyProcessor { out })))
+        let out = declaration.audio_output(ChannelMap::STEREO);
+        let called = false;
+        Ok((declaration, Box::new(SloppyProcessor { out, called })))
     }
 }
-#[cfg(debug_assertions)]
 impl Processor<f64> for SloppyProcessor {
     fn process(&mut self, io: &mut Io<'_, '_, f64>) {
         let (_, mut outputs) = io.audio();
         let mut out = outputs.get_mut(self.out);
-        let plane = out.plane_mut(0);
-        let half = plane.len() / 2;
-        plane[..half].fill(1.0);
+        if self.called {
+            let plane = out.plane_mut(0);
+            let half = plane.len() / 2;
+            plane[..half].fill(1.0);
+        } else {
+            out.plane_mut(0).fill(2.0);
+            out.plane_mut(1).fill(2.0);
+        }
+        self.called = true;
     }
 }
 

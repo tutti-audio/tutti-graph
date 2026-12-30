@@ -51,6 +51,8 @@ jobs:
       - run: cargo nextest run --workspace --all-features --locked --no-tests=pass
       # nextest does not run doctests.
       - run: cargo test --workspace --all-features --doc --locked
+      # What an output holds before a node is called differs in a release build.
+      - run: cargo nextest run -p tutti-graph -p tutti-graph-render --all-features --release --locked
       - run: cargo clippy --workspace --all-targets --no-default-features --locked
       - run: cargo nextest run --workspace --no-default-features --locked --no-tests=pass
       - run: cargo test --workspace --no-default-features --doc --locked

@@ -86,8 +86,8 @@ An unwired input port, or a silent value, is read through the silence buffer.
 - (`spec` verify): `two_values_that_are_live_together_in_one_place_are_refused`;
 - `an_operation_never_writes_over_a_value_it_reads`.
 
-<a id="r79"></a>**R79. Outputs.** The contents of an audio output are unspecified on entry: its buffer holds what an
-earlier plan wrote, any bits including NaN and infinity, and the renderer does not clear it.
+<a id="r79"></a>**R79. Outputs.** An audio output holds nothing of use on entry: the renderer has filled the block's
+frames with `0.0`, or with NaN in a debug build ([R116](../renderer/nan-fill.md#r116)).
 
 `process` shall write every sample of every audio output it has, on every call, and shall not read an output sample
 before writing it; a node with nothing to say writes silence. A plugin adapter silences any channel its plugin leaves
@@ -97,7 +97,7 @@ An event output is empty on entry (the renderer clears it); no push is a block w
 [T5](../renderer/determinism.md#t5) depends on this rule ([D16](../model/program.md#d16)).
 
 *Test* (`node`): `the_node_rig_poisons_the_outputs_so_a_node_that_skips_a_sample_or_reads_first_is_caught`; (`tutti-graph`):
-`a_node_that_skips_frames_shows_the_nan_pattern_and_one_that_writes_them_all_does_not`. The adapter is outside this repository (its own suite).
+`a_frame_a_node_skips_reads_as_nan_in_a_debug_build_and_as_silence_in_a_release_build`. The adapter is outside this repository (its own suite).
 
 <a id="r80"></a>**R80. Events.** An `Events` input shall be sorted by offset, non-decreasing, with events at equal
 offsets in the source order of [R16](nodes-wires.md#r16), and every offset below `block_frames`.

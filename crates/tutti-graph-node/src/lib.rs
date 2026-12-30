@@ -396,9 +396,10 @@
 //! - logs or prints (`tracing`, `log`, `println!`);
 //! - keeps a reference from its [`Io`] after it returns.
 //!
-//! It also writes every sample of every audio output, on every call. An output holds garbage,
-//! possibly NaN, when the call starts. It must not keep a NaN or an infinity from its input in its
-//! own state.
+//! It also writes every sample of every audio output, on every call. When the call starts, a
+//! graph has filled the output with silence in a release build and with NaN in a debug build, so
+//! a node never reads it or adds to it first. It must not keep a NaN or an infinity from its input
+//! in its own state.
 //!
 //! A panic does not stop the graph. The graph catches it, and the node is silent from then on.
 //!
