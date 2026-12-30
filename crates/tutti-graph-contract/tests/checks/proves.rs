@@ -9,7 +9,8 @@ use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_contract::{
     Change, Failure, Gap, Instance, Release, Shape, every_change_wakes, idle_is_honest,
-    non_finite_input_does_not_latch, removal_ends_what_it_started, sound_between_silences,
+    non_finite_input_does_not_latch, output_does_not_depend_on_the_cut,
+    removal_ends_what_it_started, sound_between_silences,
 };
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, EventWriter, FixedRate, Io,
@@ -428,7 +429,12 @@ impl Processor<f32> for OneShotProcessor {
             .iter()
             .next()
             .map(|event| event.offset.get());
-        for (frame, y) in io.audio_output(self.out).plane_mut(0).iter_mut().enumerate() {
+        for (frame, y) in io
+            .audio_output(self.out)
+            .plane_mut(0)
+            .iter_mut()
+            .enumerate()
+        {
             if note == Some(frame) {
                 self.left = self.shot.frames;
             }
@@ -699,4 +705,61 @@ fn an_allocation_in_release_is_caught() {
     })
     .expect_err("release allocates");
     assert!(failure.to_string().contains("allocated"), "{failure}");
+}
+
+/// Noise in, and on two outputs: the input on the first, and nothing on the second.
+struct OneStuck;
+
+struct OneStuckProcessor {
+    input: AudioInput,
+    outputs: [AudioOutput; 2],
+}
+
+impl Node<f32> for OneStuck {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let outputs = [(); 2].map(|()| ports.audio_output(ChannelMap::MONO));
+        Ok((ports, Box::new(OneStuckProcessor { input, outputs })))
+    }
+}
+
+impl Processor<f32> for OneStuckProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let [first, second] = self.outputs;
+        {
+            let mut block = io.audio_block(self.input, first);
+            let (input, mut out) = block.split();
+            out.plane_mut(0).copy_from_slice(input.plane(0));
+        }
+        io.audio_output(second).plane_mut(0).fill(0.0);
+    }
+}
+
+fn one_stuck(named: Option<usize>) -> Result<(), Failure> {
+    let make = move || {
+        let case = Instance::<f32>::new(OneStuck);
+        match named {
+            Some(port) => case.with_silent_output(port, 0, "it is never written"),
+            None => case,
+        }
+    };
+    output_does_not_depend_on_the_cut(make, Shape::new(1, 0), RenderConfig::default())
+}
+
+#[test]
+fn an_output_stuck_at_zero_is_refused_unless_it_is_named() {
+    let failure = one_stuck(None).expect_err("the second output says nothing");
+    assert!(
+        failure
+            .to_string()
+            .contains("audio output 1 is exact zeros"),
+        "{failure}"
+    );
+    let failure = one_stuck(Some(0)).expect_err("the first output sounds");
+    assert!(failure.to_string().contains("and it sounds"), "{failure}");
+    pass(one_stuck(Some(1)));
 }

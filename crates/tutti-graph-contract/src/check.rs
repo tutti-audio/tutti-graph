@@ -2257,6 +2257,21 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
     let longest = max_block(config).min(frames);
     let cuts = [1, 7, 16, 17, 64].map(|cut| cut.min(longest));
     let (mut has_sounded, mut has_outputs) = (false, false);
+    // The planes of the audio outputs, as port and channel, and whether each has sounded.
+    let planes: Vec<(usize, usize)> = declaration_of(make(), config)
+        .audio_outputs()
+        .iter()
+        .enumerate()
+        .flat_map(|(port, (_, map))| (0..map.channels().count()).map(move |at| (port, at)))
+        .collect();
+    let silent = make().silent_outputs;
+    for &(port, channel, reason) in &silent {
+        require!(
+            planes.contains(&(port, channel)),
+            "the case names channel {channel} of audio output {port} as silent ({reason}), and the node declares no such plane",
+        );
+    }
+    let mut sounds = vec![false; planes.len()];
     for control in [Source::Silence, Source::Noise(0.25)] {
         for pass in BOTH {
             let mut stream = |cut: usize| {
@@ -2270,6 +2285,10 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
                 let (planes, events, driven) = stream_of(instance, config, shape, &script, pass);
                 has_sounded |= driven.has_sounded;
                 has_outputs |= driven.has_outputs;
+                // Each plane is `frames` long, one after the other.
+                for (sounds, plane) in sounds.iter_mut().zip(planes.chunks(frames)) {
+                    *sounds |= plane.iter().any(|&y| f64::from_bits(y) != 0.0);
+                }
                 (planes, events)
             };
             let (whole, whole_events) = stream(longest);
@@ -2299,6 +2318,20 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
         }
     }
     assert_sounded(has_sounded, has_outputs, heard);
+    for (&(port, channel), sounds) in planes.iter().zip(sounds) {
+        let named = silent.iter().find(|&&(p, c, _)| (p, c) == (port, channel));
+        if let Some((_, _, reason)) = named {
+            require!(
+                !sounds,
+                "channel {channel} of audio output {port} is said to be silent ({reason}), and it sounds",
+            );
+        } else {
+            require!(
+                sounds,
+                "channel {channel} of audio output {port} is exact zeros in all the check plays, where the node's other planes are not. Give the case a sound that reaches it (`with_sound`), or say why it is silent (`Instance::with_silent_output`)",
+            );
+        }
+    }
 }
 
 /// The frames the node of [`first_call_equals_silence_before`] is read over from its first call.
