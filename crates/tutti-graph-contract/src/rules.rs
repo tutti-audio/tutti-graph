@@ -100,14 +100,14 @@ pub fn process_does_not_allocate<F: Float>(
 /// [`sound_between_silences`](crate::sound_between_silences) builds blocks that let it.
 ///
 /// The node is skipped as the renderer skips it, and its output compared with that of the node
-/// called every block. A node with signal inputs is also compared with the node
-/// when it is never told that its signal is silent: its signal inputs get 1e-20 in place of zero,
-/// unmarked. A node may clear what it holds as it reports, so only this shows a sound lost that
-/// way. Where such a node reports, its silence is played again in blocks of 1 and of 8 frames: a
-/// report is read at the end of a block, and a long one hides a report that comes while the node
-/// still has its latency or its tail left to play. A node with no signal input is played again in
-/// blocks of 1 frame with its reports honoured: a sound that an idle report cuts is cut where the call
-/// ends, so it differs from the one in longer blocks.
+/// called every block. A node with signal inputs is also compared with the node when it is never
+/// told that its signal is silent: its signal inputs get 1e-20 in place of zero, unmarked. A node
+/// may clear what it holds as it reports, so only this shows a sound lost that way. Where such a
+/// node reports, its silence is played again in blocks of 1 and of 8 frames: a report is read at
+/// the end of a block, and a long one hides a report that comes while the node still has its
+/// latency or its tail left to play. A node with no signal input is played again in blocks of 1
+/// frame with its reports honoured: a sound that an idle report cuts is cut where the call ends, so
+/// it differs from the one in longer blocks.
 ///
 /// Where the case gives [`Instance::with_longest_delay`], each silence of the script is
 /// lengthened by twice that. The crate's documentation lists what this does not check.
@@ -518,8 +518,8 @@ pub fn silent_control_equals_knob<F: Float>(
 /// asked. An input that the node reads only in some setting is heard with the knobs of the instance
 /// `make` gives. One that no setting of the case can show says so as a knob does, with
 /// [`Change::cannot_be_heard`] on the change of the input: the first changes `make` gives are those
-/// of the control inputs, in order, as for [`every_change_wakes`]. An empty list says nothing of any
-/// input.
+/// of the control inputs, in order, as for [`every_change_wakes`]. An empty list says nothing of
+/// any input.
 ///
 /// # Examples
 ///
