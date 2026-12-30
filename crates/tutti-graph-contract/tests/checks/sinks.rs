@@ -40,6 +40,8 @@ enum Fault {
     Latches,
     /// Reads coarser in `f32`.
     CoarseAtF32,
+    /// Its level is a zero whose sign follows the block's length. It breaks nothing.
+    SignsItsZeros,
 }
 
 /// The cells of a probe: the level and its stamp, the peak of the last block, and its stream.
@@ -116,6 +118,9 @@ impl<F: Float> Processor<F> for ProbeProcessor<F> {
             }
             if self.fault == Fault::CoarseAtF32 && size_of::<F>() == 4 {
                 level = (level * 100.0).round() / 100.0;
+            }
+            if self.fault == Fault::SignsItsZeros {
+                level = if frames % 2 == 1 { -0.0 } else { 0.0 };
             }
             let stamp = if self.fault == Fault::StampsTheBlockStart {
                 start
@@ -255,6 +260,11 @@ fn a_sink_that_breaks_nothing_passes() {
     assert_eq!(idle(Fault::None), 0);
     widths(Fault::None);
     finite(Fault::None);
+}
+
+#[test]
+fn readings_of_the_two_zeros_are_one_reading() {
+    cut(Fault::SignsItsZeros);
 }
 
 #[test]

@@ -1499,7 +1499,9 @@ pub(crate) fn event_while_skipped_is_heard<F: Float>(
                 .iter()
                 .zip(&without[0].audio)
                 .enumerate()
-                .find(|&(sample, (a, b))| sample % script.block < offset && a != b);
+                .find(|&(sample, (&a, &b))| {
+                    sample % script.block < offset && !is_same_sample(a, b)
+                });
             if let Some((sample, (&a, &b))) = early {
                 broke!(
                     "{what}: the node acts before the event's frame: at frame {} it gives {:e}, without the event {:e}",

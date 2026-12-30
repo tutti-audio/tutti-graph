@@ -191,7 +191,11 @@ fn bits(value: Option<f64>) -> Option<u64> {
 }
 
 fn same(a: &SinkReading, b: &SinkReading) -> bool {
-    a.slot == b.slot && a.frame == b.frame && bits(a.value) == bits(b.value)
+    let value = match (bits(a.value), bits(b.value)) {
+        (Some(a), Some(b)) => crate::check::is_same_sample(a, b),
+        (a, b) => a == b,
+    };
+    a.slot == b.slot && a.frame == b.frame && value
 }
 
 fn say(reading: Option<&SinkReading>) -> String {
