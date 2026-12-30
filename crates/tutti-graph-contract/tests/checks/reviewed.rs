@@ -35,6 +35,11 @@ trait Effect: Send + 'static {
 
     /// Empties what it holds, as a node does before it reports idle.
     fn clear(&mut self) {}
+
+    /// Whether it reports from what its samples say, marked silent or not.
+    fn hears_by_its_samples(&self) -> bool {
+        false
+    }
 }
 
 struct One<E>(Option<E>);
@@ -61,7 +66,7 @@ impl<E: Effect> Processor<f32> for OneProcessor<E> {
         let mut block = io.audio_block(self.input, self.out);
         let (input, mut output) = block.split();
         self.effect.run(input.plane(0), output.plane_mut(0));
-        if silent && self.effect.rests() {
+        if (silent || self.effect.hears_by_its_samples()) && self.effect.rests() {
             self.effect.clear();
             io.report_idle();
         }
@@ -733,6 +738,107 @@ fn a_removal_waits_for_a_note_that_comes_late() {
                 ..
             }
         ),
+        "{failure}"
+    );
+}
+
+/// A delay of 300 frames that reports idle once it has read 100 frames of zeros, whether or not
+/// they are marked.
+struct ReadsItsSamples {
+    line: [f32; 300],
+    at: usize,
+    quiet: usize,
+}
+
+impl Effect for ReadsItsSamples {
+    fn run(&mut self, input: &[f32], output: &mut [f32]) {
+        for (y, &x) in output.iter_mut().zip(input) {
+            *y = self.line[self.at];
+            self.line[self.at] = if x.is_finite() { x } else { 0.0 };
+            self.at = (self.at + 1) % 300;
+            self.quiet = if x == 0.0 { self.quiet + 1 } else { 0 };
+        }
+    }
+
+    fn rests(&self) -> bool {
+        self.quiet >= 100
+    }
+
+    fn clear(&mut self) {
+        self.line = [0.0; 300];
+    }
+
+    fn hears_by_its_samples(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_node_that_reads_silence_from_its_samples_is_not_told_by_them_either() {
+    let failure = idle_is_honest(
+        || {
+            effect(ReadsItsSamples {
+                line: [0.0; 300],
+                at: 0,
+                quiet: 0,
+            })
+        },
+        EFFECT,
+        RenderConfig::default(),
+        &sound_between_silences(64, 20),
+    )
+    .expect_err("it sleeps with sound left to play");
+    assert!(
+        failure.to_string().contains("sound left to play"),
+        "{failure}"
+    );
+}
+
+/// A delay of 200 frames that reports idle after one silent block of 32 frames or more, so never in
+/// short blocks.
+struct GivesUpAfterALongBlock {
+    line: [f32; 200],
+    at: usize,
+    silent_block: bool,
+}
+
+impl Effect for GivesUpAfterALongBlock {
+    fn run(&mut self, input: &[f32], output: &mut [f32]) {
+        for (y, &x) in output.iter_mut().zip(input) {
+            *y = self.line[self.at];
+            self.line[self.at] = if x.is_finite() { x } else { 0.0 };
+            self.at = (self.at + 1) % 200;
+        }
+        self.silent_block = input.len() >= 32 && input.iter().all(|&x| x == 0.0);
+    }
+
+    fn rests(&self) -> bool {
+        self.silent_block
+    }
+
+    fn clear(&mut self) {
+        self.line = [0.0; 200];
+    }
+}
+
+/// No short block shows this one, so the script as the caller cut it has to.
+#[test]
+fn a_tail_given_up_in_long_blocks_alone_is_caught() {
+    let failure = idle_is_honest(
+        || {
+            effect(GivesUpAfterALongBlock {
+                line: [0.0; 200],
+                at: 0,
+                silent_block: false,
+            })
+        },
+        EFFECT,
+        RenderConfig::default(),
+        &sound_between_silences(64, 20),
+    )
+    .expect_err("it sleeps with sound left to play");
+    assert!(
+        failure.to_string().contains("sound left to play"),
         "{failure}"
     );
 }

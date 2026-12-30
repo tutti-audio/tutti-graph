@@ -87,6 +87,8 @@
 //! # What does it not check?
 //!
 //! - Locks, waits, logging and printing in `process`.
+//! - A node with no signal input that cuts its own sound as it reports idle, clearing what it
+//!   holds: there is no run of it that is never told of silence.
 //! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
 //! - A delayed part beside a dry path, unless [`Instance::with_longest_delay`] gives its length:
 //!   an echo of half a second that allocates each time its line comes round passes.

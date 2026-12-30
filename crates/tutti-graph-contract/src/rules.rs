@@ -92,20 +92,23 @@ pub fn process_does_not_allocate<F: Float>(
     })
 }
 
-/// Skipping the node while it reports idle changes nothing.
+/// Skipping the node while it reports idle cuts nothing off and changes nothing.
 ///
-/// A node that fails this reports idle while it still rings, so its tail is cut off, or it comes
-/// back from a skip wrong. A test of a node that is meant to rest asserts that
+/// A node that fails this reports idle while it still has sound to give, so the end of it is lost,
+/// or it comes back from a skip wrong. A test of a node that is meant to rest asserts that
 /// [`skipped`](IdleSummary::skipped) is not zero;
 /// [`sound_between_silences`](crate::sound_between_silences) builds blocks that let it.
 ///
-/// The longest silence of `script` is also played again in blocks of 1 and of 8 frames beside 64,
-/// whatever the lengths of `script`: a report is read at the end of a block, and a long one hides
-/// a report that comes while the node still has its latency or its tail left to play.
-/// There, what honouring the reports gives is held to what the node gives when it is never told
-/// that its signal is silent: a node clears what it holds when it reports, so a sound it lost
-/// that way does not show against a run that drops the reports. A node with no signal input is
-/// only compared with such a run.
+/// The node is skipped as the renderer skips it, and its output compared with that of the node
+/// called every block. A node with signal inputs is also compared with the node when it is never
+/// told that its signal is silent: its signal inputs get 1e-20 in place of zero, unmarked. A node
+/// may clear what it holds as it reports, so only this shows a sound lost that way. Where the node
+/// reports, its silence is played again in blocks of 1 and of 8 frames: a report is read at the
+/// end of a block, and a long one hides a report that comes while the node still has its latency
+/// or its tail left to play.
+///
+/// Not checked: a node with no signal input that clears what it holds as it reports, cutting its
+/// own sound. There is no run of it that is never told.
 ///
 /// # Examples
 ///

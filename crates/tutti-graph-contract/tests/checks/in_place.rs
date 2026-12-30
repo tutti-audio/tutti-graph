@@ -3,7 +3,7 @@
 
 use crate::packets::{first_address, midi2_ump, note_off, note_on, timed};
 use crate::pass;
-use tutti_buffers::{ChannelMap, Float};
+use tutti_buffers::{ChannelMap, Float, MaxBlock};
 use tutti_events::Timed;
 use tutti_graph_contract::{
     Calls, Gap, Instance, LatencyBy, Shape, event_while_skipped_is_heard,
@@ -14,10 +14,11 @@ use tutti_graph_contract::{
 };
 use tutti_graph_node::{
     AudioInPlace, Declaration, EventInPlace, FixedRate, Io, Node, PrepareContext, PrepareError,
-    Processor, RenderConfig,
+    Processor, RenderConfig, RenderMode,
 };
 use tutti_ump::Ump;
 use tutti_units::Frame;
+use tutti_units::SampleRate;
 use tutti_units::{Latency, Samples};
 
 /// One signal, in place.
@@ -156,6 +157,20 @@ fn an_in_place_delay_passes_the_checks_at_f64() {
         None,
         1e-7,
     ));
+}
+
+// The delay reports in the call that gives its last sample, so a report that is right comes after
+// a call that ends loud wherever the blocks are cut there.
+#[test]
+fn a_report_with_the_call_that_gives_the_last_sample_is_right_at_any_block() {
+    for largest in [1, 8, 64] {
+        let block = MaxBlock::new(Samples::new(largest)).expect("a block");
+        let config = RenderConfig::new(SampleRate::HZ_48000, block, RenderMode::Realtime);
+        let quiet = || delay::<f64>(DELAY, vec![timed(10, note())]);
+        let script = sound_between_silences(largest, 1_280 / largest);
+        let summary = pass(idle_is_honest(quiet, SHAPE, config, &script));
+        assert!(summary.skipped > 0, "{summary:?}");
+    }
 }
 
 // In place, the sound and the events are what a skip leaves: the node is skipped through a silence
