@@ -100,7 +100,8 @@ pub fn process_does_not_allocate<F: Float>(
 /// [`sound_between_silences`](crate::sound_between_silences) builds blocks that let it.
 ///
 /// The node is skipped as the renderer skips it, and its output compared with that of the node
-/// called every block. A node with signal inputs is also compared with the node when it is never
+/// called every block. A node with no signal input, called every block, has to stay at rest after
+/// it reports until it is given something. A node with signal inputs is also compared with the node when it is never
 /// told that its signal is silent: its signal inputs get 1e-20 in place of zero, unmarked. A node
 /// may clear what it holds as it reports, so only this shows a sound lost that way. Where the node
 /// reports, its silence is played again in blocks of 1 and of 8 frames: a report is read at the
@@ -200,6 +201,16 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 /// control input of `shape` and one for each of the `settings`, the values with no control input,
 /// so that a knob a node gains is not forgotten: the count fails.
 ///
+/// The events a case gives ([`Instance::with_events`]) are given again from the frame the sound
+/// returns at, unless the case has events from there on.
+///
+/// Each change has to be heard: the node written and the node not written differ. The check
+/// listens until it hears it: for as long as `gap` has the sound after the silence, then longer,
+/// up to the node's latency, twice its longest delay ([`Instance::with_longest_delay`]) and a
+/// quarter of a second, and at last for three times that with a second in place of the quarter,
+/// the sound stopping for the middle one. A change
+/// that acts on nothing the check plays says so with [`Change::cannot_be_heard`].
+///
 /// # Examples
 ///
 /// ```
@@ -225,8 +236,8 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it is never skipped, or a change is not heard.
+/// [`Failure::Broke`] when the node does that or panics, or a change is not heard, or one said not
+/// to be is. [`Failure::NothingExercised`] when the node is never skipped.
 pub fn every_change_wakes<F: Float>(
     make: impl FnMut() -> (Instance<F>, Vec<Change>),
     shape: Shape,

@@ -206,6 +206,7 @@ impl NodeCheck {
     ///
     /// `make` gives a fresh node and a [`Change`] for each of its knobs and settings, those of
     /// its control inputs included.
+    /// Each has to be heard, unless it says it cannot be ([`Change::cannot_be_heard`]).
     ///
     /// # Examples
     ///

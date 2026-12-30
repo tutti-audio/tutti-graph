@@ -688,6 +688,7 @@ pub(crate) fn non_finite_input_does_not_latch<F: Float>(
 ) {
     let block = max_block(config).min(64);
     let heard = heard_after(&mut make, shape, config);
+    let longest_delay = make().longest_delay;
     let lead = 1 + heard.lead.div_ceil(block);
     // The tail once more: what comes late is waited for again.
     let again = (heard.lead + 4_096).div_ceil(block);
@@ -718,8 +719,15 @@ pub(crate) fn non_finite_input_does_not_latch<F: Float>(
                 let soon = script.len();
                 let in_all =
                     soon.max(NON_FINITE_FRAMES.max(2 * heard.lead + NON_FINITE_END) / block);
-                script.resize(in_all, quiet);
                 let late = in_all - NON_FINITE_END.div_ceil(block).min(in_all - soon);
+                script.resize(in_all, quiet);
+                // A delay the case names gives a value back after all of it, so then every block
+                // from a second after the value on is read.
+                let late = if longest_delay > 0 {
+                    late.min(soon.max(clear_from + NON_FINITE_FRAMES.div_ceil(block)))
+                } else {
+                    late
+                };
                 script.extend(std::iter::repeat_n(noise, again));
                 (script, clear_from, soon, late, in_all)
             };
@@ -1153,6 +1161,8 @@ pub struct Gap {
     /// whether an input is marked (a source, whose phase stands while its amplitude reads zero)
     /// needs it; any other is compared with a node that reads every input, and so never reports.
     pub marked_reference: bool,
+    /// Whether the sound after the silence stops for `after` blocks and comes back.
+    stops: bool,
 }
 
 impl Gap {
@@ -1170,6 +1180,7 @@ impl Gap {
             silent,
             after: 4,
             marked_reference: false,
+            stops: false,
         }
     }
 
@@ -1261,6 +1272,10 @@ impl Gap {
         let mut steps = vec![step(self.signal); BLOCKS_BEFORE_THE_SILENCE];
         steps.extend(vec![step(Source::Silence); self.silent]);
         steps.extend(vec![step(self.signal); self.after]);
+        if self.stops {
+            steps.extend(vec![step(Source::Silence); self.after]);
+            steps.extend(vec![step(self.signal); self.after]);
+        }
         steps
     }
 }
@@ -1286,7 +1301,7 @@ fn furthest(a: &[Given], b: &[Given]) -> (f64, usize, usize) {
 fn assert_heard(written: &[Given], unwritten: &[Given], bound: f64, cause: &str) {
     let (apart, ..) = furthest(written, unwritten);
     require_that!(
-        apart > (10.0 * bound).max(1e-6) || event_stream(written) != event_stream(unwritten),
+        is_heard(written, unwritten, bound),
         "the {cause} changes the sound that follows it by {apart:e} at most: the check would compare nothing"
     );
 }
@@ -1476,6 +1491,7 @@ pub struct Change {
     name: &'static str,
     write: Box<dyn FnOnce()>,
     sounds: bool,
+    unheard: Option<&'static str>,
 }
 
 impl fmt::Debug for Change {
@@ -1496,6 +1512,7 @@ impl Change {
             name,
             write: Box::new(write),
             sounds: false,
+            unheard: None,
         }
     }
 
@@ -1517,6 +1534,116 @@ impl Change {
         self.sounds = true;
         self
     }
+
+    /// Says that the change cannot be heard in what the check plays, for `reason`, such as a
+    /// release that only acts on a signal louder than the check gives.
+    ///
+    /// The check then holds the node to being woken by it and no more. It refuses a change so
+    /// marked that it does hear in the sound it compares.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_contract::Change;
+    ///
+    /// let turn = Change::new("release", || {}).cannot_be_heard("the signal is under its threshold");
+    /// # let _ = turn;
+    /// ```
+    #[must_use]
+    pub fn cannot_be_heard(mut self, reason: &'static str) -> Self {
+        self.unheard = Some(reason);
+        self
+    }
+}
+
+/// The script of [`every_change_wakes`] for the change `cell`: the first of `script` and longer ones
+/// in which the change is heard, or `script` for a change said not to be heard.
+///
+/// A change is heard where the node written and the node not written, both called in every block,
+/// differ. It is listened for until it is heard and no longer: after the silence the sound lasts as
+/// `script` has it, then four times as long each try, up to the node's `answer` (its latency and
+/// twice its longest delay) and a quarter of a second. A change not heard by then is listened for
+/// once in three stretches of the answer and a second each, the middle one silent.
+///
+/// Panics when the change is heard in none and does not say so, or says so and is heard in
+/// `script`.
+fn script_that_hears<F: Float>(
+    make: &mut impl FnMut() -> (Instance<F>, Vec<Change>),
+    cell: usize,
+    (shape, config, script): (Shape, RenderConfig, Gap),
+    (answer, rate): (usize, usize),
+    bound: f64,
+    unwritten: &mut Vec<(Gap, Vec<Given>)>,
+) -> Gap {
+    let blocks = |frames: usize| frames.div_ceil(script.block);
+    let most = blocks(answer + rate / 4);
+    // Longer and longer, so that no more is played than about twice what it takes to hear it.
+    let mut longer = vec![script];
+    let mut after = script.after;
+    while after < most {
+        after = (after * 4).clamp(1, most);
+        longer.push(script.with_after(after));
+    }
+    // And once with the sound stopping and coming back, for what acts where a sound ends.
+    let stopping = Gap {
+        stops: true,
+        ..script.with_after(script.after.max(blocks(answer + rate)))
+    };
+    longer.push(stopping);
+    let write = block_of_lead(script, 1);
+    for heard_in in longer {
+        let (instance, mut writes) = make();
+        let Change {
+            name,
+            write: store,
+            unheard,
+            ..
+        } = writes.swap_remove(cell);
+        let at = (write * script.block) as u64;
+        let written = called_from(
+            instance.with_tweak_at(at, store),
+            config,
+            shape,
+            heard_in,
+            write,
+        );
+        let known = unwritten.iter().position(|(script, _)| *script == heard_in);
+        let known = known.unwrap_or_else(|| {
+            let blocks = called_from(make().0, config, shape, heard_in, write);
+            unwritten.push((heard_in, blocks));
+            unwritten.len() - 1
+        });
+        if is_heard(&written, &unwritten[known].1, bound) {
+            require!(
+                unheard.is_none(),
+                "change `{name}` is said not to be heard ({}), and it is",
+                unheard.unwrap_or_default(),
+            );
+            return heard_in;
+        }
+        // A change said not to be heard is listened for in what the check compares, and no
+        // longer.
+        if unheard.is_some() {
+            break;
+        }
+        if heard_in == stopping {
+            broke!(
+                "change `{name}` is not heard: written or not, the node gives the same for {} frames from the write. Either the node does not apply it, or the check's sound cannot show it: give the case a sound that does (`with_sound`), or say why it cannot be heard (`Change::cannot_be_heard`)",
+                written
+                    .iter()
+                    .map(|block| block.end - block.start)
+                    .sum::<u64>(),
+            );
+        }
+    }
+    script
+}
+
+/// Whether `written` differs from `unwritten` by more than ten times `bound` (and a millionth), or
+/// in an event.
+fn is_heard(written: &[Given], unwritten: &[Given], bound: f64) -> bool {
+    let (apart, ..) = furthest(written, unwritten);
+    apart > (10.0 * bound).max(1e-6) || event_stream(written) != event_stream(unwritten)
 }
 
 /// Every cell of a node wakes it: a write to each one, alone, while the node is skipped, has the
@@ -1546,6 +1673,11 @@ pub(crate) fn every_change_wakes<F: Float>(
     script: Gap,
     bound: f64,
 ) {
+    let mut make = move || {
+        let (mut instance, writes) = make();
+        instance.repeat_events_from(script.resume_frame());
+        (instance, writes)
+    };
     let cells = make().1.len();
     require_eq!(
         cells,
@@ -1553,7 +1685,24 @@ pub(crate) fn every_change_wakes<F: Float>(
         "{cells} changes for a node of {} control inputs and {settings} settings",
         shape.controls,
     );
+    let (latency, longest_delay) = {
+        let instance = make().0;
+        let longest_delay = instance.longest_delay;
+        let latency = declaration_of(instance, config).latency().get().get();
+        (latency, longest_delay)
+    };
+    let rate = config.sample_rate().get() as usize;
+    // What the node not written gives for each script listened to, which every change shares.
+    let mut unwritten = Vec::new();
     for cell in 0..cells {
+        let script = script_that_hears(
+            &mut make,
+            cell,
+            (shape, config, script),
+            (latency + 2 * longest_delay, rate),
+            bound,
+            &mut unwritten,
+        );
         // 2 blocks: a ramp of a few milliseconds the write starts is then unfinished when the sound
         // comes, in a block the node was not woken in.
         for lead in [1, 2, BLOCKS_TO_REST_AGAIN] {
@@ -1564,6 +1713,7 @@ pub(crate) fn every_change_wakes<F: Float>(
                     name,
                     write: store,
                     sounds,
+                    ..
                 } = writes.swap_remove(cell);
                 let at = (write * script.block) as u64;
                 (instance.with_tweak_at(at, store), name, sounds)
@@ -1579,7 +1729,14 @@ pub(crate) fn every_change_wakes<F: Float>(
                 );
             }
             let called = called_from(written().0, config, shape, script, write);
-            assert_as_called(&heard, &called, bound, &what, "write");
+            // Where the sound stops and comes back, a node that rests in the stop may clear what
+            // it holds: what follows is not compared.
+            let end = skipped
+                .iter()
+                .enumerate()
+                .position(|(at, &skipped)| script.stops && at > lead && skipped)
+                .unwrap_or(heard.len());
+            assert_as_called(&heard[..end], &called[..end], bound, &what, "write");
         }
     }
 }
@@ -1786,6 +1943,81 @@ fn silence_before_the_report(honoured: &[Given]) -> usize {
     longest
 }
 
+/// Panics where a node with no signal input, called in every block, still moves after it reported
+/// idle while nothing is given to it. It has no run in which it is never told of silence, so what
+/// it gives is read against what it reported it had left: nothing.
+///
+/// A plane rests at 0 where the last frame of the call that reports is within the idle floor, and
+/// at that frame where it is not, as a node naming a constant does. A node that reports while it
+/// still sounds either moves in the calls after or, its state cleared, falls silent after ending
+/// the call that reports above the floor; and a run that ends on such a call fails too. `cut`
+/// begins the message where the script was not cut as the caller cut it.
+fn assert_reports_follow_the_ring_out(blocks: &[Given], cut: &str) {
+    let mut loudest: f64 = 1.0;
+    let mut has_reported = false;
+    // What each plane rests at, and the call that reported it above the floor, until a call after
+    // it shows that it stays there.
+    let (mut resting, mut confirmed) = (Vec::new(), Vec::new());
+    let mut unconfirmed: Option<(u64, String)> = None;
+    let fail = |frame: u64, what: String| failure::stop(Stop::Broke(Some(frame), what));
+    for block in blocks {
+        let frames = usize::try_from(block.end - block.start).expect("a block fits a usize");
+        let planes = || block.audio.chunks(frames.max(1));
+        let count = planes().count();
+        resting.resize(count, 0.0_f64);
+        confirmed.resize(count, 0.0_f64);
+        let bound = IDLE_FLOOR * loudest;
+        if has_reported && block.is_quiet && !block.had_events {
+            for (at, (plane, &rest)) in planes().zip(&resting).enumerate() {
+                let moved = plane
+                    .iter()
+                    .map(|&y| f64::from_bits(y))
+                    .enumerate()
+                    .find(|(_, y)| (y - rest).abs() > bound);
+                if let Some((frame, y)) = moved {
+                    match &unconfirmed {
+                        Some((start, report)) => {
+                            fail(*start, format!("{cut}{report}: the tail is too short"));
+                        }
+                        None => fail(
+                            block.start,
+                            format!(
+                                "{cut}frame {}: plane {at} is {y:e} after the node reported idle, where it rests at {rest:e} within the floor {bound:e}",
+                                block.start + frame as u64,
+                            ),
+                        ),
+                    }
+                }
+            }
+            unconfirmed = None;
+            confirmed.clone_from(&resting);
+        }
+        if block.has_reported {
+            for (at, (plane, rest)) in planes().zip(&mut resting).enumerate() {
+                let last = plane.last().map_or(0.0, |&y| f64::from_bits(y));
+                *rest = if last.abs() > bound { last } else { 0.0 };
+                if *rest != 0.0 && *rest != confirmed[at] {
+                    unconfirmed = Some((
+                        block.start,
+                        format!(
+                            "the call that ends at frame {} reports idle with plane {at} at {last:e}, above the floor {bound:e}",
+                            block.end,
+                        ),
+                    ));
+                }
+            }
+        }
+        loudest = block
+            .audio
+            .iter()
+            .fold(loudest, |peak, &y| peak.max(f64::from_bits(y).abs()));
+        has_reported = block.has_reported;
+    }
+    if let Some((start, report)) = unconfirmed {
+        fail(start, format!("{cut}{report}: the tail is too short"));
+    }
+}
+
 /// A report is read at the end of a block, so long blocks hide one that comes too early: what the
 /// node had left to play is over by then. Plays the `silence` in which the node reported again in
 /// blocks of 1 and of 8 frames, after sound that ends in the last frame of a block.
@@ -1821,9 +2053,11 @@ fn assert_no_block_length_hides_a_report<F: Float>(
         if shape.signals > 0 {
             assert_nothing_is_cut_off(&played(Pass::UNTOLD), &honoured, &says);
         } else {
+            let called = played(Pass::FLAGGED);
+            assert_reports_follow_the_ring_out(&called, &says);
             assert_same_bits(
                 &honoured,
-                &played(Pass::FLAGGED),
+                &called,
                 |a, b| {
                     format!(
                         "{says}honouring the idle reports gives {a:e} where dropping them gives {b:e}"
@@ -1847,8 +2081,8 @@ fn assert_no_block_length_hides_a_report<F: Float>(
 /// clears its state in the call that reports, so the call is the same in both runs and the calls
 /// after it are zeros in both. A node with signal inputs is therefore run once more, never told
 /// that its signal is silent: see [`assert_nothing_is_cut_off`]. A node with no signal input has
-/// no such run, so one that clears what it holds as it reports, cutting its own sound, is not
-/// found.
+/// no such run, so the run that calls every block is read against what each report says: see
+/// [`assert_reports_follow_the_ring_out`].
 ///
 /// Where the node reports, the silence it reported in is played again in blocks of 1 and of 8
 /// frames: see [`assert_no_block_length_hides_a_report`].
@@ -1903,6 +2137,8 @@ pub(crate) fn idle_is_honest<F: Float>(
                 "",
             );
         }
+    } else {
+        assert_reports_follow_the_ring_out(&ignored, "");
     }
     let silence = silence_before_the_report(&honoured);
     if silence > 0 {

@@ -231,6 +231,23 @@ impl<F: Float> Instance<F> {
             })
     }
 
+    /// Gives the events of each port again from `frame` on, where the port has none from there on:
+    /// a case's events are placed before it knows how long a silence a check plays.
+    pub(crate) fn repeat_events_from(&mut self, frame: u64) {
+        for events in &mut self.events {
+            if events.iter().all(|event| frame_of(event) < frame) {
+                let again: Vec<_> = events
+                    .iter()
+                    .map(|event| Timed {
+                        offset: Samples::new(event.offset.get() + frame as usize),
+                        value: event.value,
+                    })
+                    .collect();
+                events.extend(again);
+            }
+        }
+    }
+
     /// Drops the events before `frame` of the script.
     pub(crate) fn drop_events_before(&mut self, frame: u64) {
         for events in &mut self.events {

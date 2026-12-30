@@ -88,14 +88,12 @@
 //! # What does it not check?
 //!
 //! - Locks, waits, logging and printing in `process`.
-//! - A node with no signal input that cuts its own sound as it reports idle, clearing what it
-//!   holds: there is no run of it that is never told of silence.
 //! - A node that takes a sample of 1e-20 for silence, by a threshold of its own, and clears what
 //!   it holds as it reports: the node never told of silence is given that in place of zero.
-//! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
 //! - A delayed part beside a dry path, unless [`Instance::with_longest_delay`] gives its length:
 //!   an echo of half a second that allocates each time its line comes round passes.
-//! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s.
+//! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s, unless
+//!   [`Instance::with_longest_delay`] gives its length.
 //! - One of several outputs that is always zero, while another sounds.
 //! - A Note Off lost while the node stays. The check of a removal sees that no note is left
 //!   when the wire and the node go.
