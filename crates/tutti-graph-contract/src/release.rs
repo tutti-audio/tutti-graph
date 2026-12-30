@@ -1,5 +1,6 @@
 //! What a node with an event output gives when a wire out of it is removed and when the node is.
 
+use crate::Counting;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use tutti_buffers::MaxBlock;
@@ -382,8 +383,16 @@ impl Rig {
 
     /// Renders a block and returns what reached each reader in it.
     fn render(&mut self) -> [Vec<(u64, Ump)>; 2] {
+        // The renderer runs on this thread: its calls of the node, the final ones among them, are
+        // counted here. Without the counting allocator nothing is counted.
+        let before = Counting::calls_on_this_thread();
         self.renderer
             .render(Samples::new(RELEASE_BLOCK), |_, _, _| {});
+        let calls = Counting::calls_on_this_thread() - before;
+        require!(
+            calls == 0,
+            "a block of the removal allocated, grew or freed memory {calls} times: `end`, `release` and `process` run on the audio thread"
+        );
         self.graph.reclaim();
         self.heard
             .each_ref()
