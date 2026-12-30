@@ -117,6 +117,7 @@ once the queue is closed.
 *Test* (`tutti-graph`): `a_waiter_hears_of_a_node_without_work`;
 `a_notification_before_the_queue_is_served_is_not_lost`;
 `a_node_without_work_is_heard_for_as_long_as_the_graph_keeps_it`;
+`a_node_that_notifies_without_pause_is_still_heard_afterwards`;
 `a_node_without_work_is_asked_whatever_becomes_of_the_queue`.
 
 ## Which plan plays

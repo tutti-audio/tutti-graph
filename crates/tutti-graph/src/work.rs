@@ -408,6 +408,12 @@ impl Drop for NodeListenerGuard {
             let removed = queue.work_table.lock().node_listeners.remove(&self.id);
             // Outside the lock.
             drop(removed);
+            // Where nobody serves, a list that only grew with the nodes added.
+            queue
+                .notified_works
+                .work_ids
+                .lock()
+                .retain(|&id| id != self.id);
         }
     }
 }

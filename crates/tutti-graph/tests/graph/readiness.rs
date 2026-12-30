@@ -255,6 +255,27 @@ fn a_notification_before_the_queue_is_served_is_not_lost() {
     }
 }
 
+/// A notification that lands while the queue is taking the one before is not the last one the node
+/// is heard with.
+#[test]
+fn a_node_that_notifies_without_pause_is_still_heard_afterwards() {
+    let mut waited = Waited::new(RenderMode::Realtime);
+    let (node, probe) = primed();
+    waited.add(1, node);
+    waited.commit();
+    let notifier = probe.notifier.lock().unwrap().clone().unwrap();
+    for _ in 0..20 {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(3) {
+            notifier.notify();
+        }
+        // So that none of those is taken for the one after.
+        thread::sleep(Duration::from_millis(10));
+        probe.is_ready.store(false, Ordering::SeqCst);
+        waited.sleep_until_notified_of(&probe);
+    }
+}
+
 /// The notifier of a node follows the node: open while the graph keeps it, through a transaction
 /// that fails, and closed once the node is gone. The one in its place is heard.
 #[test]
