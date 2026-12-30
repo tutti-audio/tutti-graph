@@ -796,9 +796,8 @@ impl TransportPublisher {
     /// The nodes are given the transport, and their background work is notified, only if
     /// `change` left the machine with another transport or another [revision] than before.
     ///
-    /// If `change` puts in another [`Machine`], its numbers do not go on from the old one's: the
-    /// nodes can then see a revision they have seen with another song. A node that keeps
-    /// something for a revision must compare the transport as well.
+    /// If `change` puts in another [`Machine`], its songs have numbers no other machine's have, so
+    /// the nodes are given them as any other change.
     ///
     /// [revision]: Transport::revision
     ///
@@ -871,9 +870,8 @@ impl TransportPublisher {
 ///
 /// The revision says which edit of the song a snapshot has, also that one is a part of it: a new
 /// one is published even if it compares equal, as `==` leaves the revision out. The songs are
-/// compared as well for the two cases in which the number stays: a queued command has come due,
-/// which changes the snapshot and makes no edit, and [`update`](TransportPublisher::update) was
-/// used to put another [`Machine`] in, whose numbers can meet the old one's.
+/// compared as well for the case in which the number stays: a queued command has come due, which
+/// changes the snapshot and makes no edit.
 fn is_to_be_published(next: &Transport, theirs: &Transport) -> bool {
     next.revision() != theirs.revision() || next != theirs
 }
