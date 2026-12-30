@@ -210,6 +210,259 @@ fn a_change_heard_after_most_of_a_second_is_listened_for() {
     pass(slow(40_000, None));
 }
 
+#[test]
+fn a_change_said_not_to_be_heard_is_listened_for_as_long_as_any_other() {
+    let failure = slow(1_000, Some("it is, later")).expect_err("it is heard");
+    assert!(failure.to_string().contains("and it is"), "{failure}");
+}
+
+/// A mono gain that rests with its input, and takes a new level where a sound ends: a release, of
+/// a kind.
+struct AtTheEnd {
+    level: Arc<AtomicU32>,
+}
+
+struct AtTheEndProcessor {
+    level: Arc<AtomicU32>,
+    read: u32,
+    applied: f32,
+    sounding: bool,
+    input: AudioInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for AtTheEnd {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = AtTheEndProcessor {
+            level: self.level.clone(),
+            read: self.level.load(Ordering::Relaxed),
+            applied: 1.0,
+            sounding: false,
+            input,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for AtTheEndProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        self.read = self.level.load(Ordering::Relaxed);
+        let mut block = io.audio_block(self.input, self.out);
+        let (input, mut out) = block.split();
+        let silent = input.plane(0).iter().all(|&x| x == 0.0);
+        if silent && self.sounding {
+            self.applied = f32::from_bits(self.read);
+        }
+        self.sounding = !silent;
+        for (y, &x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
+            *y = self.applied * x;
+        }
+        if silent {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+        self.level.load(Ordering::Relaxed) != self.read
+    }
+}
+
+#[test]
+fn a_change_that_acts_where_a_sound_ends_is_listened_for() {
+    let make = || {
+        let level = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let node = AtTheEnd {
+            level: level.clone(),
+        };
+        let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
+        (Instance::<f32>::new(node), vec![Change::new("level", turn)])
+    };
+    let shape = Shape::new(1, 0);
+    let config = RenderConfig::default();
+    pass(every_change_wakes(
+        make,
+        shape,
+        1,
+        config,
+        Gap::new(320),
+        0.0,
+    ));
+}
+
+/// A mono gain that rests with its input, and once its level is written stays awake for `frames`
+/// of silence before it reports.
+struct LongAfterAWrite {
+    level: Arc<AtomicU32>,
+    frames: usize,
+}
+
+struct LongAfterAWriteProcessor {
+    level: Arc<AtomicU32>,
+    read: u32,
+    frames: usize,
+    left: usize,
+    input: AudioInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for LongAfterAWrite {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = LongAfterAWriteProcessor {
+            level: self.level.clone(),
+            read: self.level.load(Ordering::Relaxed),
+            frames: self.frames,
+            left: 0,
+            input,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for LongAfterAWriteProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let read = self.level.load(Ordering::Relaxed);
+        if read != self.read {
+            (self.read, self.left) = (read, self.frames);
+        }
+        let mut block = io.audio_block(self.input, self.out);
+        let (input, mut out) = block.split();
+        for (y, &x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
+            *y = f32::from_bits(read) * x;
+        }
+        let silent = input.plane(0).iter().all(|&x| x == 0.0);
+        let frames = input.plane(0).len();
+        if silent {
+            if self.left == 0 {
+                io.report_idle();
+            }
+            self.left = self.left.saturating_sub(frames);
+        }
+    }
+
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+        self.level.load(Ordering::Relaxed) != self.read
+    }
+}
+
+/// What the check of waking says of a [`LongAfterAWrite`] of `frames`.
+fn not_skipped_again(frames: usize) -> String {
+    let make = move || {
+        let level = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let node = LongAfterAWrite {
+            level: level.clone(),
+            frames,
+        };
+        let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
+        (Instance::<f32>::new(node), vec![Change::new("level", turn)])
+    };
+    let shape = Shape::new(1, 0);
+    let config = RenderConfig::default();
+    every_change_wakes(make, shape, 1, config, Gap::new(320), 0.0)
+        .expect_err("it is awake when the sound comes")
+        .to_string()
+}
+
+#[test]
+fn a_tail_longer_than_the_check_gives_is_named_as_one() {
+    let says = not_skipped_again(30_000);
+    assert!(says.contains("longer than the check gives it"), "{says}");
+}
+
+#[test]
+fn a_node_that_never_rests_again_is_named_as_one() {
+    let says = not_skipped_again(usize::MAX);
+    assert!(says.contains("keeps waking"), "{says}");
+}
+
+/// A source with no signal input: a note starts `frames` of a constant of 0.5, falling to nothing
+/// over the last `fade` of them. It reports idle in the call in which the sound ends, and after.
+#[derive(Clone, Copy)]
+struct OneShot {
+    frames: usize,
+    fade: usize,
+}
+
+struct OneShotProcessor {
+    shot: OneShot,
+    left: usize,
+    events: EventInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for OneShot {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let events = ports.event_input();
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = OneShotProcessor {
+            shot: *self,
+            left: 0,
+            events,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for OneShotProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let note = io
+            .event_input(self.events)
+            .iter()
+            .next()
+            .map(|event| event.offset.get());
+        for (frame, y) in io.audio_output(self.out).plane_mut(0).iter_mut().enumerate() {
+            if note == Some(frame) {
+                self.left = self.shot.frames;
+            }
+            let fade = self.shot.fade.max(1);
+            *y = 0.5 * (self.left.min(fade) as f32 / fade as f32);
+            self.left = self.left.saturating_sub(1);
+        }
+        if self.left == 0 {
+            io.report_idle();
+        }
+    }
+}
+
+#[test]
+fn a_source_that_reports_idle_in_the_call_its_sound_ends_in_passes() {
+    // Flat and faded; ending in a block of 64, at the end of one and a frame past it.
+    let shots = [
+        (3_000, 0),
+        (3_000, 64),
+        (3_000, 1_024),
+        (64, 0),
+        (100, 0),
+        (4_096, 0),
+        (4_097, 0),
+    ];
+    for (frames, fade) in shots {
+        let make = move || Instance::<f32>::new(OneShot { frames, fade });
+        let blocks = sound_between_silences(64, 120);
+        let shape = Shape::new(0, 0);
+        let honest = idle_is_honest(make, shape, RenderConfig::default(), &blocks);
+        assert!(honest.is_ok(), "{frames} frames, fade {fade}: {honest:?}");
+    }
+}
+
 /// A mono source that plays the level of its knob from each Note On to its Note Off.
 struct Held {
     level: Arc<AtomicU32>,

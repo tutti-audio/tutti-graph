@@ -613,11 +613,18 @@ pub fn f32_agrees_with_f64(
 ///
 /// [`Failure::Broke`] when the node does that or panics.
 /// [`Failure::NothingExercised`] when no note sounds, or nothing was sent, before a removal.
+/// [`Failure::AllocatorNotInstalled`] when the test binary did not install [`Counting`], which
+/// counts what the final call allocates.
+///
+/// [`Counting`]: crate::Counting
 pub fn removal_ends_what_it_started(
     make: impl Fn() -> Box<dyn Node<f32>>,
     release: &Release,
     blocks: usize,
 ) -> Result<Released, Failure> {
+    if !crate::alloc::is_installed() {
+        return Err(Failure::AllocatorNotInstalled);
+    }
     run(Check::Release, || release::ends(make, release, blocks))
 }
 
