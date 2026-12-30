@@ -167,7 +167,7 @@ pub trait Processor<F: Float>: Send {
     /// to the device, not to the sound. So move ramps and count time by frames, not by calls.
     ///
     /// A node that joins a playing graph begins settled, as if it had heard silence until then,
-    /// unless it begins something of its own, such as a phase.
+    /// unless it begins something of its own, such as a phase, or says where a running song is.
     ///
     /// A node built for both `f32` and `f64` sounds the same at both, as closely as its author
     /// says.

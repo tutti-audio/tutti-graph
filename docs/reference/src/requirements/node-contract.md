@@ -38,7 +38,8 @@ Past the limit it shall write silence, count the block as lost, and not wait for
 <a id="r43"></a>**R43.** A processor shall never latch a NaN or an infinity from its input: a block that wrote one is passed on and its
 recursive state is cleared after it.
 
-*Test:* a rule on node authors, checked with `tutti-graph-contract`: (`tutti-graph-contract`): `a_latched_nan_is_caught`.
+*Test:* a rule on node authors (`tutti-graph-contract`): `a_latched_nan_is_caught` and
+`a_node_silent_for_good_after_a_nan_is_caught`.
 The graph's own part is `nan_infinity_and_subnormal_values_pass_through_every_operation_and_nothing_latches`.
 
 
