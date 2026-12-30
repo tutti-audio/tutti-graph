@@ -77,6 +77,7 @@
 //! | a NaN or an infinity in the input does not stay | [`non_finite_input_does_not_latch`] |
 //! | the declared latency is the real one | [`latency_is_as_declared`] |
 //! | a silent control input moves nothing | [`silent_control_equals_knob`] |
+//! | every control input is read | [`every_control_input_is_read`] |
 //! | the output does not depend on how blocks are cut | [`output_does_not_depend_on_the_cut`] |
 //! | a node that joins later begins settled | [`first_call_equals_silence_before`] |
 //! | skipping an idle node changes nothing | [`idle_is_honest`], [`event_while_skipped_is_heard`] |
@@ -132,8 +133,8 @@ pub use release::{Release, Released};
 pub use render::{Calls, Rendered, render};
 pub use rules::{
     Change, Gap, change_while_skipped_is_heard, event_while_skipped_is_heard,
-    events_stay_within_the_declared_rate, every_change_wakes, f32_agrees_with_f64,
-    first_call_equals_silence_before, idle_is_honest, latency_is_as_declared,
+    events_stay_within_the_declared_rate, every_change_wakes, every_control_input_is_read,
+    f32_agrees_with_f64, first_call_equals_silence_before, idle_is_honest, latency_is_as_declared,
     non_finite_input_does_not_latch, output_does_not_depend_on_the_cut, process_does_not_allocate,
     removal_ends_what_it_started, silent_control_equals_knob, writes_every_output_sample,
 };

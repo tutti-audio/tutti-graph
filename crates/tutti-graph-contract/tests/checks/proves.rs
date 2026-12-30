@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    Change, Failure, Gap, Instance, Release, Shape, every_change_wakes, idle_is_honest,
-    non_finite_input_does_not_latch, output_does_not_depend_on_the_cut,
-    removal_ends_what_it_started, sound_between_silences,
+    Change, Failure, Gap, Instance, Release, Shape, every_change_wakes,
+    every_control_input_is_read, idle_is_honest, non_finite_input_does_not_latch,
+    output_does_not_depend_on_the_cut, removal_ends_what_it_started, sound_between_silences,
 };
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, EventWriter, FixedRate, Io,
@@ -813,4 +813,82 @@ fn a_source_that_reports_idle_before_its_sound_ends_is_caught() {
         failure.to_string().contains("the tail is too short"),
         "{failure}"
     );
+}
+
+/// A mono gain with a control input for its level, which it reads where `reads` says.
+#[derive(Clone, Copy)]
+struct Levelled {
+    reads: bool,
+}
+
+struct LevelledProcessor {
+    reads: bool,
+    input: AudioInput,
+    level: AudioInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for Levelled {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let level = ports.audio_input(ChannelMap::MONO);
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = LevelledProcessor {
+            reads: self.reads,
+            input,
+            level,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for LevelledProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let reads = self.reads;
+        let (inputs, mut outputs) = io.audio();
+        let input = inputs.get(self.input);
+        let level = inputs.get(self.level);
+        let mut out = outputs.get_mut(self.out);
+        for (frame, y) in out.plane_mut(0).iter_mut().enumerate() {
+            let x = input.plane(0)[frame];
+            // Read only where there is sound to move.
+            let added = if reads && x != 0.0 {
+                level.plane(0)[frame]
+            } else {
+                0.0
+            };
+            *y = x * (1.0 + added);
+        }
+    }
+}
+
+/// The check of a [`Levelled`] whose change says that it cannot be heard where `unheard`.
+fn levelled(reads: bool, unheard: bool) -> Result<(), Failure> {
+    let make = move || {
+        let change = Change::new("level", || {});
+        let changes = if unheard {
+            vec![change.cannot_be_heard("it is a test's")]
+        } else {
+            vec![change]
+        };
+        (Instance::<f32>::new(Levelled { reads }), changes)
+    };
+    every_control_input_is_read(make, Shape::new(1, 1), RenderConfig::default())
+}
+
+#[test]
+fn a_control_input_read_while_the_node_sounds_is_read() {
+    pass(levelled(true, false));
+}
+
+#[test]
+fn a_control_input_that_is_never_read_is_refused() {
+    let failure = levelled(false, false).expect_err("it moves nothing");
+    assert!(failure.to_string().contains("moves nothing"), "{failure}");
+    pass(levelled(false, true));
 }

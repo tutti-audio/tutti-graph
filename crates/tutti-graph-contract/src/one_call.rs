@@ -330,6 +330,7 @@ impl NodeCheck {
             Check::NonFinite,
             Check::Latency,
             Check::SilentControl,
+            Check::ControlsRead,
             Check::Cut,
             Check::FirstCall,
             Check::Idle,
@@ -417,7 +418,7 @@ impl NodeCheck {
                     && self.shape.signals > 0
                     && !matches!(self.latency, LatencyBy::NotRead(_)),
             ),
-            Check::SilentControl => applies(self.shape.controls > 0 && gives),
+            Check::SilentControl | Check::ControlsRead => applies(self.shape.controls > 0 && gives),
             Check::FirstCall => applies(gives),
             Check::Cut | Check::Idle if gives || ports.is_sink => Applies::Yes,
             // A node with no output and no readings: a sink that was not said to be one.
@@ -446,6 +447,18 @@ impl NodeCheck {
             Check::NonFinite => rules::non_finite_input_does_not_latch(make(), shape, config)?,
             Check::Latency => rules::latency_is_as_declared(make(), shape, config, self.latency)?,
             Check::SilentControl => rules::silent_control_equals_knob(make(), shape, config)?,
+            Check::ControlsRead => {
+                // The changes, where the case gives them, say which inputs cannot be heard.
+                if let Some((_, changes)) = &self.changes {
+                    let changes = Rc::clone(changes);
+                    let make = move || (changes.borrow_mut())();
+                    rules::every_control_input_is_read(make, shape, config)?;
+                } else {
+                    let alone = make();
+                    let make = move || (alone(), Vec::new());
+                    rules::every_control_input_is_read(make, shape, config)?;
+                }
+            }
             Check::Cut => rules::output_does_not_depend_on_the_cut(make(), shape, config)?,
             Check::FirstCall => {
                 rules::first_call_equals_silence_before(make(), shape, config, JOINS_AT)?;

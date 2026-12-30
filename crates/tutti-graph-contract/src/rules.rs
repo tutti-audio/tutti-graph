@@ -510,6 +510,48 @@ pub fn silent_control_equals_knob<F: Float>(
     })
 }
 
+/// Every control input a node declares is read: held at 0.25 and at -0.5, it gives output, samples
+/// or events, that differs.
+///
+/// A node that fails this takes a wire to an input and does nothing with it. The sound is loud,
+/// then quiet, then silent, then loud, on every signal input, so that a threshold or a release is
+/// asked. An input that the node reads only in some setting is heard with the knobs of the instance
+/// `make` gives. One that no setting of the case can show says so as a knob does, with
+/// [`Change::cannot_be_heard`] on the change of the input: the first changes `make` gives are those
+/// of the control inputs, in order, as for [`every_change_wakes`]. An empty list says nothing of any
+/// input.
+///
+/// # Examples
+///
+/// ```no_run
+/// # mod nodes {
+/// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+/// # }
+/// # use nodes::*;
+/// use tutti_graph_contract::{Instance, Shape, every_control_input_is_read};
+/// use tutti_graph_node::RenderConfig;
+///
+/// // A node whose one signal input is followed by one control input.
+/// let node = || (Instance::<f32>::new(Gain(0.5)), Vec::new());
+/// let shape = Shape::new(0, 1);
+/// every_control_input_is_read(node, shape, RenderConfig::default())?;
+/// # Ok::<(), tutti_graph_contract::Failure>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it has
+/// no control input, or gave nothing.
+pub fn every_control_input_is_read<F: Float>(
+    make: impl FnMut() -> (Instance<F>, Vec<Change>),
+    shape: Shape,
+    config: RenderConfig,
+) -> Result<(), Failure> {
+    run(Check::ControlsRead, || {
+        check::every_control_input_is_read(make, shape, config);
+    })
+}
+
 /// The `f32` and the `f64` node play the same stream to within `bound`.
 ///
 /// This is a rule for a node built at both widths, and `bound` is its author's: the largest
@@ -601,12 +643,18 @@ pub fn f32_agrees_with_f64(
 /// # }
 /// # use nodes::*;
 /// # use tutti_graph_node::Node;
-/// use tutti_graph_contract::{Release, removal_ends_what_it_started};
+/// use tutti_graph_contract::{Counting, Release, removal_ends_what_it_started};
 ///
+/// // It counts what the final call allocates.
+/// #[global_allocator]
+/// static ALLOCATOR: Counting = Counting;
+///
+/// # fn main() -> Result<(), tutti_graph_contract::Failure> {
 /// // A gain sends nothing, so it has nothing to end and asks for no final call.
 /// let gain = || -> Box<dyn Node<f32>> { Box::new(Gain(0.5)) };
 /// removal_ends_what_it_started(gain, &Release::Nothing("a gain sends nothing"), 2)?;
-/// # Ok::<(), tutti_graph_contract::Failure>(())
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors

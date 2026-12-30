@@ -39,6 +39,8 @@ pub enum Check {
     FirstCall,
     /// [`silent_control_equals_knob`](crate::silent_control_equals_knob).
     SilentControl,
+    /// [`every_control_input_is_read`](crate::every_control_input_is_read).
+    ControlsRead,
     /// [`f32_agrees_with_f64`](crate::f32_agrees_with_f64).
     F32AndF64,
     /// [`removal_ends_what_it_started`](crate::removal_ends_what_it_started).
@@ -69,6 +71,7 @@ impl Check {
             Self::Cut => "the output does not depend on how blocks are cut",
             Self::FirstCall => "a node that joins later begins settled",
             Self::SilentControl => "a silent control input moves nothing",
+            Self::ControlsRead => "every control input is read",
             Self::F32AndF64 => "the `f32` and the `f64` node agree",
             Self::Release => "a removed node ends what it started",
             Self::EventRate => "no event output exceeds its declared rate",
@@ -100,6 +103,7 @@ impl Check {
                  test and say why"
             }
             Self::SilentControl => "it reads the zeros of the input in place of its knob",
+            Self::ControlsRead => "it declares a control input and never reads it",
             Self::F32AndF64 => "one of the two has another design, or too little precision",
             Self::Release => {
                 "notes hang, or a receiver is left running: end them in `Processor::release` for \

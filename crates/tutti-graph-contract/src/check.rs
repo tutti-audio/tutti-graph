@@ -492,6 +492,75 @@ fn bits_of<F: Float>(
     (blocks, skipped, driven)
 }
 
+/// The frames of each part of the script that looks for what a control input moves: half a
+/// second, so that a loudness read over 400 ms is read and a release of a tenth is over.
+const FRAMES_OF_A_PART: usize = 24_000;
+
+/// The two values a control input is held at. They are not each other's mirror, so that neither a
+/// knob at the end of its range nor a law that is the same on both sides hides the input.
+const HELD_AT: [f64; 2] = [0.25, -0.5];
+
+/// Every control input moves something: held at one value and at another, the node gives output
+/// that differs.
+///
+/// Both runs drive the input, since a node may take another path for a silent one. The other
+/// control inputs are silent. A case whose knobs hide an input has them set in the instance
+/// `make` gives. `make` also gives the case's changes, the first of which are those of the control
+/// inputs in order: one that cannot be heard says so there, for the knob and the input alike. An
+/// input so excused may still move something, since a difference of one bit counts here and the
+/// check of waking asks for more.
+pub(crate) fn every_control_input_is_read<F: Float>(
+    mut make: impl FnMut() -> (Instance<F>, Vec<Change>),
+    shape: Shape,
+    config: RenderConfig,
+) {
+    if shape.controls == 0 {
+        vacuous!("the node has no control input");
+    }
+    let unheard: Vec<bool> = make()
+        .1
+        .iter()
+        .take(shape.controls)
+        .map(|change| change.unheard.is_some())
+        .collect();
+    let heard = heard_after(&mut || make().0, shape, config);
+    let block = USUAL_BLOCK.min(max_block(config));
+    let parts = [
+        (heard.lead + FRAMES_OF_A_PART, Source::Noise(0.5)),
+        (FRAMES_OF_A_PART, Source::Noise(0.01)),
+        (FRAMES_OF_A_PART, Source::Silence),
+        (FRAMES_OF_A_PART, Source::Noise(0.5)),
+    ];
+    let script: Vec<InputBlock> = parts
+        .iter()
+        .flat_map(|&(frames, signal)| {
+            vec![InputBlock::new(block, signal, Source::Silence); frames.div_ceil(block)]
+        })
+        .collect();
+    let (mut has_sounded, mut has_outputs) = (false, false);
+    for control in 0..shape.controls {
+        let [(up, up_events), (down, down_events)] = HELD_AT.map(|value| {
+            let held: Vec<InputBlock> = script
+                .iter()
+                .map(|step| step.with_control(control, Source::Constant(value)))
+                .collect();
+            let (planes, events, driven) = stream_of(make().0, config, shape, &held, Pass::FLAGGED);
+            has_sounded |= driven.has_sounded;
+            has_outputs |= driven.has_outputs;
+            (planes, events)
+        });
+        let moves =
+            up_events != down_events || up.iter().zip(&down).any(|(&a, &b)| !is_same_sample(a, b));
+        require!(
+            moves || unheard.get(control).copied().unwrap_or(false),
+            "control input {control} moves nothing: held at {} and at {} the node gives the same. Either it is never read, or this case cannot show it: give the instance knobs with which it does, or say why it cannot be heard (`Change::cannot_be_heard` on the change of this input)",
+            HELD_AT[0],
+            HELD_AT[1],
+        );
+    }
+    assert_sounded(has_sounded, has_outputs, heard);
+}
+
 /// The samples and the events that a run of `script` gives, to compare with a run cut into other
 /// blocks: each output plane in frame order, the planes one after the other.
 fn stream_of<F: Float>(
