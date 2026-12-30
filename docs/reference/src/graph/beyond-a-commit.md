@@ -107,12 +107,12 @@ the queue closes shall be reported like any other.
 `a_failure_says_removed_only_once_no_transaction_can_undo_that`;
 `an_answer_that_panics_as_the_queue_closes_is_reported`.
 
-<a id="r169"></a>**R169. Who waits for readiness is told.** A notification of the notifier that `prepare` handed out shall reach
-every change notifier once a thread serves the queue, of a node with a `Readiness` and no work too, also one made
-before any thread served. It shall neither lock nor allocate. The notifier of such a node shall be open for as long as
-the graph keeps the node, through a transaction that could bring it back, and closed once it is gone. A node with
-neither work nor `Readiness` shall have a closed one. Such a node is asked whether it is ready also once the queue is
-closed.
+<a id="r169"></a>**R169. Who waits for readiness is told.** A notification of the notifier that `prepare` handed out shall reach every
+change notifier once a thread serves the queue, of a node with a `Readiness` and no work too, also one made before any
+thread served. It shall neither lock nor allocate. The notifier of such a node shall be open for as long as the graph
+keeps the node and the queue is open, through a transaction that could bring the node back, and closed once either
+ends. A node with neither work nor `Readiness` shall have a closed one. Such a node is asked whether it is ready also
+once the queue is closed.
 
 *Test* (`tutti-graph`): `a_waiter_hears_of_a_node_without_work`;
 `a_notification_before_the_queue_is_served_is_not_lost`;

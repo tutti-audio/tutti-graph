@@ -278,27 +278,17 @@ fn a_node_without_work_is_heard_for_as_long_as_the_graph_keeps_it() {
 
     // Replaced under its key.
     waited.graph.remove(NodeKey::new(1)).unwrap();
+    assert!(old.is_closed(), "it is gone for good");
     let (node, new) = primed();
     waited.add(1, node);
     waited.commit();
-    wait_for(|| old.is_closed());
     assert!(!waited.graph.is_ready());
     waited.sleep_until_notified_of(&new);
 
     waited.graph.remove(NodeKey::new(1)).unwrap();
+    assert!(new.is_closed());
     waited.commit();
-    wait_for(|| new.is_closed());
     assert!(waited.graph.is_ready());
-}
-
-/// A thread that serves may hold the listener of a removed node for a moment.
-#[track_caller]
-fn wait_for(mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < HANG);
-        thread::yield_now();
-    }
 }
 
 /// With nothing to wait for and no work, a node has nobody to notify. With something to wait for,
@@ -315,8 +305,14 @@ fn a_node_without_work_is_asked_whatever_becomes_of_the_queue() {
     assert!(!probe.is_closed());
     waited.commit();
     waited.queue.close();
+    assert!(probe.is_closed(), "nobody serves its notifications");
     assert!(!waited.graph.is_ready());
     probe.is_due.store(true, Ordering::SeqCst);
     waited.render();
     assert!(waited.graph.is_ready());
+    // Nodes still come and go.
+    waited.graph.remove(NodeKey::new(2)).unwrap();
+    let (node, late) = primed();
+    waited.add(3, node);
+    assert!(late.is_closed());
 }

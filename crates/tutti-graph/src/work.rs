@@ -3,8 +3,8 @@
 //! # Who waits for what
 //!
 //! Every work has its own notifier and [`Listener`], with a waker that only marks that work. A
-//! node with a readiness and no work has them too: its wakers mark one id that no work has. One
-//! thread at a time runs the [`Tick`] that calls those wakers, and the others wait on a condition
+//! node with a readiness and no work has them too, under an id of its own. One thread at a time
+//! runs the [`Tick`] that calls those wakers, and the others wait on a condition
 //! variable. A thread that takes a step while another waits wakes it, so that it takes the tick.
 //!
 //! Code of another crate never runs under a lock: [`BackgroundWork::due`] and
@@ -13,8 +13,7 @@
 //!
 //! # Lock order
 //!
-//! `work_table` is the queue's lock. The lock of a node's listener is taken under it, by the
-//! queue alone. `notified_works` is a leaf: a waker takes it and nothing
+//! `work_table` is the queue's lock. `notified_works` is a leaf: a waker takes it and nothing
 //! else. `change_notifiers` is a [`NotifierList`], under whose own lock only notifications are
 //! made.
 
@@ -37,15 +36,6 @@ use tutti_rt_panic::{Payload, catch};
 use tutti_rt_seqlock::Generation;
 use tutti_units::{Frame, Seconds};
 use web_time::Instant;
-
-/// The id that the listener of a node without work wakes under. No work has it.
-const NODE_LISTENERS_ID: u64 = 0;
-
-/// The listener of a node that has a [`Readiness`](tutti_graph_node::Readiness) and no work: a
-/// notification by the node goes on to who waits for the graph's readiness. The graph keeps it for
-/// as long as it keeps the node, and the queue looks at it for that long. The lock is for `Sync`
-/// alone, as one thread at a time polls it, under the queue's lock.
-pub(crate) type NodeListener = Arc<Mutex<Listener>>;
 
 /// A wait that is as good as for ever.
 const LONGEST_WAIT: Duration = Duration::from_secs(3600);
@@ -367,8 +357,8 @@ struct WorkTable {
     next_id: u64,
     /// The steps taken, which says who was served longest ago.
     steps_taken: u64,
-    /// Those of the nodes without work that the graph still keeps.
-    node_listeners: Vec<Weak<Mutex<Listener>>>,
+    /// Those of the nodes without work, by ids that no work has.
+    node_listeners: BTreeMap<u64, NodeListener>,
     /// `None` once the queue is closed.
     notifiers: Option<Notifiers>,
     /// `None` while a thread waits on it.
@@ -382,6 +372,44 @@ struct NotificationWaiter {
     /// `None` where no thread can wait, as on the web.
     tick: Option<Tick>,
     wake_listener: Listener,
+}
+
+/// The listener of a node that has a [`Readiness`](tutti_graph_node::Readiness) and no work: a
+/// notification by the node goes on to who waits for the graph's readiness.
+struct NodeListener {
+    listener: Listener,
+    waker: Waker,
+}
+
+impl NodeListener {
+    /// Takes a notification made since the last look, and has the waker in place again. Returns
+    /// whether there was one, and whether another has come since.
+    fn take_notification(&mut self) -> (bool, bool) {
+        let mut cx = Context::from_waker(&self.waker);
+        let is_notified = pin!(self.listener.notified()).poll(&mut cx).is_ready();
+        // The first poll took the notification, this one puts the waker in place.
+        let is_notified_again =
+            is_notified && pin!(self.listener.notified()).poll(&mut cx).is_ready();
+        (is_notified, is_notified_again)
+    }
+}
+
+/// Has the queue keep the listener of a node without work for as long as this is kept. Its drop
+/// takes the queue's lock.
+pub(crate) struct NodeListenerGuard {
+    queue: Weak<Queue>,
+    id: u64,
+}
+
+impl Drop for NodeListenerGuard {
+    fn drop(&mut self) {
+        if let Some(queue) = self.queue.upgrade() {
+            // A closed queue has none left.
+            let removed = queue.work_table.lock().node_listeners.remove(&self.id);
+            // Outside the lock.
+            drop(removed);
+        }
+    }
 }
 
 struct WorkEntry {
@@ -588,7 +616,7 @@ impl Queue {
             work_table: Mutex::new(WorkTable {
                 entries: BTreeMap::new(),
                 next_id: 0,
-                node_listeners: Vec::new(),
+                node_listeners: BTreeMap::new(),
                 steps_taken: 0,
                 notifiers: Some(notifiers),
                 waiter: Some(NotificationWaiter {
@@ -631,11 +659,16 @@ impl Queue {
         let taken_at = Instant::now();
         let running = self.running_generation();
         let notified_ids = std::mem::take(&mut *self.notified_works.work_ids.lock());
-        let is_node_listener_woken = notified_ids.contains(&NODE_LISTENERS_ID);
-        let is_node_notified = is_node_listener_woken && self.poll_node_listeners(work_table);
+        let mut is_node_notified = false;
         for id in notified_ids {
             if let Some(entry) = work_table.entries.get_mut(&id) {
                 entry.on_notification(taken_at);
+            } else if let Some(node_listener) = work_table.node_listeners.get_mut(&id) {
+                let (is_notified, is_notified_again) = node_listener.take_notification();
+                is_node_notified |= is_notified;
+                if is_notified_again {
+                    self.look_at(id);
+                }
             }
         }
         let mut to_drop = Vec::new();
@@ -664,41 +697,9 @@ impl Queue {
         }
     }
 
-    /// Returns whether a node without work has notified since the last look, and has the waker of
-    /// each of their listeners in place again.
-    fn poll_node_listeners(&self, work_table: &mut WorkTable) -> bool {
-        let waker = Waker::from(Arc::new(WorkWaker {
-            id: NODE_LISTENERS_ID,
-            notified_works: Arc::clone(&self.notified_works),
-        }));
-        let mut cx = Context::from_waker(&waker);
-        let mut is_notified = false;
-        let mut is_notified_again = false;
-        work_table.node_listeners.retain(|listener| {
-            let Some(listener) = listener.upgrade() else {
-                return false;
-            };
-            let mut listener = listener.lock();
-            if pin!(listener.notified()).poll(&mut cx).is_ready() {
-                is_notified = true;
-                // The first poll took the notification, this one puts the waker in place.
-                is_notified_again |= pin!(listener.notified()).poll(&mut cx).is_ready();
-            }
-            true
-        });
-        if is_notified_again {
-            self.look_at_node_listeners();
-        }
-        is_notified
-    }
-
-    /// Has a thread that serves look at the listeners of the nodes without work.
-    fn look_at_node_listeners(&self) {
-        let mut ids = self.notified_works.work_ids.lock();
-        if !ids.contains(&NODE_LISTENERS_ID) {
-            ids.push(NODE_LISTENERS_ID);
-        }
-        drop(ids);
+    /// Has a thread that serves look at what `id` names, as if it had been notified.
+    fn look_at(&self, id: u64) {
+        self.notified_works.work_ids.lock().push(id);
         self.waiter_wake.notify();
     }
 
@@ -1100,13 +1101,15 @@ impl Queue {
     }
 
     fn close(&self) {
-        let (entries, notifiers) = {
+        let (entries, node_listeners, notifiers) = {
             let mut work_table = self.work_table.lock();
             (
                 std::mem::take(&mut work_table.entries),
+                std::mem::take(&mut work_table.node_listeners),
                 work_table.notifiers.take(),
             )
         };
+        drop(node_listeners);
         // Dropping the set ends the wait of the thread with the tick.
         drop(notifiers);
         self.idle_threads.notify_all();
@@ -1151,22 +1154,30 @@ impl WorkSender {
     }
 
     /// Has a thread that serves notify who waits for readiness when `listener`, that of a node
-    /// without work, is notified, for as long as what is returned is kept.
-    pub(crate) fn add_node_listener(&self, listener: Listener) -> NodeListener {
-        let listener = Arc::new(Mutex::new(listener));
+    /// without work, is notified, for as long as the guard is kept. A closed queue serves no
+    /// more: it drops the listener and returns `None`.
+    pub(crate) fn add_node_listener(&self, listener: Listener) -> Option<NodeListenerGuard> {
         let mut work_table = self.queue.work_table.lock();
-        // A closed queue serves no more.
-        if work_table.notifiers.is_some() {
-            // Those of nodes that are gone, so that the list does not grow where nobody serves.
-            work_table
-                .node_listeners
-                .retain(|listener| listener.strong_count() > 0);
-            work_table.node_listeners.push(Arc::downgrade(&listener));
+        if work_table.notifiers.is_none() {
             drop(work_table);
-            // Puts the waker in place, and takes what `prepare` has notified already.
-            self.queue.look_at_node_listeners();
+            drop(listener);
+            return None;
         }
-        listener
+        work_table.next_id += 1;
+        let id = work_table.next_id;
+        let notified_works = Arc::clone(&self.queue.notified_works);
+        let node_listener = NodeListener {
+            listener,
+            waker: Waker::from(Arc::new(WorkWaker { id, notified_works })),
+        };
+        work_table.node_listeners.insert(id, node_listener);
+        drop(work_table);
+        // Puts the waker in place, and takes what `prepare` has notified already.
+        self.queue.look_at(id);
+        Some(NodeListenerGuard {
+            queue: Arc::downgrade(&self.queue),
+            id,
+        })
     }
 
     /// Adds `notifier` to those told of commits taken and of readiness.

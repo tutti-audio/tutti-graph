@@ -6,7 +6,7 @@ use crate::link::{RendererLink, SentPlan, WiresAndLines};
 use crate::nodes::Nodes;
 use crate::store::Store;
 use crate::transaction::{RemovedEntry, RemovedNode, TransactionRecord};
-use crate::work::{NodeErrors, NodeListener, RefusedWork, WorkSender, drop_catching_panic};
+use crate::work::{NodeErrors, NodeListenerGuard, RefusedWork, WorkSender, drop_catching_panic};
 use crate::workers::Workers;
 use arc_lend::Collector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,9 +178,9 @@ pub(crate) struct NodeWorkAndReadiness {
     /// Set once the node is removed for good, after which the queue reports nothing of it.
     pub(crate) is_node_removed: Arc<AtomicBool>,
     pub(crate) readiness: Option<Box<dyn Readiness>>,
-    /// The listener of the notifier of a node without work that has a readiness. Held, not read:
-    /// the queue looks at it for as long as it is here.
-    pub(crate) _readiness_listener: Option<NodeListener>,
+    /// For a node without work that has a readiness: the queue keeps its listener for as long as
+    /// this is here.
+    pub(crate) _listener_guard: Option<NodeListenerGuard>,
 }
 
 impl NodeWorkAndReadiness {
@@ -343,8 +343,8 @@ impl<F: Float> Graph<F> {
                     is_work_finished: Arc::default(),
                     is_node_removed: Arc::default(),
                     readiness,
-                    _readiness_listener: listener
-                        .map(|listener| self.work_sender.add_node_listener(listener)),
+                    _listener_guard: listener
+                        .and_then(|listener| self.work_sender.add_node_listener(listener)),
                 }
             }
             Fused::Panicked(_) | Fused::AlsoPanicked(_) | Fused::Skipped => {

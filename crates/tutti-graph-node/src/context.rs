@@ -114,8 +114,8 @@ impl<'a> PrepareContext<'a> {
     /// handle that several nodes share keeps a list of notifiers, or refuses a second `prepare`
     /// while the first processor lives.
     ///
-    /// Notifying does nothing if the node hands over neither work nor a readiness, and for a
-    /// context that was not made [with notifiers](Self::with_notifiers).
+    /// Notifying does nothing if the node hands over neither work nor a readiness, once the queue
+    /// is closed, and for a context that was not made [with notifiers](Self::with_notifiers).
     ///
     /// # Examples
     ///
