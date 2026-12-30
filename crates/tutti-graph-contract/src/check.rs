@@ -1556,8 +1556,8 @@ impl Change {
     }
 }
 
-/// The script of [`every_change_wakes`] for the change `cell`: the first of `script` and longer ones
-/// in which the change is heard, or `script` for a change said not to be heard.
+/// The script of [`every_change_wakes`] for the change `cell`: the first of `script` and longer
+/// ones in which the change is heard, or `script` for a change said not to be heard.
 ///
 /// A change is heard where the node written and the node not written, both called in every block,
 /// differ. It is listened for until it is heard and no longer: after the silence the sound lasts as
