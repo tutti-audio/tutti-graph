@@ -666,10 +666,10 @@ fn the_nodes_have_the_machines_number_after_every_call() {
     }
 }
 
-/// Another machine put in through `update` numbers its songs from the start again, so the number
-/// alone does not say that the nodes have its song.
+/// Another machine put in through `update` has had as few changes as the one it replaces, and
+/// still gives its song a number of its own, so the number says that the nodes have another song.
 #[test]
-fn another_machine_put_in_reaches_the_nodes_under_a_number_they_have_seen() {
+fn another_machine_put_in_reaches_the_nodes_under_a_number_of_its_own() {
     let block = Samples::new(BLOCK);
     let song = |tempo| {
         let tempo = TempoMap::constant(Bpm::new(tempo).unwrap());
@@ -681,6 +681,10 @@ fn another_machine_put_in_reaches_the_nodes_under_a_number_they_have_seen() {
     publisher.update(Frame::ZERO, |machine, _| {
         *machine = Machine::new(song(90.0))
     });
-    assert_eq!(publisher.transport().revision(), before, "the numbers meet");
+    assert_ne!(publisher.transport().revision(), before);
+    assert_eq!(
+        source.current().revision(),
+        publisher.transport().revision()
+    );
     assert!(*source.current() == *publisher.transport());
 }
