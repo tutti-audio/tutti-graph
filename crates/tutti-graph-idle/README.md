@@ -6,7 +6,7 @@
 Lets an audio node rest while it has nothing to play, to save processor time.
 
 - Counts how long the input has been silent.
-- Waits until echoes and other ringing have died away.
+- Waits until the node's latency has passed and its echoes and other ringing have died away.
 - Says when the node's state is to be cleared, and how many frames it slept through.
 
 It is for writers of nodes for [tutti-graph](https://github.com/tutti-audio/tutti-graph).
@@ -22,10 +22,10 @@ A node that keeps sounding for 100 frames (samples of each channel) after its in
 
 ```rust
 use tutti_graph_idle::Idle;
-use tutti_graph_idle::tutti_units::{Samples, Tail};
+use tutti_graph_idle::tutti_units::{Latency, Samples, Tail};
 
 fn main() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     let mut echo = [0.5f32; 100]; // the node's state
     let block = Samples::new(64);
 
