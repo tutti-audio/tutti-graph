@@ -635,7 +635,7 @@ fn the_nodes_have_the_machines_number_after_every_call() {
                     let mut asked = numbers.below(2);
                     drop(publisher.cancel_if(now(), |_, _| {
                         asked += 1;
-                        asked % 2 == 0
+                        asked.is_multiple_of(2)
                     }));
                 }
                 4 => {
