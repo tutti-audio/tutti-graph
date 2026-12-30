@@ -1,20 +1,21 @@
 //! A publisher with a real graph: where a command that waits lands when a commit changes the
 //! latency, also while the renderer spends a block on the last calls of a removed node.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_lend::Publisher;
 
 use tutti_graph::{
-    AudioInput, AudioOutput, ChannelMap, Declaration, EventOutput, Graph, Io, Latency, Node,
-    NodeKey, PrepareContext, PrepareError, Processor, Renderer,
+    AudioInput, AudioOutput, ChannelMap, Commit, Declaration, EventOutput, Graph, Io, Latency,
+    Node, NodeKey, PrepareContext, PrepareError, Processor, Renderer,
 };
-use tutti_graph_transport::{SyncedTransport, TransportPublisher};
+use tutti_graph_transport::{SyncedTransport, TransportPublisher, TransportSource};
 use tutti_music::MeterMap;
 use tutti_rt_metrics::shared_counter;
 use tutti_tempo::TempoMap;
-use tutti_timeline::{At, Command, Machine, PlayState, Transport};
+use tutti_timeline::{At, Command, Machine, PlayState, Revision, Transport};
 use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 
 const BLOCK: usize = 512;
@@ -491,4 +492,58 @@ fn a_kept_node_is_asked_again_for_the_frames_it_computed_ahead_of_a_lower_latenc
     let calls = calls.lock().unwrap();
     assert_eq!(calls[3], (2_536, None), "computed to 3 048");
     assert_eq!(calls[4..], [(2_048, None), (2_560, Some(2_900))]);
+}
+
+/// A publisher with a play waiting on frame 1000, and the number of that song.
+fn publisher_with_a_play_waiting() -> (TransportPublisher, TransportSource, Option<Revision>) {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    let mut publisher = TransportPublisher::new(start);
+    let play = Command::Play {
+        at: At::Frame(Frame::new(1_000)),
+    };
+    publisher.command(play, Frame::ZERO).unwrap();
+    let source = publisher.source();
+    let revision = source.current().revision();
+    assert!(revision.is_some());
+    (publisher, source, revision)
+}
+
+/// While a longer latency is committed, the nodes read a song with its waiting play cut off, which
+/// has no number. A commit that fails gives them the whole song back under the number it had.
+#[test]
+fn a_refused_commit_gives_the_nodes_the_same_song_back() {
+    let (mut publisher, source, before) = publisher_with_a_play_waiting();
+    let mut during = before;
+    let committed = publisher.change_latency(
+        Samples::new(600),
+        || Frame::ZERO,
+        || {
+            during = source.current().revision();
+            Err::<Commit, ()>(())
+        },
+    );
+    assert!(committed.is_err());
+    assert_eq!(during, None);
+    assert_eq!(source.current().revision(), before);
+}
+
+/// The frame of the play is rendered while the commit that fails runs, so the play comes later:
+/// another song.
+#[test]
+fn a_refused_commit_that_moves_a_play_gives_the_song_a_new_number() {
+    let (mut publisher, source, before) = publisher_with_a_play_waiting();
+    let rendered = Cell::new(Frame::ZERO);
+    let committed = publisher.change_latency(
+        Samples::new(600),
+        || rendered.get(),
+        || {
+            rendered.set(Frame::new(2_000));
+            Err::<Commit, ()>(())
+        },
+    );
+    assert!(committed.is_err());
+    let after = source.current().revision();
+    assert!(after.is_some() && after != before, "{after:?}");
 }
