@@ -369,7 +369,7 @@ impl Idle {
     /// silence.
     ///
     /// Say a gain that should now come to rest somewhere else. The count of silent frames starts
-    /// again, so the node is called for another tail at most. The next
+    /// again, so a finite tail ends the wait for `at_rest`, as at the first report. The next
     /// [`rest_runner`](Self::rest_runner) asks `at_rest`, and reports once it says so, without
     /// clearing. A tail that is [`Tail::Finite`] and runs out first clears and reports, as at the
     /// first report; with [`Tail::None`], `at_rest` alone decides. The next [`rest`](Self::rest)
