@@ -431,6 +431,13 @@ pub fn output_does_not_depend_on_the_cut<F: Float>(
 /// A node that fails this has a ramp, a gain or a phase that starts at its first call. `first`
 /// is the graph frame it is added at.
 ///
+/// Half of the check plays noise on the control inputs from `first` on. A node may read a control
+/// input only every so many frames, on a grid counted from frame 0. A node first called between
+/// two points of that grid has no earlier value, so it takes the one at its first frame. The node
+/// called from frame 0 still has the value of the last point, before the noise began. The two then
+/// differ until the next point. That difference is accepted: give a `first` on the grid, a
+/// multiple of its step, so that only the rest of the node is compared.
+///
 /// A node may begin something of its own when it joins, such as a phase or a random stream, or
 /// say where a running song is. The rule does not ask it to hide that. Such a node is not checked
 /// here, and [`NodeCheck::leave_out`](crate::NodeCheck::leave_out) records why. An upward
