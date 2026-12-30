@@ -3,8 +3,7 @@
 use arc_lend::{Collector, Publisher};
 use std::f64::consts::SQRT_2;
 use tutti_buffers::{ChannelMap, Float, MaxBlock};
-use tutti_dsp_interpolation::Offset;
-use tutti_graph_controls::{Control, Ports, PublishedValueReader, Setting};
+use tutti_graph_controls::{Control, LinearLaw, OctaveLaw, Ports, PublishedValueReader, Setting};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioOutput, Io, OutputFrame, PrepareContext, Processor, RenderConfig,
@@ -38,7 +37,7 @@ fn read(cell: f64, input: f64, flag: bool) -> Vec<f64> {
     let control = Control::declare(
         &mut ports,
         Param::new(Hz::new(cell)),
-        Offset::Octaves,
+        OctaveLaw,
         Hz::new(20.0)..=Hz::new(20_000.0),
     );
     let port = control.port();
@@ -87,6 +86,40 @@ fn a_cell_outside_the_range_reads_as_the_nearest_end() {
         [20.0; FRAMES],
         "NaN is the low end"
     );
+}
+
+/// Declares a control over `low` to `high` hertz.
+fn declare_over(low: f64, high: f64) {
+    let knob = Param::new(Hz::new(100.0));
+    Control::declare(
+        &mut Ports::new(),
+        knob,
+        LinearLaw,
+        Hz::new(low)..=Hz::new(high),
+    );
+}
+
+#[test]
+#[should_panic(expected = "no range from 200 up to 20")]
+fn a_range_whose_ends_are_the_wrong_way_round_is_refused() {
+    declare_over(200.0, 20.0);
+}
+
+#[test]
+#[should_panic(expected = "no range from NaN up to 20")]
+fn a_range_with_a_low_end_that_is_nan_is_refused() {
+    declare_over(f64::NAN, 20.0);
+}
+
+#[test]
+#[should_panic(expected = "no range from 20 up to NaN")]
+fn a_range_with_a_high_end_that_is_nan_is_refused() {
+    declare_over(20.0, f64::NAN);
+}
+
+#[test]
+fn a_range_of_one_value_is_taken() {
+    declare_over(20.0, 20.0);
 }
 
 #[test]

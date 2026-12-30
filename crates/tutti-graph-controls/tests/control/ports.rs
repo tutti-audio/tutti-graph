@@ -2,8 +2,7 @@
 //! written.
 
 use tutti_buffers::ChannelMap;
-use tutti_dsp_interpolation::Offset;
-use tutti_graph_controls::{Control, Ports};
+use tutti_graph_controls::{Control, OctaveLaw, Ports};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioOutput, Declaration, Io, Node, OutputFrame, PrepareContext,
@@ -62,7 +61,7 @@ fn cutoff(ports: &mut Ports, cell: &Param<Hz>) -> Control<Hz> {
     Control::declare(
         ports,
         cell.clone(),
-        Offset::Octaves,
+        OctaveLaw,
         Hz::new(20.0)..=Hz::new(20_000.0),
     )
 }

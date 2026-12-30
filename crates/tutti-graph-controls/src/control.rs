@@ -8,8 +8,8 @@ use tutti_graph_node::{AudioInput, AudioInputs, PortLabel};
 use tutti_param::{Param, ParamCell, ParamValue};
 use tutti_units::Quantity;
 
-use crate::Ports;
 use crate::ports::Read;
+use crate::{Fits, Ports};
 
 /// A number a node can be told to change while it plays, with its knob and its control input.
 ///
@@ -21,15 +21,14 @@ use crate::ports::Read;
 /// A filter's cutoff, from 20 Hz to 20 kHz, where the input counts in octaves:
 ///
 /// ```
-/// use tutti_dsp_interpolation::Offset;
-/// use tutti_graph_controls::{Control, Ports};
+/// use tutti_graph_controls::{Control, OctaveLaw, Ports};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///
 /// let knob = Param::new(Hz::new(1_000.0));
 /// let mut ports = Ports::new();
 /// let range = Hz::new(20.0)..=Hz::new(20_000.0);
-/// let cutoff = Control::declare(&mut ports, knob.clone(), Offset::Octaves, range);
+/// let cutoff = Control::declare(&mut ports, knob.clone(), OctaveLaw, range);
 ///
 /// assert_eq!(cutoff.value(), 1_000.0);
 /// assert_eq!(ports.audio_inputs().len(), 1); // the control input
@@ -52,23 +51,34 @@ pub struct Control<U: ParamValue> {
 impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
     /// Adds a mono control input to `ports` and returns the control that reads it.
     ///
-    /// `cell` is the knob, `offset` says how the input moves its value and `range` is where the
-    /// result stays. The input is a [control input](tutti_graph_node::Declaration::control_input),
-    /// never the node's main input, labelled with [`control_label`] of `cell`.
+    /// `cell` is the knob, `law` says how the input moves its value and `range` is where the result
+    /// stays. The law must [fit](Fits) the unit, which is checked when you compile. The input is
+    /// a [control input](tutti_graph_node::Declaration::control_input), never the node's main
+    /// input, labelled with [`control_label`] of `cell`.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the low end of `range` is at most its high end. A NaN end is refused too.
     ///
     /// See [`Control`] for an example.
-    pub fn declare(
+    pub fn declare<L: Fits<U>>(
         ports: &mut Ports,
         cell: Param<U>,
-        offset: Offset,
+        law: L,
         range: RangeInclusive<U>,
     ) -> Self {
+        let _ = law;
+        let (low, high) = (range.start().get(), range.end().get());
+        assert!(
+            low <= high,
+            "a control has no range from {low} up to {high}"
+        );
         let port = ports.control_input(ChannelMap::MONO, control_label(&cell.to_cell()));
         Self {
             cell: ports.read(cell, |value| value.get().to_bits()),
-            offset,
-            low: range.start().get(),
-            high: range.end().get(),
+            offset: L::OFFSET,
+            low,
+            high,
             port,
         }
     }
@@ -233,15 +243,14 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_interpolation::Offset;
-/// use tutti_graph_controls::{Control, Ports, control_label};
+/// use tutti_graph_controls::{Control, OctaveLaw, Ports, control_label};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///
 /// let cutoff = Param::new(Hz::new(1_000.0));
 /// let mut ports = Ports::new();
 /// let range = Hz::new(20.0)..=Hz::new(20_000.0);
-/// let control = Control::declare(&mut ports, cutoff.clone(), Offset::Octaves, range);
+/// let control = Control::declare(&mut ports, cutoff.clone(), OctaveLaw, range);
 ///
 /// let label = control_label(&cutoff.to_cell());
 /// assert_eq!(ports.find_audio_input(label), Some(control.port()));

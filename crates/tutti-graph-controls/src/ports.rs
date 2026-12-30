@@ -21,14 +21,13 @@ use crate::Choice;
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_interpolation::Offset;
-/// use tutti_graph_controls::{Control, Ports};
+/// use tutti_graph_controls::{Control, OctaveLaw, Ports};
 /// use tutti_param::Param;
 /// use tutti_units::Hz;
 ///
 /// let mut ports = Ports::new();
 /// let range = Hz::new(20.0)..=Hz::new(20_000.0);
-/// let cutoff = Control::declare(&mut ports, Param::new(Hz::new(1_000.0)), Offset::Octaves, range);
+/// let cutoff = Control::declare(&mut ports, Param::new(Hz::new(1_000.0)), OctaveLaw, range);
 /// let bypass = ports.choice(Param::new(false));
 ///
 /// // The control has an input. The switch has none.
