@@ -375,20 +375,29 @@ impl<F: Float> Arenas<F> {
         }
     }
 
-    /// Borrows the memory of every port of `call`, in the order of its declaration. An output's
-    /// audio is filled with NaN in a debug build: a node writes every frame of every output, and a
-    /// frame it skips reads as NaN. An in-place port holds its input in its memory: a silent input
+    /// Borrows the memory of every port of `call`, in the order of its declaration. The first
+    /// `frames` frames of each audio output are filled before the node sees them: with silence, or
+    /// with NaN in a debug build. A node writes every frame of every output all the same, and in a
+    /// debug build a frame it skips reads as NaN; in a release build it reads as silence, never as
+    /// what another node left there. An in-place port holds its input in its memory: a silent input
     /// was never written, so the memory is zeroed for the call.
     #[inline]
-    fn borrow_ports(&self, call: &ResolvedCall<F>) -> BorrowedPorts<'_, F> {
+    fn borrow_ports(&self, call: &ResolvedCall<F>, frames: Samples) -> BorrowedPorts<'_, F> {
+        let unwritten = if cfg!(debug_assertions) {
+            F::from_f32(f32::NAN)
+        } else {
+            F::SILENCE
+        };
         let mut borrowed = BorrowedPorts::new();
         for read in &call.audio.inputs {
             borrowed.audio_in.push(self.borrow_audio(read));
         }
         for value in &call.audio.outputs {
             let mut samples = self.audio.borrow_mut(&value.region);
-            if cfg!(debug_assertions) {
-                samples.fill(F::from_f32(f32::NAN));
+            for plane in planes_mut(&mut samples, value.channels).iter_mut() {
+                if let Some(frames) = plane.get_mut(..frames.get()) {
+                    frames.fill(unwritten);
+                }
             }
             borrowed.audio_out.push(samples);
         }
@@ -722,7 +731,7 @@ impl<F: Float> Instance<F> {
                 }
             }
         }
-        let mut borrowed = arenas.borrow_ports(call);
+        let mut borrowed = arenas.borrow_ports(call, block.frames);
         // The silence buffer is claimed only for a call that reads it.
         let silence = borrowed
             .audio_in

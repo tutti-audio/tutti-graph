@@ -1058,7 +1058,8 @@ impl<'a, 'b, F: Float> Io<'a, 'b, F> {
 
     /// Returns one audio output to write: a slice of samples for each channel.
     ///
-    /// Its contents on entry are garbage, so write every sample.
+    /// Write every sample. On entry it holds nothing to read: a graph fills it with silence, or with
+    /// NaN in a debug build.
     ///
     /// # Panics
     ///
@@ -1299,7 +1300,10 @@ impl<'b, F: Float> AudioOutputs<'_, 'b, F> {
         self.buffers.is_empty()
     }
 
-    /// Returns one output to write. Its contents on entry are garbage.
+    /// Returns one output to write.
+    ///
+    /// Write every sample. On entry it holds nothing to read: a graph fills it with silence, or
+    /// with NaN in a debug build.
     ///
     /// # Panics
     ///

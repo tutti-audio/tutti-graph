@@ -192,8 +192,8 @@ Not testable end to end: the weights are wall-clock readings.
 line's ring or list unless the line outgrows it ([R107](../renderer/delay-lines.md#r107)); what it cannot take is
 allocated on the control side.
 
-The buffers it takes hold the old plan's values, so the guarantee depends on nodes writing every frame
-([R79](../requirements/node-contract.md#r79), [R116](../renderer/nan-fill.md#r116)).
+The buffers it takes hold the old plan's values. A node writes every frame of its outputs, and the renderer has filled
+them before the call, so none of those values is heard ([R79](../requirements/node-contract.md#r79), [R116](../renderer/nan-fill.md#r116)).
 
 *Test* (`tutti-graph`): `an_edit_takes_only_what_the_old_instance_cannot_give` (one new line, the one the added chain
 needs); `an_edit_that_raises_the_alignment_gives_every_line_a_new_ring`. 

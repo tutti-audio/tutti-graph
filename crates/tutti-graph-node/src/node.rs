@@ -157,7 +157,11 @@ pub trait Processor<F: Float>: Send {
     /// # What it must do
     ///
     /// Write every sample of every audio output, on every call, or mark an output silent with
-    /// [`Io::silence_audio_output`]. An output holds garbage, possibly NaN, when the call starts.
+    /// [`Io::silence_audio_output`].
+    ///
+    /// Do not read an output, or add to it, before you wrote it. When the call starts, a graph has
+    /// filled it with silence in a release build and with NaN in a debug build. So a sample you
+    /// skip is found while you develop, and is silence, not another node's sound, for your users.
     ///
     /// # What it must not do
     ///
