@@ -16,35 +16,74 @@ test, and says which rule it broke and where.
 - Loses nothing when it is skipped while it has nothing to do.
 - Wakes when one of its knobs is turned.
 - Ends the notes it started when it is removed.
+- Sounds again after a sample that is not a number.
 
 ## Example
 
 ```toml
 [dev-dependencies]
 tutti-graph-contract = { git = "https://github.com/tutti-audio/tutti-graph" }
+tutti-graph-node = { git = "https://github.com/tutti-audio/tutti-graph" }
 ```
 
-In a test of your node:
+A node and its test, whole, as `tests/contract.rs`:
 
-```rust,ignore
+```rust
 use tutti_graph_contract::{Counting, Instance, LatencyBy, Shape, check_node};
+use tutti_graph_node::tutti_buffers::ChannelMap;
+use tutti_graph_node::{
+    AudioInput, AudioOutput, Declaration, Io, Node, PrepareContext, PrepareError, Processor,
+};
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// Half the level.
+struct Gain;
+
+struct GainProcessor {
+    input: AudioInput,
+    output: AudioOutput,
+}
+
+impl Node<f32> for Gain {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let output = ports.audio_output(ChannelMap::MONO);
+        Ok((ports, Box::new(GainProcessor { input, output })))
+    }
+}
+
+impl Processor<f32> for GainProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let mut block = io.audio_block(self.input, self.output);
+        let (input, mut output) = block.split();
+        for (y, x) in output.plane_mut(0).iter_mut().zip(input.plane(0)) {
+            *y = x * 0.5;
+        }
+    }
+}
+
 #[test]
 fn my_gain_keeps_the_rules() {
     // One audio input that carries sound, and no control input.
-    let shape = Shape { signals: 1, controls: 0 };
-    let report = check_node(shape, LatencyBy::Onset, || Instance::new(Gain::new(0.5)))
+    let shape = Shape {
+        signals: 1,
+        controls: 0,
+    };
+    let report = check_node(shape, LatencyBy::Onset, || Instance::new(Gain))
         .run()
         .unwrap_or_else(|failure| panic!("{failure}"));
     println!("{report:?}");
 }
 ```
 
-The crate's documentation has the same example complete, a node with a knob and events, and the
-list of rules with a function for each.
+The crate's documentation has a node with a knob and events too, what a check can and cannot
+see, and the list of rules with a function for each.
 
 ## License
 

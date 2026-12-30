@@ -248,7 +248,7 @@ fn a_write_to_a_node_that_was_not_asleep_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "cell `gain` written 1 blocks before the sound: block 1023")]
+#[should_panic(expected = "change `gain` written 1 blocks before the sound: block 1023")]
 fn a_cell_that_does_not_wake_is_caught_by_name() {
     pass(every_change_wakes(
         || one_cell(Fault::ScalesByACellAndSkips),
@@ -274,7 +274,7 @@ fn a_node_that_keeps_waking_for_a_value_it_read_is_caught() {
 }
 
 #[test]
-#[should_panic(expected = "0 writes for a node of 1 control inputs")]
+#[should_panic(expected = "0 changes for a node of 1 control inputs")]
 fn a_cell_with_no_write_is_refused() {
     pass(every_change_wakes(
         || (scaled(Fault::ScalesByACellAndWakes).0, Vec::new()),

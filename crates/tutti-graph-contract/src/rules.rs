@@ -36,8 +36,8 @@ pub use crate::check::{Change, Gap};
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, or was given no event.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, or was given no event.
 pub fn writes_every_output_sample<F: Float>(
     make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -77,7 +77,8 @@ pub fn writes_every_output_sample<F: Float>(
 /// # Errors
 ///
 /// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, so that only its silent path ran.
+/// [`Failure::NothingExercised`] when an event given to it reached no event input. A node that
+/// never sounds passes: what it does in silence is what there is to check.
 pub fn process_does_not_allocate<F: Float>(
     make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -95,8 +96,8 @@ pub fn process_does_not_allocate<F: Float>(
 ///
 /// A node that fails this reports idle while it still rings, so its tail is cut off, or it comes
 /// back from a skip wrong. A test of a node that is meant to rest asserts that
-/// [`skipped`](IdleSummary::skipped) is not zero; [`sound_between_silences`](crate::sound_between_silences) builds blocks that
-/// let it.
+/// [`skipped`](IdleSummary::skipped) is not zero;
+/// [`sound_between_silences`](crate::sound_between_silences) builds blocks that let it.
 ///
 /// # Examples
 ///
@@ -120,8 +121,8 @@ pub fn process_does_not_allocate<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, or gave no reading.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, or gave no reading.
 pub fn idle_is_honest<F: Float>(
     mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -274,7 +275,9 @@ pub fn event_while_skipped_is_heard<F: Float>(
 /// A NaN or an infinity in the input does not stay in the node.
 ///
 /// A node that fails this keeps the bad value in a filter, a delay line or a held level, and is
-/// NaN or silent from then on. It may pass the value on for as long as its latency.
+/// NaN or silent from then on. It may pass the value on for as long as its latency. It must also
+/// sound again when sound comes back, within the time a first sound took and a little more,
+/// unless it would not have with zeros in place of the bad value.
 ///
 /// # Examples
 ///
@@ -294,9 +297,8 @@ pub fn event_while_skipped_is_heard<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, was given no event, or gave no
-/// reading.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, was given no event, or gave no reading.
 pub fn non_finite_input_does_not_latch<F: Float>(
     mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -384,8 +386,8 @@ pub fn latency_is_as_declared<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, or gave no reading.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, or gave no reading.
 pub fn output_does_not_depend_on_the_cut<F: Float>(
     mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -474,8 +476,8 @@ pub fn first_call_equals_silence_before<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded or sent, or was given no event.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, or was given no event.
 pub fn silent_control_equals_knob<F: Float>(
     make: impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -538,8 +540,8 @@ pub fn silent_control_equals_knob<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it never sounded, or gave no reading.
+/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it was
+/// not heard in the time a check plays, or gave no reading.
 pub fn f32_agrees_with_f64(
     mut narrow: impl FnMut() -> Instance<f32>,
     wide: impl FnMut() -> Instance<f64>,

@@ -296,8 +296,8 @@ pub(crate) fn readings_do_not_depend_on_the_cut<F: Float>(
                     &cut_readings,
                     &whole,
                     &format!(
-                        "control {control:?}, marked {}: cut into blocks of {cut} frames against unmarked blocks of {longest}",
-                        pass.flag_silent
+                        "control {control:?}, {}: cut into blocks of {cut} frames against unmarked blocks of {longest}",
+                        crate::check::marking(pass)
                     ),
                 );
             }
@@ -427,7 +427,8 @@ pub(crate) fn non_finite_input_leaves_readings_finite<F: Float>(
                             .is_some_and(|v| v.is_nan() || v == f64::INFINITY);
                     require!(
                         !latched,
-                        "a {bad} on the {} inputs is still in the readings: {}",
+                        "{} on the {} inputs is still in the readings: {}",
+                        crate::check::bad_value_name(bad),
                         if on_controls { "control" } else { "signal" },
                         say(Some(reading)),
                     );

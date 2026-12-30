@@ -112,9 +112,9 @@ impl<F: Float> Instance<F> {
 
     /// Gives these events to the event input at `port`, in place of the crate's notes.
     ///
-    /// `port` counts the node's event inputs from 0, in the order it declares them. The offset of each
-    /// event counts frames from the start of what a check plays, not from the start of a block. Every
-    /// call gets the events that fall in it, as a graph gives them.
+    /// `port` counts the node's event inputs from 0, in the order it declares them. The offset of
+    /// each event counts frames from the start of what a check plays, not from the start of a
+    /// block. Every call gets the events that fall in it, as a graph gives them.
     ///
     /// A call has room for one event for each frame of the largest block.
     ///
@@ -158,8 +158,8 @@ impl<F: Float> Instance<F> {
     /// Says that the event outputs of the node send nothing in these checks.
     ///
     /// A check then fails when one sends an event. Without this, a check fails when one sends none,
-    /// since it would compare nothing. It is for a node whose outputs carry another program's events,
-    /// such as a plugin's.
+    /// since it would compare nothing. It is for a node whose outputs carry another program's
+    /// events, such as a plugin's.
     ///
     /// # Examples
     ///
@@ -208,8 +208,8 @@ impl<F: Float> Instance<F> {
     /// Calls `tweak` with the number of the block before each block a check plays.
     ///
     /// It drives a node whose knobs move while it plays. The blocks are the check's own, so a knob
-    /// turned this way moves at other frames when the blocks are cut another way: the check of the cut
-    /// does not call it. [`with_tweak_at`](Self::with_tweak_at) moves a knob at a frame.
+    /// turned this way moves at other frames when the blocks are cut another way: the check of the
+    /// cut does not call it. [`with_tweak_at`](Self::with_tweak_at) moves a knob at a frame.
     ///
     /// # Examples
     ///
@@ -236,8 +236,8 @@ impl<F: Float> Instance<F> {
 
     /// Calls `tweak` once, right before the frame `frame` is played.
     ///
-    /// `frame` counts from the start of what a check plays. A block it falls in is played as two calls,
-    /// so the knob moves at that frame however the blocks are cut.
+    /// `frame` counts from the start of what a check plays. A block it falls in is played as two
+    /// calls, so the knob moves at that frame however the blocks are cut.
     ///
     /// # Examples
     ///
@@ -483,8 +483,8 @@ pub const MAX_SIGNALS: usize = 4;
 pub const MAX_CONTROLS: usize = 35;
 
 impl InputBlock {
-    /// Returns a block of `frames` frames, with `signal` on every signal input and `control` on every
-    /// control input.
+    /// Returns a block of `frames` frames, with `signal` on every signal input and `control` on
+    /// every control input.
     ///
     /// See [`InputBlock`] for an example.
     #[must_use]
@@ -591,33 +591,31 @@ impl Wiring {
     pub(crate) fn from_declaration(declaration: &Declaration, shape: Shape) -> Self {
         let inputs: Vec<_> = declaration.audio_inputs().iter().collect();
         let in_place: Vec<_> = declaration.audio_in_places().iter().collect();
-        require_eq!(
-            inputs.len() + in_place.len(),
-            shape.signals + shape.controls,
+        require_setup!(
+            inputs.len() + in_place.len() == shape.signals + shape.controls,
             "the node declares {} audio inputs and in-place ports, the shape names {} signals and {} controls",
             inputs.len() + in_place.len(),
             shape.signals,
             shape.controls,
         );
-        require!(
+        require_setup!(
             in_place.len() <= shape.signals,
             "an in-place port carries sound, and the shape names {} signals for {} of them",
             shape.signals,
             in_place.len(),
         );
         let (apart, controls) = inputs.split_at(shape.signals - in_place.len());
-        require!(
+        require_setup!(
             shape.signals <= MAX_SIGNALS,
             "a step names at most {MAX_SIGNALS} signal inputs"
         );
-        require!(
+        require_setup!(
             shape.controls <= MAX_CONTROLS,
             "a step names at most {MAX_CONTROLS} control inputs"
         );
         for (port, map) in controls {
-            require_eq!(
-                map.channels().count(),
-                1,
+            require_setup!(
+                map.channels().count() == 1,
                 "control input {port:?} is not mono",
             );
         }

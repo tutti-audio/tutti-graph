@@ -51,6 +51,26 @@ impl Pass {
 /// Both ways of presenting an input of zeros: unmarked, and marked silent.
 pub(crate) const BOTH: [Pass; 2] = [Pass::UNFLAGGED, Pass::FLAGGED];
 
+/// How a pass presented an input of zeros, in the words of a failure.
+pub(crate) fn marking(pass: Pass) -> &'static str {
+    if pass.flag_silent {
+        "inputs of zeros marked silent"
+    } else {
+        "no input marked silent"
+    }
+}
+
+/// What a bad value is called.
+pub(crate) fn bad_value_name(bad: f64) -> &'static str {
+    if bad.is_nan() {
+        "a NaN"
+    } else if bad > 0.0 {
+        "an infinity"
+    } else {
+        "a negative infinity"
+    }
+}
+
 /// The rig over the node of `instance`, and the script played through it; `after` sees the rig
 /// after each block, with the index of the block and its first frame. Returns what the node was
 /// given and how many event outputs it has.
@@ -67,7 +87,7 @@ pub(crate) fn through_rig<F: Float>(
         .expect("the node prepares for the config");
     rig.honour_idle(pass.honour_idle);
     let mut wiring = Wiring::from_declaration(rig.declaration(), shape);
-    require!(
+    require_setup!(
         instance.events.len() <= wiring.events.len(),
         "the case gives events to event input {}, and the node declares {}",
         instance.events.len().saturating_sub(1),
@@ -164,7 +184,10 @@ pub(crate) fn through_rig<F: Float>(
             wiring.had_events = (0..wiring.events.len())
                 .any(|port| instance.events_in(port, start, stop).next().is_some());
             if let Some(message) = rig.panic_message() {
-                broke!("block {block}: the node panicked: {message}");
+                failure::stop(Stop::Panicked(
+                    Some(start),
+                    format!("block {block}: the node panicked: {message}"),
+                ));
             }
             wiring.frames = frames;
             has_sounded = has_sounded
@@ -208,12 +231,95 @@ pub(crate) struct Driven {
     pub(crate) has_outputs: bool,
 }
 
+/// The seconds of sound, beyond its latency, after which a node that has given nothing is taken
+/// to give nothing. No node declares its tail, so this stands for the longest delay before a
+/// first sound.
+pub(crate) const SECONDS_TO_BE_HEARD: usize = 10;
+
+/// The frames a first sound may take with no more sound played than a check plays anyway.
+const HEARD_AT_ONCE: usize = 512;
+
+/// How long a node takes to be heard.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Heard {
+    /// The frames of sound a check plays ahead of its own: what the node takes to give its first
+    /// sample other than zero, or event, in whole blocks. 0 for a node heard at once, and for one
+    /// never heard.
+    pub(crate) lead: usize,
+    latency: usize,
+    limit: usize,
+}
+
+impl Heard {
+    /// The blocks of noise of `lead`, with `control` on the control inputs.
+    pub(crate) fn lead_blocks(self, block: usize, control: Source) -> Vec<InputBlock> {
+        vec![InputBlock::new(block, Source::Noise(0.5), control); self.lead.div_ceil(block)]
+    }
+}
+
+/// Plays sound into the node until it gives some, up to its latency and
+/// [`SECONDS_TO_BE_HEARD`] more, with silent and with driven control inputs.
+pub(crate) fn heard_after<F: Float>(
+    make: &mut impl FnMut() -> Instance<F>,
+    shape: Shape,
+    config: RenderConfig,
+) -> Heard {
+    let block = max_block(config);
+    let latency = latency_of(make, config);
+    let second = config.sample_rate().get() as usize;
+    let limit = latency + SECONDS_TO_BE_HEARD * second;
+    let mut lead = 0;
+    for control in [Source::Silence, Source::Noise(0.25)] {
+        for frames in [4_096, second, limit] {
+            let script = vec![
+                InputBlock::new(block, Source::Noise(0.5), control);
+                frames.min(limit).div_ceil(block)
+            ];
+            let mut first = None;
+            through_rig(
+                make(),
+                config,
+                shape,
+                &script,
+                Pass::FLAGGED,
+                0,
+                |_, start, rig, wiring| {
+                    let sounds = first.is_none()
+                        && (!emitted(rig, wiring, start).is_empty()
+                            || plane_bits(rig, wiring)
+                                .iter()
+                                .flatten()
+                                .map(|&y| f64::from_bits(y))
+                                .any(|y| y != 0.0 && y.is_finite()));
+                    if sounds {
+                        first = Some(start);
+                    }
+                },
+            );
+            if let Some(first) = first {
+                let first = usize::try_from(first).unwrap_or(limit);
+                if first >= HEARD_AT_ONCE {
+                    lead = lead.max(first + block);
+                }
+                break;
+            }
+        }
+    }
+    Heard {
+        lead: lead.div_ceil(block) * block,
+        latency,
+        limit,
+    }
+}
+
 /// Ends the check as one that compared nothing when the node has outputs and gave nothing on them
 /// but zeros. Sound that never came proves nothing: two silences are always alike.
-pub(crate) fn assert_sounded(has_sounded: bool, has_outputs: bool) {
+pub(crate) fn assert_sounded(has_sounded: bool, has_outputs: bool, heard: Heard) {
     require_that!(
         has_sounded || !has_outputs,
-        "the node never sounded or sent an event in what was played, so nothing was checked: give its case what it needs to sound, such as events (`with_events`), a signal (`with_sound`) or knobs (`with_tweak`)"
+        "the node gave no sample other than zero and no event, so nothing was checked. It was played sound for up to {} frames, its latency of {} and {SECONDS_TO_BE_HEARD} s more: give its case what it needs to sound, such as events (`with_events`), a signal (`with_sound`) or knobs (`with_tweak`)",
+        heard.limit,
+        heard.latency,
     );
 }
 
@@ -364,6 +470,13 @@ fn assert_same_events(a: &[Emitted], b: &[Emitted], what: &str) {
     }
 }
 
+/// Whether two samples, as the bits of an `f64`, are the same value. The two zeros are: a node
+/// that negates a zero, or a silent output against a computed one, sounds no different. A NaN is
+/// the same as a NaN of the same bits.
+pub(crate) fn is_same_sample(a: u64, b: u64) -> bool {
+    a == b || f64::from_bits(a) == f64::from_bits(b)
+}
+
 /// Panics at the first block where `a` and `b` differ, in a sample or in an event, with `what`
 /// naming a pair of samples and `events` the pair of streams.
 fn assert_same_bits(a: &[Given], b: &[Given], what: impl Fn(f64, f64) -> String, events: &str) {
@@ -372,11 +485,16 @@ fn assert_same_bits(a: &[Given], b: &[Given], what: impl Fn(f64, f64) -> String,
             .audio
             .iter()
             .zip(&b_block.audio)
-            .position(|(x, y)| x != y)
+            .position(|(&x, &y)| !is_same_sample(x, y))
         {
             // How far the difference goes, which says whether it is a click or lasts.
-            let apart =
-                |a: &Given, b: &Given| a.audio.iter().zip(&b.audio).filter(|(x, y)| x != y).count();
+            let apart = |a: &Given, b: &Given| {
+                a.audio
+                    .iter()
+                    .zip(&b.audio)
+                    .filter(|&(&x, &y)| !is_same_sample(x, y))
+                    .count()
+            };
             let count: usize = a.iter().zip(b).map(|(a, b)| apart(a, b)).sum();
             let last = a
                 .iter()
@@ -422,9 +540,11 @@ pub(crate) fn writes_every_output_sample<F: Float>(
     shape: Shape,
     config: RenderConfig,
 ) {
+    let heard = heard_after(&mut make, shape, config);
     let (mut has_sounded, mut has_outputs) = (false, false);
     for control in [Source::Silence, Source::Noise(0.25)] {
-        let script = standard_blocks(max_block(config), control);
+        let mut script = heard.lead_blocks(max_block(config), control);
+        script.extend(standard_blocks(max_block(config), control));
         for pass in BOTH {
             let driven = through_rig(
                 make(),
@@ -436,9 +556,9 @@ pub(crate) fn writes_every_output_sample<F: Float>(
                 |block, _, rig, wiring| {
                     require!(
                         wiring.has_finite_outputs(rig),
-                        "block {block} ({} frames, control {control:?}, marked {}): an output sample was left unwritten or is not finite",
+                        "block {block} ({} frames, control {control:?}, {}): an output sample was left unwritten or is not finite",
                         script[block].frames,
-                        pass.flag_silent,
+                        marking(pass),
                     );
                 },
             );
@@ -447,7 +567,17 @@ pub(crate) fn writes_every_output_sample<F: Float>(
             has_outputs |= driven.has_outputs;
         }
     }
-    assert_sounded(has_sounded, has_outputs);
+    assert_sounded(has_sounded, has_outputs, heard);
+}
+
+/// Whether the last block of `rig` holds a finite sample other than zero, or an event.
+fn has_sound<F: Float>(rig: &mut NodeRig<F>, wiring: &Wiring, start: u64) -> bool {
+    !emitted(rig, wiring, start).is_empty()
+        || plane_bits(rig, wiring)
+            .iter()
+            .flatten()
+            .map(|&y| f64::from_bits(y))
+            .any(|y| y != 0.0 && y.is_finite())
 }
 
 /// The frames the check of non-finite input plays for each bad block, a second at 48 kHz, and
@@ -462,7 +592,8 @@ const NON_FINITE_END: usize = 4_800;
 /// output block that starts at least the node's latency and one block after the bad block must be
 /// finite for two blocks more. The silence then goes on to a second in all, and the last tenth of
 /// a second must be finite too: what a delay line or a feedback loop kept has come out by then. A
-/// delay shorter than that may pass a bad sample on once.
+/// delay shorter than that may pass a bad sample on once. Sound then comes back, and the node
+/// must give some if it gives some where zeros stood in place of the bad value.
 ///
 /// # Panics
 ///
@@ -473,41 +604,50 @@ pub(crate) fn non_finite_input_does_not_latch<F: Float>(
     config: RenderConfig,
 ) {
     let block = max_block(config).min(64);
+    let heard = heard_after(&mut make, shape, config);
+    let lead = 1 + heard.lead.div_ceil(block);
+    // The tail once more: what comes late is waited for again.
+    let again = (heard.lead + 4_096).div_ceil(block);
     let (mut has_sounded, mut has_outputs) = (false, false);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for on_controls in [false, true] {
             if on_controls && shape.controls == 0 || !on_controls && shape.signals == 0 {
                 continue;
             }
-            let (loud, quiet) = if on_controls {
-                (
-                    InputBlock::new(block, Source::Noise(0.5), Source::Constant(bad)),
-                    InputBlock::new(block, Source::Noise(0.5), Source::Silence),
-                )
-            } else {
-                (
-                    InputBlock::new(block, Source::Constant(bad), Source::Silence),
-                    InputBlock::new(block, Source::Silence, Source::Silence),
-                )
+            let noise = InputBlock::new(block, Source::Noise(0.5), Source::Silence);
+            let silence = InputBlock::new(block, Source::Silence, Source::Silence);
+            // The block that carries the bad value, and in the reference run zeros that count as
+            // the same stretch of sound, so that the two runs are given the same events.
+            let with = |value: f64| {
+                if on_controls {
+                    InputBlock::new(block, Source::Noise(0.5), Source::Constant(value))
+                } else {
+                    InputBlock::new(block, Source::Constant(value), Source::Silence)
+                }
             };
+            let quiet = if on_controls { noise } else { silence };
             let latency = latency_of(&mut make, config);
-            let mut script = vec![
-                InputBlock::new(block, Source::Noise(0.5), Source::Silence),
-                loud,
-            ];
-            let clear_from = script.len();
-            let blocks_for_latency = latency.div_ceil(block) + 2;
-            script.extend(std::iter::repeat_n(quiet, blocks_for_latency + 2));
-            let soon = script.len();
-            let in_all = soon.max(NON_FINITE_FRAMES.div_ceil(block));
-            script.resize(in_all, quiet);
-            let late = in_all - NON_FINITE_END.div_ceil(block).min(in_all - soon);
+            let script = |value: f64| {
+                let mut script = vec![noise; lead];
+                script.push(with(value));
+                let clear_from = script.len();
+                script.extend(std::iter::repeat_n(quiet, latency.div_ceil(block) + 4));
+                let soon = script.len();
+                let in_all =
+                    soon.max(NON_FINITE_FRAMES.max(2 * heard.lead + NON_FINITE_END) / block);
+                script.resize(in_all, quiet);
+                let late = in_all - NON_FINITE_END.div_ceil(block).min(in_all - soon);
+                script.extend(std::iter::repeat_n(noise, again));
+                (script, clear_from, soon, late, in_all)
+            };
             for pass in BOTH {
+                let (blocks, clear_from, soon, late, sound_again) = script(bad);
+                let mut sounds_again = false;
                 let driven = through_rig(
                     make(),
                     config,
                     shape,
-                    &script,
+                    &blocks,
                     pass,
                     0,
                     |index, frame0, rig, wiring| {
@@ -516,19 +656,49 @@ pub(crate) fn non_finite_input_does_not_latch<F: Float>(
                         if frame0 >= first_clear && (index < soon || index >= late) {
                             require!(
                                 wiring.has_finite_outputs(rig),
-                                "block {index}: a {bad} on the {} inputs is still in the output, {} frames after it",
+                                "block {index}: {} on the {} inputs is still in the output, {} frames after it",
+                                bad_value_name(bad),
                                 if on_controls { "control" } else { "signal" },
                                 frame0 - (clear_from * block) as u64,
                             );
+                        }
+                        if index >= sound_again {
+                            sounds_again |= has_sound(rig, wiring, frame0);
                         }
                     },
                 );
                 has_sounded |= driven.has_sounded;
                 has_outputs |= driven.has_outputs;
+                // A node that plays nothing again without the bad value either, such as one
+                // that plays one sound once, is not asked to.
+                if !sounds_again {
+                    let (blocks, .., sound_again) = script(0.0);
+                    let mut reference_sounds = false;
+                    through_rig(
+                        make(),
+                        config,
+                        shape,
+                        &blocks,
+                        pass,
+                        0,
+                        |index, frame0, rig, wiring| {
+                            if index >= sound_again {
+                                reference_sounds |= has_sound(rig, wiring, frame0);
+                            }
+                        },
+                    );
+                    require!(
+                        !reference_sounds,
+                        "after {} on the {} inputs the node stays silent: given sound again for {} frames it gives nothing, where it sounds when given zeros in place of the bad value",
+                        bad_value_name(bad),
+                        if on_controls { "control" } else { "signal" },
+                        again * block,
+                    );
+                }
             }
         }
     }
-    assert_sounded(has_sounded, has_outputs);
+    assert_sounded(has_sounded, has_outputs, heard);
 }
 
 /// The ports and latency the node of `instance` declares for `config`, for a case that states
@@ -896,8 +1066,8 @@ pub struct Gap {
 impl Gap {
     /// Returns a gap of `silent` blocks, between blocks of 64 frames of noise.
     ///
-    /// Four blocks of sound come before it and four after. Make it longer than the node's tail, or the
-    /// node is never skipped and the check says it exercised nothing.
+    /// Four blocks of sound come before it and four after. Make it longer than the node's tail, or
+    /// the node is never skipped and the check says it exercised nothing.
     ///
     /// See [`Gap`] for an example.
     #[must_use]
@@ -911,11 +1081,12 @@ impl Gap {
         }
     }
 
-    /// Compares against a node whose silent inputs are marked silent, as those of the skipped one are.
+    /// Compares against a node whose silent inputs are marked silent, as those of the skipped one
+    /// are.
     ///
-    /// A check compares the skipped node with one called in every block, which reads every input. Use
-    /// this for a node that behaves by whether an input is marked, such as a source whose phase stands
-    /// while its level reads zero.
+    /// A check compares the skipped node with one called in every block, which reads every input.
+    /// Use this for a node that behaves by whether an input is marked, such as a source whose phase
+    /// stands while its level reads zero.
     ///
     /// # Examples
     ///
@@ -1188,7 +1359,8 @@ impl Change {
         }
     }
 
-    /// Says that the change makes the node sound with silent inputs, as raising a source's level does.
+    /// Says that the change makes the node sound with silent inputs, as raising a source's level
+    /// does.
     ///
     /// The check then does not expect the node to be skipped again after it.
     ///
@@ -1238,7 +1410,7 @@ pub(crate) fn every_change_wakes<F: Float>(
     require_eq!(
         cells,
         shape.controls + settings,
-        "{cells} writes for a node of {} control inputs and {settings} settings",
+        "{cells} changes for a node of {} control inputs and {settings} settings",
         shape.controls,
     );
     for cell in 0..cells {
@@ -1257,7 +1429,7 @@ pub(crate) fn every_change_wakes<F: Float>(
                 (instance.with_tweak_at(at, store), name, sounds)
             };
             let (instance, name, sounds) = written();
-            let what = format!("cell `{name}` written {lead} blocks before the sound");
+            let what = format!("change `{name}` written {lead} blocks before the sound");
             let (heard, skipped) = woken_from(instance, config, shape, script, write, &what);
             if lead == BLOCKS_TO_REST_AGAIN && !sounds {
                 // The last block before the sound.
@@ -1399,7 +1571,9 @@ pub(crate) fn idle_is_honest<F: Float>(
         "honouring the idle reports against dropping them",
     );
     assert_outputs_emit(&event_stream(&ignored), driven.event_outputs);
-    assert_sounded(driven.has_sounded, driven.has_outputs);
+    if !driven.has_sounded && driven.has_outputs {
+        assert_sounded(false, true, heard_after(&mut make, shape, config));
+    }
     assert_reports_follow_the_ring_out(make(), config, shape, script);
     IdleSummary {
         blocks: script.len(),
@@ -1513,7 +1687,9 @@ pub(crate) fn silent_control_equals_knob<F: Float>(
     config: RenderConfig,
 ) {
     require!(shape.controls > 0, "the node has no control input");
-    let script = standard_blocks(max_block(config), Source::Silence);
+    let heard = heard_after(&mut make, shape, config);
+    let mut script = heard.lead_blocks(max_block(config), Source::Silence);
+    script.extend(standard_blocks(max_block(config), Source::Silence));
     let (marked, _, driven) = bits_of(make(), config, shape, &script, Pass::FLAGGED);
     let (unmarked, ..) = bits_of(make(), config, shape, &script, Pass::UNFLAGGED);
     assert_same_bits(
@@ -1527,7 +1703,7 @@ pub(crate) fn silent_control_equals_knob<F: Float>(
         "a silent control input against the same zeros not marked silent",
     );
     assert_outputs_emit(&event_stream(&marked), driven.event_outputs);
-    assert_sounded(driven.has_sounded, driven.has_outputs);
+    assert_sounded(driven.has_sounded, driven.has_outputs, heard);
 }
 
 /// The same stream gives the same output however it is cut into blocks.
@@ -1535,11 +1711,12 @@ pub(crate) fn silent_control_equals_knob<F: Float>(
 /// The signals and control inputs are functions of the frame, so the script of every block length
 /// from one frame to the largest block feeds the node the same samples. The output of each cut,
 /// laid end to end, must equal the output of the longest cut bit for bit, with the control inputs
-/// silent (marked and not) and with noise on them. The cells stay where the constructor put
-/// them: `make`'s `tweak` is not called, because a cell written between blocks moves the stream at
-/// a block, and where the blocks end is the cut. A tweak at a frame ([`Instance::with_tweak_at`])
+/// silent (marked and not) and with noise on them. The cells stay where the constructor put them:
+/// `make`'s `tweak` is not called, because a cell written between blocks moves the stream at a
+/// block, and where the blocks end is the cut. A tweak at a frame ([`Instance::with_tweak_at`])
 /// lands at that frame in every cut, so it is called. The events of the event inputs stay at their
-/// frames, and every event input is given one in the first 9600 frames, which are what is played.
+/// frames, and every event input is given one in the frames played: 9600 past what the node takes
+/// to be heard.
 ///
 /// # Panics
 ///
@@ -1550,18 +1727,19 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
     shape: Shape,
     config: RenderConfig,
 ) {
-    // Long enough for a reverb or a delay to be heard.
-    const FRAMES: usize = 9_600;
-    let longest = max_block(config).min(FRAMES);
+    // Long enough for what comes back after the first sound to be compared too.
+    let heard = heard_after(&mut make, shape, config);
+    let frames = 9_600 + heard.lead;
+    let longest = max_block(config).min(frames);
     let cuts = [1, 7, 16, 17, 64].map(|cut| cut.min(longest));
     let (mut has_sounded, mut has_outputs) = (false, false);
     for control in [Source::Silence, Source::Noise(0.25)] {
         for pass in BOTH {
             let mut stream = |cut: usize| {
                 let mut script =
-                    vec![InputBlock::new(cut, Source::Noise(0.5), control); FRAMES / cut];
-                if !FRAMES.is_multiple_of(cut) {
-                    script.push(InputBlock::new(FRAMES % cut, Source::Noise(0.5), control));
+                    vec![InputBlock::new(cut, Source::Noise(0.5), control); frames / cut];
+                if !frames.is_multiple_of(cut) {
+                    script.push(InputBlock::new(frames % cut, Source::Noise(0.5), control));
                 }
                 let mut instance = make();
                 instance.tweak = Box::new(|_| {});
@@ -1603,14 +1781,18 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
                     &cut_events,
                     &whole_events,
                     &format!(
-                        "control {control:?}, marked {}: cut into blocks of {cut} frames against blocks of {longest}",
-                        pass.flag_silent
+                        "control {control:?}, {}: cut into blocks of {cut} frames against blocks of {longest}",
+                        marking(pass)
                     ),
                 );
-                if let Some(at) = whole.iter().zip(&cut_stream).position(|(a, b)| a != b) {
+                if let Some(at) = whole
+                    .iter()
+                    .zip(&cut_stream)
+                    .position(|(&a, &b)| !is_same_sample(a, b))
+                {
                     broke!(
-                        "control {control:?}, marked {}: cut into blocks of {cut} frames the output differs from blocks of {longest} at position {at}: {:e} against {:e}",
-                        pass.flag_silent,
+                        "control {control:?}, {}: cut into blocks of {cut} frames the output differs from blocks of {longest} at position {at}: {:e} against {:e}",
+                        marking(pass),
                         f64::from_bits(cut_stream[at]),
                         f64::from_bits(whole[at]),
                     );
@@ -1618,7 +1800,7 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
             }
         }
     }
-    assert_sounded(has_sounded, has_outputs);
+    assert_sounded(has_sounded, has_outputs, heard);
 }
 
 /// The frames the node of [`first_call_equals_silence_before`] is read over from its first call.
@@ -1648,10 +1830,11 @@ pub(crate) fn first_call_equals_silence_before<F: Float>(
     first: u64,
 ) {
     let longest = max_block(config);
+    let heard = heard_after(&mut make, shape, config);
     for control in [Source::Silence, Source::Noise(0.25)] {
         let step = |frames| InputBlock::new(frames, Source::Noise(0.5), control);
         let mut read = vec![step(17.min(longest)), step(1)];
-        let mut left = FRAMES_AFTER_FIRST_CALL;
+        let mut left = FRAMES_AFTER_FIRST_CALL + heard.lead;
         while left > 0 {
             read.push(step(longest.min(left)));
             left -= longest.min(left);
@@ -1715,14 +1898,16 @@ pub(crate) fn first_call_equals_silence_before<F: Float>(
 ///
 /// When a sample differs by more than `bound`, or a node panics.
 pub(crate) fn f32_agrees_with_f64(
-    narrow: impl FnMut() -> Instance<f32>,
+    mut narrow: impl FnMut() -> Instance<f32>,
     wide: impl FnMut() -> Instance<f64>,
     shape: Shape,
     config: RenderConfig,
     bound: f64,
 ) {
-    let script = standard_blocks(max_block(config), Source::Silence);
-    widths_agree(narrow, wide, shape, config, &script, bound);
+    let heard = heard_after(&mut narrow, shape, config);
+    let mut script = heard.lead_blocks(max_block(config), Source::Silence);
+    script.extend(standard_blocks(max_block(config), Source::Silence));
+    widths_agree(narrow, wide, shape, config, &script, heard, bound);
 }
 
 /// The first `frames` frames of a node's output are within `bound` of each other at `f32` and at
@@ -1735,20 +1920,21 @@ pub(crate) fn f32_agrees_with_f64(
 ///
 /// As [`f32_agrees_with_f64`], and when `frames` is under 4 or longer than the longest block.
 pub(crate) fn f32_agrees_with_f64_over(
-    narrow: impl FnMut() -> Instance<f32>,
+    mut narrow: impl FnMut() -> Instance<f32>,
     wide: impl FnMut() -> Instance<f64>,
     shape: Shape,
     config: RenderConfig,
     frames: usize,
     bound: f64,
 ) {
-    require!(
+    require_setup!(
         (4..=max_block(config)).contains(&frames),
         "a horizon of {frames} frames is not from 4 to the longest block"
     );
     let script = [frames / 4, frames / 4, frames - 2 * (frames / 4)]
         .map(|frames| InputBlock::new(frames, Source::Noise(0.5), Source::Silence));
-    widths_agree(narrow, wide, shape, config, &script, bound);
+    let heard = heard_after(&mut narrow, shape, config);
+    widths_agree(narrow, wide, shape, config, &script, heard, bound);
 }
 
 /// Plays `script` at both widths and compares the outputs.
@@ -1758,12 +1944,13 @@ fn widths_agree(
     shape: Shape,
     config: RenderConfig,
     script: &[InputBlock],
+    heard: Heard,
     bound: f64,
 ) {
     let (narrow, _, driven) = bits_of(narrow(), config, shape, script, Pass::FLAGGED);
     let (wide, ..) = bits_of(wide(), config, shape, script, Pass::FLAGGED);
     assert_outputs_emit(&event_stream(&wide), driven.event_outputs);
-    assert_sounded(driven.has_sounded, driven.has_outputs);
+    assert_sounded(driven.has_sounded, driven.has_outputs, heard);
     for (block, (a, b)) in narrow.iter().zip(&wide).enumerate() {
         assert_same_events(
             &a.events,
@@ -1792,15 +1979,15 @@ pub(crate) fn process_does_not_allocate<F: Float>(
         no_alloc: true,
         ..pass
     };
-    let (mut has_sounded, mut has_outputs) = (false, false);
+    // What the node does once it sounds is played too, but a node that never sounds is checked
+    // over its silent path: this check compares nothing.
+    let heard = heard_after(&mut make, shape, config);
     for control in [Source::Silence, Source::Noise(0.25)] {
-        let script = standard_blocks(max_block(config), control);
+        let mut script = heard.lead_blocks(max_block(config), control);
+        script.extend(standard_blocks(max_block(config), control));
         for pass in BOTH {
-            let (blocks, _, driven) = bits_of(make(), config, shape, &script, guarded(pass));
+            let (_, _, driven) = bits_of(make(), config, shape, &script, guarded(pass));
             assert_events_reach(&driven.delivered);
-            assert_outputs_emit(&event_stream(&blocks), driven.event_outputs);
-            has_sounded |= driven.has_sounded;
-            has_outputs |= driven.has_outputs;
         }
     }
     through_rig(
@@ -1812,7 +1999,6 @@ pub(crate) fn process_does_not_allocate<F: Float>(
         0,
         |_, _, _, _| {},
     );
-    assert_sounded(has_sounded, has_outputs);
 }
 
 /// The frames [`events_stay_within_the_declared_rate`] plays.

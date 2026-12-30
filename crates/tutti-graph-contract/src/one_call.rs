@@ -1,7 +1,7 @@
 //! [`check_node`]: every check that applies to a node, in one call.
 
 use crate::check::{Change, Gap};
-use crate::failure::{Check, Failure, run_noting};
+use crate::failure::{Check, Failure, log_events_from_crate, run_noting};
 use crate::latency::LatencyBy;
 use crate::release::Release;
 use crate::render::{Calls, render};
@@ -12,10 +12,12 @@ use std::fmt;
 use std::rc::Rc;
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{Declaration, RenderConfig};
+use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
-/// Where [`check_node`] adds the node for the check of a node that joins later: a second in.
-const JOINS_AT: Frame = Frame::new(48_000);
+/// Where [`check_node`] adds the node for the check of a node that joins later: a little over a
+/// second in, on a frame that no round period divides.
+const JOINS_AT: Frame = Frame::new(48_611);
 
 /// The frames of the blocks of the checks of skipping, and the silences tried in blocks, each
 /// longer than the last, for a node with a longer tail.
@@ -24,6 +26,14 @@ const SILENCES: [usize; 3] = [320, 1_280, 5_120];
 
 /// The wires and the node are removed after this many blocks of the check of a removed node.
 const BLOCKS_BEFORE_REMOVAL: usize = 2;
+
+/// The notes a removal is checked with when the test says nothing: a note 60 that ends before
+/// the removal, so that a Note Off the node loses is seen, and a note 64 that stays down.
+const REMOVAL_NOTES: [(u64, [u32; 4]); 3] = [
+    (10, [0x4090_3C00, 0x8000_0000, 0, 0]),
+    (20, [0x4090_4000, 0x8000_0000, 0, 0]),
+    (30, [0x4080_3C00, 0x8000_0000, 0, 0]),
+];
 
 type Make<F> = Rc<RefCell<dyn FnMut() -> Instance<F>>>;
 type MakeWithChanges = Rc<RefCell<dyn FnMut() -> (Instance<f32>, Vec<Change>)>>;
@@ -63,7 +73,7 @@ pub struct Report {
     pub not_given: Vec<Check>,
     /// The checks [`leave_out`](NodeCheck::leave_out) named, with the reason.
     pub left_out: Vec<(Check, &'static str)>,
-    /// The checks in which an event input got the crate's notes, not events of the caller's.
+    /// Those of `ran` in which an event input got the crate's notes, not events of the caller's.
     pub with_crate_events: Vec<Check>,
 }
 
@@ -75,7 +85,13 @@ pub struct Report {
 ///
 /// As it stands the call checks the node at `f32` with the default [`RenderConfig`]. The builder
 /// adds what only the caller knows: the node at `f64` ([`agrees_with_f64`]), the changes that
-/// must wake it ([`changes`]) and what it sends when removed ([`releases`]).
+/// must wake it ([`changes`]) and what it sends when removed ([`releases`]). The node at `f32`
+/// is the one every check runs: a node that exists only at `f64` calls the functions one by one.
+///
+/// A removal is checked without [`releases`] where the node has one event output and at most one
+/// event input: it is given a note that ends and a note that stays down, and every note it has
+/// sounded must be ended when the wire and the node go. A node that sends no note for that is
+/// listed in [`Report::not_given`], as is any other node with an event output.
 ///
 /// The test binary installs [`Counting`](crate::Counting) as its global allocator.
 ///
@@ -203,7 +219,9 @@ impl NodeCheck {
         self
     }
 
-    /// Says what the node, and a removed wire of it, get at last, and adds the check of it.
+    /// Says what the node, and a removed wire of it, get at last, for the check of a removal, in
+    /// place of the notes the crate would give. A node that sends Note Ons that are never ended
+    /// by design says so here with [`Release::Nothing`].
     ///
     /// # Examples
     ///
@@ -294,8 +312,10 @@ impl NodeCheck {
     /// # Errors
     ///
     /// The first failure: [`Failure::Broke`] when the node breaks a rule,
-    /// [`Failure::NothingExercised`] when a check had nothing to compare, and
-    /// [`Failure::AllocatorNotInstalled`].
+    /// [`Failure::NothingExercised`] when a check had nothing to compare,
+    /// [`Failure::Setup`] when `shape` or the changes do not fit the node,
+    /// [`Failure::Panicked`], [`Failure::NothingRan`] when every check was left out or did not
+    /// apply, and [`Failure::AllocatorNotInstalled`].
     ///
     /// # Examples
     ///
@@ -321,23 +341,35 @@ impl NodeCheck {
                 report.left_out.push((check, reason));
                 continue;
             }
+            if check == Check::Latency
+                && let LatencyBy::NotRead(reason) = self.latency
+                && ports.audio_out
+                && self.shape.signals > 0
+            {
+                report.left_out.push((check, reason));
+                continue;
+            }
             match self.applies(check, &ports) {
                 Applies::No => report.not_applicable.push(check),
                 Applies::NotGiven => report.not_given.push(check),
                 Applies::Yes => {
                     // The rules start their own notes of what they gave; this one reads them.
                     let (result, from_crate) = run_noting(check, || self.check(check, &ports));
-                    let ran = result??;
-                    if ran {
-                        report.ran.push(check);
-                    } else {
-                        report.not_applicable.push(check);
-                    }
-                    if from_crate {
-                        report.with_crate_events.push(check);
+                    match result?? {
+                        Ran::Yes => {
+                            report.ran.push(check);
+                            if from_crate {
+                                report.with_crate_events.push(check);
+                            }
+                        }
+                        Ran::NothingToCheck => report.not_applicable.push(check),
+                        Ran::NotGiven => report.not_given.push(check),
                     }
                 }
             }
+        }
+        if report.ran.is_empty() {
+            return Err(Failure::NothingRan);
         }
         Ok(report)
     }
@@ -345,7 +377,7 @@ impl NodeCheck {
     fn ports(&self) -> Result<Ports, Failure> {
         let mut instance = (self.make.borrow_mut())();
         let rig = NodeRig::<f32>::prepare(&mut instance.node, self.config).map_err(|error| {
-            Failure::Broke {
+            Failure::Setup {
                 check: Check::Outputs,
                 what: format!("the node does not prepare: {error}"),
             }
@@ -360,6 +392,10 @@ impl NodeCheck {
             audio_out,
             events_out,
             is_sink: instance.readings.is_some(),
+            has_event_inputs: !declared.event_inputs().is_empty(),
+            can_be_removed_untold: declared.event_outputs().len() == 1
+                && declared.event_in_places().is_empty()
+                && declared.event_inputs().len() <= 1,
             has_final_call: declared.final_call().is_some(),
         })
     }
@@ -369,7 +405,12 @@ impl NodeCheck {
         let applies = |yes: bool| if yes { Applies::Yes } else { Applies::No };
         match check {
             Check::Outputs => applies(ports.audio_out),
-            Check::NonFinite => applies(ports.audio_in && (ports.audio_out || ports.is_sink)),
+            Check::NonFinite if ports.audio_in && (ports.audio_out || ports.is_sink) => {
+                Applies::Yes
+            }
+            // As for the cut: a node with no output and no readings was perhaps a sink.
+            Check::NonFinite if ports.audio_in && !gives => Applies::NotGiven,
+            Check::NonFinite => Applies::No,
             Check::Latency => applies(
                 ports.audio_out
                     && self.shape.signals > 0
@@ -384,15 +425,15 @@ impl NodeCheck {
             Check::F32AndF64 if self.wide.is_some() => Applies::Yes,
             Check::Wakes | Check::F32AndF64 => Applies::NotGiven,
             Check::EventRate => applies(ports.events_out),
-            Check::Release if self.release.is_some() => Applies::Yes,
-            Check::Release if ports.has_final_call => Applies::NotGiven,
+            Check::Release if self.release.is_some() || ports.can_be_removed_untold => Applies::Yes,
+            Check::Release if ports.has_final_call || ports.events_out => Applies::NotGiven,
             Check::Release => Applies::No,
             Check::Allocation => Applies::Yes,
         }
     }
 
-    /// Runs `check`. `false` says it turned out not to apply.
-    fn check(&self, check: Check, ports: &Ports) -> Result<bool, Failure> {
+    /// Runs `check`, which applies as far as the declaration says.
+    fn check(&self, check: Check, ports: &Ports) -> Result<Ran, Failure> {
         let (shape, config) = (self.shape, self.config);
         let make = || {
             let make = Rc::clone(&self.make);
@@ -418,24 +459,43 @@ impl NodeCheck {
                 }
             }
             Check::EventRate => rules::events_stay_within_the_declared_rate(make(), shape, config)?,
-            Check::Release => {
-                if let Some(release) = &self.release {
-                    let mut make = make();
-                    let make = RefCell::new(&mut make);
-                    rules::removal_ends_what_it_started(
-                        || (make.borrow_mut())().node,
-                        release,
-                        BLOCKS_BEFORE_REMOVAL,
-                    )?;
-                }
-            }
+            Check::Release => return self.removal(ports),
         }
-        Ok(true)
+        Ok(Ran::Yes)
     }
 
-    /// Idle, over a silence long enough for the node to be skipped. A node that never reports
-    /// idle has no report to be honest about.
-    fn idle(&self, ports: &Ports) -> Result<bool, Failure> {
+    /// Removes a wire of the node and the node. Told nothing, the node is fed a note that
+    /// ends and one that stays down, and every note it then sounds must be ended; one that
+    /// sounds none is not checked.
+    fn removal(&self, ports: &Ports) -> Result<Ran, Failure> {
+        let make = Rc::clone(&self.make);
+        let node = || (make.borrow_mut())().node;
+        let held = Release::NotesOff {
+            input: REMOVAL_NOTES
+                .map(|(frame, words)| (frame, Ump::masked(words)))
+                .to_vec(),
+        };
+        let release = self.release.as_ref().unwrap_or(&held);
+        let removed = rules::removal_ends_what_it_started(node, release, BLOCKS_BEFORE_REMOVAL);
+        match removed {
+            Ok(_) => {
+                // Said here, after the run that began its own record of the events.
+                if self.release.is_none() && ports.has_event_inputs {
+                    log_events_from_crate();
+                }
+                Ok(Ran::Yes)
+            }
+            Err(Failure::NothingExercised { .. }) if self.release.is_none() => Ok(Ran::NotGiven),
+            Err(Failure::Broke { check, what }) if self.release.is_none() => Err(Failure::Broke {
+                check,
+                what: what
+                    + "\nrun with a note 60 played and a note 64 left down on its event input, since no `releases` was given",
+            }),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn idle(&self, ports: &Ports) -> Result<Ran, Failure> {
         let block = BLOCK.min(sink::largest_block(self.config));
         let mut silence = SILENCES[0];
         let mut seen = None;
@@ -450,10 +510,10 @@ impl NodeCheck {
             }
         }
         let Some((reported, skipped)) = seen else {
-            return Ok(false);
+            return Ok(Ran::NothingToCheck);
         };
         if reported == 0 && skipped == 0 {
-            return Ok(false);
+            return Ok(Ran::NothingToCheck);
         }
         if skipped == 0 && !ports.is_sink {
             return Err(Failure::NothingExercised {
@@ -471,7 +531,7 @@ impl NodeCheck {
             self.config,
             &blocks,
         )?;
-        Ok(true)
+        Ok(Ran::Yes)
     }
 
     /// Waking, over a gap long enough for the node to be skipped.
@@ -480,8 +540,23 @@ impl NodeCheck {
             return Ok(());
         };
         let count = (make.borrow_mut())().1.len();
+        if count == 0 {
+            return Err(Failure::NothingExercised {
+                check: Check::Wakes,
+                what: "`changes` lists no change".to_owned(),
+            });
+        }
+        if count < self.shape.controls {
+            return Err(Failure::Setup {
+                check: Check::Wakes,
+                what: format!(
+                    "`changes` lists {count} changes for a node of {} control inputs: one for each input, in order, then one for each setting",
+                    self.shape.controls
+                ),
+            });
+        }
         // Those of the changes that are not of a control input.
-        let settings = count.saturating_sub(self.shape.controls);
+        let settings = count - self.shape.controls;
         let mut result = Ok(());
         for silence in SILENCES {
             let make = Rc::clone(make);
@@ -518,6 +593,16 @@ struct Ports {
     events_out: bool,
     is_sink: bool,
     has_final_call: bool,
+    /// Whether the removal check's graph fits the node's event ports.
+    can_be_removed_untold: bool,
+    has_event_inputs: bool,
+}
+
+/// What became of a check that applied.
+enum Ran {
+    Yes,
+    NothingToCheck,
+    NotGiven,
 }
 
 enum Applies {

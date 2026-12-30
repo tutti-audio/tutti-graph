@@ -94,10 +94,18 @@ impl Check {
             Self::NonFinite => "a filter or a delay line keeps the bad value",
             Self::Latency => "it states one figure and delays by another",
             Self::Cut => "it moves a control or counts time by the block, not by the frame",
-            Self::FirstCall => "a ramp, a gain or a phase starts at the first call",
+            Self::FirstCall => {
+                "a ramp or a gain starts at the first call. A node that begins something of its \
+                 own when it joins, such as a phase, keeps the rule: leave this check out of its \
+                 test and say why"
+            }
             Self::SilentControl => "it reads the zeros of the input in place of its knob",
             Self::F32AndF64 => "one of the two has another design, or too little precision",
-            Self::Release => "notes hang, or a receiver is left running",
+            Self::Release => {
+                "notes hang, or a receiver is left running: end them in `Processor::release` for \
+                 a removed wire and in `Processor::end` for a removed node, which is called only \
+                 after `Declaration::set_final_call`"
+            }
             Self::EventRate => "events past the rate are refused and lost",
         }
     }
@@ -119,7 +127,7 @@ impl Check {
 /// assert!(text.ends_with("frame 37"));
 /// ```
 #[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Failure {
     /// The test binary has not installed [`Counting`](crate::Counting), so no allocation could
     /// be seen.
@@ -139,6 +147,23 @@ pub enum Failure {
         /// Where and how: the frame or block, the port and the two values.
         what: String,
     },
+    /// The check could not run: what it was told does not fit the node, or the node did not
+    /// prepare.
+    Setup {
+        /// The rule that was to be checked.
+        check: Check,
+        /// What does not fit.
+        what: String,
+    },
+    /// The node, or a closure given to the check, panicked.
+    Panicked {
+        /// The rule that was being checked.
+        check: Check,
+        /// The panic's text and where the check was.
+        what: String,
+    },
+    /// No check ran: each was left out, not given or not applicable, so nothing was proven.
+    NothingRan,
 }
 
 impl fmt::Display for Failure {
@@ -153,6 +178,19 @@ impl fmt::Display for Failure {
                 "nothing to check for the rule that {}: {what}",
                 check.rule()
             ),
+            Self::Setup { check, what } => write!(
+                f,
+                "the check of the rule that {} cannot run: {what}",
+                check.rule()
+            ),
+            Self::Panicked { check, what } => write!(
+                f,
+                "a panic while checking that {}:\n{what}",
+                check.rule()
+            ),
+            Self::NothingRan => f.write_str(
+                "no check ran: each was left out, not given or not applicable, so nothing was proven",
+            ),
             Self::Broke { check, what } => write!(
                 f,
                 "the node breaks a rule: {}. Usually {}.\n{what}",
@@ -160,6 +198,14 @@ impl fmt::Display for Failure {
                 check.mistake()
             ),
         }
+    }
+}
+
+/// The same text as [`Display`](fmt::Display), so that a test that unwraps a check, or returns
+/// its failure with `?`, prints it as written.
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -173,6 +219,8 @@ impl std::error::Error for Failure {}
 pub(crate) enum Stop {
     Broke(Option<u64>, String),
     Nothing(String),
+    Setup(String),
+    Panicked(Option<u64>, String),
 }
 
 pub(crate) fn stop(why: Stop) -> ! {
@@ -190,6 +238,23 @@ macro_rules! broke {
 macro_rules! vacuous {
     ($($text:tt)*) => {
         $crate::failure::stop($crate::failure::Stop::Nothing(format!($($text)*)))
+    };
+}
+
+/// Ends the check: what it was told does not fit the node.
+macro_rules! misused {
+    ($($text:tt)*) => {
+        $crate::failure::stop($crate::failure::Stop::Setup(format!($($text)*)))
+    };
+}
+
+/// [`misused!`] unless `$holds`.
+macro_rules! require_setup {
+    ($holds:expr, $($text:tt)+) => {
+        let holds: bool = $holds;
+        if !holds {
+            misused!($($text)+);
+        }
     };
 }
 
@@ -316,6 +381,11 @@ fn failure(check: Check, payload: Box<dyn Any + Send>) -> Failure {
                 check,
                 what: what + &events_near(frame),
             },
+            Stop::Setup(what) => Failure::Setup { check, what },
+            Stop::Panicked(frame, what) => Failure::Panicked {
+                check,
+                what: what + &events_near(frame),
+            },
             Stop::Nothing(what) => Failure::NothingExercised {
                 check,
                 what: what + &events_near(None),
@@ -329,9 +399,9 @@ fn failure(check: Check, payload: Box<dyn Any + Send>) -> Failure {
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied())
                 .unwrap_or("a panic with no text");
-            Failure::Broke {
+            Failure::Panicked {
                 check,
-                what: format!("a panic: {text}") + &events_near(None),
+                what: text.to_owned() + &events_near(None),
             }
         }
     }

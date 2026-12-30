@@ -35,7 +35,10 @@ fn an_honest_node_with_an_event_input_passes_on_the_crates_notes() {
         );
     }
     assert_eq!(report.not_given, [Check::Wakes, Check::F32AndF64]);
-    assert!(report.not_applicable.contains(&Check::Latency));
+    assert_eq!(
+        report.left_out,
+        [(Check::Latency, "its output depends on its notes")]
+    );
 }
 
 #[test]
@@ -301,15 +304,24 @@ fn a_node_said_to_have_nothing_to_end_asks_for_no_final_call() {
 }
 
 #[test]
-fn a_node_with_a_final_call_and_no_release_given_is_listed_as_not_given() {
+fn a_removal_is_checked_without_being_told() {
     let shape = Shape {
         signals: 0,
         controls: 0,
     };
     let make = || Instance::new(Sender(Sends::Notes));
     let report = pass(check_node(shape, NO_LATENCY, make).run());
-    assert!(report.not_given.contains(&Check::Release), "{report:?}");
+    assert!(report.ran.contains(&Check::Release), "{report:?}");
     assert!(report.ran.contains(&Check::EventRate), "{report:?}");
+    // A node that sends no note has no removal to check until it is told what to look for.
+    let clock = || Instance::new(Sender(Sends::Clock));
+    let report = pass(
+        check_node(shape, NO_LATENCY, clock)
+            .leave_out(Check::Cut, "it ticks once in each block")
+            .leave_out(Check::EventRate, "it ticks once in each block")
+            .run(),
+    );
+    assert!(report.not_given.contains(&Check::Release), "{report:?}");
     let report = pass(
         check_node(shape, NO_LATENCY, make)
             .releases(a_note_held())
@@ -388,6 +400,7 @@ fn events_the_caller_gives_are_not_added_to() {
 }
 
 /// A node whose output never leaves zero keeps every rule of output, and proves none of them.
+/// That it allocates nothing is proven of it: its silent path is what runs.
 #[test]
 fn a_node_that_never_sounds_passes_no_check() {
     fn mute<F: tutti_graph_node::tutti_buffers::Float>() -> Instance<F> {
@@ -401,10 +414,6 @@ fn a_node_that_never_sounds_passes_no_check() {
         (
             "outputs",
             writes_every_output_sample(mute::<f32>, SHAPE, config),
-        ),
-        (
-            "allocation",
-            process_does_not_allocate(mute::<f32>, SHAPE, config),
         ),
         (
             "non-finite",
@@ -427,6 +436,7 @@ fn a_node_that_never_sounds_passes_no_check() {
             f32_agrees_with_f64(mute::<f32>, mute::<f64>, SHAPE, config, None, 0.0),
         ),
     ];
+    pass(process_does_not_allocate(mute::<f32>, SHAPE, config));
     for (check, result) in results {
         assert!(
             matches!(result, Err(Failure::NothingExercised { .. })),
@@ -511,4 +521,12 @@ fn what_a_delay_line_keeps_is_listened_for_after_it_comes_out() {
         ),
         "{failure:?}"
     );
+}
+
+#[test]
+fn the_readme_shows_the_example_that_is_tested() {
+    let readme = include_str!("../../README.md");
+    let test = include_str!("../readme_example.rs");
+    let (_, shown) = test.split_once("\n\n").expect("a heading of its own");
+    assert!(readme.contains(shown));
 }

@@ -36,6 +36,14 @@
 //! - What it sends when removed: [`NodeCheck::releases`].
 //! - Its `f64` form, if it has one: [`NodeCheck::agrees_with_f64`].
 //!
+//! # How much does a check play?
+//!
+//! As much as it takes to hear the node: sound until it gives a sample other than zero or an
+//! event, up to its latency and ten seconds more, and then what the check compares. You give no
+//! length. The ten seconds stand for a tail no node declares; a delay longer than that is
+//! reported as nothing exercised, with the frames that were played. The check that `process`
+//! allocates nothing needs no sound: a node that stays silent is checked over that path.
+//!
 //! # What if my node has event inputs?
 //!
 //! An event input you give nothing gets a note in every stretch of sound a check plays: a MIDI
@@ -46,7 +54,9 @@
 //!
 //! # What if my node breaks a rule by design?
 //!
-//! Leave that check out and say why, with [`NodeCheck::leave_out`].
+//! Leave that check out and say why, with [`NodeCheck::leave_out`]. An oscillator that runs
+//! from the moment it is added does not sound like one that ran from the start, so it leaves out
+//! [`Check::FirstCall`].
 //!
 //! # The rules
 //!
@@ -71,6 +81,13 @@
 //! # What does it not check?
 //!
 //! - Locks, waits, logging and printing in `process`.
+//! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
+//! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s.
+//! - One of several outputs that is always zero, while another sounds.
+//! - A Note Off lost while the node stays. The check of a removal sees that no note is left
+//!   when the wire and the node go.
+//! - A difference a phase hides: the node that joins later joins at frame 48,611, and a phase
+//!   whose period divides that looks as if it had run from the start.
 //! - What the app and the audio thread do to one value at the same time.
 //! - Anything no check plays. A check can only find what happens with the sound and the events
 //!   it gives.
