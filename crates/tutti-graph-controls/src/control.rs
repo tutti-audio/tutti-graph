@@ -56,6 +56,10 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
     /// a [control input](tutti_graph_node::Declaration::control_input), never the node's main
     /// input, labelled with [`control_label`] of `cell`.
     ///
+    /// # Panics
+    ///
+    /// Panics unless the low end of `range` is at most its high end. A NaN end is refused too.
+    ///
     /// See [`Control`] for an example.
     pub fn declare<L: Fits<U>>(
         ports: &mut Ports,
@@ -64,12 +68,17 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
         range: RangeInclusive<U>,
     ) -> Self {
         let _ = law;
+        let (low, high) = (range.start().get(), range.end().get());
+        assert!(
+            low <= high,
+            "a control has no range from {low} up to {high}"
+        );
         let port = ports.control_input(ChannelMap::MONO, control_label(&cell.to_cell()));
         Self {
             cell: ports.read(cell, |value| value.get().to_bits()),
             offset: L::OFFSET,
-            low: range.start().get(),
-            high: range.end().get(),
+            low,
+            high,
             port,
         }
     }
