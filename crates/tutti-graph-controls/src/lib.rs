@@ -15,14 +15,13 @@
 //! input of the first, so their values add:
 //!
 //! ```
-//! use tutti_graph_controls::Offset;
 //! use tutti_graph::{
 //!     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, Port, PrepareContext,
 //!     PrepareError, Processor, Samples, Wire,
 //! };
 //! use tutti_graph_controls::tutti_param::Param;
 //! use tutti_graph_controls::tutti_units::Gain;
-//! use tutti_graph_controls::{Control, Ports};
+//! use tutti_graph_controls::{Control, LinearLaw, Ports};
 //!
 //! /// Puts out the level of its knob, moved by its control input.
 //! struct Level(Param<Gain>);
@@ -41,7 +40,7 @@
 //!         let mut ports = Ports::new();
 //!         // Adds the control input. The level stays from 0 to 1, whatever comes in.
 //!         let range = Gain::new(0.0)..=Gain::new(1.0);
-//!         let level = Control::declare(&mut ports, self.0.clone(), Offset::Linear, range);
+//!         let level = Control::declare(&mut ports, self.0.clone(), LinearLaw, range);
 //!         let output = ports.audio_output(ChannelMap::MONO);
 //!         // Boxes the processor, and has a change of the knob wake it.
 //!         Ok(ports.finish(LevelProcessor { level, output }))
@@ -114,13 +113,17 @@
 //! that the node chooses. An input with nothing wired to it is silent and moves nothing. Several
 //! wires into one control input add up.
 //!
-//! [`Offset`] says what "moved" means:
+//! A *law* says what "moved" means. [`Control::declare`] takes one, and the compiler refuses a law
+//! that does not fit the unit of the knob:
 //!
-//! | `Offset` | An input of 1.0 | Fits |
+//! | Law | An input of 1.0 | Fits |
 //! |---|---|---|
-//! | `Linear` | adds 1 to the value | a mix, a pan, a time |
-//! | `Octaves` | doubles the value | a frequency |
-//! | `Decibels` | adds 1 dB to a gain | a gain |
+//! | [`LinearLaw`] | adds 1 to the value | any unit; a gain in decibels, a mix, a pan, a time |
+//! | [`OctaveLaw`] | doubles the value | a frequency, a time, a ratio, a linear gain |
+//! | [`DecibelLaw`] | adds 1 dB to a linear gain | [`Amplitude`](tutti_units::Amplitude), [`Gain`](tutti_units::Gain) |
+//!
+//! [`Fits`] is implemented for each law and unit that go together. [`Offset`] is the law as a
+//! value.
 //!
 //! An input that is NaN or infinite moves nothing. The input runs at the audio rate, so a fast wave
 //! wired to a frequency gives frequency modulation (FM).
@@ -157,6 +160,7 @@ mod control;
 mod designed_values;
 mod grid;
 mod handoff;
+mod law;
 mod places;
 mod ports;
 mod published_value;
@@ -168,6 +172,7 @@ pub use control::{Control, control_label};
 pub use designed_values::DesignedValues;
 pub use grid::{ControlInputs, Grid, GridCell, run_range};
 pub use handoff::{Handoff, ProcessorAlive};
+pub use law::{ControlLaw, DecibelLaw, Fits, LinearLaw, OctaveLaw};
 pub use places::{PlaceReader, PlaceSource, PlaceTable, ReaderInUse, Replacer, ReplacerWork};
 pub use ports::Ports;
 pub use published_value::PublishedValueReader;

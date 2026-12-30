@@ -26,10 +26,9 @@ use tutti_graph::{
     AudioOutput, ChannelMap, Declaration, Graph, Io, Node, NodeKey, PrepareContext, PrepareError,
     Processor, Samples,
 };
-use tutti_graph_controls::Offset;
 use tutti_graph_controls::tutti_param::Param;
 use tutti_graph_controls::tutti_units::Gain;
-use tutti_graph_controls::{Control, Ports};
+use tutti_graph_controls::{Control, LinearLaw, Ports};
 
 /// Puts out the level of its knob, moved by its control input.
 struct Level(Param<Gain>);
@@ -48,7 +47,7 @@ impl Node<f32> for Level {
         let mut ports = Ports::new();
         // Adds the control input. The level stays from 0 to 1, whatever comes in.
         let range = Gain::new(0.0)..=Gain::new(1.0);
-        let level = Control::declare(&mut ports, self.0.clone(), Offset::Linear, range);
+        let level = Control::declare(&mut ports, self.0.clone(), LinearLaw, range);
         let output = ports.audio_output(ChannelMap::MONO);
         // Boxes the processor, and has a change of the knob wake it.
         Ok(ports.finish(LevelProcessor { level, output }))

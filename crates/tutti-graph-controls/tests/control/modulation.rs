@@ -1,8 +1,7 @@
 //! The control input as the signal a runner adds to a control.
 
 use tutti_buffers::{ChannelMap, Float, MaxBlock};
-use tutti_dsp_interpolation::Offset;
-use tutti_graph_controls::{Control, Ports};
+use tutti_graph_controls::{Control, OctaveLaw, Ports};
 use tutti_graph_node::testing::NodeRig;
 use tutti_graph_node::{
     Alignment, Arrival, AudioOutput, Io, OutputFrame, Processor, RenderConfig, RenderMode,
@@ -55,7 +54,7 @@ fn read(input: Option<[f64; FRAMES]>) -> (Vec<f64>, Vec<f64>) {
     let control = Control::declare(
         &mut ports,
         Param::new(Hz::new(1_000.0)),
-        Offset::Octaves,
+        OctaveLaw,
         Hz::new(20.0)..=Hz::new(20_000.0),
     );
     let port = control.port();
