@@ -1,20 +1,22 @@
 //! A publisher with a real graph: where a command that waits lands when a commit changes the
 //! latency, also while the renderer spends a block on the last calls of a removed node.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_lend::Publisher;
 
 use tutti_graph::{
-    AudioInput, AudioOutput, ChannelMap, Declaration, EventOutput, Graph, Io, Latency, Node,
-    NodeKey, PrepareContext, PrepareError, Processor, Renderer,
+    AudioInput, AudioOutput, ChannelMap, Commit, Declaration, EventOutput, Graph, Io, Latency,
+    Node, NodeKey, PrepareContext, PrepareError, Processor, Renderer,
 };
-use tutti_graph_transport::{SyncedTransport, TransportPublisher};
+use tutti_graph_node::tutti_rt_seqlock::Generation;
+use tutti_graph_transport::{SyncedTransport, TransportPublisher, TransportSource};
 use tutti_music::MeterMap;
 use tutti_rt_metrics::shared_counter;
 use tutti_tempo::TempoMap;
-use tutti_timeline::{At, Command, Machine, PlayState, Transport};
+use tutti_timeline::{At, Command, Machine, PlayState, Revision, StopMode, Transport};
 use tutti_units::{Beat, Bpm, Frame, SampleRate, Samples};
 
 const BLOCK: usize = 512;
@@ -491,4 +493,194 @@ fn a_kept_node_is_asked_again_for_the_frames_it_computed_ahead_of_a_lower_latenc
     let calls = calls.lock().unwrap();
     assert_eq!(calls[3], (2_536, None), "computed to 3 048");
     assert_eq!(calls[4..], [(2_048, None), (2_560, Some(2_900))]);
+}
+
+/// A publisher with a play waiting on frame 1000, and the number of that song.
+fn publisher_with_a_play_waiting() -> (TransportPublisher, TransportSource, Option<Revision>) {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    let mut publisher = TransportPublisher::new(start);
+    let play = Command::Play {
+        at: At::Frame(Frame::new(1_000)),
+    };
+    publisher.command(play, Frame::ZERO).unwrap();
+    let source = publisher.source();
+    let revision = source.current().revision();
+    assert!(revision.is_some());
+    (publisher, source, revision)
+}
+
+/// While a longer latency is committed, the nodes read a song with its waiting play cut off, which
+/// has no number. A commit that fails gives them the whole song back under the number it had.
+#[test]
+fn a_refused_commit_gives_the_nodes_the_same_song_back() {
+    let (mut publisher, source, before) = publisher_with_a_play_waiting();
+    let mut during = before;
+    let committed = publisher.change_latency(
+        Samples::new(600),
+        || Frame::ZERO,
+        || {
+            during = source.current().revision();
+            Err::<Commit, ()>(())
+        },
+    );
+    assert!(committed.is_err());
+    assert_eq!(during, None);
+    assert_eq!(source.current().revision(), before);
+}
+
+/// The frame of the play is rendered while the commit that fails runs, so the play comes later:
+/// another song.
+#[test]
+fn a_refused_commit_that_moves_a_play_gives_the_song_a_new_number() {
+    let (mut publisher, source, before) = publisher_with_a_play_waiting();
+    let rendered = Cell::new(Frame::ZERO);
+    let committed = publisher.change_latency(
+        Samples::new(600),
+        || rendered.get(),
+        || {
+            rendered.set(Frame::new(2_000));
+            Err::<Commit, ()>(())
+        },
+    );
+    assert!(committed.is_err());
+    let after = source.current().revision();
+    assert!(after.is_some() && after != before, "{after:?}");
+}
+
+/// A longer commit cuts the waiting commands off the nodes' song. Here the frames rendered while
+/// it runs move them so that the machine's song compares equal to that cut, which has no number:
+/// the nodes must get the machine's song all the same, whether the commit succeeds or not.
+#[test]
+fn a_longer_commit_leaves_the_nodes_the_song_the_machine_has_when_it_equals_the_cut() {
+    for succeeds in [false, true] {
+        let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+        let block = Samples::new(BLOCK);
+        let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+        let mut publisher = TransportPublisher::new(start);
+        let play = Command::Play { at: At::NextBar };
+        publisher.command(play, Frame::ZERO).unwrap();
+        let stop = Command::Stop {
+            at: At::NextBlock,
+            mode: StopMode::Pause,
+        };
+        publisher.command(stop, Frame::ZERO).unwrap();
+        let source = publisher.source();
+        let rendered = Cell::new(Frame::ZERO);
+        let committed = publisher.change_latency(
+            Samples::new(1_262),
+            || rendered.get(),
+            || {
+                rendered.set(Frame::new(3_680));
+                if succeeds {
+                    Ok(Commit::new(Generation::new(1), None))
+                } else {
+                    Err(())
+                }
+            },
+        );
+        assert_eq!(committed.is_ok(), succeeds);
+        let machine = publisher.transport().revision();
+        assert!(machine.is_some());
+        assert_eq!(source.current().revision(), machine, "succeeds: {succeeds}");
+    }
+}
+
+/// A small generator of numbers that do not repeat soon (xorshift), so that a failure repeats.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % end
+    }
+}
+
+/// Whatever is given, taken back and committed, the nodes have the machine's number afterwards.
+#[test]
+fn the_nodes_have_the_machines_number_after_every_call() {
+    let tempo = TempoMap::constant(Bpm::new(120.0).unwrap());
+    let block = Samples::new(BLOCK);
+    let start = Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block);
+    for seed in 1..=4_000_u64 {
+        let mut numbers = Numbers(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut publisher = TransportPublisher::new(start.clone());
+        let source = publisher.source();
+        let rendered = Cell::new(0_u64);
+        let now = || Frame::new(rendered.get());
+        for call in 0..24 {
+            let at = match numbers.below(3) {
+                0 => At::NextBlock,
+                1 => At::NextBar,
+                _ => At::Frame(Frame::new(rendered.get() + numbers.below(8_000))),
+            };
+            match numbers.below(7) {
+                0 => drop(publisher.command(Command::Play { at }, now())),
+                1 => {
+                    let mode = if numbers.below(2) == 0 {
+                        StopMode::Pause
+                    } else {
+                        StopMode::Stop
+                    };
+                    drop(publisher.command(Command::Stop { at, mode }, now()));
+                }
+                2 => {
+                    let to = Beat::new(numbers.below(16) as f64);
+                    drop(publisher.command(Command::Seek { to, at }, now()));
+                }
+                3 => {
+                    let mut asked = numbers.below(2);
+                    drop(publisher.cancel_if(now(), |_, _| {
+                        asked += 1;
+                        asked.is_multiple_of(2)
+                    }));
+                }
+                4 => {
+                    rendered.set(rendered.get() + numbers.below(4_000));
+                    publisher.advance(now());
+                }
+                _ => {
+                    let latency = Samples::new(numbers.below(2_000) as usize);
+                    let during = numbers.below(2) * numbers.below(6_000);
+                    let succeeds = numbers.below(2) == 0;
+                    let committed = publisher.change_latency(latency, now, || {
+                        rendered.set(rendered.get() + during);
+                        if succeeds {
+                            Ok(Commit::new(Generation::new(call), None))
+                        } else {
+                            Err(())
+                        }
+                    });
+                    assert_eq!(committed.is_ok(), succeeds);
+                }
+            }
+            assert_eq!(
+                source.current().revision(),
+                publisher.transport().revision(),
+                "seed {seed}, call {call}"
+            );
+        }
+    }
+}
+
+/// Another machine put in through `update` numbers its songs from the start again, so the number
+/// alone does not say that the nodes have its song.
+#[test]
+fn another_machine_put_in_reaches_the_nodes_under_a_number_they_have_seen() {
+    let block = Samples::new(BLOCK);
+    let song = |tempo| {
+        let tempo = TempoMap::constant(Bpm::new(tempo).unwrap());
+        Transport::new(tempo, MeterMap::default(), SampleRate::HZ_48000, block)
+    };
+    let mut publisher = TransportPublisher::new(song(120.0));
+    let source = publisher.source();
+    let before = source.current().revision();
+    publisher.update(Frame::ZERO, |machine, _| {
+        *machine = Machine::new(song(90.0))
+    });
+    assert_eq!(publisher.transport().revision(), before, "the numbers meet");
+    assert!(*source.current() == *publisher.transport());
 }

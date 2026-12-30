@@ -1580,6 +1580,9 @@ impl<F: Float> Graph<F> {
     /// it, so that no node starts late. [`add_change_notifier`](Self::add_change_notifier) says
     /// when to ask again.
     ///
+    /// `true` means that waiting longer changes nothing, and `false` can last for as long as
+    /// nothing renders: see [`Readiness::is_ready`].
+    ///
     /// A queue that is dropped or closed drops all work, so every node then reads ready, and one
     /// that needed its work is silent. Keep the [`WorkQueue`](crate::WorkQueue) and serve it.
     ///

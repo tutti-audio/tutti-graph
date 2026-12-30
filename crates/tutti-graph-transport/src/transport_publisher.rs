@@ -629,17 +629,18 @@ impl TransportPublisher {
     /// Hands the nodes the transport with only the changes before `frame`.
     fn publish_until(&mut self, frame: Frame) {
         let cut = self.machine.transport().until(frame);
-        if *self.publisher.current() != cut {
+        if is_to_be_published(&cut, &self.publisher.current()) {
             self.publisher.publish(cut);
             self.notifiers.notify();
         }
     }
 
-    /// Hands the machine's whole transport to the nodes, if it is not the one they have.
+    /// Hands the machine's whole transport to the nodes, if they have another snapshot: after
+    /// this their [revision](Transport::revision) is the machine's.
     fn publish_if_changed(&mut self) {
         let locate_id = last_locate_id(self.machine.transport());
         let is_moved = std::mem::replace(&mut *self.last_locate_id.lock(), locate_id) != locate_id;
-        let is_changed = *self.publisher.current() != *self.machine.transport();
+        let is_changed = is_to_be_published(self.machine.transport(), &self.publisher.current());
         if is_changed {
             self.publisher.publish(self.machine.transport().clone());
         }
@@ -793,7 +794,13 @@ impl TransportPublisher {
     /// through [`command`](Self::command) afterwards no earlier than it.
     ///
     /// The nodes are given the transport, and their background work is notified, only if
-    /// `change` left the machine with another transport than before.
+    /// `change` left the machine with another transport or another [revision] than before.
+    ///
+    /// If `change` puts in another [`Machine`], its numbers do not go on from the old one's: the
+    /// nodes can then see a revision they have seen with another song. A node that keeps
+    /// something for a revision must compare the transport as well.
+    ///
+    /// [revision]: Transport::revision
     ///
     /// # Examples
     ///
@@ -858,6 +865,17 @@ impl TransportPublisher {
     pub fn transport(&self) -> &Transport {
         self.machine.transport()
     }
+}
+
+/// Whether nodes that have `theirs` are to be given `next`.
+///
+/// The revision says which edit of the song a snapshot has, also that one is a part of it: a new
+/// one is published even if it compares equal, as `==` leaves the revision out. The songs are
+/// compared as well for the two cases in which the number stays: a queued command has come due,
+/// which changes the snapshot and makes no edit, and [`update`](TransportPublisher::update) was
+/// used to put another [`Machine`] in, whose numbers can meet the old one's.
+fn is_to_be_published(next: &Transport, theirs: &Transport) -> bool {
+    next.revision() != theirs.revision() || next != theirs
 }
 
 /// Hands the nodes the whole transport again when dropped, also as a panic passes, if a part
