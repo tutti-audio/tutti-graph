@@ -305,10 +305,7 @@ fn a_stereo_pass_through_returns_each_channel_its_own_level() {
             }
         }
     }
-    let shape = Shape {
-        signals: 1,
-        controls: 0,
-    };
+    let shape = Shape::new(1, 0);
     let script = [InputBlock::new(
         4,
         Source::Levels([0.25, -0.5, 0.0, 0.0]),

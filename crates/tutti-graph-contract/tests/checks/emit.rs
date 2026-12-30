@@ -435,10 +435,7 @@ fn events_that_depend_on_when_the_node_was_added_are_caught() {
 fn an_event_that_depends_on_the_silence_flag_is_caught() {
     pass(silent_control_equals_knob(
         || playing::<f64>(Fault::ReadsTheSilenceFlag),
-        Shape {
-            signals: 0,
-            controls: 1,
-        },
+        Shape::new(0, 1),
         RenderConfig::default(),
     ));
 }

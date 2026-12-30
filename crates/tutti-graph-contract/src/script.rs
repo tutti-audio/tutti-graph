@@ -35,6 +35,8 @@ pub struct Instance<F: Float> {
     pub(crate) is_without_crate_notes: bool,
     /// What reads the node where it has no output.
     pub(crate) readings: Option<Readings>,
+    /// The frames of sound each check plays at least before its own.
+    pub(crate) longest_delay: usize,
 }
 
 impl<F: Float> fmt::Debug for Instance<F> {
@@ -68,6 +70,7 @@ impl<F: Float> Instance<F> {
             quiet_events: false,
             is_without_crate_notes: false,
             readings: None,
+            longest_delay: 0,
         }
     }
 
@@ -88,7 +91,7 @@ impl<F: Float> Instance<F> {
     ///
     /// let case = Instance::<f32>::new(Gain(0.5)).with_sound(0, Source::Constant(1.0));
     /// let blocks = [InputBlock::new(4, Source::Noise(0.5), Source::Silence)];
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// let heard = render(case, shape, RenderConfig::default(), &blocks, Calls::EveryBlock)?;
     /// assert_eq!(heard.blocks, [vec![0.5; 4]]);
     /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -99,6 +102,35 @@ impl<F: Float> Instance<F> {
             self.sounds.resize(port + 1, None);
         }
         self.sounds[port] = Some(source);
+        self
+    }
+
+    /// Says that the node may give something `frames` after what caused it, so that each check
+    /// plays at least that much sound before what it compares.
+    ///
+    /// A check plays until the node is heard. A node that passes its input beside a delayed one,
+    /// such as an echo, a chorus or a reverb, is heard at once, and its delay needs this to be
+    /// checked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::{Instance, Shape, writes_every_output_sample};
+    /// use tutti_graph_node::RenderConfig;
+    /// use tutti_units::Samples;
+    ///
+    /// // As an echo of half a second at 48 kHz would be given.
+    /// let echo = || Instance::<f32>::new(Gain(0.5)).with_longest_delay(Samples::new(24_000));
+    /// writes_every_output_sample(echo, Shape::new(1, 0), RenderConfig::default())?;
+    /// # Ok::<(), tutti_graph_contract::Failure>(())
+    /// ```
+    #[must_use]
+    pub fn with_longest_delay(mut self, frames: Samples) -> Self {
+        self.longest_delay = frames.get();
         self
     }
 
@@ -136,7 +168,7 @@ impl<F: Float> Instance<F> {
     /// let case = Instance::<f32>::new(Gate::new().0)
     ///     .with_events(0, [Timed::new(Samples::new(2), note_on)]);
     /// let blocks = [InputBlock::new(4, Source::Constant(1.0), Source::Silence)];
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// let heard = render(case, shape, RenderConfig::default(), &blocks, Calls::EveryBlock)?;
     /// assert_eq!(heard.blocks, [vec![0.0, 0.0, 1.0, 1.0]]);
     /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -256,7 +288,7 @@ impl<F: Float> Instance<F> {
     ///         level.store(0.5_f32.to_bits(), Ordering::Relaxed);
     ///     })
     /// };
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// output_does_not_depend_on_the_cut(make, shape, RenderConfig::default())?;
     /// # Ok::<(), tutti_graph_contract::Failure>(())
     /// ```
@@ -349,15 +381,33 @@ fn frame_of(event: &Timed<Ump>) -> u64 {
 /// use tutti_graph_contract::Shape;
 ///
 /// // A filter with one input and a cutoff control.
-/// let shape = Shape { signals: 1, controls: 1 };
+/// let shape = Shape::new(1, 1);
 /// assert_eq!(shape.signals + shape.controls, 2);
 /// ```
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     /// The audio input ports that carry sound.
     pub signals: usize,
     /// The mono control inputs that follow them.
     pub controls: usize,
+}
+
+impl Shape {
+    /// The shape of `signals` audio inputs that carry sound and `controls` control inputs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_contract::Shape;
+    ///
+    /// let shape = Shape::new(2, 1);
+    /// assert_eq!((shape.signals, shape.controls), (2, 1));
+    /// ```
+    #[must_use]
+    pub const fn new(signals: usize, controls: usize) -> Self {
+        Self { signals, controls }
+    }
 }
 
 /// What an audio input reads over a block.
@@ -464,6 +514,7 @@ impl Source {
 /// assert_eq!(block.frames, 64);
 /// assert_eq!(block.controls[1], Source::Constant(0.25));
 /// ```
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputBlock {
     /// The frames of the block.

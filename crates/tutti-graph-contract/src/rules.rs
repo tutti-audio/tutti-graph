@@ -29,7 +29,7 @@ pub use crate::check::{Change, Gap};
 /// use tutti_graph_node::RenderConfig;
 ///
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// writes_every_output_sample(gain, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -68,7 +68,7 @@ pub fn writes_every_output_sample<F: Float>(
 ///
 /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// process_does_not_allocate(gain, shape, RenderConfig::default())?;
 /// # Ok(())
 /// # }
@@ -99,6 +99,14 @@ pub fn process_does_not_allocate<F: Float>(
 /// [`skipped`](IdleSummary::skipped) is not zero;
 /// [`sound_between_silences`](crate::sound_between_silences) builds blocks that let it.
 ///
+/// The longest silence of `script` is also played again in blocks of 1 and of 8 frames beside 64,
+/// whatever the lengths of `script`: a report is read at the end of a block, and a long one hides
+/// a report that comes while the node still has its latency or its tail left to play.
+/// There, what honouring the reports gives is held to what the node gives when it is never told
+/// that its signal is silent: a node clears what it holds when it reports, so a sound it lost
+/// that way does not show against a run that drops the reports. A node with no signal input is
+/// only compared with such a run.
+///
 /// # Examples
 ///
 /// ```
@@ -113,7 +121,7 @@ pub fn process_does_not_allocate<F: Float>(
 ///
 /// let blocks = sound_between_silences(64, 120);
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// let summary = idle_is_honest(gain, shape, RenderConfig::default(), &blocks)?;
 /// assert_eq!(summary.skipped, 0); // a gain reports nothing, so it is never skipped
 /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -162,7 +170,7 @@ pub fn idle_is_honest<F: Float>(
 ///     let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
 ///     (Instance::<f32>::new(gate), turn)
 /// };
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// change_while_skipped_is_heard(gate, shape, RenderConfig::default(), Gap::new(120), 0.0)?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -206,7 +214,7 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 ///     let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
 ///     (Instance::<f32>::new(gate), vec![Change::new("level", turn)])
 /// };
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// // One knob that is no control input.
 /// every_change_wakes(gate, shape, 1, RenderConfig::default(), Gap::new(320), 0.0)?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -248,7 +256,7 @@ pub fn every_change_wakes<F: Float>(
 ///
 /// let gate = || Instance::<f32>::new(Gate::new().0);
 /// let note_on = Ump::masked([0x4090_3C00, 0xC000_0000, 0, 0]);
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// let config = RenderConfig::default();
 /// event_while_skipped_is_heard(gate, 0, note_on, shape, config, Gap::new(120), 0.0)?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -275,9 +283,9 @@ pub fn event_while_skipped_is_heard<F: Float>(
 /// A NaN or an infinity in the input does not stay in the node.
 ///
 /// A node that fails this keeps the bad value in a filter, a delay line or a held level, and is
-/// NaN or silent from then on. It may pass the value on for as long as its latency. It must also
-/// sound again when sound comes back, within the time a first sound took and a little more,
-/// unless it would not have with zeros in place of the bad value.
+/// NaN, silent or stuck from then on. It may pass the value on for as long as its latency. When
+/// sound comes back it must sound as it does where zeros stood in place of the bad value: at
+/// that level within 12 dB, and moving as that does.
 ///
 /// # Examples
 ///
@@ -290,7 +298,7 @@ pub fn event_while_skipped_is_heard<F: Float>(
 /// use tutti_graph_node::RenderConfig;
 ///
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// non_finite_input_does_not_latch(gain, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -329,7 +337,7 @@ pub fn non_finite_input_does_not_latch<F: Float>(
 /// use tutti_graph_contract::LatencyBy;
 ///
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// latency_is_as_declared(gain, shape, RenderConfig::default(), LatencyBy::Onset)?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -379,7 +387,7 @@ pub fn latency_is_as_declared<F: Float>(
 /// use tutti_graph_node::RenderConfig;
 ///
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// output_does_not_depend_on_the_cut(gain, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -429,7 +437,7 @@ pub fn output_does_not_depend_on_the_cut<F: Float>(
 /// use tutti_units::Frame;
 ///
 /// let gain = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// first_call_equals_silence_before(gain, shape, RenderConfig::default(), Frame::new(48_000))?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -469,7 +477,7 @@ pub fn first_call_equals_silence_before<F: Float>(
 ///
 /// // A node whose one signal input is followed by one control input.
 /// let node = || Instance::<f32>::new(Gain(0.5));
-/// let shape = Shape { signals: 0, controls: 1 };
+/// let shape = Shape::new(0, 1);
 /// silent_control_equals_knob(node, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -533,7 +541,7 @@ pub fn silent_control_equals_knob<F: Float>(
 /// // `Gain` is the `f32` node and `Twice` the same at `f64`.
 /// let narrow = || Instance::<f32>::new(Gain(0.5));
 /// let wide = || Instance::<f64>::new(Twice);
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// f32_agrees_with_f64(narrow, wide, shape, RenderConfig::default(), None, 1e-6)?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```
@@ -567,7 +575,9 @@ pub fn f32_agrees_with_f64(
 ///
 /// A node that fails this leaves notes hanging, or a receiver running. The node is wired to two
 /// readers and played for `blocks` blocks of 512 frames; then one wire is removed, and two blocks
-/// later the node. It has one event output and at most one event input.
+/// later the node. It has one event output and at most one event input: the check feeds no node of
+/// two. While no note sounds, the node is played further before the removal, up to ten seconds at
+/// 48 kHz, so that notes it delays are waited for.
 ///
 /// # Examples
 ///
@@ -614,7 +624,7 @@ pub fn removal_ends_what_it_started(
 ///
 /// // For a node with an event output, such as an arpeggiator.
 /// let node = || Instance::<f32>::new(Gate::new().0);
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// events_stay_within_the_declared_rate(node, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
 /// ```

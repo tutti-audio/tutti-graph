@@ -30,10 +30,7 @@ impl Processor<f32> for SilentProcessor {
 
 #[test]
 fn the_allocation_check_refuses_to_pass_without_its_allocator() {
-    let shape = Shape {
-        signals: 0,
-        controls: 0,
-    };
+    let shape = Shape::new(0, 0);
     let failure = process_does_not_allocate(
         || Instance::<f32>::new(Silent),
         shape,

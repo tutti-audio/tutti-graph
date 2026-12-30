@@ -16,10 +16,7 @@ use tutti_ump::Ump;
 use tutti_units::{Frame, Samples};
 
 /// The audio ports of a gate: a mono signal and a mono output.
-pub(crate) const SHAPE: Shape = Shape {
-    signals: 1,
-    controls: 0,
-};
+pub(crate) const SHAPE: Shape = Shape::new(1, 0);
 
 /// What a gate does wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

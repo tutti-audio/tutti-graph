@@ -10,10 +10,7 @@ use tutti_graph_node::{
 use tutti_units::{Frame, Latency, Samples};
 
 /// The audio ports of a probe: a signal, a control input and an output, all mono.
-pub(crate) const SHAPE: Shape = Shape {
-    signals: 1,
-    controls: 1,
-};
+pub(crate) const SHAPE: Shape = Shape::new(1, 1);
 
 /// What a probe does wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

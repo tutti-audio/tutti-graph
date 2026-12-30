@@ -71,10 +71,7 @@ impl Processor<f32> for GainProcessor {
 #[test]
 fn my_gain_keeps_the_rules() {
     // One audio input that carries sound, and no control input.
-    let shape = Shape {
-        signals: 1,
-        controls: 0,
-    };
+    let shape = Shape::new(1, 0);
     let report = check_node(shape, LatencyBy::Onset, || Instance::new(Gain))
         .run()
         .unwrap_or_else(|failure| panic!("{failure}"));

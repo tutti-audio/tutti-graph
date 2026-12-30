@@ -8,10 +8,7 @@ use tutti_ump::{Address, Message, Ump};
 use tutti_units::Samples;
 
 /// The audio ports of a node that reads events only.
-pub(crate) const EVENTS_ONLY: Shape = Shape {
-    signals: 0,
-    controls: 0,
-};
+pub(crate) const EVENTS_ONLY: Shape = Shape::new(0, 0);
 
 /// `event` at `frame` of the script.
 #[must_use]

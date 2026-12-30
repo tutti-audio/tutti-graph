@@ -17,9 +17,10 @@ use tutti_units::Samples;
 /// use tutti_graph_contract::{Combine, SinkReading};
 ///
 /// // The level a meter holds at frame 512.
-/// let level = SinkReading { slot: 0, frame: 512, value: Some(0.5), combine: Combine::Latest };
+/// let level = SinkReading::new(0, 512, Some(0.5), Combine::Latest);
 /// assert_eq!(level.value, Some(0.5));
 /// ```
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combine {
     /// The value at the frame the reading is stamped with: at a frame both cuts end a block on,
@@ -36,6 +37,7 @@ pub enum Combine {
 /// One value a sink showed the app.
 ///
 /// See [`Combine`] for an example.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SinkReading {
     /// Which reading this is, such as a channel: readings of one slot are compared with each
@@ -47,6 +49,28 @@ pub struct SinkReading {
     pub value: Option<f64>,
     /// How the slot is compared between two cuts.
     pub combine: Combine,
+}
+
+impl SinkReading {
+    /// A reading of `value` in `slot`, stamped `frame`, compared as `combine` says.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_contract::{Combine, SinkReading};
+    ///
+    /// let level = SinkReading::new(0, 512, Some(0.5), Combine::Latest);
+    /// assert_eq!((level.slot, level.frame, level.value), (0, 512, Some(0.5)));
+    /// ```
+    #[must_use]
+    pub const fn new(slot: usize, frame: u64, value: Option<f64>, combine: Combine) -> Self {
+        Self {
+            slot,
+            frame,
+            value,
+            combine,
+        }
+    }
 }
 
 /// What reads the readings of a sink.
@@ -115,11 +139,11 @@ impl<F: Float> Instance<F> {
     ///         move |frames, out| {
     ///             frame += frames as u64;
     ///             let value = Some(f64::from(f32::from_bits(reading.load(Ordering::Relaxed))));
-    ///             out.push(SinkReading { slot: 0, frame, value, combine: Combine::Latest });
+    ///             out.push(SinkReading::new(0, frame, value, Combine::Latest));
     ///         },
     ///     )
     /// };
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// output_does_not_depend_on_the_cut(make, shape, RenderConfig::default())?;
     /// # Ok::<(), tutti_graph_contract::Failure>(())
     /// ```

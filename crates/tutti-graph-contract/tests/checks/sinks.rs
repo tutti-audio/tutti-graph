@@ -14,10 +14,7 @@ use tutti_graph_node::{
 use tutti_rt_lock::Mutex;
 use tutti_units::Samples;
 
-const SHAPE: Shape = Shape {
-    signals: 1,
-    controls: 0,
-};
+const SHAPE: Shape = Shape::new(1, 0);
 
 const FRAMES: usize = 512;
 const MEET: usize = 128;
@@ -154,20 +151,19 @@ fn sink<F: Float>(fault: Fault) -> Instance<F> {
             (0, &cells.level, Combine::Latest),
             (1, &cells.peak, Combine::Largest),
         ] {
-            readings.push(SinkReading {
+            readings.push(SinkReading::new(
                 slot,
                 frame,
-                value: Some(f64::from_bits(cell.load(Ordering::Relaxed))),
+                Some(f64::from_bits(cell.load(Ordering::Relaxed))),
                 combine,
-            });
+            ));
         }
         let mut stream = cells.stream.try_lock().expect("one thread");
-        readings.extend(stream.drain(..).map(|(frame, value)| SinkReading {
-            slot: 2,
-            frame,
-            value: Some(value),
-            combine: Combine::Each,
-        }));
+        readings.extend(
+            stream
+                .drain(..)
+                .map(|(frame, value)| SinkReading::new(2, frame, Some(value), Combine::Each)),
+        );
     })
 }
 
@@ -192,12 +188,7 @@ fn a_sink_read_by_the_call_is_given_the_frames_of_each_call() {
                 cells.frame.load(Ordering::Relaxed),
                 "after {frames} frames"
             );
-            readings.push(SinkReading {
-                slot: 0,
-                frame: at,
-                value: Some(1.0),
-                combine: Combine::Latest,
-            });
+            readings.push(SinkReading::new(0, at, Some(1.0), Combine::Latest));
         })
     };
     pass(output_does_not_depend_on_the_cut(

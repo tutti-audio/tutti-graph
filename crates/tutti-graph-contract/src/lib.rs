@@ -21,7 +21,7 @@
 //! static ALLOCATOR: Counting = Counting;
 //!
 //! # fn main() -> Result<(), tutti_graph_contract::Failure> {
-//! let shape = Shape { signals: 1, controls: 0 };
+//! let shape = Shape::new(1, 0);
 //! check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5))).run()?;
 //! # Ok(())
 //! # }
@@ -40,9 +40,15 @@
 //!
 //! As much as it takes to hear the node: sound until it gives a sample other than zero or an
 //! event, up to its latency and ten seconds more, and then what the check compares. You give no
-//! length. The ten seconds stand for a tail no node declares; a delay longer than that is
-//! reported as nothing exercised, with the frames that were played. The check that `process`
-//! allocates nothing needs no sound: a node that stays silent is checked over that path.
+//! length. The ten seconds stand for a tail no node declares; where nothing else sounds, a delay
+//! longer than that is reported as nothing exercised, with the frames that were played. The check
+//! that `process` allocates nothing needs no sound: a node that stays silent is checked over that
+//! path.
+//!
+//! A node that passes its input beside a delayed part, such as an echo, a chorus or a reverb, is
+//! heard at once, and its delayed part is not waited for. Say how long it is with
+//! [`Instance::with_longest_delay`], and each check plays at least that much sound before what it
+//! compares.
 //!
 //! # What if my node has event inputs?
 //!
@@ -82,6 +88,8 @@
 //!
 //! - Locks, waits, logging and printing in `process`.
 //! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
+//! - A delayed part beside a dry path, unless [`Instance::with_longest_delay`] gives its length:
+//!   an echo of half a second that allocates each time its line comes round passes.
 //! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s.
 //! - One of several outputs that is always zero, while another sounds.
 //! - A Note Off lost while the node stays. The check of a removal sees that no note is left

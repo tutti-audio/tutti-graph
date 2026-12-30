@@ -305,10 +305,7 @@ fn a_node_said_to_have_nothing_to_end_asks_for_no_final_call() {
 
 #[test]
 fn a_removal_is_checked_without_being_told() {
-    let shape = Shape {
-        signals: 0,
-        controls: 0,
-    };
+    let shape = Shape::new(0, 0);
     let make = || Instance::new(Sender(Sends::Notes));
     let report = pass(check_node(shape, NO_LATENCY, make).run());
     assert!(report.ran.contains(&Check::Release), "{report:?}");
@@ -358,10 +355,7 @@ impl Processor<f32> for AllocatesProcessor {
 
 #[test]
 fn a_node_that_allocates_in_process_is_caught() {
-    let shape = Shape {
-        signals: 1,
-        controls: 0,
-    };
+    let shape = Shape::new(1, 0);
     let failure = process_does_not_allocate(
         || Instance::<f32>::new(Allocates),
         shape,
@@ -497,10 +491,7 @@ impl Processor<f32> for EchoProcessor {
 
 #[test]
 fn what_a_delay_line_keeps_is_listened_for_after_it_comes_out() {
-    let shape = Shape {
-        signals: 1,
-        controls: 0,
-    };
+    let shape = Shape::new(1, 0);
     let config = RenderConfig::default();
     let echo = |keeps_non_finite| move || Instance::<f32>::new(Echo { keeps_non_finite });
     pass(non_finite_input_does_not_latch(echo(false), shape, config));

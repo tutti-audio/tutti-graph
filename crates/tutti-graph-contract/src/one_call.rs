@@ -114,7 +114,7 @@ pub struct Report {
 /// static ALLOCATOR: Counting = Counting;
 ///
 /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5))).run()?;
 /// # Ok(())
 /// # }
@@ -137,7 +137,7 @@ pub struct Report {
 /// static ALLOCATOR: Counting = Counting;
 ///
 /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// let gate = || Instance::new(Gate::new().0);
 /// let report = check_node(shape, LatencyBy::NotRead("shut until a note"), gate)
 ///     .changes(0.0, || {
@@ -185,7 +185,7 @@ impl NodeCheck {
     /// # use nodes::*;
     /// # use tutti_graph_contract::{Instance, LatencyBy, Shape, check_node};
     /// # fn both(wide: impl FnMut() -> Instance<f64> + 'static) {
-    /// # let shape = Shape { signals: 1, controls: 0 };
+    /// # let shape = Shape::new(1, 0);
     /// let gain = || Instance::new(Gain(0.5));
     /// let check = check_node(shape, LatencyBy::Onset, gain).agrees_with_f64(1e-6, None, wide);
     /// # let _ = check.run();
@@ -235,7 +235,7 @@ impl NodeCheck {
     /// # #[global_allocator]
     /// # static ALLOCATOR: Counting = Counting;
     /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// let report = check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5)))
     ///     .releases(Release::Nothing("a gain sends nothing"))
     ///     .run()?;
@@ -267,7 +267,7 @@ impl NodeCheck {
     /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
     /// let block = MaxBlock::new(Samples::new(128)).expect("a block length");
     /// let config = RenderConfig::new(SampleRate::HZ_96000, block, RenderMode::Realtime);
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5))).config(config).run()?;
     /// # Ok(())
     /// # }
@@ -294,7 +294,7 @@ impl NodeCheck {
     /// # #[global_allocator]
     /// # static ALLOCATOR: Counting = Counting;
     /// # fn main() -> Result<(), tutti_graph_contract::Failure> {
-    /// let shape = Shape { signals: 1, controls: 0 };
+    /// let shape = Shape::new(1, 0);
     /// let report = check_node(shape, LatencyBy::Onset, || Instance::new(Gain(0.5)))
     ///     .leave_out(Check::FirstCall, "its phase starts when it is added")
     ///     .run()?;

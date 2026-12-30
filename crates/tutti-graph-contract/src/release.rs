@@ -42,6 +42,7 @@ pub enum Release {
     /// A Note Off for each note sounding, and no Note On. For a node that passes on or makes
     /// notes, such as an arpeggiator. `input` is what the node is fed, each event at its graph
     /// frame, so that a note is sounding when the wire and the node are removed.
+    /// The node has at most one event input: the check feeds no node of two.
     NotesOff {
         /// The events of the node's event input, each with its graph frame.
         input: Vec<(u64, Ump)>,
@@ -74,6 +75,9 @@ pub struct Released {
     pub others: [Vec<Ump>; 2],
 }
 
+/// The most blocks played before a removal while no note sounds: ten seconds at 48 kHz.
+const MOST_BLOCKS: usize = 480_000 / RELEASE_BLOCK;
+
 /// Runs the node `make` builds, fed `input` (each event at its frame of the graph's outputs), with
 /// its event output wired to two readers, and after `blocks` blocks removes one wire and then,
 /// two blocks on, the node. Asserts that:
@@ -93,10 +97,23 @@ pub(crate) fn releases_what_it_sounds(
     input: &[(u64, Ump)],
     blocks: usize,
 ) -> Released {
+    let inputs = crate::check::declaration_of(
+        crate::Instance::<f32>::new(make()),
+        tutti_graph_node::RenderConfig::default(),
+    )
+    .event_inputs()
+    .len();
+    require_setup!(
+        input.is_empty() || inputs <= 1,
+        "the removal check feeds a node of at most one event input, and this node has {inputs}: it wires neither",
+    );
     let mut edited = Rig::new(make(), input);
     let mut reference = Rig::new(make(), input);
     let mut heard = [Vec::new(), Vec::new()];
-    for _ in 0..blocks {
+    // A node may delay its notes: it is played until one sounds.
+    let mut played = 0;
+    while played < blocks || played < MOST_BLOCKS && sounding(&heard[1]).is_empty() {
+        played += 1;
         let [a, b] = edited.render();
         require_eq!([&a, &b], reference.render().each_ref(), "before the edits");
         heard[0].extend(a);

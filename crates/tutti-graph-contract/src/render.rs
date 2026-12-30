@@ -75,7 +75,7 @@ pub struct Rendered {
 /// # }
 ///
 /// let blocks = [InputBlock::new(4, Source::Constant(1.0), Source::Silence)];
-/// let shape = Shape { signals: 1, controls: 0 };
+/// let shape = Shape::new(1, 0);
 /// let config = RenderConfig::default();
 /// let heard = render(Instance::new(Half), shape, config, &blocks, Calls::EveryBlock)?;
 /// assert_eq!(heard.blocks, [vec![0.5; 4]]);

@@ -21,10 +21,7 @@ use tutti_units::Frame;
 use tutti_units::{Latency, Samples};
 
 /// One signal, in place.
-const SHAPE: Shape = Shape {
-    signals: 1,
-    controls: 0,
-};
+const SHAPE: Shape = Shape::new(1, 0);
 
 /// The frames the delay takes.
 const DELAY: usize = 5;
