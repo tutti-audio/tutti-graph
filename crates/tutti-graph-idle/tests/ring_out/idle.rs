@@ -1,12 +1,12 @@
 use core::cell::Cell;
 use tutti_graph_idle::Idle;
-use tutti_units::{Frame, Samples, Tail};
+use tutti_units::{Frame, Latency, Samples, Tail};
 
 const BLOCK: Samples = Samples::new(64);
 
 #[test]
 fn the_state_is_cleared_in_the_call_that_reports_and_in_no_other() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     let mut cleared = 0;
     assert!(!idle.rest(true, BLOCK, || cleared += 1));
     assert_eq!(cleared, 0, "64 frames are short of 100");
@@ -18,7 +18,7 @@ fn the_state_is_cleared_in_the_call_that_reports_and_in_no_other() {
 
 #[test]
 fn the_call_after_a_report_is_the_only_one_that_resumes() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert!(!idle.take_resumed());
     assert!(idle.rest(true, BLOCK, || {}));
     assert!(idle.take_resumed());
@@ -29,7 +29,7 @@ fn the_call_after_a_report_is_the_only_one_that_resumes() {
 
 #[test]
 fn a_report_that_goes_on_resumes_after_each_call() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     for _ in 0..3 {
         assert!(idle.rest(true, BLOCK, || {}));
         assert!(idle.take_resumed());
@@ -49,7 +49,7 @@ const fn finite_tail(frames: usize) -> Tail {
 #[test]
 fn a_tail_that_was_unknown_counts_from_the_end_of_the_first_call_that_states_it() {
     for unproven in [Tail::Unknown, Tail::Unbounded] {
-        let mut idle = Idle::new(Tail::Unknown);
+        let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
         for _ in 0..10 {
             assert!(!rest_quietly(&mut idle, unproven));
         }
@@ -71,7 +71,7 @@ fn a_tail_that_was_unknown_counts_from_the_end_of_the_first_call_that_states_it(
 
 #[test]
 fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     for _ in 0..4 {
         assert!(!rest_quietly(&mut idle, finite_tail(1_000)));
     }
@@ -88,7 +88,7 @@ fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
         "128 frames cover 100"
     );
 
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     for _ in 0..4 {
         assert!(!rest_quietly(&mut idle, finite_tail(1_000)));
     }
@@ -99,7 +99,7 @@ fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
     for _ in 0..3 {
         assert!(!rest_quietly(&mut idle, finite_tail(380)));
     }
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     for _ in 0..4 {
         assert!(!rest_quietly(&mut idle, finite_tail(300)));
     }
@@ -111,7 +111,7 @@ fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
 
 #[test]
 fn a_tail_stated_as_unknown_in_a_call_with_sound_counts_from_the_second_silent_call() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     assert!(!idle.rest(false, BLOCK, || {}));
     idle.set_tail(Tail::Unknown);
     assert!(
@@ -123,7 +123,7 @@ fn a_tail_stated_as_unknown_in_a_call_with_sound_counts_from_the_second_silent_c
 
 #[test]
 fn a_runner_at_rest_reports_in_the_first_call_of_a_tail_that_was_unknown() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     let mut runner = Runner::new(false);
     for _ in 0..4 {
         assert!(!call(&mut idle, true, &mut runner));
@@ -140,7 +140,7 @@ fn a_runner_at_rest_reports_in_the_first_call_of_a_tail_that_was_unknown() {
 
 #[test]
 fn a_tail_that_grows_after_a_report_does_not_take_it_back() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     assert!(!idle.rest(true, BLOCK, || {}));
     assert!(idle.rest(true, BLOCK, || {}));
     // A cell moved and the dsp now states a tail far past the silence counted.
@@ -152,7 +152,7 @@ fn a_tail_that_grows_after_a_report_does_not_take_it_back() {
 
 #[test]
 fn a_block_with_sound_ends_the_latch_and_the_next_tail_applies() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert!(idle.rest(true, BLOCK, || {}));
     idle.set_tail(Tail::Finite(Samples::new(500)));
     assert!(idle.rest(true, BLOCK, || {}), "ignored while latched");
@@ -166,7 +166,7 @@ fn a_block_with_sound_ends_the_latch_and_the_next_tail_applies() {
 
 #[test]
 fn a_tail_set_before_any_report_applies_at_once() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     idle.set_tail(Tail::Finite(Samples::new(100)));
     assert!(!idle.rest(true, BLOCK, || {}));
     idle.set_tail(Tail::Finite(Samples::new(10)));
@@ -179,7 +179,7 @@ fn a_tail_set_before_any_report_applies_at_once() {
 
 #[test]
 fn the_frames_before_a_first_call_are_skipped_from_frame_0_and_the_call_is_resumed() {
-    let mut idle = Idle::new(Tail::Unbounded);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unbounded);
     assert_eq!(
         idle.start_block(Frame::new(1_003), BLOCK),
         Samples::new(1_003)
@@ -192,14 +192,14 @@ fn the_frames_before_a_first_call_are_skipped_from_frame_0_and_the_call_is_resum
 
 #[test]
 fn a_first_call_at_frame_0_skipped_nothing_and_is_not_resumed() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert_eq!(idle.start_block(Frame::new(0), BLOCK), Samples::ZERO);
     assert!(!idle.take_resumed());
 }
 
 #[test]
 fn the_frames_skipped_are_the_distance_from_the_end_of_the_call_that_reported() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert_eq!(idle.start_block(Frame::new(0), BLOCK), Samples::ZERO);
     assert!(idle.rest(true, BLOCK, || {}));
     // The renderer skipped three blocks of 64: the next call starts at 256.
@@ -208,7 +208,7 @@ fn the_frames_skipped_are_the_distance_from_the_end_of_the_call_that_reported() 
 
 #[test]
 fn a_call_that_follows_a_call_that_did_not_report_skipped_nothing() {
-    let mut idle = Idle::new(Tail::Unbounded);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unbounded);
     assert_eq!(idle.start_block(Frame::new(0), BLOCK), Samples::ZERO);
     assert!(!idle.rest(true, BLOCK, || {}));
     assert_eq!(idle.start_block(Frame::new(64), BLOCK), Samples::ZERO);
@@ -222,7 +222,7 @@ fn a_call_that_follows_a_call_that_did_not_report_skipped_nothing() {
 
 #[test]
 fn a_report_that_goes_on_skips_nothing_between_calls_that_follow_each_other() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert_eq!(idle.start_block(Frame::new(0), BLOCK), Samples::ZERO);
     assert!(idle.rest(true, BLOCK, || {}));
     assert_eq!(idle.start_block(Frame::new(64), BLOCK), Samples::ZERO);
@@ -263,7 +263,7 @@ fn call(idle: &mut Idle, quiet: bool, runner: &mut Runner) -> bool {
 
 #[test]
 fn a_runner_at_rest_reports_without_clearing_and_a_runner_not_at_rest_does_not() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     let mut runner = Runner::new(false);
     assert!(!call(&mut idle, true, &mut runner));
     runner.rests = true;
@@ -277,7 +277,7 @@ fn a_runner_at_rest_reports_without_clearing_and_a_runner_not_at_rest_does_not()
 
 #[test]
 fn a_block_with_sound_reports_nothing_even_for_a_runner_at_rest() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     let mut runner = Runner::new(true);
     assert!(!call(&mut idle, false, &mut runner));
     assert_eq!(runner.asked.get(), 0, "a block with sound does not ask");
@@ -286,7 +286,7 @@ fn a_block_with_sound_reports_nothing_even_for_a_runner_at_rest() {
 
 #[test]
 fn a_report_at_rest_is_not_taken_back_by_a_runner_that_moved_after_it() {
-    let mut idle = Idle::new(Tail::Unknown);
+    let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     let mut runner = Runner::new(true);
     assert!(call(&mut idle, true, &mut runner));
     runner.rests = false;
@@ -301,7 +301,7 @@ fn a_report_at_rest_is_not_taken_back_by_a_runner_that_moved_after_it() {
 
 #[test]
 fn a_ring_out_clears_the_runner_once_and_the_silent_calls_after_it_clear_nothing() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(64)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(64)));
     let mut runner = Runner::new(false);
     assert!(call(&mut idle, true, &mut runner));
     assert_eq!(runner.cleared, 1);
@@ -320,7 +320,7 @@ fn a_ring_out_clears_the_runner_once_and_the_silent_calls_after_it_clear_nothing
 
 #[test]
 fn the_frames_skipped_after_a_report_that_cleared_once_are_the_gap_between_calls() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     let mut runner = Runner::new(false);
     assert_eq!(idle.start_block(Frame::new(0), BLOCK), Samples::ZERO);
     assert!(call(&mut idle, true, &mut runner));
@@ -331,7 +331,7 @@ fn the_frames_skipped_after_a_report_that_cleared_once_are_the_gap_between_calls
 
 #[test]
 fn a_call_is_the_first_until_skipped_has_counted_it() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     assert!(idle.is_first_call());
     let _ = idle.start_block(Frame::new(128), BLOCK);
     assert!(!idle.is_first_call());
@@ -339,7 +339,7 @@ fn a_call_is_the_first_until_skipped_has_counted_it() {
 
 #[test]
 fn a_report_that_a_value_moved_ends_is_made_again_by_the_runners_word_and_never_clears() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     let (mut cleared, at_rest) = (0, Cell::new(false));
     let mut call = |idle: &mut Idle| {
         idle.rest_runner(true, BLOCK, &mut cleared, |_| at_rest.get(), |n| *n += 1)
@@ -357,7 +357,7 @@ fn a_report_that_a_value_moved_ends_is_made_again_by_the_runners_word_and_never_
 
 #[test]
 fn a_call_with_sound_after_a_value_moved_counts_the_tail_again() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     let mut cleared = 0;
     let mut call = |idle: &mut Idle, quiet| {
         idle.rest_runner(quiet, BLOCK, &mut cleared, |_| false, |n| *n += 1)
@@ -371,7 +371,7 @@ fn a_call_with_sound_after_a_value_moved_counts_the_tail_again() {
 
 #[test]
 fn moved_says_nothing_where_no_report_stands() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(64)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(64)));
     let mut cleared = 0;
     idle.end_report();
     assert!(idle.rest_runner(true, BLOCK, &mut cleared, |_| false, |n| *n += 1));
@@ -381,7 +381,7 @@ fn moved_says_nothing_where_no_report_stands() {
 #[test]
 fn a_ramp_awaited_keeps_the_call_from_clearing_and_the_frames_still_count() {
     for at_rest in [false, true] {
-        let mut idle = Idle::new(Tail::Finite(Samples::new(64)));
+        let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(64)));
         let mut cleared = 0;
         idle.set_ramping(true);
         assert!(!idle.rest_runner(true, BLOCK, &mut cleared, |_| at_rest, |n| *n += 1));
@@ -390,7 +390,7 @@ fn a_ramp_awaited_keeps_the_call_from_clearing_and_the_frames_still_count() {
         assert!(idle.rest_runner(true, Samples::new(1), &mut cleared, |_| false, |n| *n += 1));
         assert_eq!(cleared, 1);
     }
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     let mut cleared = 0;
     idle.set_ramping(true);
     assert!(!idle.rest(true, BLOCK, || cleared += 1));
@@ -400,7 +400,7 @@ fn a_ramp_awaited_keeps_the_call_from_clearing_and_the_frames_still_count() {
 
 #[test]
 fn a_ramp_awaited_after_a_value_moved_keeps_the_report_back() {
-    let mut idle = Idle::new(Tail::None);
+    let mut idle = Idle::new(Latency::ZERO, Tail::None);
     let mut runner = 0;
     let mut call =
         |idle: &mut Idle| idle.rest_runner(true, BLOCK, &mut runner, |_| true, |n| *n += 1);
@@ -415,7 +415,7 @@ fn a_ramp_awaited_after_a_value_moved_keeps_the_report_back() {
 /// sleeps must not keep it called until sound comes back.
 #[test]
 fn a_node_with_a_tail_and_no_exact_rest_sleeps_again_after_a_value_moved_in_silence() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     let mut cleared = 0;
     let mut call =
         |idle: &mut Idle| idle.rest_runner(true, BLOCK, &mut cleared, |_| false, |n| *n += 1);
@@ -430,7 +430,7 @@ fn a_node_with_a_tail_and_no_exact_rest_sleeps_again_after_a_value_moved_in_sile
 
 #[test]
 fn a_report_by_the_tail_is_counted_again_after_a_value_moved() {
-    let mut idle = Idle::new(Tail::Finite(Samples::new(100)));
+    let mut idle = Idle::new(Latency::ZERO, Tail::Finite(Samples::new(100)));
     let mut cleared = 0;
     let mut call = |idle: &mut Idle| idle.rest(true, BLOCK, || cleared += 1);
     assert!(!call(&mut idle));
@@ -439,4 +439,21 @@ fn a_report_by_the_tail_is_counted_again_after_a_value_moved() {
     assert!(!call(&mut idle));
     assert!(call(&mut idle));
     assert_eq!(cleared, 2);
+}
+
+/// A node with latency and no tail: it may rest, and clear its state, only when what went in last
+/// is out.
+#[test]
+fn rests_and_clears_only_after_the_latency() {
+    let mut idle = Idle::new(
+        Latency::new(Samples::new(3)).expect("a short latency"),
+        Tail::None,
+    );
+    assert!(!idle.rest(false, Samples::new(1), || unreachable!("sound")));
+    for _ in 0..2 {
+        assert!(!idle.rest(true, Samples::new(1), || unreachable!("still inside")));
+    }
+    let mut cleared = false;
+    assert!(idle.rest(true, Samples::new(1), || cleared = true));
+    assert!(cleared);
 }
