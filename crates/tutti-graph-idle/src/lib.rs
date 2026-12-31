@@ -190,7 +190,9 @@ impl RingOut {
     /// `tail` out.
     ///
     /// A longer tail keeps the count, and so do `Unbounded` and `Unknown`, which never report. A
-    /// shorter tail, or a finite one after those two, starts the count at 0. If silence had been
+    /// shorter tail, or a finite one after those two, starts the count at 0: the new figure may
+    /// describe only the settings in force, not what earlier settings left in the node's state, so
+    /// it is counted from the change and not from the last sound. If silence had been
     /// counted, or a tail set before, the next silent block is then not counted: the node's state
     /// may still have been moving during it.
     ///
@@ -325,7 +327,8 @@ impl Idle {
         }
     }
 
-    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does.
+    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does. A shorter figure starts
+    /// the count again, because it may describe only the settings in force.
     ///
     /// It does nothing while the last call reported idle.
     ///
