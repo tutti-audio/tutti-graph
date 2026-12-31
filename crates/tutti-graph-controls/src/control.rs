@@ -98,6 +98,32 @@ impl<U: ParamValue + Quantity + Send + Sync + 'static> Control<U> {
         self.clamped(self.cell.load().get())
     }
 
+    /// Returns what [`value`](Self::value) does, without recording it as read, so a write of the
+    /// knob still wakes the node.
+    ///
+    /// Use it to look only: a slew resting at a level peeks to see that a time was written, takes
+    /// the time with [`value_at`](Self::value_at) where it uses it, and is woken until it does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_graph_controls::{Control, LinearLaw, Ports};
+    /// use tutti_param::Param;
+    /// use tutti_units::Seconds;
+    ///
+    /// let time = Param::new(Seconds::new(1.0));
+    /// let mut ports = Ports::new();
+    /// let range = Seconds::new(0.0)..=Seconds::new(10.0);
+    /// let fall = Control::declare(&mut ports, time.clone(), LinearLaw, range);
+    ///
+    /// time.store(Seconds::new(2.0));
+    /// assert_eq!(fall.peek(), 2.0);
+    /// ```
+    #[must_use]
+    pub fn peek(&self) -> f64 {
+        self.clamped(self.cell.peek().get())
+    }
+
     /// Returns whether the control input is silent in this block.
     ///
     /// A silent input leaves the control at [`value`](Self::value) on every frame, so a node may
