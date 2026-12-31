@@ -290,6 +290,18 @@ impl<F: Float> Instance<F> {
             })
     }
 
+    /// Moves each event from `frame` on `by` frames later, as the sound of a script that starts
+    /// that much later needs its events.
+    pub(crate) fn delay_events_from(&mut self, frame: u64, by: usize) {
+        for events in &mut self.events {
+            for event in events {
+                if frame_of(event) >= frame {
+                    event.offset = Samples::new(event.offset.get() + by);
+                }
+            }
+        }
+    }
+
     /// Gives the events of each port again from `frame` on, where the port has none from there on:
     /// a case's events are placed before it knows how long a silence a check plays.
     pub(crate) fn repeat_events_from(&mut self, frame: u64) {

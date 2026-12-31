@@ -189,10 +189,14 @@ impl RingOut {
     /// Call it before [`count_block`](Self::count_block) for the block at whose end you worked
     /// `tail` out.
     ///
-    /// A longer tail keeps the count, and so do `Unbounded` and `Unknown`, which never report. A
-    /// shorter tail, or a finite one after those two, starts the count at 0. If silence had been
-    /// counted, or a tail set before, the next silent block is then not counted: the node's state
-    /// may still have been moving during it.
+    /// A tail equal to the last keeps the count. Any other starts it at 0, longer or shorter: a
+    /// tail describes the settings in force, not what earlier settings left in the node's state, so
+    /// it is counted from the change and not from the last sound. If silence had been counted, or a
+    /// tail set before, the next silent block is then not counted: the node's state may still have
+    /// been moving during it.
+    ///
+    /// Only the figure is compared: settings that change while the tail stays equal are not seen.
+    /// A tail that changes in every block never lets the count be reached.
     ///
     /// # Examples
     ///
@@ -205,23 +209,24 @@ impl RingOut {
     /// let mut ring = RingOut::new(Latency::ZERO, tail(100));
     /// assert!(!ring.count_block(true, block));
     ///
-    /// // Longer: the 64 frames still count.
-    /// ring.set_tail(tail(128));
+    /// // The same again: the 64 frames still count.
+    /// ring.set_tail(tail(100));
     /// assert!(ring.count_block(true, block));
     ///
-    /// // Shorter: the count starts again, one block later.
+    /// // Another: the count starts again, one block later.
     /// ring.set_tail(tail(50));
     /// assert!(!ring.count_block(true, block));
     /// assert!(ring.count_block(true, block));
     /// ```
     pub const fn set_tail(&mut self, tail: Tail) {
-        let covered = match (self.tail, tail) {
-            (Tail::Finite(old), Tail::Finite(new)) => new.get() >= old.get(),
-            (Tail::Unbounded | Tail::Unknown, Tail::Finite(_) | Tail::None) => false,
-            (Tail::Finite(old), Tail::None) => old.get() == 0,
-            _ => true,
+        let same = match (self.tail, tail) {
+            (Tail::Finite(old), Tail::Finite(new)) => old.get() == new.get(),
+            (Tail::None, Tail::None)
+            | (Tail::Unbounded, Tail::Unbounded)
+            | (Tail::Unknown, Tail::Unknown) => true,
+            _ => false,
         };
-        if !covered && (self.stated || self.silent > 0) {
+        if !same && (self.stated || self.silent > 0) {
             self.silent = 0;
             self.skip_next = true;
         }
@@ -259,15 +264,19 @@ impl RingOut {
 /// its end. When `rest` returns `true`, call `Io::report_idle`. The [crate page](crate#examples)
 /// has a whole node.
 ///
-/// A report is never taken back while the input stays silent. So [`set_tail`](Self::set_tail) does
-/// nothing until a call with sound. A tail worked out again after a setting moved might be longer,
-/// and a node that sounded again in a call the graph does not skip would differ from a skipped one.
+/// A tail never takes a report back while the input stays silent. So
+/// [`set_tail`](Self::set_tail) does nothing while a report stands, which a call with sound ends
+/// (and so do the two below). A tail worked out again after
+/// a setting moved might be longer, and a node that sounded again in a call the graph does not skip
+/// would differ from a skipped one. A value still on its way does take it back:
+/// [`set_ramping`](Self::set_ramping).
 ///
 /// # Waking for a changed setting
 ///
 /// The graph also calls a sleeping node when one of its settings changes. The node first moves its
 /// state on over the skipped frames with the old values, and only then reads the new ones. The
-/// report stands, unless the node calls [`end_report`](Self::end_report).
+/// report stands, unless the node calls [`end_report`](Self::end_report) or
+/// [`set_ramping(true)`](Self::set_ramping).
 ///
 /// # Examples
 ///
@@ -323,7 +332,9 @@ impl Idle {
         }
     }
 
-    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does.
+    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does. Any figure other than
+    /// the last starts the count again, because it may describe only the settings in force;
+    /// settings that change while the figure stays equal are not seen.
     ///
     /// It does nothing while the last call reported idle.
     ///
@@ -419,9 +430,15 @@ impl Idle {
 
     /// Stops the next [`rest`](Self::rest) or [`rest_runner`](Self::rest_runner) from reporting.
     ///
-    /// Call it with `true` while a value is still gliding (a *ramp*) that clearing the state would
-    /// cut short. The silent frames still count, so the report follows once the glide ends. A
-    /// report that already stands is not affected.
+    /// Call it with `true` while something is still on its way: a value gliding (a *ramp*) that
+    /// clearing the state would cut short, or a setting written that the node has read and not yet
+    /// taken, as when it takes it at every 16th frame and the call has no such frame. A report that
+    /// stands is withdrawn too, so the node is called until it has arrived; a skipped node would
+    /// keep the old value until sound came back. The silent frames still count, so the report
+    /// follows once nothing is on its way.
+    ///
+    /// Unlike [`end_report`](Self::end_report), it does not start the count again. So where the new
+    /// value sets state in motion that then has to ring out, call `end_report`.
     ///
     /// # Examples
     ///
@@ -517,7 +534,8 @@ impl Idle {
     ///
     /// `clear` is not called for a report that stands. Later silent calls report again
     /// without calling `clear` or `at_rest`, so that the processor of a node called all along and
-    /// that of a skipped one stay the same. A call with sound ends the report.
+    /// that of a skipped one stay the same. A call with sound ends the report, and so does
+    /// [`set_ramping`](Self::set_ramping), after which the two are asked again.
     ///
     /// # Examples
     ///
@@ -548,7 +566,7 @@ impl Idle {
         clear: impl FnOnce(&mut R),
     ) -> bool {
         let ramping = core::mem::replace(&mut self.ramping, false);
-        if quiet && self.latched {
+        if quiet && self.latched && !ramping {
             self.reported = true;
             return true;
         }

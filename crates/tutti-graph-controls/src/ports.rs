@@ -75,7 +75,7 @@ impl Ports {
     ///
     /// A knob that was written and not read since keeps waking the node. So a processor reads each
     /// knob in the calls where it uses it, and also while a new value would change nothing, or it
-    /// never sleeps.
+    /// never sleeps. To look at a knob without using it, [`Control::peek`](crate::Control::peek).
     ///
     /// See the [crate page](crate#examples) for an example.
     pub fn finish<F: Float>(
@@ -112,6 +112,11 @@ pub(crate) struct Read<V: ParamValue> {
 }
 
 impl<V: ParamValue> Read<V> {
+    /// The cell's value, not recorded as read.
+    pub(crate) fn peek(&self) -> V {
+        self.cell.load()
+    }
+
     /// The cell's value, recorded as read.
     pub(crate) fn load(&self) -> V {
         let value = self.cell.load();

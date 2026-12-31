@@ -67,6 +67,24 @@ fn cutoff(ports: &mut Ports, cell: &Param<Hz>) -> Control<Hz> {
 }
 
 #[test]
+fn a_peek_at_a_control_leaves_the_write_waking_the_node() {
+    let frequency = Param::new(Hz::new(1_000.0));
+    let mut ports = Ports::new();
+    let control = cutoff(&mut ports, &frequency);
+    let (_, mut processor): (Declaration, _) = ports.finish::<f64>(Idle);
+
+    frequency.store(Hz::new(96_000.0));
+    assert_eq!(
+        control.peek(),
+        20_000.0,
+        "inside the range, as `value` gives it"
+    );
+    assert!(processor.wakes(Frame::ZERO, Samples::new(1)));
+    assert_eq!(control.value(), control.peek());
+    assert!(!processor.wakes(Frame::ZERO, Samples::new(1)));
+}
+
+#[test]
 fn a_write_to_a_control_or_a_choice_wakes_until_the_cell_is_read() {
     let (frequency, bypass) = (Param::new(Hz::new(1_000.0)), Param::new(false));
     let mut ports = Ports::new();
