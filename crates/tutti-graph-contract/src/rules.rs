@@ -517,16 +517,15 @@ pub fn silent_control_equals_knob<F: Float>(
     })
 }
 
-/// Every control input a node declares is read: held at 0.25 and at -0.5, it gives output, samples
-/// or events, that differs.
+/// Every control input a node declares is read: held at one value and at another, it gives output,
+/// samples or events, that differs. The values are 0.25, -0.5, 1 and -1.
 ///
 /// A node that fails this takes a wire to an input and does nothing with it. The sound is loud,
 /// then quiet, then silent, then loud, on every signal input, so that a threshold or a release is
 /// asked. An input that the node reads only in some setting is heard with the knobs of the instance
-/// `make` gives. One that no setting of the case can show says so as a knob does, with
-/// [`Change::cannot_be_heard`] on the change of the input: the first changes `make` gives are those
-/// of the control inputs, in order, as for [`every_change_wakes`]. An empty list says nothing of
-/// any input.
+/// `make` gives. One that no setting of the case can show is named with
+/// [`Instance::with_unread_control_input`](crate::Instance::with_unread_control_input), and is then
+/// refused if it moves anything.
 ///
 /// # Examples
 ///
@@ -539,7 +538,7 @@ pub fn silent_control_equals_knob<F: Float>(
 /// use tutti_graph_node::RenderConfig;
 ///
 /// // A node whose one signal input is followed by one control input.
-/// let node = || (Instance::<f32>::new(Gain(0.5)), Vec::new());
+/// let node = || Instance::<f32>::new(Gain(0.5));
 /// let shape = Shape::new(0, 1);
 /// every_control_input_is_read(node, shape, RenderConfig::default())?;
 /// # Ok::<(), tutti_graph_contract::Failure>(())
@@ -547,10 +546,10 @@ pub fn silent_control_equals_knob<F: Float>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics. [`Failure::NothingExercised`] when it has
-/// no control input, or gave nothing.
+/// [`Failure::Broke`] when the node does that or panics, or the case names an input the shape does
+/// not have. [`Failure::NothingExercised`] when it has no control input, or gave nothing.
 pub fn every_control_input_is_read<F: Float>(
-    make: impl FnMut() -> (Instance<F>, Vec<Change>),
+    make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
 ) -> Result<(), Failure> {

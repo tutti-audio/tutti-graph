@@ -40,6 +40,8 @@ pub struct Instance<F: Float> {
     /// The planes of the audio outputs that are exact zeros by design, by port and channel, with
     /// the reason of each.
     pub(crate) silent_outputs: Vec<(usize, usize, &'static str)>,
+    /// The control inputs the case cannot show to be read, with the reason of each.
+    pub(crate) unread_controls: Vec<(usize, &'static str)>,
 }
 
 impl<F: Float> fmt::Debug for Instance<F> {
@@ -75,6 +77,7 @@ impl<F: Float> Instance<F> {
             readings: None,
             longest_delay: 0,
             silent_outputs: Vec::new(),
+            unread_controls: Vec::new(),
         }
     }
 
@@ -162,6 +165,32 @@ impl<F: Float> Instance<F> {
     #[must_use]
     pub fn with_silent_output(mut self, port: usize, channel: usize, reason: &'static str) -> Self {
         self.silent_outputs.push((port, channel, reason));
+        self
+    }
+
+    /// Says that the control input `input` moves nothing in what the check of control inputs
+    /// plays, for `reason`, such as a release that only acts on a signal louder than the check
+    /// gives. `input` counts the control inputs from 0.
+    ///
+    /// [`every_control_input_is_read`] refuses an input the shape does not have, and one named
+    /// here that does move the output.
+    ///
+    /// [`every_control_input_is_read`]: crate::every_control_input_is_read
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.5)).with_unread_control_input(0, "it has no curve");
+    /// ```
+    #[must_use]
+    pub fn with_unread_control_input(mut self, input: usize, reason: &'static str) -> Self {
+        self.unread_controls.push((input, reason));
         self
     }
 

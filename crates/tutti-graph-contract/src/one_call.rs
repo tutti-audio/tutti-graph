@@ -227,6 +227,10 @@ impl NodeCheck {
     /// its control inputs included.
     /// Each has to be heard, unless it says it cannot be ([`Change::cannot_be_heard`]).
     ///
+    /// It works for a node that reports idle and nothing else: the changes are made while the node
+    /// is skipped, and are judged by what is heard after a silence in which it rests. For a node
+    /// that never reports, leave [`Check::Wakes`] out with the reason.
+    ///
     /// # Examples
     ///
     /// See [`check_node`].
@@ -466,18 +470,7 @@ impl NodeCheck {
             Check::NonFinite => rules::non_finite_input_does_not_latch(make(), shape, config)?,
             Check::Latency => rules::latency_is_as_declared(make(), shape, config, self.latency)?,
             Check::SilentControl => rules::silent_control_equals_knob(make(), shape, config)?,
-            Check::ControlsRead => {
-                // The changes, where the case gives them, say which inputs cannot be heard.
-                if let Some((_, changes)) = &self.changes {
-                    let changes = Rc::clone(changes);
-                    let make = move || (changes.borrow_mut())();
-                    rules::every_control_input_is_read(make, shape, config)?;
-                } else {
-                    let alone = make();
-                    let make = move || (alone(), Vec::new());
-                    rules::every_control_input_is_read(make, shape, config)?;
-                }
-            }
+            Check::ControlsRead => rules::every_control_input_is_read(make(), shape, config)?,
             Check::Cut => rules::output_does_not_depend_on_the_cut(make(), shape, config)?,
             Check::FirstCall => {
                 rules::first_call_equals_silence_before(make(), shape, config, JOINS_AT)?;

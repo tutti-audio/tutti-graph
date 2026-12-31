@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tutti_buffers::ChannelMap;
 use tutti_events::Timed;
 use tutti_graph_contract::{
-    Change, Failure, Gap, Instance, Release, Shape, every_change_wakes,
-    every_control_input_is_read, idle_is_honest, non_finite_input_does_not_latch,
-    output_does_not_depend_on_the_cut, removal_ends_what_it_started, sound_between_silences,
+    Change, Check, Failure, Gap, Instance, LatencyBy, Release, Shape, check_node,
+    every_change_wakes, every_control_input_is_read, idle_is_honest,
+    non_finite_input_does_not_latch, output_does_not_depend_on_the_cut,
+    removal_ends_what_it_started, sound_between_silences,
 };
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, EventWriter, FixedRate, Io,
@@ -815,14 +816,23 @@ fn a_source_that_reports_idle_before_its_sound_ends_is_caught() {
     );
 }
 
-/// A mono gain with a control input for its level, which it reads where `reads` says.
+/// Where a [`Levelled`] reads its control input.
+#[derive(Clone, Copy)]
+enum Reads {
+    Never,
+    Always,
+    /// Where it is past this level, above it if it is positive and below it if not.
+    Past(f32),
+}
+
+/// A mono gain with a control input for its level.
 #[derive(Clone, Copy)]
 struct Levelled {
-    reads: bool,
+    reads: Reads,
 }
 
 struct LevelledProcessor {
-    reads: bool,
+    reads: Reads,
     input: AudioInput,
     level: AudioInput,
     out: AudioOutput,
@@ -856,39 +866,391 @@ impl Processor<f32> for LevelledProcessor {
         let mut out = outputs.get_mut(self.out);
         for (frame, y) in out.plane_mut(0).iter_mut().enumerate() {
             let x = input.plane(0)[frame];
-            // Read only where there is sound to move.
-            let added = if reads && x != 0.0 {
-                level.plane(0)[frame]
-            } else {
-                0.0
+            let at = level.plane(0)[frame];
+            let is_read = match reads {
+                Reads::Never => false,
+                Reads::Always => true,
+                Reads::Past(limit) if limit > 0.0 => at > limit,
+                Reads::Past(limit) => at < limit,
             };
+            // Read only where there is sound to move.
+            let added = if is_read && x != 0.0 { at } else { 0.0 };
             *y = x * (1.0 + added);
         }
     }
 }
 
-/// The check of a [`Levelled`] whose change says that it cannot be heard where `unheard`.
-fn levelled(reads: bool, unheard: bool) -> Result<(), Failure> {
+/// The check of a [`Levelled`] whose case names control input `unread`.
+fn levelled(reads: Reads, unread: Option<usize>) -> Result<(), Failure> {
     let make = move || {
-        let change = Change::new("level", || {});
-        let changes = if unheard {
-            vec![change.cannot_be_heard("it is a test's")]
-        } else {
-            vec![change]
-        };
-        (Instance::<f32>::new(Levelled { reads }), changes)
+        let case = Instance::<f32>::new(Levelled { reads });
+        match unread {
+            Some(input) => case.with_unread_control_input(input, "it is a test's"),
+            None => case,
+        }
     };
     every_control_input_is_read(make, Shape::new(1, 1), RenderConfig::default())
 }
 
-#[test]
-fn a_control_input_read_while_the_node_sounds_is_read() {
-    pass(levelled(true, false));
+fn refused(result: Result<(), Failure>, says: &str) {
+    let failure = result.expect_err(says);
+    assert!(failure.to_string().contains(says), "{failure}");
 }
 
 #[test]
-fn a_control_input_that_is_never_read_is_refused() {
-    let failure = levelled(false, false).expect_err("it moves nothing");
-    assert!(failure.to_string().contains("moves nothing"), "{failure}");
-    pass(levelled(false, true));
+fn a_control_input_read_while_the_node_sounds_is_read() {
+    pass(levelled(Reads::Always, None));
+}
+
+#[test]
+fn a_control_input_that_is_never_read_is_refused_unless_it_is_named() {
+    refused(levelled(Reads::Never, None), "moves nothing");
+    pass(levelled(Reads::Never, Some(0)));
+    refused(
+        levelled(Reads::Never, Some(1)),
+        "the shape has 1 control inputs",
+    );
+}
+
+#[test]
+fn a_control_input_named_as_unread_that_moves_the_output_is_refused() {
+    refused(levelled(Reads::Always, Some(0)), "and it moves the output");
+}
+
+#[test]
+fn a_control_input_that_acts_only_past_a_high_level_is_read() {
+    pass(levelled(Reads::Past(0.5), None));
+    pass(levelled(Reads::Past(-0.75), None));
+}
+
+#[test]
+fn a_plane_named_as_silent_that_the_node_does_not_declare_is_refused() {
+    let make = || Instance::<f32>::new(OneStuck).with_silent_output(2, 0, "there is none");
+    refused(
+        output_does_not_depend_on_the_cut(make, Shape::new(1, 0), RenderConfig::default()),
+        "the node declares no such plane",
+    );
+}
+
+/// A source of events alone: 200 frames after a note it sends one, and it reports idle from the
+/// call in which `reports_after` of them have passed.
+#[derive(Clone, Copy)]
+struct Chime {
+    reports_after: usize,
+}
+
+struct ChimeProcessor {
+    reports_after: usize,
+    since: usize,
+    events: EventInput,
+    out: EventOutput,
+}
+
+impl Node<f32> for Chime {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let events = ports.event_input();
+        let out = ports.event_output(FixedRate::new(8).expect("a rate"));
+        let processor = ChimeProcessor {
+            reports_after: self.reports_after,
+            since: usize::MAX,
+            events,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for ChimeProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let note = io
+            .event_input(self.events)
+            .iter()
+            .next()
+            .map(|event| event.offset.get());
+        let mut chime = None;
+        for frame in 0..io.block_frames().get() {
+            if note == Some(frame) {
+                self.since = 0;
+            }
+            if self.since == 200 {
+                chime = Some(frame);
+            }
+            self.since = self.since.saturating_add(1);
+        }
+        if let Some(frame) = chime {
+            let mut out = io.event_output(self.out);
+            let _ = out.push_at(Samples::new(frame), Ump::masked(NOTE_ON));
+        }
+        if self.since >= self.reports_after {
+            io.report_idle();
+        }
+    }
+}
+
+#[test]
+fn a_source_whose_report_loses_an_event_is_caught() {
+    let chime = |reports_after| {
+        let make = move || Instance::<f32>::new(Chime { reports_after });
+        let blocks = sound_between_silences(64, 120);
+        idle_is_honest(make, Shape::new(0, 0), RenderConfig::default(), &blocks).map(|_| ())
+    };
+    pass(chime(201));
+    refused(chime(196), "in blocks of 1 frame");
+}
+
+#[test]
+fn a_source_with_a_long_sound_that_reports_idle_a_few_frames_early_is_caught() {
+    for (frames, silent) in [(131_100, 2_200), (480_000, 7_700)] {
+        for early in [0, 1, 4] {
+            let make = move || {
+                Instance::<f32>::new(OneShot {
+                    frames,
+                    fade: 0,
+                    early,
+                })
+            };
+            let blocks = sound_between_silences(64, silent);
+            let shape = Shape::new(0, 0);
+            let result = idle_is_honest(make, shape, RenderConfig::default(), &blocks).map(|_| ());
+            if early == 0 {
+                pass(result);
+            } else {
+                refused(result, "the tail is too short");
+            }
+        }
+    }
+}
+
+/// A mono gain that rings with a constant for `tail` frames once its input stops, and reports
+/// idle when `early` of them are still to come.
+struct Lingers {
+    tail: usize,
+    early: usize,
+    level: Arc<AtomicU32>,
+}
+
+struct LingersProcessor {
+    tail: usize,
+    early: usize,
+    level: Arc<AtomicU32>,
+    read: u32,
+    /// The frames of silence since the last sound, or `None` before the first.
+    silent: Option<usize>,
+    input: AudioInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for Lingers {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = LingersProcessor {
+            tail: self.tail,
+            early: self.early,
+            level: self.level.clone(),
+            read: self.level.load(Ordering::Relaxed),
+            silent: None,
+            input,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for LingersProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        self.read = self.level.load(Ordering::Relaxed);
+        let level = f32::from_bits(self.read);
+        {
+            let mut block = io.audio_block(self.input, self.out);
+            let (input, mut out) = block.split();
+            for (y, &x) in out.plane_mut(0).iter_mut().zip(input.plane(0)) {
+                *y = level * x;
+                // Silence as a level, so that the floor a check gives in place of zero is silence.
+                if x.abs() > 1e-9 {
+                    self.silent = Some(0);
+                } else if let Some(silent) = &mut self.silent {
+                    if *silent < self.tail {
+                        *y = 0.5;
+                    }
+                    *silent = silent.saturating_add(1);
+                }
+            }
+        }
+        if self
+            .silent
+            .is_none_or(|silent| silent >= self.tail - self.early)
+        {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+        self.level.load(Ordering::Relaxed) != self.read
+    }
+}
+
+fn lingers(tail: usize, early: usize) -> (Instance<f32>, Vec<Change>) {
+    let level = Arc::new(AtomicU32::new(0.5_f32.to_bits()));
+    let node = Lingers {
+        tail,
+        early,
+        level: level.clone(),
+    };
+    let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
+    (Instance::new(node), vec![Change::new("level", turn)])
+}
+
+#[test]
+fn a_long_tail_that_reports_idle_a_few_frames_early_is_caught() {
+    let honest = |early| {
+        let make = move || lingers(480_000, early).0;
+        let blocks = sound_between_silences(64, 7_700);
+        idle_is_honest(make, Shape::new(1, 0), RenderConfig::default(), &blocks).map(|_| ())
+    };
+    pass(honest(0));
+    refused(honest(4), "the tail is too short");
+}
+
+/// The longest silence listed is for a tail that the shorter ones do not reach, where no check of
+/// idle reports has said how long the tail is.
+#[test]
+fn a_node_that_rests_only_in_the_longest_silence_is_checked_for_waking() {
+    let report = check_node(Shape::new(1, 0), LatencyBy::Onset, || lingers(400_000, 0).0)
+        .changes(0.0, || lingers(400_000, 0))
+        .leave_out(Check::Idle, "it is what measures the tail")
+        .run();
+    let report = pass(report);
+    assert!(report.ran.contains(&Check::Wakes), "{report:?}");
+}
+
+/// A source with a knob: a note that finds it quiet starts `frames` of a constant. Where
+/// `latched`, the knob is the level of the notes it starts. Where not, it moves the level of a
+/// note that is sounding and of no other.
+struct Bent {
+    frames: usize,
+    latched: bool,
+    knob: Arc<AtomicU32>,
+}
+
+struct BentProcessor {
+    frames: usize,
+    latched: bool,
+    knob: Arc<AtomicU32>,
+    read: u32,
+    level: f32,
+    left: usize,
+    events: EventInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for Bent {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let events = ports.event_input();
+        let out = ports.audio_output(ChannelMap::MONO);
+        let processor = BentProcessor {
+            frames: self.frames,
+            latched: self.latched,
+            knob: self.knob.clone(),
+            read: self.knob.load(Ordering::Relaxed),
+            level: 1.0,
+            left: 0,
+            events,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for BentProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let knob = self.knob.load(Ordering::Relaxed);
+        if knob != self.read {
+            self.read = knob;
+            if !self.latched && self.left > 0 {
+                self.level = f32::from_bits(knob);
+            }
+        }
+        let note = io
+            .event_input(self.events)
+            .iter()
+            .next()
+            .map(|event| event.offset.get());
+        for (frame, y) in io
+            .audio_output(self.out)
+            .plane_mut(0)
+            .iter_mut()
+            .enumerate()
+        {
+            if note == Some(frame) && self.left == 0 {
+                self.left = self.frames;
+                self.level = if self.latched {
+                    f32::from_bits(knob)
+                } else {
+                    1.0
+                };
+            }
+            *y = if self.left > 0 { 0.5 * self.level } else { 0.0 };
+            self.left = self.left.saturating_sub(1);
+        }
+        if self.left == 0 {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+        self.knob.load(Ordering::Relaxed) != self.read
+    }
+}
+
+fn bent(frames: usize, latched: bool) -> Result<(), Failure> {
+    let make = move || {
+        let knob = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let node = Bent {
+            frames,
+            latched,
+            knob: knob.clone(),
+        };
+        let turn = move || knob.store(0.25_f32.to_bits(), Ordering::Relaxed);
+        let change = Change::new("level", turn);
+        let change = if latched {
+            change
+        } else {
+            change.cannot_be_heard("no note sounds where the node sleeps")
+        };
+        (Instance::<f32>::new(node), vec![change])
+    };
+    check_node(
+        Shape::new(0, 0),
+        LatencyBy::NotRead("it is a source"),
+        move || make().0,
+    )
+    .changes(0.0, make)
+    .run()
+    .map(|_| ())
+}
+
+#[test]
+fn a_long_one_shot_with_a_knob_is_judged_where_it_rests() {
+    for frames in [30_000, 100_000] {
+        for latched in [true, false] {
+            let result = bent(frames, latched);
+            assert!(
+                result.is_ok(),
+                "{frames} frames, latched {latched}: {result:?}"
+            );
+        }
+    }
 }

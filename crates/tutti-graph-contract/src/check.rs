@@ -496,34 +496,36 @@ fn bits_of<F: Float>(
 /// second, so that a loudness read over 400 ms is read and a release of a tenth is over.
 const FRAMES_OF_A_PART: usize = 24_000;
 
-/// The two values a control input is held at. They are not each other's mirror, so that neither a
-/// knob at the end of its range nor a law that is the same on both sides hides the input.
-const HELD_AT: [f64; 2] = [0.25, -0.5];
+/// The values a control input is held at, until two of them give different outputs. The first two
+/// are not each other's mirror, so that neither a knob at the end of its range nor a law that is
+/// the same on both sides hides the input. The last two are for what acts only past a high level,
+/// such as a gate that opens above 0.5.
+const HELD_AT: [f64; 4] = [0.25, -0.5, 1.0, -1.0];
 
 /// Every control input moves something: held at one value and at another, the node gives output
 /// that differs.
 ///
-/// Both runs drive the input, since a node may take another path for a silent one. The other
+/// Every run drives the input, since a node may take another path for a silent one. The other
 /// control inputs are silent. A case whose knobs hide an input has them set in the instance
-/// `make` gives. `make` also gives the case's changes, the first of which are those of the control
-/// inputs in order: one that cannot be heard says so there, for the knob and the input alike. An
-/// input so excused may still move something, since a difference of one bit counts here and the
-/// check of waking asks for more.
+/// `make` gives. One it cannot show is named with [`Instance::with_unread_control_input`], and is
+/// then refused if it moves anything.
 pub(crate) fn every_control_input_is_read<F: Float>(
-    mut make: impl FnMut() -> (Instance<F>, Vec<Change>),
+    mut make: impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
 ) {
+    let unread = make().unread_controls;
+    for &(control, reason) in &unread {
+        require!(
+            control < shape.controls,
+            "the case names control input {control} as unread ({reason}), and the shape has {} control inputs",
+            shape.controls,
+        );
+    }
     if shape.controls == 0 {
         vacuous!("the node has no control input");
     }
-    let unheard: Vec<bool> = make()
-        .1
-        .iter()
-        .take(shape.controls)
-        .map(|change| change.unheard.is_some())
-        .collect();
-    let heard = heard_after(&mut || make().0, shape, config);
+    let heard = heard_after(&mut make, shape, config);
     let block = USUAL_BLOCK.min(max_block(config));
     let parts = [
         (heard.lead + FRAMES_OF_A_PART, Source::Noise(0.5)),
@@ -539,26 +541,48 @@ pub(crate) fn every_control_input_is_read<F: Float>(
         .collect();
     let (mut has_sounded, mut has_outputs) = (false, false);
     for control in 0..shape.controls {
-        let [(up, up_events), (down, down_events)] = HELD_AT.map(|value| {
+        let mut held_at = |value: f64| {
             let held: Vec<InputBlock> = script
                 .iter()
                 .map(|step| step.with_control(control, Source::Constant(value)))
                 .collect();
-            let (planes, events, driven) = stream_of(make().0, config, shape, &held, Pass::FLAGGED);
-            has_sounded |= driven.has_sounded;
-            has_outputs |= driven.has_outputs;
-            (planes, events)
+            let run = stream_of(make(), config, shape, &held, Pass::FLAGGED);
+            assert_outputs_emit(&run.events, run.driven.event_outputs);
+            has_sounded |= run.driven.has_sounded;
+            has_outputs |= run.driven.has_outputs;
+            (run.planes, run.events)
+        };
+        let first = held_at(HELD_AT[0]);
+        let moves = HELD_AT[1..].iter().any(|&value| {
+            let (planes, events) = held_at(value);
+            events != first.1
+                || planes
+                    .iter()
+                    .zip(&first.0)
+                    .any(|(&a, &b)| !is_same_sample(a, b))
         });
-        let moves =
-            up_events != down_events || up.iter().zip(&down).any(|(&a, &b)| !is_same_sample(a, b));
-        require!(
-            moves || unheard.get(control).copied().unwrap_or(false),
-            "control input {control} moves nothing: held at {} and at {} the node gives the same. Either it is never read, or this case cannot show it: give the instance knobs with which it does, or say why it cannot be heard (`Change::cannot_be_heard` on the change of this input)",
-            HELD_AT[0],
-            HELD_AT[1],
-        );
+        if let Some((_, reason)) = unread.iter().find(|&&(named, _)| named == control) {
+            require!(
+                !moves,
+                "control input {control} is said to be unread ({reason}), and it moves the output",
+            );
+        } else {
+            require!(
+                moves,
+                "control input {control} moves nothing: held at {HELD_AT:?} the node gives the same. Either it is never read, or this case cannot show it: give the instance knobs with which it does, or name it and say why (`Instance::with_unread_control_input`)",
+            );
+        }
     }
     assert_sounded(has_sounded, has_outputs, heard);
+}
+
+/// What [`stream_of`] gives of a run: each output plane in frame order, the planes one after the
+/// other; the events; and the frames of each block in which the node came to report idle.
+struct Stream {
+    planes: Vec<u64>,
+    events: Vec<Emitted>,
+    reports: Vec<(usize, usize)>,
+    driven: Driven,
 }
 
 /// The samples and the events that a run of `script` gives, to compare with a run cut into other
@@ -569,9 +593,11 @@ fn stream_of<F: Float>(
     shape: Shape,
     script: &[InputBlock],
     pass: Pass,
-) -> (Vec<u64>, Vec<Emitted>, Driven) {
+) -> Stream {
     let mut planes: Vec<Vec<u64>> = Vec::new();
     let mut blocks = Vec::new();
+    let mut reports = Vec::new();
+    let (mut at_frame, mut had_reported) = (0, false);
     let driven = through_rig(
         instance,
         config,
@@ -579,7 +605,13 @@ fn stream_of<F: Float>(
         script,
         pass,
         0,
-        |_, start, rig, wiring| {
+        |block, start, rig, wiring| {
+            let frames = script[block].frames;
+            let has_reported = rig.is_skipped() || rig.has_reported_idle();
+            if has_reported && !had_reported {
+                reports.push((at_frame, at_frame + frames));
+            }
+            (at_frame, had_reported) = (at_frame + frames, has_reported);
             blocks.push(Given {
                 end: 0,
                 is_quiet: false,
@@ -598,9 +630,12 @@ fn stream_of<F: Float>(
         },
     );
     assert_events_reach(&driven.delivered);
-    let events = event_stream(&blocks);
-    assert_outputs_emit(&events, driven.event_outputs);
-    (planes.concat(), events, driven)
+    Stream {
+        planes: planes.concat(),
+        events: event_stream(&blocks),
+        reports,
+        driven,
+    }
 }
 
 /// Panics at the first event where `a` and `b` differ, with `what` naming the pair.
@@ -1815,6 +1850,25 @@ pub(crate) fn every_change_wakes<F: Float>(
         (latency, longest_delay)
     };
     let rate = config.sample_rate().get() as usize;
+    // What is heard is judged only in a silence in which the node rests. In a shorter one the
+    // sound from before is still playing when it comes back, and a change acts on another sound.
+    let earliest = block_of_lead(script, BLOCKS_TO_REST_AGAIN);
+    through_rig(
+        make().0,
+        config,
+        shape,
+        &script.steps(),
+        Pass::HONOURING,
+        0,
+        |block, _, rig, _| {
+            if block + 1 == earliest {
+                require_that!(
+                    rig.is_skipped(),
+                    "block {block}: the node is not skipped {BLOCKS_TO_REST_AGAIN} blocks before the sound, with nothing written, so the check would compare nothing"
+                );
+            }
+        },
+    );
     // What the node not written gives for each script listened to, which every change shares.
     let mut unwritten = Vec::new();
     for cell in 0..cells {
@@ -1959,8 +2013,13 @@ const SOUND_BEFORE_SHORT_BLOCKS: usize = 512;
 /// The frames of a block as the callers of the checks cut it.
 const USUAL_BLOCK: usize = 64;
 
-/// The most frames of silence cut into short blocks.
-const MOST_SILENCE_IN_SHORT_BLOCKS: usize = 1 << 17;
+/// The frames from the start of a script that are cut into short blocks, at most, and the longest
+/// silence that is.
+const MOST_IN_SHORT_BLOCKS: usize = 1 << 17;
+
+/// The frames cut into short blocks at the end of a silence longer than
+/// [`MOST_IN_SHORT_BLOCKS`]: up to the report and past it.
+const SHORT_AT_THE_END: usize = 1 << 13;
 
 /// Panics where `honoured` is further from `whole`, the same script played to a node never told
 /// that its signal is silent, than the idle floor (`Idle::FLOOR` of `tutti-graph-idle`, -120 dB,
@@ -2072,19 +2131,36 @@ fn silence_before_the_report(honoured: &[Given]) -> usize {
     longest
 }
 
-/// The first `most` frames of `script`, cut into blocks of at most `length` frames.
-fn cut_into(script: &[InputBlock], length: usize, most: usize) -> Vec<InputBlock> {
-    let (mut cut, mut left) = (Vec::new(), most);
+/// `script` with blocks of 1 frame from its start, for [`MOST_IN_SHORT_BLOCKS`], and around each of
+/// `reports`: from two blocks of `longest` before the block it was made in to two after. The rest
+/// is in blocks of at most `longest`. Every frame of `script` is played.
+fn short_around(
+    script: &[InputBlock],
+    longest: usize,
+    reports: &[(usize, usize)],
+) -> Vec<InputBlock> {
+    let mut short: Vec<(usize, usize)> = std::iter::once((0, MOST_IN_SHORT_BLOCKS))
+        .chain(
+            reports
+                .iter()
+                .map(|&(start, end)| (start.saturating_sub(2 * longest), end + 2 * longest)),
+        )
+        .collect();
+    short.sort_unstable();
+    let (mut cut, mut at, mut next) = (Vec::new(), 0, 0);
     for step in script {
-        let mut frames = step.frames.min(left);
-        left -= frames;
-        while frames > 0 {
-            let block = frames.min(length);
-            cut.push(InputBlock {
-                frames: block,
-                ..*step
-            });
-            frames -= block;
+        let mut left = step.frames;
+        while left > 0 {
+            while short.get(next).is_some_and(|&(_, end)| end <= at) {
+                next += 1;
+            }
+            let frames = match short.get(next) {
+                Some(&(start, _)) if start <= at => 1,
+                Some(&(start, _)) => left.min(longest).min(start - at),
+                None => left.min(longest),
+            };
+            cut.push(InputBlock { frames, ..*step });
+            (at, left) = (at + frames, left - frames);
         }
     }
     cut
@@ -2092,7 +2168,8 @@ fn cut_into(script: &[InputBlock], length: usize, most: usize) -> Vec<InputBlock
 
 /// A report is read at the end of a block, so long blocks hide one that comes too early: what the
 /// node had left to play is over by then. Plays the `silence` in which the node reported again in
-/// blocks of 1 and of 8 frames, after sound that ends in the last frame of a block.
+/// blocks of 1 frame, after sound that ends in the last frame of a block. Of a silence longer than
+/// [`MOST_IN_SHORT_BLOCKS`] only the end is in short blocks, where the report is.
 fn assert_no_block_length_hides_a_report<F: Float>(
     make: &mut impl FnMut() -> Instance<F>,
     shape: Shape,
@@ -2101,31 +2178,30 @@ fn assert_no_block_length_hides_a_report<F: Float>(
     silence: usize,
 ) {
     // A shorter block reports no later than a longer one.
-    let silence = (silence + USUAL_BLOCK).min(MOST_SILENCE_IN_SHORT_BLOCKS);
+    let silence = silence + USUAL_BLOCK;
+    let in_long = if silence > MOST_IN_SHORT_BLOCKS {
+        silence - SHORT_AT_THE_END
+    } else {
+        0
+    };
     let control = script
         .first()
         .map_or(Source::Silence, |step| step.controls[0]);
-    let mut lengths = [1, 8].map(|length| length.min(max_block(config))).to_vec();
-    lengths.dedup();
     // The sound is to be coming out still when it stops, so it is at least the latency long.
     let latency = declaration_of(make(), config).latency().get().get();
     let sound = SOUND_BEFORE_SHORT_BLOCKS + latency;
-    for length in lengths {
-        let step = |signal| InputBlock::new(length, signal, control);
-        let mut cut = vec![step(Source::Noise(0.5)); sound.div_ceil(length)];
-        cut.extend(vec![step(Source::Silence); silence.div_ceil(length)]);
-        let mut played = |pass| {
-            let mut instance = make();
-            instance.tweak = Box::new(|_| {});
-            bits_of(instance, config, shape, &cut, pass).0
-        };
-        let honoured = played(Pass::HONOURING);
-        assert_nothing_is_cut_off(
-            &played(Pass::UNTOLD),
-            &honoured,
-            &format!("in blocks of {length} frames, "),
-        );
-    }
+    let step = |frames, signal| InputBlock::new(frames, signal, control);
+    let long = USUAL_BLOCK.min(max_block(config));
+    let mut cut = vec![step(1, Source::Noise(0.5)); sound];
+    cut.extend(vec![step(long, Source::Silence); in_long.div_ceil(long)]);
+    cut.extend(vec![step(1, Source::Silence); silence - in_long]);
+    let mut played = |pass| {
+        let mut instance = make();
+        instance.tweak = Box::new(|_| {});
+        bits_of(instance, config, shape, &cut, pass).0
+    };
+    let honoured = played(Pass::HONOURING);
+    assert_nothing_is_cut_off(&played(Pass::UNTOLD), &honoured, "in blocks of 1 frame, ");
 }
 
 /// What a node with no signal input gives does not move with the block length where it reports
@@ -2135,39 +2211,52 @@ fn assert_no_block_length_hides_a_report<F: Float>(
 /// not ended looks the same there as in the run that honours it. The two are told apart by the
 /// block: a report is made at the end of a call, so a sound it cuts is cut where the call ends,
 /// and a sound that ends by itself ends on the same frame in any blocks. Plays `script` in blocks
-/// of its own, called every block, and in blocks of 1 frame with the reports honoured.
+/// of its own, called every block, and then with the reports honoured, in blocks of 1 frame from
+/// the start and around each report of the first run ([`short_around`]).
 fn assert_no_report_cuts_a_sound<F: Float>(
     make: &mut impl FnMut() -> Instance<F>,
     shape: Shape,
     config: RenderConfig,
     script: &[InputBlock],
 ) {
-    // Such a script is silence on the inputs all through, where its events sound: no stretch of
-    // it is shortened.
-    let mut played = |length, pass| {
+    let longest = max_block(config);
+    let mut played = |cut: &[InputBlock], pass| {
         let mut instance = make();
         instance.tweak = Box::new(|_| {});
-        let cut = cut_into(script, length, MOST_SILENCE_IN_SHORT_BLOCKS);
-        stream_of(instance, config, shape, &cut, pass)
+        stream_of(instance, config, shape, cut, pass)
     };
+    let own: Vec<InputBlock> = script
+        .iter()
+        .flat_map(|step| {
+            (0..step.frames).step_by(longest).map(|at| InputBlock {
+                frames: longest.min(step.frames - at),
+                ..*step
+            })
+        })
+        .collect();
+    let whole = played(&own, Pass::FLAGGED);
+    // Of the run that honours nothing alone: an output that gives nothing where the reports are
+    // honoured has lost its events to them.
+    assert_outputs_emit(&whole.events, whole.driven.event_outputs);
     // Blocks of 1 frame end a call at every frame, so a cut made where a call ends moves. The
     // reports are honoured in them: a node that only goes quiet where it is skipped shows too.
-    let (whole, whole_events, _) = played(max_block(config), Pass::FLAGGED);
-    let (cut, cut_events, _) = played(1, Pass::HONOURING);
+    let cut = short_around(script, longest, &whole.reports);
+    let cut = played(&cut, Pass::HONOURING);
     assert_same_events(
-        &cut_events,
-        &whole_events,
+        &cut.events,
+        &whole.events,
         "honouring the idle reports in blocks of 1 frame against the script's own blocks",
     );
     if let Some(at) = whole
+        .planes
         .iter()
-        .zip(&cut)
+        .zip(&cut.planes)
         .position(|(&a, &b)| !is_same_sample(a, b))
     {
         broke!(
             "honouring the idle reports in blocks of 1 frame, output position {at}: the node gives {:e} where in the script's own blocks it gives {:e}: an idle report cuts a sound that has not ended, so the tail is too short",
-            f64::from_bits(cut[at]),
-            f64::from_bits(whole[at]),
+            f64::from_bits(cut.planes[at]),
+            f64::from_bits(whole.planes[at]),
         );
     }
 }
@@ -2184,7 +2273,7 @@ fn assert_no_report_cuts_a_sound<F: Float>(
 /// clears its state in the call that reports, so the call is the same in both runs and the calls
 /// after it are zeros in both. A node with signal inputs is therefore run once more, never told
 /// that its signal is silent (see [`assert_nothing_is_cut_off`]), and where it reports, the silence
-/// it reported in is played again in blocks of 1 and of 8 frames (see
+/// it reported in is played again in blocks of 1 frame (see
 /// [`assert_no_block_length_hides_a_report`]). A node with no signal input has no such run, so its
 /// script is played again in other blocks: see [`assert_no_report_cuts_a_sound`].
 ///
@@ -2345,7 +2434,13 @@ pub(crate) fn output_does_not_depend_on_the_cut<F: Float>(
                 }
                 let mut instance = make();
                 instance.tweak = Box::new(|_| {});
-                let (planes, events, driven) = stream_of(instance, config, shape, &script, pass);
+                let Stream {
+                    planes,
+                    events,
+                    driven,
+                    ..
+                } = stream_of(instance, config, shape, &script, pass);
+                assert_outputs_emit(&events, driven.event_outputs);
                 has_sounded |= driven.has_sounded;
                 has_outputs |= driven.has_outputs;
                 // Each plane is `frames` long, one after the other.
