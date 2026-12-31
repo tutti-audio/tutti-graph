@@ -1595,9 +1595,10 @@ const FRAMES_AFTER_A_SHORT_WRITE: usize = 256;
 /// along when the write lands in a short call while it rests.
 ///
 /// After the silence of `script`, which the node sleeps through, come calls of each of
-/// [`SHORT_CALLS`] frames: up to the write, the write's own, which starts just after a point of
-/// the grid where it is short enough to hold none, and [`FRAMES_AFTER_A_SHORT_WRITE`] more. Then
-/// the sound. `written` takes the frame of the write. The events the node is given from the frame
+/// [`SHORT_CALLS`] frames: up to the write, the write's own, which starts just after a point of the
+/// grid where it is short enough to hold none, and [`FRAMES_AFTER_A_SHORT_WRITE`] more. Then what
+/// `script` has from the sound on, so a script long enough to hear a change in a late node hears it
+/// here too. `written` takes the frame of the write. The events the node is given from the frame
 /// the sound of `script` comes back at move with the sound.
 fn assert_heard_in_short_calls<F: Float>(
     mut written: impl FnMut(u64) -> Instance<F>,
@@ -1629,7 +1630,7 @@ fn assert_heard_in_short_calls<F: Float>(
         let calls = 1 + FRAMES_AFTER_A_SHORT_WRITE.div_ceil(call);
         steps.extend(vec![block(call, Source::Silence); calls]);
         let resume = at + calls * call;
-        steps.extend(vec![block(script.block, script.signal); script.after]);
+        steps.extend_from_slice(&script.steps()[script.resume_block()..]);
         let what = format!("{change} in a call of {call} frames");
         let back = script.resume_frame();
         let mut written = || {
@@ -1638,7 +1639,7 @@ fn assert_heard_in_short_calls<F: Float>(
             instance
         };
 
-        let mut heard = Vec::new();
+        let (mut heard, mut skipped) = (Vec::new(), Vec::new());
         through_rig(
             written(),
             config,
@@ -1661,11 +1662,20 @@ fn assert_heard_in_short_calls<F: Float>(
                 }
                 if block >= write {
                     heard.push(given(rig, wiring, start));
+                    skipped.push(rig.is_skipped());
                 }
             },
         );
         let mut called = bits_of(written(), config, shape, &steps, reference_pass(script)).0;
-        assert_as_called(&heard, &called.split_off(write), bound, &what, "write");
+        let called = called.split_off(write);
+        // As in [`every_change_wakes`]: a node that rests where the sound stops may clear what it
+        // holds, so what follows is not compared.
+        let end = skipped
+            .iter()
+            .enumerate()
+            .position(|(at, &skipped)| script.stops && at > calls && skipped)
+            .unwrap_or(heard.len());
+        assert_as_called(&heard[..end], &called[..end], bound, &what, "write");
     }
 }
 
@@ -1972,8 +1982,6 @@ pub(crate) fn every_change_wakes<F: Float>(
     );
     // What the node not written gives for each script listened to, which every change shares.
     let mut unwritten = Vec::new();
-    // The script as given: `script_that_hears` may give a longer one for a change.
-    let gap = script;
     for cell in 0..cells {
         let script = script_that_hears(
             &mut make,
@@ -2033,7 +2041,7 @@ pub(crate) fn every_change_wakes<F: Float>(
             },
             config,
             shape,
-            gap,
+            script,
             bound,
             &format!("change `{name}` written"),
         );
