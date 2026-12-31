@@ -411,6 +411,24 @@ fn a_ramp_awaited_after_a_value_moved_keeps_the_report_back() {
     assert!(call(&mut idle));
 }
 
+#[test]
+fn a_ramp_awaited_while_a_report_stands_withdraws_it_until_the_ramp_is_over() {
+    // By the runner's word, and by the tail.
+    for by_tail in [false, true] {
+        let tail = if by_tail { Tail::None } else { Tail::Unknown };
+        let mut idle = Idle::new(Latency::ZERO, tail);
+        let mut cleared = 0;
+        let mut call =
+            |idle: &mut Idle| idle.rest_runner(true, BLOCK, &mut cleared, |_| true, |n| *n += 1);
+        assert!(call(&mut idle));
+        idle.set_ramping(true);
+        assert!(!call(&mut idle), "by the tail: {by_tail}");
+        idle.set_ramping(true);
+        assert!(!call(&mut idle), "by the tail: {by_tail}");
+        assert!(call(&mut idle), "the ramp is over");
+    }
+}
+
 /// A delay has a tail and no exact rest: `at_rest` never says so. A knob of it written while it
 /// sleeps must not keep it called until sound comes back.
 #[test]

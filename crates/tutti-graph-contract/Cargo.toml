@@ -37,6 +37,8 @@ flush-denormals.workspace = true
 [dev-dependencies]
 # The lock of what a test shares.
 tutti-rt-lock.workspace = true
+# The rest rule of a test's node.
+tutti-graph-idle.workspace = true
 
 [[test]]
 name = "checks"

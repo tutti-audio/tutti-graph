@@ -158,6 +158,11 @@ pub fn idle_is_honest<F: Float>(
 /// output from the change on must be within `bound` of that of a node called all along, the
 /// largest difference of two samples; 0 asks for the same bits.
 ///
+/// The change is also made in a call of 1, of 4 and of 16 frames to a node at rest, the sound
+/// coming 256 frames later: a node that reads its cells at every 16th frame has a short call with
+/// no such frame, and has to be called until it has taken what it read
+/// (`Idle::set_ramping` of `tutti-graph-idle`).
+///
 /// # Examples
 ///
 /// ```
@@ -201,6 +206,8 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 /// As [`change_while_skipped_is_heard`], once for each [`Change`]. `make` gives one for each
 /// control input of `shape` and one for each of the `settings`, the values with no control input,
 /// so that a knob a node gains is not forgotten: the count fails.
+///
+/// Each change is also made in calls of 1, 4 and 16 frames, as there.
 ///
 /// The events a case gives ([`Instance::with_events`]) are given again from the frame the sound
 /// returns at, unless the case has events from there on.

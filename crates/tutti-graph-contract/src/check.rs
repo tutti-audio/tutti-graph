@@ -1580,6 +1580,95 @@ fn block_of_lead(script: Gap, lead: usize) -> usize {
     script.resume_block() - lead
 }
 
+/// The frames of each call around the write of [`assert_heard_in_short_calls`]: a node that takes a
+/// cell at every 16th frame has calls without one in blocks of 1 and of 4.
+const SHORT_CALLS: [usize; 3] = [1, 4, 16];
+
+/// The spacing of the points at which a node that reads its cells on a grid reads them.
+const CELL_GRID: usize = 16;
+
+/// The frames of silence in short calls after the write: long enough to reach a point of the grid
+/// and to run a glide of a few milliseconds.
+const FRAMES_AFTER_A_SHORT_WRITE: usize = 256;
+
+/// The node `written` gives, its write done at a given frame, is heard alike skipped and called all
+/// along when the write lands in a short call while it rests.
+///
+/// After the silence of `script`, which the node sleeps through, come calls of each of
+/// [`SHORT_CALLS`] frames: up to the write, the write's own, which starts just after a point of
+/// the grid where it is short enough to hold none, and [`FRAMES_AFTER_A_SHORT_WRITE`] more. Then
+/// the sound. `written` takes the frame of the write. The events the node is given from the frame
+/// the sound of `script` comes back at move with the sound.
+fn assert_heard_in_short_calls<F: Float>(
+    mut written: impl FnMut(u64) -> Instance<F>,
+    config: RenderConfig,
+    shape: Shape,
+    script: Gap,
+    bound: f64,
+    change: &str,
+) {
+    for call in SHORT_CALLS {
+        let call = call.min(max_block(config));
+        let block = |frames, signal| InputBlock::new(frames, signal, Source::Silence);
+        let mut steps = script.steps();
+        steps.truncate(script.resume_block());
+        let silent_from = script.resume_frame() as usize;
+        // One frame past a point of the grid for a call of 1, `call` frames past one otherwise.
+        let past = call % CELL_GRID;
+        let at = (silent_from + call).next_multiple_of(CELL_GRID) + past;
+        let mut frame = silent_from;
+        while frame < at {
+            let frames = match (at - frame) % call {
+                0 => call,
+                part => part,
+            };
+            steps.push(block(frames, Source::Silence));
+            frame += frames;
+        }
+        let write = steps.len();
+        let calls = 1 + FRAMES_AFTER_A_SHORT_WRITE.div_ceil(call);
+        steps.extend(vec![block(call, Source::Silence); calls]);
+        let resume = at + calls * call;
+        steps.extend(vec![block(script.block, script.signal); script.after]);
+        let what = format!("{change} in a call of {call} frames");
+        let back = script.resume_frame();
+        let mut written = || {
+            let mut instance = written(at as u64);
+            instance.delay_events_from(back, resume - back as usize);
+            instance
+        };
+
+        let mut heard = Vec::new();
+        through_rig(
+            written(),
+            config,
+            shape,
+            &steps,
+            Pass::HONOURING,
+            0,
+            |block, start, rig, wiring| {
+                if block + 1 == write {
+                    require_that!(
+                        rig.is_skipped(),
+                        "{what}: the node is not skipped in the call before the write, so the check would compare nothing"
+                    );
+                }
+                if block == write {
+                    require!(
+                        !rig.is_skipped(),
+                        "{what}: the write does not wake the node"
+                    );
+                }
+                if block >= write {
+                    heard.push(given(rig, wiring, start));
+                }
+            },
+        );
+        let mut called = bits_of(written(), config, shape, &steps, reference_pass(script)).0;
+        assert_as_called(&heard, &called.split_off(write), bound, &what, "write");
+    }
+}
+
 /// The node of `make` with its write done at the start of block `write` of `script`.
 fn written_at<F: Float, W: FnOnce() + 'static>(
     make: &mut impl FnMut() -> (Instance<F>, W),
@@ -1640,6 +1729,17 @@ pub(crate) fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
         );
         assert_as_called(&heard, &called, bound, &what, "write");
     }
+    assert_heard_in_short_calls(
+        |at| {
+            let (instance, store) = make();
+            instance.with_tweak_at(at, store)
+        },
+        config,
+        shape,
+        script,
+        bound,
+        "a write",
+    );
 }
 
 /// One knob or setting of a node, turned while the node is skipped.
@@ -1816,7 +1916,8 @@ fn is_heard(written: &[Given], unwritten: &[Given], bound: f64) -> bool {
 /// Each write is made 1 and 2 blocks before the sound of `script`, and again 200 blocks before it,
 /// after which the node has to be skipped once more before the sound, unless the write
 /// [`sounds`](Change::with_sound): a node that keeps waking for a value it has read, or never
-/// reads it, is never skipped again.
+/// reads it, is never skipped again. Each change is made in short calls too
+/// ([`assert_heard_in_short_calls`]).
 ///
 /// # Panics
 ///
@@ -1871,6 +1972,8 @@ pub(crate) fn every_change_wakes<F: Float>(
     );
     // What the node not written gives for each script listened to, which every change shares.
     let mut unwritten = Vec::new();
+    // The script as given: `script_that_hears` may give a longer one for a change.
+    let gap = script;
     for cell in 0..cells {
         let script = script_that_hears(
             &mut make,
@@ -1921,6 +2024,19 @@ pub(crate) fn every_change_wakes<F: Float>(
                 .unwrap_or(heard.len());
             assert_as_called(&heard[..end], &called[..end], bound, &what, "write");
         }
+        let name = make().1[cell].name;
+        assert_heard_in_short_calls(
+            |at| {
+                let (instance, mut writes) = make();
+                let store = writes.swap_remove(cell).write;
+                instance.with_tweak_at(at, store)
+            },
+            config,
+            shape,
+            gap,
+            bound,
+            &format!("change `{name}` written"),
+        );
     }
 }
 

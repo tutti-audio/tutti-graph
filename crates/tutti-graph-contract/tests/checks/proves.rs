@@ -13,12 +13,13 @@ use tutti_graph_contract::{
     non_finite_input_does_not_latch, output_does_not_depend_on_the_cut,
     removal_ends_what_it_started, sound_between_silences,
 };
+use tutti_graph_idle::Idle;
 use tutti_graph_node::{
     AudioInput, AudioOutput, Declaration, EventInput, EventOutput, EventWriter, FixedRate, Io,
     Node, PrepareContext, PrepareError, Processor, RenderConfig,
 };
 use tutti_ump::Ump;
-use tutti_units::{Frame, Samples};
+use tutti_units::{Frame, Latency, Samples, Tail};
 
 /// The frames the source rings for after a note.
 const RING: usize = 4_000;
@@ -1253,4 +1254,109 @@ fn a_long_one_shot_with_a_knob_is_judged_where_it_rests() {
             );
         }
     }
+}
+
+/// A mono gain that takes its level at every 16th frame, as a node that reads its cells on a grid
+/// does, and rests with its input. A call with no such point leaves a written level unread.
+struct OnGrid {
+    level: Arc<AtomicU32>,
+    /// Whether it tells [`Idle`] that a level it has read is still to be taken.
+    tells: bool,
+}
+
+struct OnGridProcessor {
+    level: Arc<AtomicU32>,
+    tells: bool,
+    /// The level last read, which the node no longer wakes for.
+    read: u32,
+    applied: u32,
+    idle: Idle,
+    input: AudioInput,
+    out: AudioOutput,
+}
+
+impl Node<f32> for OnGrid {
+    fn prepare(
+        &mut self,
+        _: &mut PrepareContext<'_>,
+    ) -> Result<(Declaration, Box<dyn Processor<f32>>), PrepareError> {
+        let mut ports = Declaration::new();
+        let input = ports.audio_input(ChannelMap::MONO);
+        let out = ports.audio_output(ChannelMap::MONO);
+        let level = self.level.load(Ordering::Relaxed);
+        let processor = OnGridProcessor {
+            level: self.level.clone(),
+            tells: self.tells,
+            read: level,
+            applied: level,
+            idle: Idle::new(Latency::ZERO, Tail::None),
+            input,
+            out,
+        };
+        Ok((ports, Box::new(processor)))
+    }
+}
+
+impl Processor<f32> for OnGridProcessor {
+    fn process(&mut self, io: &mut Io<'_, '_, f32>) {
+        let quiet = io.audio_input_is_silent(self.input);
+        let (first, frames) = (io.output_frame().get(), io.block_frames());
+        self.idle.start_block(io.output_frame(), frames);
+        let mut block = io.audio_block(self.input, self.out);
+        let (input, mut out) = block.split();
+        for (frame, (y, &x)) in (first..).zip(out.plane_mut(0).iter_mut().zip(input.plane(0))) {
+            if frame % 16 == 0 {
+                self.read = self.level.load(Ordering::Relaxed);
+                self.applied = self.read;
+            }
+            *y = f32::from_bits(self.applied) * x;
+        }
+        // What is at rest next is read, a point of the grid in the call or not.
+        if quiet {
+            self.read = self.level.load(Ordering::Relaxed);
+            self.idle
+                .set_ramping(self.tells && self.read != self.applied);
+        }
+        if self
+            .idle
+            .rest_runner(quiet, frames, &mut (), |()| true, |()| {})
+        {
+            io.report_idle();
+        }
+    }
+
+    fn wakes(&mut self, _: Frame, _: Samples) -> bool {
+        self.level.load(Ordering::Relaxed) != self.read
+    }
+}
+
+fn on_grid(tells: bool) -> Result<(), Failure> {
+    let make = move || {
+        let level = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let node = OnGrid {
+            level: level.clone(),
+            tells,
+        };
+        let turn = move || level.store(0.25_f32.to_bits(), Ordering::Relaxed);
+        (Instance::<f32>::new(node), vec![Change::new("level", turn)])
+    };
+    let shape = Shape::new(1, 0);
+    every_change_wakes(make, shape, 1, RenderConfig::default(), Gap::new(320), 0.0)
+}
+
+/// Its blocks of 64 frames each hold a point of the grid, so only the short calls find a level that
+/// is read, not taken and then slept on.
+#[test]
+fn a_level_read_in_a_call_without_its_point_and_slept_on_is_refused() {
+    let failure = on_grid(false).expect_err("the level is lost until sound comes");
+    assert!(
+        matches!(failure, Failure::Broke { .. })
+            && failure.to_string().contains("in a call of 1 frames"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn a_node_that_is_called_until_its_level_is_taken_passes() {
+    pass(on_grid(true));
 }

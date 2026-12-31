@@ -795,6 +795,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-events",
  "tutti-graph",
+ "tutti-graph-idle",
  "tutti-graph-node",
  "tutti-rt-lock",
  "tutti-ump",

@@ -259,9 +259,11 @@ impl RingOut {
 /// its end. When `rest` returns `true`, call `Io::report_idle`. The [crate page](crate#examples)
 /// has a whole node.
 ///
-/// A report is never taken back while the input stays silent. So [`set_tail`](Self::set_tail) does
-/// nothing until a call with sound. A tail worked out again after a setting moved might be longer,
-/// and a node that sounded again in a call the graph does not skip would differ from a skipped one.
+/// A tail never takes a report back while the input stays silent. So
+/// [`set_tail`](Self::set_tail) does nothing until a call with sound. A tail worked out again after
+/// a setting moved might be longer, and a node that sounded again in a call the graph does not skip
+/// would differ from a skipped one. A value still on its way does take it back:
+/// [`set_ramping`](Self::set_ramping).
 ///
 /// # Waking for a changed setting
 ///
@@ -419,9 +421,12 @@ impl Idle {
 
     /// Stops the next [`rest`](Self::rest) or [`rest_runner`](Self::rest_runner) from reporting.
     ///
-    /// Call it with `true` while a value is still gliding (a *ramp*) that clearing the state would
-    /// cut short. The silent frames still count, so the report follows once the glide ends. A
-    /// report that already stands is not affected.
+    /// Call it with `true` while something is still on its way: a value gliding (a *ramp*) that
+    /// clearing the state would cut short, or a setting written that the node has read and not yet
+    /// taken, as when it takes it at every 16th frame and the call has no such frame. A report that
+    /// stands is withdrawn too, so the node is called until it has arrived; a skipped node would
+    /// keep the old value until sound came back. The silent frames still count, so the report
+    /// follows once nothing is on its way.
     ///
     /// # Examples
     ///
@@ -517,7 +522,8 @@ impl Idle {
     ///
     /// `clear` is not called for a report that stands. Later silent calls report again
     /// without calling `clear` or `at_rest`, so that the processor of a node called all along and
-    /// that of a skipped one stay the same. A call with sound ends the report.
+    /// that of a skipped one stay the same. A call with sound ends the report, and so does
+    /// [`set_ramping`](Self::set_ramping), after which the two are asked again.
     ///
     /// # Examples
     ///
@@ -548,7 +554,7 @@ impl Idle {
         clear: impl FnOnce(&mut R),
     ) -> bool {
         let ramping = core::mem::replace(&mut self.ramping, false);
-        if quiet && self.latched {
+        if quiet && self.latched && !ramping {
             self.reported = true;
             return true;
         }
