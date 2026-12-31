@@ -1231,13 +1231,15 @@ fn a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_o
 }
 
 #[test]
-fn an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it() {
-    // O3's delay is on the line of P, whose other wire has no slack: the line is 200 long for it alone.
+fn an_output_with_one_wire_is_delayed_on_a_line_of_its_own() {
+    // O3's one wire has no slack, and P's other wire has none either: the only line that P reaches
+    // is O3's own, after a sum of P's value alone.
     let (topology, draft, lines) = outputs();
     let plan = Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap();
-    let line = plan.audio_lines().get(lines.after_p).unwrap();
+    let line = plan.audio_lines().get(lines.after_one).unwrap();
     assert_eq!(line.length, Samples::new(200));
     assert_eq!(line.size, ChannelCount::MONO);
+    assert_eq!(plan.audio_lines().len(), 2);
 }
 
 #[test]
@@ -1255,7 +1257,7 @@ fn an_output_with_no_wire_has_no_site_and_reads_silence() {
         },
         GraphOutput {
             node: tutti_graph_spec::NodeKey::new(13),
-            value: Input::Value(audio_value(5)),
+            value: Input::Value(audio_value(6)),
         },
         GraphOutput {
             node: O4,

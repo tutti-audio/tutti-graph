@@ -59,7 +59,7 @@ says why none can fail. The table repeats the *Test* line of each item; the rule
 | [R71](../requirements/compiler.md#r71) | (`plan`): `two_plans_of_one_graph_under_different_weights_have_equal_programs`; `a_weight_changes_the_priorities_and_no_task_edge_or_offset`. (`tutti-graph`): `a_commit_ordered_by_measured_times_renders_the_same_bits` (renders non-zero audio before and after, with no worker and with two). |
 | [R72](../introduction/minimality.md#r72) | none; a rule on the design, checked in review. |
 | [R74](../requirements/compiler.md#r74) | (`spec` verify): `a_node_with_no_outputs_has_exactly_one_node_call`. |
-| [R75](../requirements/timing-lines.md#r75) | (`spec`): `a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output`; `an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it`. |
+| [R75](../requirements/timing-lines.md#r75) | (`spec`): `a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output`; `an_output_with_one_wire_is_delayed_on_a_line_of_its_own`. |
 | [R76](../graph/edits.md#r76) | (`tutti-graph`): `the_audio_thread_renders_the_figure_across_commits_the_control_thread_makes_at_the_same_time`; `an_edit_keeps_node_state_and_delay_contents_across_the_swap`. |
 | [R77](../renderer/block.md#r77) | (`tutti-graph`): `a_chain_renders_the_analytic_figure`. |
 | [R78](../requirements/node-contract.md#r78) | (`node`): `every_view_has_its_ports_width_and_the_blocks_frames_even_for_a_short_block`; (`spec` verify): `two_values_that_are_live_together_in_one_place_are_refused`; `an_operation_never_writes_over_a_value_it_reads`. |

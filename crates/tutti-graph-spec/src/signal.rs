@@ -114,8 +114,8 @@ pub trait SignalKind: sealed::Sealed + Copy + fmt::Debug + Eq + Ord + Hash + 'st
 /// What feeds an audio delay line: a source port, or the sum of the wires into a graph output.
 ///
 /// A source's line holds what the source writes, and every delay on its wires reads it. An output
-/// with several wires has a line of its own, fed by their sum, so one delay lines it up. An output
-/// with one wire reads the line of that wire's source.
+/// that is delayed has a line of its own, fed by the sum of its wires, even of one, so one delay
+/// lines it up and the line goes on holding what the output was given when wires come and go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioLineSource {
     /// The audio source port.

@@ -28,26 +28,6 @@ struct SoundPaths {
     wire_delays: BTreeMap<Wire, Samples>,
     /// The delay before each output, after its wires are added up.
     output_delays: BTreeMap<NodeKey, Samples>,
-    /// The audio wire into each output that has exactly one. A delay before such an output is in
-    /// the delay line of that wire's source, and before any other output in a line of its own.
-    sole_output_wires: BTreeMap<NodeKey, Wire>,
-}
-
-fn sole_output_wires(topology: &Topology) -> BTreeMap<NodeKey, Wire> {
-    // `None` once a second wire is found.
-    let mut wires: BTreeMap<NodeKey, Option<Wire>> = BTreeMap::new();
-    for wire in topology.wires() {
-        if let Wire::Audio { to, .. } = wire
-            && topology.is_output(to.node)
-        {
-            let found = wires.entry(to.node);
-            found.and_modify(|sole| *sole = None).or_insert(Some(wire));
-        }
-    }
-    let wires = wires.into_iter();
-    wires
-        .filter_map(|(output, wire)| Some((output, wire?)))
-        .collect()
 }
 
 impl SoundPaths {
@@ -64,14 +44,13 @@ impl SoundPaths {
             output_delays: output_delays
                 .map(|(output, _)| (output, plan.output_delay(output)))
                 .collect(),
-            sole_output_wires: sole_output_wires(plan.topology),
         }
     }
 
     /// Whether sound that is on its way in the plan of these paths can come out at another time in
-    /// `plan`, whose paths are `next`, or not at all, as
+    /// `plan`, or not at all, as
     /// [`Commit::interrupts_sound`](tutti_graph_node::Commit::interrupts_sound) says.
-    fn is_interrupted_by(&self, plan: &NextPlan, next: &Self) -> bool {
+    fn is_interrupted_by(&self, plan: &NextPlan) -> bool {
         let is_node_dropped = |(&node, &add_number)| (plan.add_number_of)(node) != Some(add_number);
         // A gone event wire too: what is in a delay line before it never comes through.
         let is_wire_interrupted = |(&wire, &delay): (&Wire, &Samples)| {
@@ -80,15 +59,9 @@ impl SoundPaths {
         // A shorter delay too: its reader jumps over what is in the line.
         let is_output_moved =
             |(&output, &delay): (&NodeKey, &Samples)| plan.output_delay(output) != delay;
-        // The delay is then read from a line of the output's own, which holds nothing yet.
-        let is_line_left = |(output, wire): (&NodeKey, &Wire)| {
-            let is_delayed = self.output_delays.get(output) > Some(&Samples::ZERO);
-            is_delayed && next.sole_output_wires.get(output) != Some(wire)
-        };
         self.node_add_numbers.iter().any(is_node_dropped)
             || self.wire_delays.iter().any(is_wire_interrupted)
             || self.output_delays.iter().any(is_output_moved)
-            || self.sole_output_wires.iter().any(is_line_left)
     }
 }
 
@@ -316,7 +289,7 @@ impl WireHistory {
         PendingWires {
             released_wires,
             lifetimes,
-            interrupts_sound: self.sound_paths.is_interrupted_by(&plan, &sound_paths),
+            interrupts_sound: self.sound_paths.is_interrupted_by(&plan),
             next: WireHistory {
                 connected,
                 draining,

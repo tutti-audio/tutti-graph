@@ -19,12 +19,16 @@ whatever the history of edits. A program names a node by key and holds no node i
 <a id="r75"></a>**R75. Output alignment.** With `A = max { a(o) : o ∈ O }` (0 when `O` is empty), each output `o` gets a delay of `A − a(o)` frames after the sum
 of its wires ([D59](../model/delay-lines.md#d59)), so the inputs of every output are in time with one another.
 
+The delay reads a line of the output's own, which holds what the output was given since it has been delayed. So a new
+output with a delay starts with that delay of silence, and so does one that goes from no delay to one. An output whose
+wires change plays what its line holds first, then the new sum.
+
 An output has no out-wire, so its delay shifts no other node's arrival. Only outputs are aligned: a recorder or meter is
 an ordinary node that stamps each reading with `Io::output_frame()`. One graph has one latency `A`; a destination that
 needs another is another graph.
 
 *Test* (`spec`): `a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output`;
-`an_output_with_one_wire_is_delayed_on_the_line_of_its_source_and_shares_it`.
+`an_output_with_one_wire_is_delayed_on_a_line_of_its_own`.
 
 <a id="t6"></a>**T6 (latency alignment is exact on direct paths).** Let `π = (n_0, …, n_j = n)` be a direct path with
 `n_0` a node with no in-wire and `e_i = (n_{i−1} → n_i)`. Then `Σ_{i<j} λ(n_i) + Σ_{i≤j} s(e_i) = a(n)`.

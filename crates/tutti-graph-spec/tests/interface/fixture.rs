@@ -314,8 +314,8 @@ pub(crate) const O4: NodeKey = NodeKey::new(14);
 
 /// The line sources of the second fixture.
 pub(crate) struct OutputLines {
-    /// The line of the output port of `P`: the delay of `O3`, which has one wire.
-    pub(crate) after_p: AudioLineSource,
+    /// The line of the sum at the input of `O3`, which has one wire.
+    pub(crate) after_one: AudioLineSource,
     /// The line of the sum at the input of `O1`, which has two wires.
     pub(crate) after_sum: AudioLineSource,
 }
@@ -327,12 +327,13 @@ pub(crate) struct OutputLines {
 ///       |
 ///       +--> O1 <-- Q                   two wires, arrival 0: one delay after the sum
 ///       |
-///       +--> O3                         one wire, arrival 0: a delay on the line of P
+///       +--> O3                         one wire, arrival 0: one delay after a sum of it alone
 ///   O4                                  no wire: silence
 /// ```
 ///
 /// The alignment is 200. Audio values: `a0` of `P`, `a1` of `Q`, `a2` of `L`, `a3` the sum of `a0`
-/// and `a1`, `a4` the delay of 200 frames on the line of that sum, `a5` the delay of 200 on the line of `P`.
+/// and `a1`, `a4` the delay of 200 frames on the line of that sum, `a5` the sum of `a0` alone at `O3`, `a6`
+/// the delay of 200 on the line of that sum.
 pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
     let mono = ChannelMap::MONO;
     let width = ChannelCount::MONO;
@@ -369,7 +370,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
         topology.connect(wire).unwrap();
     }
     let lines = OutputLines {
-        after_p: AudioLineSource::Source(p.to_end()),
+        after_one: AudioLineSource::Output(o3.node),
         after_sum: AudioLineSource::Output(o1.node),
     };
     let v = |id| Input::Value(audio_value(id));
@@ -403,17 +404,24 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
             ),
             Task::new(
                 O3,
-                [Operation::DelayAudio(Delay {
-                    line: lines.after_p,
-                    length: Samples::new(200),
-                    generations: (),
-                    output: audio_value(5),
-                })],
+                [
+                    Operation::SumAudio(Sum {
+                        port: o3.to_end(),
+                        inputs: [audio_value(0)].into(),
+                        output: audio_value(5),
+                    }),
+                    Operation::DelayAudio(Delay {
+                        line: lines.after_one,
+                        length: Samples::new(200),
+                        generations: (),
+                        output: audio_value(6),
+                    }),
+                ],
             ),
         ],
     ]);
     let program = Program::new(
-        ValueSizes::new([width; 6]),
+        ValueSizes::new([width; 7]),
         ValueSizes::new([]),
         [
             GraphOutput {
@@ -426,7 +434,7 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
             },
             GraphOutput {
                 node: O3,
-                value: v(5),
+                value: v(6),
             },
             GraphOutput {
                 node: O4,
@@ -434,8 +442,11 @@ pub(crate) fn outputs() -> (Topology, Draft, OutputLines) {
             },
         ],
     );
-    // Six mono values of one plane, each in a place of its own.
-    let storage = Storage::new(audio_arena(6, [0, 1, 2, 3, 4, 5]), ValueLayout::new(0, []));
+    // Seven mono values of one plane, each in a place of its own.
+    let storage = Storage::new(
+        audio_arena(7, [0, 1, 2, 3, 4, 5, 6]),
+        ValueLayout::new(0, []),
+    );
     let draft = Draft::new(program, tasks, storage);
     (topology, draft, lines)
 }

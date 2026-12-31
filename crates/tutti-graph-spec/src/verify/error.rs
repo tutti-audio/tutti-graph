@@ -438,8 +438,8 @@ pub enum VerifyError {
         /// The values the sum adds.
         found: Vec<AnyValueId>,
     },
-    /// A port with several wires has no sum.
-    #[error("{port_kind} port {position} of {node} has several wires and no sum")]
+    /// A port with several wires, or that of a delayed output, has no sum.
+    #[error("{port_kind} port {position} of {node} has no sum of its wires")]
     MissingSum {
         /// The node or output.
         node: NodeKey,

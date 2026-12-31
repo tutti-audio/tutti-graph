@@ -32,8 +32,7 @@ pub struct Commit {
     /// - a node is gone, or another was added under its key;
     /// - any wire is gone, of audio or of events, whatever else is wired in its place;
     /// - a wire, or the way to an output, is delayed longer or shorter, to line it up with the
-    ///   latest path;
-    /// - an output that is delayed had one audio wire, and now has a second one.
+    ///   latest path.
     ///
     /// Added nodes, outputs and wires otherwise leave it `false`. A value that a node reads through
     /// a handle is no edit of the graph. A commit that replaced one the renderer never ran is
