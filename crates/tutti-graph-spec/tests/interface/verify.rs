@@ -1,7 +1,7 @@
 //! The verifier over plans built by hand: one accepted draft and one seeded break for each check, V1 to V5.
 
 use crate::fixture::{
-    A, B, M, O1, O2, O4, OUT, S, any_audio, any_event, audio_value, diamond, diamond_graph,
+    A, B, M, O1, O2, O3, O4, OUT, S, any_audio, any_event, audio_value, diamond, diamond_graph,
     edit_stages, event_value, layered_task_graph, long_wait_draft, outputs, refuse, stages_of,
 };
 use tutti_buffers::ChannelCount;
@@ -1543,6 +1543,26 @@ fn the_line_of_an_outputs_sum_needs_a_sum_of_its_port() {
         Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
         VerifyError::MissingSum {
             node: O1,
+            port_kind: PortKind::AudioInput,
+            position: 0,
+        }
+    );
+}
+
+#[test]
+fn a_delayed_output_with_one_wire_needs_a_sum_of_its_own() {
+    // O3's one wire is delayed, so it takes a sum all the same. Its sum fills O2's port instead.
+    let (topology, mut draft, _) = outputs();
+    edit_stages(&mut draft, |stages| {
+        let Operation::SumAudio(sum) = &mut stages[1][2].1[0] else {
+            panic!("the sum")
+        };
+        sum.port = Port::new(O2, sum.port.index);
+    });
+    assert_eq!(
+        Plan::verify(&topology, &tutti_graph_spec::Lifetimes::new(), draft).unwrap_err(),
+        VerifyError::MissingSum {
+            node: O3,
             port_kind: PortKind::AudioInput,
             position: 0,
         }

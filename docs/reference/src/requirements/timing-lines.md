@@ -30,7 +30,8 @@ an ordinary node that stamps each reading with `Io::output_frame()`. One graph h
 needs another is another graph.
 
 *Test* (`spec`): `a_delay_after_the_sum_at_an_output_is_the_alignment_less_the_arrival_of_the_output`;
-`an_output_with_one_wire_is_delayed_on_a_line_of_its_own`.
+`an_output_with_one_wire_is_delayed_on_a_line_of_its_own`;
+`a_delayed_output_with_one_wire_needs_a_sum_of_its_own`.
 
 <a id="t6"></a>**T6 (latency alignment is exact on direct paths).** Let `π = (n_0, …, n_j = n)` be a direct path with
 `n_0` a node with no in-wire and `e_i = (n_{i−1} → n_i)`. Then `Σ_{i<j} λ(n_i) + Σ_{i≤j} s(e_i) = a(n)`.
