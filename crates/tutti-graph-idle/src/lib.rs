@@ -189,12 +189,14 @@ impl RingOut {
     /// Call it before [`count_block`](Self::count_block) for the block at whose end you worked
     /// `tail` out.
     ///
-    /// A longer tail keeps the count, and so do `Unbounded` and `Unknown`, which never report. A
-    /// shorter tail, or a finite one after those two, starts the count at 0: the new figure may
-    /// describe only the settings in force, not what earlier settings left in the node's state, so
-    /// it is counted from the change and not from the last sound. If silence had been
-    /// counted, or a tail set before, the next silent block is then not counted: the node's state
-    /// may still have been moving during it.
+    /// A tail equal to the last keeps the count. Any other starts it at 0, longer or shorter: a
+    /// tail describes the settings in force, not what earlier settings left in the node's state, so
+    /// it is counted from the change and not from the last sound. If silence had been counted, or a
+    /// tail set before, the next silent block is then not counted: the node's state may still have
+    /// been moving during it.
+    ///
+    /// Only the figure is compared: settings that change while the tail stays equal are not seen.
+    /// A tail that changes in every block never lets the count be reached.
     ///
     /// # Examples
     ///
@@ -207,23 +209,24 @@ impl RingOut {
     /// let mut ring = RingOut::new(Latency::ZERO, tail(100));
     /// assert!(!ring.count_block(true, block));
     ///
-    /// // Longer: the 64 frames still count.
-    /// ring.set_tail(tail(128));
+    /// // The same again: the 64 frames still count.
+    /// ring.set_tail(tail(100));
     /// assert!(ring.count_block(true, block));
     ///
-    /// // Shorter: the count starts again, one block later.
+    /// // Another: the count starts again, one block later.
     /// ring.set_tail(tail(50));
     /// assert!(!ring.count_block(true, block));
     /// assert!(ring.count_block(true, block));
     /// ```
     pub const fn set_tail(&mut self, tail: Tail) {
-        let covered = match (self.tail, tail) {
-            (Tail::Finite(old), Tail::Finite(new)) => new.get() >= old.get(),
-            (Tail::Unbounded | Tail::Unknown, Tail::Finite(_) | Tail::None) => false,
-            (Tail::Finite(old), Tail::None) => old.get() == 0,
-            _ => true,
+        let same = match (self.tail, tail) {
+            (Tail::Finite(old), Tail::Finite(new)) => old.get() == new.get(),
+            (Tail::None, Tail::None)
+            | (Tail::Unbounded, Tail::Unbounded)
+            | (Tail::Unknown, Tail::Unknown) => true,
+            _ => false,
         };
-        if !covered && (self.stated || self.silent > 0) {
+        if !same && (self.stated || self.silent > 0) {
             self.silent = 0;
             self.skip_next = true;
         }
@@ -327,8 +330,9 @@ impl Idle {
         }
     }
 
-    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does. A shorter figure starts
-    /// the count again, because it may describe only the settings in force.
+    /// Measures against `tail` from now on, as [`RingOut::set_tail`] does. Any figure other than
+    /// the last starts the count again, because it may describe only the settings in force;
+    /// settings that change while the figure stays equal are not seen.
     ///
     /// It does nothing while the last call reported idle.
     ///

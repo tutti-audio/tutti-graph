@@ -83,6 +83,21 @@ fn a_shorter_tail_and_a_tail_after_an_unbounded_one_count_again() {
 }
 
 #[test]
+fn a_longer_tail_counts_again_and_an_equal_one_does_not() {
+    let mut ring = finite_ring_out(100);
+    assert!(!ring.count_block(true, BLOCK));
+    ring.set_tail(Tail::Finite(Samples::new(128)));
+    assert!(
+        !ring.count_block(true, BLOCK),
+        "the block at whose end it was asked"
+    );
+    ring.set_tail(Tail::Finite(Samples::new(128)));
+    assert!(!ring.count_block(true, BLOCK), "64 frames of 128");
+    ring.set_tail(Tail::Finite(Samples::new(128)));
+    assert!(ring.count_block(true, BLOCK));
+}
+
+#[test]
 fn a_count_that_would_overflow_saturates() {
     let mut ring = finite_ring_out(usize::MAX);
     assert!(!ring.count_block(true, Samples::new(usize::MAX - 1)));

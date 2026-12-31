@@ -70,7 +70,7 @@ fn a_tail_that_was_unknown_counts_from_the_end_of_the_first_call_that_states_it(
 }
 
 #[test]
-fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
+fn a_changed_tail_counts_again_and_one_stated_again_keeps_the_count() {
     let mut idle = Idle::new(Latency::ZERO, Tail::Unknown);
     for _ in 0..4 {
         assert!(!rest_quietly(&mut idle, finite_tail(1_000)));
@@ -104,8 +104,15 @@ fn a_tail_that_shortens_counts_again_and_one_that_grows_keeps_the_count() {
         assert!(!rest_quietly(&mut idle, finite_tail(300)));
     }
     assert!(
+        !rest_quietly(&mut idle, finite_tail(320)),
+        "a longer figure counts again too"
+    );
+    for _ in 0..4 {
+        assert!(!rest_quietly(&mut idle, finite_tail(320)));
+    }
+    assert!(
         rest_quietly(&mut idle, finite_tail(320)),
-        "256 counted frames and 64 cover 320"
+        "320 frames after the call of the change"
     );
 }
 
