@@ -21,6 +21,7 @@ mod final_call;
 mod follows;
 mod in_place;
 mod interrupts;
+mod interrupts_model;
 mod log;
 mod memory;
 mod nodes;

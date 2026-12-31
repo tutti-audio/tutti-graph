@@ -4,7 +4,7 @@ use tutti_graph::{Commit, Graph, NodeKey, Renderer, Wire};
 
 use crate::nodes::{OncePerBlockSource, Recorder, event_log};
 use crate::rig::{
-    add_constant, add_speaker, audio_wire, event_wire, graph, graph_f64, key, render,
+    add_constant, add_speaker, audio_wire, event_wire, graph, graph_f64, key, render, render_bits,
 };
 
 /// The output that most of these tests wire to.
@@ -129,15 +129,16 @@ fn a_removed_audio_wire_interrupts() {
 }
 
 #[test]
-fn a_removed_event_wire_delivers_what_was_sent_over_it() {
-    let (mut graph, _renderer, _) = graph_f64(0, 16);
+fn a_removed_event_wire_interrupts_too() {
+    let (mut graph, mut renderer, _) = graph_f64(0, 16);
     graph.add(key(1), OncePerBlockSource(5)).unwrap();
     graph.add(key(2), Recorder(event_log())).unwrap();
     let wire = event_wire(&graph, 1, 2);
     graph.connect(wire).unwrap();
     graph.commit().unwrap();
+    render_bits(&mut renderer, 16);
     graph.disconnect(wire).unwrap();
-    assert!(!graph.commit().unwrap().interrupts_sound);
+    assert!(graph.commit().unwrap().interrupts_sound);
 }
 
 /// The renderer goes from the graph it runs to the last one, so that is what is compared.

@@ -23,19 +23,22 @@ pub struct Commit {
     /// runs. `Graph::is_running` says `true` for it once it runs this one or a later one.
     pub replaced: Option<Generation>,
     /// Whether sound that is on its way through the graph, in the delay of a wire or in a node, can
-    /// come out later once this commit runs, or not at all. A sound that was fed in before it is
-    /// then not heard when the graph before it said.
+    /// come out at another time once this commit runs, or not at all. A sound that was fed in
+    /// before it is then not heard when the graph before it said.
     ///
     /// It is `true` when, against the graph that runs or will have run when the renderer takes this
     /// one:
     ///
     /// - a node is gone, or another was added under its key;
-    /// - an audio wire is gone, whatever else is wired in its place;
-    /// - a wire, or the way to an output, is delayed longer, to line it up with a later path.
+    /// - any wire is gone, of audio or of events, whatever else is wired in its place;
+    /// - a wire, or the way to an output, is delayed longer or shorter, to line it up with the
+    ///   latest path;
+    /// - an output that is delayed had one audio wire, and now has a second one.
     ///
-    /// Added nodes, outputs and wires leave it `false`, unless one of them delays another wire or
-    /// output longer. A value that a node reads through a handle is no edit of the graph. A commit
-    /// that replaced one the renderer never ran is compared with what was before the two.
+    /// Added nodes, outputs and wires otherwise leave it `false`. A value that a node reads through
+    /// a handle is no edit of the graph. A commit that replaced one the renderer never ran is
+    /// compared with what was before the two. A commit that sends nothing, as there is no edit,
+    /// answers for itself alone: `false`, also while the graph on its way interrupts sound.
     pub interrupts_sound: bool,
 }
 
