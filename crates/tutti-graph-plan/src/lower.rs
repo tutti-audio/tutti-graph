@@ -7,7 +7,7 @@
 //! once for each line, length and range of plans it delivers. A delay one group reads is in that
 //! group, after the group that feeds its line; a delay several groups read is at the end of the
 //! group that feeds its line, so no reader waits for anything but the feeder. An output that waits
-//! does so on one line: its source's when it has one wire, else the line of its sum.
+//! does so on one line, its own, which the sum of its wires feeds, even of one wire.
 //!
 //! An in-place port changes its input when nothing else needs it: when the call is the input's only
 //! reader, no output reads it and it feeds no line. Otherwise, and always for a port with no wire,
@@ -400,17 +400,26 @@ impl Lowerer<'_> {
         match values[..] {
             [] => Input::Silence(width),
             [value] => Input::Value(value),
-            _ => {
-                let output = self.out.add_audio_value(width);
-                let operation = Operation::SumAudio(Sum {
-                    port,
-                    inputs: values.into(),
-                    output,
-                });
-                self.out.push(group, operation, Vec::new());
-                Input::Value(output)
-            }
+            _ => Input::Value(self.sum_audio(group, port, width, values)),
         }
+    }
+
+    /// The sum of `values`, of width `width`, at the sink `port`, made in `group`.
+    fn sum_audio(
+        &mut self,
+        group: usize,
+        port: Port<AudioSink>,
+        width: ChannelCount,
+        values: Vec<ValueId<AudioSignal>>,
+    ) -> ValueId<AudioSignal> {
+        let output = self.out.add_audio_value(width);
+        let operation = Operation::SumAudio(Sum {
+            port,
+            inputs: values.into(),
+            output,
+        });
+        self.out.push(group, operation, Vec::new());
+        output
     }
 
     /// What the event sink `port` reads: no event, its one wire's value, or the merge of its wires,
@@ -588,6 +597,8 @@ impl Lowerer<'_> {
     }
 
     /// What the output `node` reads: `reading`, delayed to the alignment when the output has slack.
+    /// The delay is in a line of the output's own, which a sum feeds even of one wire, so it goes on
+    /// holding what the output was given when wires come and go.
     fn delay_output(
         &mut self,
         group: usize,
@@ -602,16 +613,14 @@ impl Lowerer<'_> {
         if slack == 0 {
             return reading;
         }
-        let sources: Vec<Port<AudioSource>> = self.input.topology.audio_sources(port).collect();
-        let (line, fed, feeder) = match sources[..] {
-            [from] => (
-                AudioLineSource::Source(from),
-                self.sources.audio[&from],
-                self.sources.group_of[&from.node],
-            ),
-            _ => (AudioLineSource::Output(node), value, group),
+        let summed = if self.input.topology.audio_sources(port).count() == 1 {
+            let width = self.out.audio_widths[value.get() as usize];
+            self.sum_audio(group, port, width, vec![value])
+        } else {
+            value
         };
-        Input::Value(self.audio_delay(group, line, fed, feeder, slack))
+        let line = AudioLineSource::Output(node);
+        Input::Value(self.audio_delay(group, line, summed, group, slack))
     }
 
     /// Moves each delay that several groups read to the end of the group that feeds its line, which

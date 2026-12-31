@@ -286,21 +286,18 @@ impl Wiring<'_> {
     }
 
     /// What the output whose sink is `port` reads when it has slack: the delay of `slack` frames on
-    /// `line`. An output with several wires reads the delay of the sum of its wires, which is
-    /// checked here.
+    /// `line`, which the sum of its wires feeds, even of one wire. The sum is checked here.
     fn delayed_output(
         &mut self,
         port: Port<tutti_graph_node::AudioSink>,
         line: AudioLineSource,
         slack: usize,
     ) -> Result<Input<AudioSignal>, VerifyError> {
-        if let AudioLineSource::Output(_) = line {
-            let values: Vec<ValueId<AudioSignal>> = AudioSignal::sources(self.topology, port)
-                .into_iter()
-                .map(|from| self.value_of::<AudioSignal>(from, port))
-                .collect::<Result<_, _>>()?;
-            self.sum_value::<AudioSignal>(port, &values)?;
-        }
+        let values: Vec<ValueId<AudioSignal>> = AudioSignal::sources(self.topology, port)
+            .into_iter()
+            .map(|from| self.value_of::<AudioSignal>(from, port))
+            .collect::<Result<_, _>>()?;
+        self.sum_value::<AudioSignal>(port, &values)?;
         let delay = self
             .dataflow
             .audio

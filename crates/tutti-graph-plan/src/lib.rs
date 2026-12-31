@@ -130,8 +130,8 @@ pub fn draft(
 ) -> Result<Draft, CompileError> {
     // Lowering turns each node and output into a group of operations. A port with no wire reads
     // silence, one wire reads its source (or a delay of it), several read their sum, and the delays
-    // of draining wires come after. An in-place port changes its input when nothing else reads it,
-    // and a copy otherwise. Chains of groups with one edge between them become one task. The task
+    // of draining wires come after. A delayed output reads a delay of the sum of its wires, even of
+    // one. An in-place port changes its input when nothing else reads it, and a copy otherwise. Chains of groups with one edge between them become one task. The task
     // graph keeps the transitive reduction of the edges the data needs and ranks each task by the
     // weight of the heaviest path from it to the end. Placement then gives every value an offset,
     // best fit, longest first, among the values it may be live with, so memory is reused along

@@ -11,11 +11,10 @@ In the [diamond](diamond.md), the line of node `A` waits 192 frames at a largest
 - A **line source** `h` says what the line copies. For a wire it is the wire's source port `p`, written `Source(p)` (an
   output or in-place port).
 
-  For an output `o` with two or more wires it is the output's summed input port `q_o`, written `Output(o)`: the delay is
-  applied after the sum, since a delay is linear and time-invariant.
-
-  For an output with one wire it is that wire's source port (that wire's slack is 0, so the wire needs no delay of its
-  own). Event lines have only event source ports as line sources.
+  For an output `o` it is the output's input port `q_o`, written `Output(o)`: the delay is applied after the sum of its
+  wires, since a delay is linear and time-invariant. A delayed output with one wire has that sum too, of one input, so
+  its line goes on holding what the output was given when wires come and go. Event lines have only event source ports
+  as line sources.
 
   `H` is the set of line sources that have a site, ordered by line source so a line is found by binary search.
 - The delays needed are the set `Θ = { (h(z), s(z), σ(z)) : z ∈ D } ∪ { (h(r), ℓ(r), σ(r)) : r ∈ Rᵣ }`, where `Rᵣ` is the

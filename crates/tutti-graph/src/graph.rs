@@ -378,6 +378,10 @@ impl<F: Float> Graph<F> {
     /// returned port. The renderer hands you the output's samples after every block. Outputs and
     /// nodes share one set of keys.
     ///
+    /// Outputs are lined up in time: one whose paths are shorter than the longest is delayed. A new
+    /// output that is delayed, under a new key, starts with its delay of silence, also when its
+    /// source is heard already in another output.
+    ///
     /// # Errors
     ///
     /// Returns [`EditError::DuplicateNode`] if `key` is taken. The graph is unchanged.

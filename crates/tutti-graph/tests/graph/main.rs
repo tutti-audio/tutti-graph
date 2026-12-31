@@ -26,6 +26,7 @@ mod log;
 mod memory;
 mod nodes;
 mod numeric;
+mod output_delays;
 mod prepare;
 mod random;
 mod rates;

@@ -49,10 +49,11 @@ a plan holds for any `μ`, and the limits are the `Graph`'s ([D62](limits.md#d62
   - (i) for every node and input port `q`, the binding of `q` in `NodeCall(n)` is `bind(q)`, looking through a `Copy`;
   - (ii) for every output, the draft's `val(o)` is the `val(o)` of [2.4](program.md#s2-4);
   - (iii) every port with `k(q) ≥ 2` has a `Sum` that records `q`, its inputs are `(ρ(e_1), …, ρ(e_k))` in the order of
-    `src(q)`, wherever `q` is read the value read is that sum's output, and the feeder of the line of a summed output port
-    is that sum.
+    `src(q)`, and wherever `q` is read the value read is that sum's output;
+  - (iv) every output `o` with `s(o) > 0` and `k(q_o) ≥ 1` has a `Sum` that records `q_o`, its inputs are those of
+    (iii), and the feeder of the line of `o` is that sum.
 
-  A sum for a port without several wires is refused. An event port with draining wires reads their delays too, summed
+  A sum for any other port is refused. An event port with draining wires reads their delays too, summed
   after its connected values ([D80](editing.md#d80)). V5 is one backward walk from each read, `O(|V| + |O| + |E|)`.
 
 Reachability between tasks is computed once, with one bitset per task, in `O(T²/64)` words for `T` tasks. The error

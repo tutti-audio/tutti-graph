@@ -139,8 +139,9 @@ impl Plan {
     /// 4. A delay is at every wire and output that needs one, of the right length, and nowhere
     ///    else. A draining wire with a length has one too, for the plans it was in.
     /// 5. Every port and output reads what its wires give: silence, the source, its delay, or the
-    ///    sum of them in source order, then the delays of its draining wires. Every sum and copy is
-    ///    read by some port.
+    ///    sum of them in source order, then the delays of its draining wires. A delayed output
+    ///    reads a delay of the sum of its wires, even of one. Every sum and copy is read by some
+    ///    port.
     ///
     /// The verifier works out the timing, the rates and the delay lines from the graph itself. It
     /// shares no code with a compiler.

@@ -287,7 +287,20 @@ fn draw_edit(spec: &mut Spec, rng: &mut Rng, next: &mut u64) -> Vec<Edit> {
             *next += 1;
             spec.outputs.push(o);
             spec.rank.insert(o, u64::MAX);
-            vec![Edit::AddOutput(o)]
+            let mut edits = vec![Edit::AddOutput(o)];
+            // Beside another output: a source that one of them reads, delayed or not.
+            let heard: Vec<u64> = spec
+                .wires
+                .iter()
+                .filter(|w| !w.2 && spec.outputs.contains(&w.1))
+                .map(|w| w.0)
+                .collect();
+            if !heard.is_empty() && rng.below(4) != 0 {
+                let from = heard[rng.below(heard.len() as u64) as usize];
+                spec.wires.push((from, o, false));
+                edits.push(Edit::Connect(from, o, false));
+            }
+            edits
         }
         3 => {
             let Some(key) = pick(rng) else { return vec![] };
@@ -488,17 +501,6 @@ fn assert_interrupts(base: &Spec, edit: Edit) {
     let (is_lost, answer) = loses_sound(base, 10, &[(vec![edit], 40)]);
     assert!(is_lost, "the case takes no sound away");
     assert!(answer);
-}
-
-/// The delay of an output with one wire is in the line of that wire's source, and with two in a
-/// line of the output's own, which holds nothing yet.
-#[test]
-fn a_second_wire_into_a_delayed_output_interrupts() {
-    use Kind::{Delay, Dense};
-    let nodes = [(1, Dense), (2, Delay(16)), (3, Dense)];
-    let wires = [(1, 2, false), (1, 1000, false), (2, 1001, false)];
-    let base = spec(&nodes, &[1000, 1001], &wires);
-    assert_interrupts(&base, Edit::Connect(3, 1000, false));
 }
 
 #[test]

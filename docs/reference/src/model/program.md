@@ -26,7 +26,7 @@ read elsewhere ([D69](boundary-types.md#d69)).
 | Operation | One per | Reads | Writes |
 |---|---|---|---|
 | `NodeCall(n)` | node of `V` (no outputs have one) | one binding `in(q)` per input port of `n` | one value `x_p` per output port `p`, of `|ω(p)|` or of the computed rate `κ(p)`; it feeds the line of `p` if there is one |
-| `Sum(q)` (records its port `q`) | summed port | `ρ(e)` for each `e ∈ src(q)`, in order | one value `y_q` (audio: the common width; event: the sum of the input rates, with no ceiling); it feeds the line of `q` if there is one |
+| `Sum(q)` (records its port `q`) | summed port, and the port of a delayed output | `ρ(e)` for each `e ∈ src(q)`, in order | one value `y_q` (audio: the common width; event: the sum of the input rates, with no ceiling); it feeds the line of `q` if there is one |
 | `Delay(h, s)` (a delay) | `(h, s) ∈ Θ` | the line of `h`, `s` frames back | one value `y_(h,s)` of the line's size |
 
 **What a port reads.** Let `ι(p, 0) = x_p` and `ι(h, s) = y_(h,s)` for `s > 0`. For a wire `e = (p, q)`,
@@ -40,7 +40,9 @@ bind(q) = Value(y_q)        if k(q) ≥ 2, where y_q is the output of Sum(q), wh
 
 An event port with draining wires ([D80](editing.md#d80)) reads, the same way, the sum of its connected values and the delays of those wires.
 
-For an output `o` with port `q_o`: `val(o) = bind(q_o)` if `s(o) = 0` or `k(q_o) = 0`, else `Value(ι(h(o), s(o)))`.
+For an output `o` with port `q_o`: `val(o) = bind(q_o)` if `s(o) = 0` or `k(q_o) = 0`, else `Value(ι(h(o), s(o)))`, a
+delay on the line `h(o) = Output(o)`. That line is fed by `Sum(q_o)`, which a delayed output has also when `k(q_o) = 1`;
+it then reads `ρ(e_1)` alone.
 
 <a id="d16"></a>**D16 Step model.** An operation reads all its inputs and then writes all its outputs. A sum is one operation with an
 ordered read list; no operation accumulates into a value another writes. An operation writes over a value it reads

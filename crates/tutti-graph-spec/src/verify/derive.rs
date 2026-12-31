@@ -296,16 +296,11 @@ pub(super) fn output_port(topology: &Topology, output: NodeKey) -> Port<AudioInp
     Port::new(output, input)
 }
 
-/// The line a delay before the output `output` reads: its one source's, or the sum's when it has
-/// several wires. `None` with no wire.
+/// The line a delay before the output `output` reads: the output's own. `None` with no wire.
 pub(super) fn output_line(topology: &Topology, output: NodeKey) -> Option<AudioLineSource> {
     let mut sources = topology.audio_sources(output_port(topology, output));
-    let first = sources.next()?;
-    Some(if sources.next().is_some() {
-        AudioLineSource::Output(output)
-    } else {
-        AudioLineSource::Source(first)
-    })
+    sources.next()?;
+    Some(AudioLineSource::Output(output))
 }
 
 /// The channels of what feeds the audio line `source`.
