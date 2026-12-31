@@ -26,6 +26,7 @@ impl Node<f64> for Dense {
     ) -> Result<(Declaration, Box<dyn Processor<f64>>), PrepareError> {
         let mut d = Declaration::new();
         let out = d.audio_output(ChannelMap::MONO);
+        d.event_input();
         Ok((d, Box::new(DenseProcessor(self.id, self.until, 0, out))))
     }
 }
@@ -536,4 +537,29 @@ fn a_removed_event_wire_behind_a_delay_interrupts() {
     ];
     let base = spec(&nodes, &[1000], &wires);
     assert_interrupts(&base, Edit::Disconnect(3, 4, true));
+}
+
+/// An addition alone can shorten a delay: the source of the delayed wire, or the only source of the
+/// delayed output, gets a late input of its own. Its reader jumps over what is in the line.
+#[test]
+fn a_delay_shortened_by_an_addition_interrupts() {
+    use Kind::{Delay, Dense, EventDelay, Events};
+    let nodes = [
+        (1, Dense),
+        (2, Events),
+        (3, Dense),
+        (4, Delay(100)),
+        (5, EventDelay(50)),
+    ];
+    // Node 1 into the output of node 4: the delay is that of a wire. Into its own: of an output.
+    for output in [1000, 1001] {
+        let wires = [
+            (1, output, false),
+            (3, 4, false),
+            (4, 1000, false),
+            (2, 5, true),
+        ];
+        let base = spec(&nodes, &[1000, 1001], &wires);
+        assert_interrupts(&base, Edit::Connect(5, 1, true));
+    }
 }
