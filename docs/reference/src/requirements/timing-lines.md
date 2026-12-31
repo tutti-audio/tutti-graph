@@ -19,9 +19,11 @@ whatever the history of edits. A program names a node by key and holds no node i
 <a id="r75"></a>**R75. Output alignment.** With `A = max { a(o) : o ∈ O }` (0 when `O` is empty), each output `o` gets a delay of `A − a(o)` frames after the sum
 of its wires ([D59](../model/delay-lines.md#d59)), so the inputs of every output are in time with one another.
 
-The delay reads a line of the output's own, which holds what the output was given since it has been delayed. So a new
-output with a delay starts with that delay of silence, and so does one that goes from no delay to one. An output whose
-wires change plays what its line holds first, then the new sum.
+The delay reads a line of the output's own, which holds what the output was given over its last delay, and silence before
+that. So an output that is new to the renderer and has a delay starts with that delay of silence, and so does one that
+goes from no delay to one. A delay that grows plays silence for the frames the line no longer holds. An output whose
+wires change plays what its line holds first, then the new sum, while it still has a wire: without one it is silent at
+once.
 
 An output has no out-wire, so its delay shifts no other node's arrival. Only outputs are aligned: a recorder or meter is
 an ordinary node that stamps each reading with `Io::output_frame()`. One graph has one latency `A`; a destination that

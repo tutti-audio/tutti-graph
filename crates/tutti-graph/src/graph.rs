@@ -379,8 +379,8 @@ impl<F: Float> Graph<F> {
     /// nodes share one set of keys.
     ///
     /// Outputs are lined up in time: one whose paths are shorter than the longest is delayed. A new
-    /// output that is delayed starts with its delay of silence, also when its source is heard
-    /// already in another output.
+    /// output that is delayed, under a new key, starts with its delay of silence, also when its
+    /// source is heard already in another output.
     ///
     /// # Errors
     ///
