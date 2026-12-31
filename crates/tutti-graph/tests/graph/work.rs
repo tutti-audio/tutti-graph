@@ -80,6 +80,9 @@ struct Work(Arc<Probe>);
 impl BackgroundWork for Work {
     fn due(&mut self, cx: &mut WorkContext<'_>) -> Due {
         let probe = &self.0;
+        // Read before the ask is counted: a test that sets it once it sees the count must not
+        // reach this answer.
+        let pending = probe.pending.load(Ordering::SeqCst);
         probe.asks.fetch_add(1, Ordering::SeqCst);
         *probe.notifier.lock().unwrap() = Some(cx.notifier().clone());
         assert!(
@@ -88,7 +91,7 @@ impl BackgroundWork for Work {
         );
         if probe.done.load(Ordering::SeqCst) {
             Due::Done
-        } else if probe.pending.load(Ordering::SeqCst) {
+        } else if pending {
             let millis = probe.runs_out.load(Ordering::SeqCst);
             Due::Now {
                 time_left: Seconds::new(millis as f64 / 1000.0),
