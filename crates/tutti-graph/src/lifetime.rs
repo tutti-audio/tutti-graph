@@ -18,6 +18,80 @@ struct WireAddNumbers {
     sink: u64,
 }
 
+/// What of a plan says where the sound goes and how late: what the next plan is compared with, to
+/// tell whether it interrupts sound that is on its way.
+#[derive(Clone, Debug, Default)]
+struct SoundPaths {
+    /// The add number of each node. A node removed and added again under its key is another.
+    node_add_numbers: BTreeMap<NodeKey, u64>,
+    /// The delay of each wire.
+    wire_delays: BTreeMap<Wire, Samples>,
+    /// The delay before each output, after its wires are added up.
+    output_delays: BTreeMap<NodeKey, Samples>,
+    /// The audio wire into each output that has exactly one. A delay before such an output is in
+    /// the delay line of that wire's source, and before any other output in a line of its own.
+    sole_output_wires: BTreeMap<NodeKey, Wire>,
+}
+
+fn sole_output_wires(topology: &Topology) -> BTreeMap<NodeKey, Wire> {
+    // `None` once a second wire is found.
+    let mut wires: BTreeMap<NodeKey, Option<Wire>> = BTreeMap::new();
+    for wire in topology.wires() {
+        if let Wire::Audio { to, .. } = wire
+            && topology.is_output(to.node)
+        {
+            let found = wires.entry(to.node);
+            found.and_modify(|sole| *sole = None).or_insert(Some(wire));
+        }
+    }
+    let wires = wires.into_iter();
+    wires
+        .filter_map(|(output, wire)| Some((output, wire?)))
+        .collect()
+}
+
+impl SoundPaths {
+    fn new(plan: &NextPlan) -> Self {
+        let node_add_numbers = plan.topology.node_keys();
+        let node_add_numbers = node_add_numbers
+            .filter_map(|node| Some((node, (plan.add_number_of)(node)?)))
+            .collect();
+        let wire_delays = plan.topology.wires();
+        let output_delays = plan.topology.outputs();
+        Self {
+            node_add_numbers,
+            wire_delays: wire_delays.map(|wire| (wire, plan.length(wire))).collect(),
+            output_delays: output_delays
+                .map(|(output, _)| (output, plan.output_delay(output)))
+                .collect(),
+            sole_output_wires: sole_output_wires(plan.topology),
+        }
+    }
+
+    /// Whether sound that is on its way in the plan of these paths can come out at another time in
+    /// `plan`, whose paths are `next`, or not at all, as
+    /// [`Commit::interrupts_sound`](tutti_graph_node::Commit::interrupts_sound) says.
+    fn is_interrupted_by(&self, plan: &NextPlan, next: &Self) -> bool {
+        let is_node_dropped = |(&node, &add_number)| (plan.add_number_of)(node) != Some(add_number);
+        // A gone event wire too: what is in a delay line before it never comes through.
+        let is_wire_interrupted = |(&wire, &delay): (&Wire, &Samples)| {
+            !plan.topology.contains_wire(wire) || plan.length(wire) != delay
+        };
+        // A shorter delay too: its reader jumps over what is in the line.
+        let is_output_moved =
+            |(&output, &delay): (&NodeKey, &Samples)| plan.output_delay(output) != delay;
+        // The delay is then read from a line of the output's own, which holds nothing yet.
+        let is_line_left = |(output, wire): (&NodeKey, &Wire)| {
+            let is_delayed = self.output_delays.get(output) > Some(&Samples::ZERO);
+            is_delayed && next.sole_output_wires.get(output) != Some(wire)
+        };
+        self.node_add_numbers.iter().any(is_node_dropped)
+            || self.wire_delays.iter().any(is_wire_interrupted)
+            || self.output_delays.iter().any(is_output_moved)
+            || self.sole_output_wires.iter().any(is_line_left)
+    }
+}
+
 /// A connected event wire of the plan last sent.
 #[derive(Clone, Copy, Debug)]
 struct ConnectedWire {
@@ -102,6 +176,8 @@ pub(crate) struct WireHistory {
     draining: Vec<DrainingWireEntry>,
     /// The longest path after each node in the plan last sent.
     downstream_frames: BTreeMap<NodeKey, usize>,
+    /// Where the sound goes in the plan last sent.
+    sound_paths: Box<SoundPaths>,
 }
 
 /// The wires of the plan to send, made by [`WireHistory::prepare`]: kept apart until the plan is
@@ -112,6 +188,8 @@ pub(crate) struct PendingWires {
     next: WireHistory,
     /// The removed wires whose sources release, in the last block of the plan being replaced.
     released_wires: Vec<ReleasedWire>,
+    /// Whether the plan interrupts sound of the plan last sent.
+    interrupts_sound: bool,
 }
 
 /// An event wire the next plan removes while its source, which asked for a final call, stays.
@@ -129,6 +207,11 @@ impl PendingWires {
     /// The wires as they are once the plan is sent.
     pub(crate) fn into_history(self) -> WireHistory {
         self.next
+    }
+
+    /// Whether the plan to send interrupts sound that is on its way in the plan it follows.
+    pub(crate) const fn interrupts_sound(&self) -> bool {
+        self.interrupts_sound
     }
 
     /// What the plan is compiled with.
@@ -229,12 +312,15 @@ impl WireHistory {
         let kept =
             self.drain_changed_wires(&plan, last, generation, &released_wires, &mut draining);
         let (lifetimes, connected) = connect_wires(&plan, &kept, generation, &draining);
+        let sound_paths = Box::new(SoundPaths::new(&plan));
         PendingWires {
             released_wires,
             lifetimes,
+            interrupts_sound: self.sound_paths.is_interrupted_by(&plan, &sound_paths),
             next: WireHistory {
                 connected,
                 draining,
+                sound_paths,
                 downstream_frames: plan.downstream_frames,
             },
         }
@@ -408,6 +494,12 @@ impl NextPlan<'_> {
     /// The length of `wire`: its slack, in frames.
     fn length(&self, wire: Wire) -> Samples {
         slack(&self.timing, wire)
+    }
+
+    /// The delay before `output`, in frames; 0 for an output the graph does not have.
+    fn output_delay(&self, output: NodeKey) -> Samples {
+        let delay = self.timing.slack(Site::Output(output));
+        delay.unwrap_or(Samples::ZERO)
     }
 
     /// The latency of `node`, in frames; 0 for a node the graph does not have.
