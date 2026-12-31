@@ -208,6 +208,16 @@ impl<F: Float> Processor<F> for ProbeProcessor<F> {
                     }
                     _ => input,
                 };
+                // A wired control input scales the output, so that the probe reads the one it
+                // declares; a silent one moves nothing.
+                if !control_silent
+                    && !matches!(
+                        self.fault,
+                        Fault::AddsTheControl | Fault::ReadsTheSilenceFlag
+                    )
+                {
+                    y.plane_mut(0)[i] *= F::ONE + control.plane(0)[i];
+                }
             }
         }
         if self.fault == Fault::MarksSilenceWithoutWriting && signal_silent {

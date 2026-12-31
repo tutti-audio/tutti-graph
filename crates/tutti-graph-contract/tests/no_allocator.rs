@@ -1,8 +1,10 @@
-//! A test binary that did not install the counting allocator: the allocation check says so, and
-//! does not pass.
+//! A test binary that did not install the counting allocator: the checks that count say so, and
+//! do not pass.
 
 use tutti_buffers::ChannelMap;
-use tutti_graph_contract::{Failure, Instance, Shape, process_does_not_allocate};
+use tutti_graph_contract::{
+    Failure, Instance, Release, Shape, process_does_not_allocate, removal_ends_what_it_started,
+};
 use tutti_graph_node::{
     Declaration, Io, Node, PrepareContext, PrepareError, Processor, RenderConfig,
 };
@@ -37,6 +39,17 @@ fn the_allocation_check_refuses_to_pass_without_its_allocator() {
         RenderConfig::default(),
     )
     .expect_err("nothing counts");
+    assert!(
+        matches!(failure, Failure::AllocatorNotInstalled),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn the_removal_check_refuses_to_pass_without_its_allocator() {
+    let release = Release::Nothing("it sends nothing");
+    let failure =
+        removal_ends_what_it_started(|| Box::new(Silent), &release, 2).expect_err("nothing counts");
     assert!(
         matches!(failure, Failure::AllocatorNotInstalled),
         "{failure:?}"

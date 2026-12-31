@@ -547,7 +547,7 @@ fn a_report_that_long_blocks_hide_is_caught() {
         "{failure}"
     );
     assert!(
-        failure.to_string().contains("blocks of 1 frames"),
+        failure.to_string().contains("in blocks of 1 frame,"),
         "{failure}"
     );
 }

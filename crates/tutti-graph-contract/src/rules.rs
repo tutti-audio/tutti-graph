@@ -102,10 +102,12 @@ pub fn process_does_not_allocate<F: Float>(
 /// The node is skipped as the renderer skips it, and its output compared with that of the node
 /// called every block. A node with signal inputs is also compared with the node when it is never
 /// told that its signal is silent: its signal inputs get 1e-20 in place of zero, unmarked. A node
-/// may clear what it holds as it reports, so only this shows a sound lost that way. Where the node
-/// reports, its silence is played again in blocks of 1 and of 8 frames: a report is read at the
-/// end of a block, and a long one hides a report that comes while the node still has its latency
-/// or its tail left to play.
+/// may clear what it holds as it reports, so only this shows a sound lost that way. Where such a
+/// node reports, its silence is played again in blocks of 1 and of 8 frames: a report is read at
+/// the end of a block, and a long one hides a report that comes while the node still has its
+/// latency or its tail left to play. A node with no signal input is played again in blocks of 1
+/// frame with its reports honoured: a sound that an idle report cuts is cut where the call ends, so
+/// it differs from the one in longer blocks.
 ///
 /// Where the case gives [`Instance::with_longest_delay`], each silence of the script is
 /// lengthened by twice that. The crate's documentation lists what this does not check.
@@ -200,6 +202,15 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 /// control input of `shape` and one for each of the `settings`, the values with no control input,
 /// so that a knob a node gains is not forgotten: the count fails.
 ///
+/// The events a case gives ([`Instance::with_events`]) are given again from the frame the sound
+/// returns at, unless the case has events from there on.
+///
+/// Each change has to be heard: the node written and the node not written differ. The check
+/// listens for as long as `gap` has the sound after the silence, and where that is not enough,
+/// for three times the node's latency, twice its longest delay
+/// ([`Instance::with_longest_delay`]) and a second, the sound stopping for the middle third. A
+/// change that acts on nothing the check plays says so with [`Change::cannot_be_heard`].
+///
 /// # Examples
 ///
 /// ```
@@ -225,8 +236,8 @@ pub fn change_while_skipped_is_heard<F: Float, W: FnOnce() + 'static>(
 ///
 /// # Errors
 ///
-/// [`Failure::Broke`] when the node does that or panics.
-/// [`Failure::NothingExercised`] when it is never skipped, or a change is not heard.
+/// [`Failure::Broke`] when the node does that or panics, or a change is not heard, or one said not
+/// to be is. [`Failure::NothingExercised`] when the node is never skipped.
 pub fn every_change_wakes<F: Float>(
     make: impl FnMut() -> (Instance<F>, Vec<Change>),
     shape: Shape,
@@ -420,6 +431,13 @@ pub fn output_does_not_depend_on_the_cut<F: Float>(
 /// A node that fails this has a ramp, a gain or a phase that starts at its first call. `first`
 /// is the graph frame it is added at.
 ///
+/// Half of the check plays noise on the control inputs from `first` on. A node may read a control
+/// input only every so many frames, on a grid counted from frame 0. A node first called between
+/// two points of that grid has no earlier value, so it takes the one at its first frame. The node
+/// called from frame 0 still has the value of the last point, before the noise began. The two then
+/// differ until the next point. That difference is accepted: give a `first` on the grid, a
+/// multiple of its step, so that only the rest of the node is compared.
+///
 /// A node may begin something of its own when it joins, such as a phase or a random stream, or
 /// say where a running song is. The rule does not ask it to hide that. Such a node is not checked
 /// here, and [`NodeCheck::leave_out`](crate::NodeCheck::leave_out) records why. An upward
@@ -496,6 +514,47 @@ pub fn silent_control_equals_knob<F: Float>(
 ) -> Result<(), Failure> {
     run(Check::SilentControl, || {
         check::silent_control_equals_knob(make, shape, config)
+    })
+}
+
+/// Every control input a node declares is read: held at one value and at another, it gives output,
+/// samples or events, that differs. The values are 0.25, -0.5, 1 and -1.
+///
+/// A node that fails this takes a wire to an input and does nothing with it. The sound is loud,
+/// then quiet, then silent, then loud, on every signal input, so that a threshold or a release is
+/// asked. An input that the node reads only in some setting is heard with the knobs of the instance
+/// `make` gives. One that no setting of the case can show is named with
+/// [`Instance::with_unread_control_input`](crate::Instance::with_unread_control_input), and is then
+/// refused if it moves anything.
+///
+/// # Examples
+///
+/// ```no_run
+/// # mod nodes {
+/// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+/// # }
+/// # use nodes::*;
+/// use tutti_graph_contract::{Instance, Shape, every_control_input_is_read};
+/// use tutti_graph_node::RenderConfig;
+///
+/// // A node whose one signal input is followed by one control input.
+/// let node = || Instance::<f32>::new(Gain(0.5));
+/// let shape = Shape::new(0, 1);
+/// every_control_input_is_read(node, shape, RenderConfig::default())?;
+/// # Ok::<(), tutti_graph_contract::Failure>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Failure::Broke`] when the node does that or panics, or the case names an input the shape does
+/// not have. [`Failure::NothingExercised`] when it has no control input, or gave nothing.
+pub fn every_control_input_is_read<F: Float>(
+    make: impl FnMut() -> Instance<F>,
+    shape: Shape,
+    config: RenderConfig,
+) -> Result<(), Failure> {
+    run(Check::ControlsRead, || {
+        check::every_control_input_is_read(make, shape, config);
     })
 }
 
@@ -590,23 +649,36 @@ pub fn f32_agrees_with_f64(
 /// # }
 /// # use nodes::*;
 /// # use tutti_graph_node::Node;
-/// use tutti_graph_contract::{Release, removal_ends_what_it_started};
+/// use tutti_graph_contract::{Counting, Release, removal_ends_what_it_started};
 ///
+/// // It counts what the final call allocates.
+/// #[global_allocator]
+/// static ALLOCATOR: Counting = Counting;
+///
+/// # fn main() -> Result<(), tutti_graph_contract::Failure> {
 /// // A gain sends nothing, so it has nothing to end and asks for no final call.
 /// let gain = || -> Box<dyn Node<f32>> { Box::new(Gain(0.5)) };
 /// removal_ends_what_it_started(gain, &Release::Nothing("a gain sends nothing"), 2)?;
-/// # Ok::<(), tutti_graph_contract::Failure>(())
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors
 ///
 /// [`Failure::Broke`] when the node does that or panics.
 /// [`Failure::NothingExercised`] when no note sounds, or nothing was sent, before a removal.
+/// [`Failure::AllocatorNotInstalled`] when the test binary did not install [`Counting`], which
+/// counts what the final call allocates.
+///
+/// [`Counting`]: crate::Counting
 pub fn removal_ends_what_it_started(
     make: impl Fn() -> Box<dyn Node<f32>>,
     release: &Release,
     blocks: usize,
 ) -> Result<Released, Failure> {
+    if !crate::alloc::is_installed() {
+        return Err(Failure::AllocatorNotInstalled);
+    }
     run(Check::Release, || release::ends(make, release, blocks))
 }
 

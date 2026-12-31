@@ -77,6 +77,7 @@
 //! | a NaN or an infinity in the input does not stay | [`non_finite_input_does_not_latch`] |
 //! | the declared latency is the real one | [`latency_is_as_declared`] |
 //! | a silent control input moves nothing | [`silent_control_equals_knob`] |
+//! | every control input is read | [`every_control_input_is_read`] |
 //! | the output does not depend on how blocks are cut | [`output_does_not_depend_on_the_cut`] |
 //! | a node that joins later begins settled | [`first_call_equals_silence_before`] |
 //! | skipping an idle node changes nothing | [`idle_is_honest`], [`event_while_skipped_is_heard`] |
@@ -88,14 +89,12 @@
 //! # What does it not check?
 //!
 //! - Locks, waits, logging and printing in `process`.
-//! - A node with no signal input that cuts its own sound as it reports idle, clearing what it
-//!   holds: there is no run of it that is never told of silence.
 //! - A node that takes a sample of 1e-20 for silence, by a threshold of its own, and clears what
 //!   it holds as it reports: the node never told of silence is given that in place of zero.
-//! - Allocation in `end` and `release`: the check of allocation runs `process` alone.
 //! - A delayed part beside a dry path, unless [`Instance::with_longest_delay`] gives its length:
 //!   an echo of half a second that allocates each time its line comes round passes.
-//! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s.
+//! - A NaN that stays in a delay longer than one second, such as an echo of 1.5 s, unless
+//!   [`Instance::with_longest_delay`] gives its length.
 //! - One of several outputs that is always zero, while another sounds.
 //! - A Note Off lost while the node stays. The check of a removal sees that no note is left
 //!   when the wire and the node go.
@@ -134,8 +133,8 @@ pub use release::{Release, Released};
 pub use render::{Calls, Rendered, render};
 pub use rules::{
     Change, Gap, change_while_skipped_is_heard, event_while_skipped_is_heard,
-    events_stay_within_the_declared_rate, every_change_wakes, f32_agrees_with_f64,
-    first_call_equals_silence_before, idle_is_honest, latency_is_as_declared,
+    events_stay_within_the_declared_rate, every_change_wakes, every_control_input_is_read,
+    f32_agrees_with_f64, first_call_equals_silence_before, idle_is_honest, latency_is_as_declared,
     non_finite_input_does_not_latch, output_does_not_depend_on_the_cut, process_does_not_allocate,
     removal_ends_what_it_started, silent_control_equals_knob, writes_every_output_sample,
 };

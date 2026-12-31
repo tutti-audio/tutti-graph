@@ -7,7 +7,7 @@ use crate::release::Release;
 use crate::render::{Calls, render};
 use crate::script::{Instance, Shape, sound_between_silences};
 use crate::{rules, sink};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 use tutti_graph_node::testing::NodeRig;
@@ -22,7 +22,23 @@ const JOINS_AT: Frame = Frame::new(48_611);
 /// The frames of the blocks of the checks of skipping, and the silences tried in blocks, each
 /// longer than the last, for a node with a longer tail.
 const BLOCK: usize = 64;
-const SILENCES: [usize; 3] = [320, 1_280, 5_120];
+const SILENCES: [usize; 4] = [320, 1_280, 5_120, 20_480];
+
+/// The blocks the check of waking adds to what a node needs to rest. Its latest write is 200
+/// blocks before the sound, and the node is to be skipped well before that.
+const BLOCKS_PAST_REST: usize = 400;
+
+/// A silence shorter than `silence` blocks that shows the check of waking all that `silence`
+/// does, for a node the check of idle reports called over two stretches of `silence` blocks each,
+/// `reported` times a report and skipped `skipped` blocks. `None` where there is none, or the run
+/// does not say when the node rests.
+fn silence_to_wake(silence: usize, reported: usize, skipped: usize) -> Option<usize> {
+    if reported != 2 {
+        return None;
+    }
+    let shorter = silence.checked_sub(skipped / 2)? + BLOCKS_PAST_REST;
+    (shorter > SILENCES[0] && shorter < silence).then_some(shorter)
+}
 
 /// The wires and the node are removed after this many blocks of the check of a removed node.
 const BLOCKS_BEFORE_REMOVAL: usize = 2;
@@ -53,6 +69,8 @@ pub struct NodeCheck {
     release: Option<Release>,
     config: RenderConfig,
     left_out: Vec<(Check, &'static str)>,
+    /// What [`silence_to_wake`] made of the check of idle reports, for the check of waking.
+    rested: Cell<Option<usize>>,
 }
 
 /// Which checks [`NodeCheck::run`] ran, and which it did not.
@@ -166,6 +184,7 @@ pub fn check_node(
         release: None,
         config: RenderConfig::default(),
         left_out: Vec::new(),
+        rested: Cell::new(None),
     }
 }
 
@@ -206,6 +225,11 @@ impl NodeCheck {
     ///
     /// `make` gives a fresh node and a [`Change`] for each of its knobs and settings, those of
     /// its control inputs included.
+    /// Each has to be heard, unless it says it cannot be ([`Change::cannot_be_heard`]).
+    ///
+    /// It works for a node that reports idle and nothing else: the changes are made while the node
+    /// is skipped, and are judged by what is heard after a silence in which it rests. For a node
+    /// that never reports, leave [`Check::Wakes`] out with the reason.
     ///
     /// # Examples
     ///
@@ -329,6 +353,7 @@ impl NodeCheck {
             Check::NonFinite,
             Check::Latency,
             Check::SilentControl,
+            Check::ControlsRead,
             Check::Cut,
             Check::FirstCall,
             Check::Idle,
@@ -416,7 +441,7 @@ impl NodeCheck {
                     && self.shape.signals > 0
                     && !matches!(self.latency, LatencyBy::NotRead(_)),
             ),
-            Check::SilentControl => applies(self.shape.controls > 0 && gives),
+            Check::SilentControl | Check::ControlsRead => applies(self.shape.controls > 0 && gives),
             Check::FirstCall => applies(gives),
             Check::Cut | Check::Idle if gives || ports.is_sink => Applies::Yes,
             // A node with no output and no readings: a sink that was not said to be one.
@@ -445,6 +470,7 @@ impl NodeCheck {
             Check::NonFinite => rules::non_finite_input_does_not_latch(make(), shape, config)?,
             Check::Latency => rules::latency_is_as_declared(make(), shape, config, self.latency)?,
             Check::SilentControl => rules::silent_control_equals_knob(make(), shape, config)?,
+            Check::ControlsRead => rules::every_control_input_is_read(make(), shape, config)?,
             Check::Cut => rules::output_does_not_depend_on_the_cut(make(), shape, config)?,
             Check::FirstCall => {
                 rules::first_call_equals_silence_before(make(), shape, config, JOINS_AT)?;
@@ -506,6 +532,10 @@ impl NodeCheck {
             let heard = render(instance, self.shape, self.config, &blocks, Calls::AsAGraph)?;
             seen = Some((heard.reported, heard.skipped));
             if heard.skipped > 0 {
+                if block == BLOCK {
+                    self.rested
+                        .set(silence_to_wake(longer, heard.reported, heard.skipped));
+                }
                 break;
             }
         }
@@ -558,7 +588,9 @@ impl NodeCheck {
         // Those of the changes that are not of a control input.
         let settings = count - self.shape.controls;
         let mut result = Ok(());
-        for silence in SILENCES {
+        // A silence measured by the check of idle reports first. The listed ones follow where
+        // there is none, or the node was not skipped in it.
+        for silence in self.rested.get().into_iter().chain(SILENCES) {
             let make = Rc::clone(make);
             result = rules::every_change_wakes(
                 move || (make.borrow_mut())(),
@@ -609,4 +641,22 @@ enum Applies {
     Yes,
     No,
     NotGiven,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::silence_to_wake;
+
+    #[test]
+    fn the_silence_to_wake_is_what_the_node_needs_to_rest_and_shorter_than_the_one_tried() {
+        // Skipped for 2 191 of each 5 120 blocks: it rests after 2 929.
+        assert_eq!(silence_to_wake(5_120, 2, 4_382), Some(3_329));
+        // No shorter than the one tried, or no longer than the shortest listed.
+        assert_eq!(silence_to_wake(1_280, 2, 100), None);
+        assert_eq!(silence_to_wake(1_280, 2, 2_560), Some(400));
+        assert_eq!(silence_to_wake(320, 2, 600), None);
+        // One report, or none, does not say when both stretches rest.
+        assert_eq!(silence_to_wake(5_120, 1, 300), None);
+        assert_eq!(silence_to_wake(5_120, 0, 0), None);
+    }
 }

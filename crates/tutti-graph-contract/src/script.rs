@@ -37,6 +37,11 @@ pub struct Instance<F: Float> {
     pub(crate) readings: Option<Readings>,
     /// The frames of sound each check plays at least before its own.
     pub(crate) longest_delay: usize,
+    /// The planes of the audio outputs that are exact zeros by design, by port and channel, with
+    /// the reason of each.
+    pub(crate) silent_outputs: Vec<(usize, usize, &'static str)>,
+    /// The control inputs the case cannot show to be read, with the reason of each.
+    pub(crate) unread_controls: Vec<(usize, &'static str)>,
 }
 
 impl<F: Float> fmt::Debug for Instance<F> {
@@ -71,6 +76,8 @@ impl<F: Float> Instance<F> {
             is_without_crate_notes: false,
             readings: None,
             longest_delay: 0,
+            silent_outputs: Vec::new(),
+            unread_controls: Vec::new(),
         }
     }
 
@@ -132,6 +139,58 @@ impl<F: Float> Instance<F> {
     #[must_use]
     pub fn with_longest_delay(mut self, frames: Samples) -> Self {
         self.longest_delay = frames.get();
+        self
+    }
+
+    /// Says that channel `channel` of the audio output `port` is exact zeros in all a check
+    /// plays, for `reason`, such as a side channel of two inputs that read the same.
+    ///
+    /// The check of the cut (and so [`output_does_not_depend_on_the_cut`]) holds every other
+    /// plane of the outputs to sound somewhere, and refuses one so named that does: a node with one
+    /// output stuck at zero would pass all the others.
+    ///
+    /// [`output_does_not_depend_on_the_cut`]: crate::output_does_not_depend_on_the_cut
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.0)).with_silent_output(0, 0, "its level is 0");
+    /// ```
+    #[must_use]
+    pub fn with_silent_output(mut self, port: usize, channel: usize, reason: &'static str) -> Self {
+        self.silent_outputs.push((port, channel, reason));
+        self
+    }
+
+    /// Says that the control input `input` moves nothing in what the check of control inputs
+    /// plays, for `reason`, such as a release that only acts on a signal louder than the check
+    /// gives. `input` counts the control inputs from 0.
+    ///
+    /// [`every_control_input_is_read`] refuses an input the shape does not have, and one named
+    /// here that does move the output.
+    ///
+    /// [`every_control_input_is_read`]: crate::every_control_input_is_read
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # mod nodes {
+    /// #     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/example_nodes.rs"));
+    /// # }
+    /// # use nodes::*;
+    /// use tutti_graph_contract::Instance;
+    ///
+    /// let case = Instance::<f32>::new(Gain(0.5)).with_unread_control_input(0, "it has no curve");
+    /// ```
+    #[must_use]
+    pub fn with_unread_control_input(mut self, input: usize, reason: &'static str) -> Self {
+        self.unread_controls.push((input, reason));
         self
     }
 
@@ -229,6 +288,23 @@ impl<F: Float> Instance<F> {
                 offset: Samples::new((frame_of(event) - start) as usize),
                 value: event.value,
             })
+    }
+
+    /// Gives the events of each port again from `frame` on, where the port has none from there on:
+    /// a case's events are placed before it knows how long a silence a check plays.
+    pub(crate) fn repeat_events_from(&mut self, frame: u64) {
+        for events in &mut self.events {
+            if events.iter().all(|event| frame_of(event) < frame) {
+                let again: Vec<_> = events
+                    .iter()
+                    .map(|event| Timed {
+                        offset: Samples::new(event.offset.get() + frame as usize),
+                        value: event.value,
+                    })
+                    .collect();
+                events.extend(again);
+            }
+        }
     }
 
     /// Drops the events before `frame` of the script.

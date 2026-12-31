@@ -9,6 +9,7 @@ mod in_place;
 mod packets;
 mod passes;
 mod probe;
+mod proves;
 mod reviewed;
 mod rules;
 mod sinks;
