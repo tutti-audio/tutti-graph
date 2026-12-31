@@ -160,8 +160,9 @@ pub fn idle_is_honest<F: Float>(
 ///
 /// The change is also made in a call of 1, of 4 and of 16 frames to a node at rest, the sound
 /// coming 256 frames later: a node that reads its cells at every 16th frame has a short call with
-/// no such frame, and has to be called until it has taken what it read
-/// (`Idle::set_ramping` of `tutti-graph-idle`).
+/// no such frame, and must not report idle while a value it has read is still to be taken:
+/// `Idle::set_ramping(true)` or `Idle::rest(false, ..)` sees to that, and so does not reading the
+/// cell in that call (`Control::peek` of `tutti-graph-controls` looks without reading).
 ///
 /// # Examples
 ///

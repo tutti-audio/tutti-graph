@@ -265,7 +265,8 @@ impl RingOut {
 /// has a whole node.
 ///
 /// A tail never takes a report back while the input stays silent. So
-/// [`set_tail`](Self::set_tail) does nothing until a call with sound. A tail worked out again after
+/// [`set_tail`](Self::set_tail) does nothing while a report stands, which a call with sound ends
+/// (and so do the two below). A tail worked out again after
 /// a setting moved might be longer, and a node that sounded again in a call the graph does not skip
 /// would differ from a skipped one. A value still on its way does take it back:
 /// [`set_ramping`](Self::set_ramping).
@@ -274,7 +275,8 @@ impl RingOut {
 ///
 /// The graph also calls a sleeping node when one of its settings changes. The node first moves its
 /// state on over the skipped frames with the old values, and only then reads the new ones. The
-/// report stands, unless the node calls [`end_report`](Self::end_report).
+/// report stands, unless the node calls [`end_report`](Self::end_report) or
+/// [`set_ramping(true)`](Self::set_ramping).
 ///
 /// # Examples
 ///
@@ -434,6 +436,9 @@ impl Idle {
     /// stands is withdrawn too, so the node is called until it has arrived; a skipped node would
     /// keep the old value until sound came back. The silent frames still count, so the report
     /// follows once nothing is on its way.
+    ///
+    /// Unlike [`end_report`](Self::end_report), it does not start the count again. So where the new
+    /// value sets state in motion that then has to ring out, call `end_report`.
     ///
     /// # Examples
     ///
