@@ -724,7 +724,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-interpolation"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=7965e2db63042118fd1fb74118522f741b57cf10#7965e2db63042118fd1fb74118522f741b57cf10"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=c51d05079b155c9f97b08b589c8810ee3d8c1323#c51d05079b155c9f97b08b589c8810ee3d8c1323"
 dependencies = [
  "thiserror",
  "tutti-buffers",
@@ -736,7 +736,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-processor"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=7965e2db63042118fd1fb74118522f741b57cf10#7965e2db63042118fd1fb74118522f741b57cf10"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=c51d05079b155c9f97b08b589c8810ee3d8c1323#c51d05079b155c9f97b08b589c8810ee3d8c1323"
 dependencies = [
  "tutti-units",
 ]
@@ -744,7 +744,7 @@ dependencies = [
 [[package]]
 name = "tutti-dsp-window"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-dsp?rev=7965e2db63042118fd1fb74118522f741b57cf10#7965e2db63042118fd1fb74118522f741b57cf10"
+source = "git+https://github.com/tutti-audio/tutti-dsp?rev=c51d05079b155c9f97b08b589c8810ee3d8c1323#c51d05079b155c9f97b08b589c8810ee3d8c1323"
 dependencies = [
  "tutti-units",
 ]
